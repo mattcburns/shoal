@@ -1,10 +1,10 @@
 # Design: Unified Zero-Copy VirtualISO Provisioning (ESXi 8, ESX 9, Cloudbase Windows, Ubuntu 22.04+, Flatcar)
 
-**Status:** Draft for Review  
-**Scope:** Establishing Shoal's clean, single-CD Redfish Virtual Media + Serial-over-LAN (SOL) provisioning model (retiring legacy dual-CD `second_media` / `scripted_iso` paths with no backwards-compatibility baggage):
-1. **Engine 1 — Zero-Copy ISO9660 + El Torito Overlay:** For installer-only OSes (**VMware ESXi 8 & ESX 9**, plus optional **Ubuntu 22.04+ Subiquity** / RHEL ISOs), overlaying per-host Kickstart/autoinstall configs onto unmodified official vendor ISOs in RAM.
-2. **Engine 2 — Zero-Copy Live-Image Disk Streaming (`VirtualISO` + `shoal-agent`):** For disk-imageable OSes (**Cloudbase Windows Server**, **Ubuntu 22.04+ cloud images**, and **Flatcar Container Linux**), streaming compressed disk images (including >4 GiB via **ISO9660 Level 3 multi-extent** and `.gz`/`.bz2`/`.zst`) directly to local storage and writing per-host first-boot config (**Cloudbase-Init / cloud-init `config-2`** or **Flatcar `OEM/config.ign`**) with zero host network required.
-3. **Option 3 — Static ISO Pass-Through (`iso_url`):** Direct unmodified ISO mounting for firmware bundles (HPE SPP, Dell SUU), rescue/diagnostics ISOs, or pre-baked custom ISOs.
+**Status:** Reviewed — Aligned with [lifecycle-workflows.md](./lifecycle-workflows.md)  
+**Scope:** Establishing Shoal's clean, single-CD Redfish Virtual Media + Serial-over-LAN (SOL) provisioning engines (retiring legacy dual-CD `second_media` / `scripted_iso` and `install_strategy` enum with no backwards-compatibility baggage):
+1. **Engine 1 (`iso_overlay`) — Zero-Copy ISO9660 + El Torito Overlay:** For installer-only OSes (**VMware ESXi 8 & ESX 9**, plus optional **Ubuntu 22.04+ Subiquity** / RHEL ISOs), overlaying per-host Kickstart/autoinstall configs onto unmodified official vendor ISOs in RAM.
+2. **Engine 2 (`live_agent`) — Zero-Copy Live-Image Disk Streaming (`VirtualISO` + `shoal-agent`):** For disk-imageable OSes (**Cloudbase Windows Server**, **Ubuntu 22.04+ cloud images**, and **Flatcar Container Linux**), streaming compressed disk images (including >4 GiB via **ISO9660 Level 3 multi-extent** and `.gz`/`.bz2`/`.zst`) directly to local storage and writing per-host first-boot config (**Cloudbase-Init / cloud-init `config-2`** or **Flatcar `OEM/config.ign`**) with zero host network required.
+3. **Option 3 (`static_iso`) — Static ISO Pass-Through (`iso_url`):** Direct unmodified ISO mounting for firmware bundles (HPE SPP, Dell SUU), rescue/diagnostics ISOs, or pre-baked custom ISOs, with `completion: "markers" | "timeout"`.
 
 ---
 
@@ -212,137 +212,104 @@ Neither is needed when using Cloudbase images, so both are explicitly deferred o
 
 ---
 
-## 5. API Payloads, RAID Configuration & Disk Selection
+## 5. API Payloads (Unified Workflow Model), RAID Configuration & Disk Selection
 
-### 5.1 `POST /v1/jobs` — Engine 2: Cloudbase Windows (RAID + Disk Select + Stream + `config-2`)
+Per [lifecycle-workflows.md](./lifecycle-workflows.md), all deployments are invoked via `POST /v1/devices/{id}/actions/deploy` (`available` → `deploying` → `active`) using either a **named workflow + `inputs`** (embedded built-in or customer workflow in `SHOAL_WORKFLOW_DIR`) or **inline `stages[]`** targeting the 4 stage engines (`redfish`, `live_agent`, `iso_overlay`, `static_iso`).
+
+### 5.1 Engine 2 (`live_agent`): Cloudbase Windows (RAID + Disk Select + Stream + `config-2`)
 Everything runs inside **one single-CD boot** of Shoal's live image (`shoal-agent`):
 ```json
-POST /v1/jobs
+POST /v1/devices/PROLIANT-01/actions/deploy
 {
-  "device_id": "PROLIANT-01",
-  "bmc_endpoint": "https://192.168.10.50",
-  "serial_transport": "redfish_sol",
-  "disk_image": {
-    "file": "windows-2022-cloudbase.raw.gz"
-  },
-  "config_drive": {
-    "meta_data": "{\"uuid\":\"...\",\"hostname\":\"win-prod-01\",\"admin_pass\":\"...\"}",
-    "network_data": "{\"links\":[...],\"networks\":[...]}",
-    "user_data": "#ps1_sysnative\nWrite-Host 'First boot setup'"
-  },
-  "agent_plan": {
-    "kind": "install",
-    "steps": [
-      {
-        "name": "configure-raid",
-        "phase": "RAID_CONFIG",
-        "image": "registry.local/shoal/ssacli:1.0",
-        "args": ["--raid1-boot"],
-        "settle_after": true
+  "stages": [
+    {
+      "name": "deploy-windows",
+      "engine": "live_agent",
+      "disk_image": { "file": "windows-2022-cloudbase.raw.gz" },
+      "config_drive": {
+        "meta_data": "{\"uuid\":\"...\",\"hostname\":\"win-prod-01\",\"admin_pass\":\"...\"}",
+        "network_data": "{\"links\":[...],\"networks\":[...]}",
+        "user_data": "#ps1_sysnative\nWrite-Host 'First boot setup'"
       },
-      {
-        "name": "pick-boot-disk",
-        "phase": "DISK_SELECT",
-        "builtin": "select_disk",
-        "selector": {
-          "policy": "smallest",
-          "transport": "any",
-          "model_glob": "*LOGICAL VOLUME*",
-          "min_size_gb": 100
-        }
-      },
-      {
-        "name": "wipe-disk",
-        "phase": "DISK_PREP",
-        "builtin": "wipe",
-        "target": "${TARGET_DISK}",
-        "wipe_level": "discard"
-      },
-      {
-        "name": "write-windows",
-        "phase": "IMAGE_WRITE",
-        "builtin": "image_write",
-        "source": "/cdrom/images/windows-2022-cloudbase.raw.gz",
-        "target": "${TARGET_DISK}"
-      },
-      {
-        "name": "write-config-2",
-        "phase": "CONFIG_DRIVE",
-        "builtin": "config_drive",
-        "target": "${TARGET_DISK}",
-        "source": "/cdrom/shoal/config-drive",
-        "label": "config-2",
-        "size_mb": 32
-      }
-    ]
-  }
+      "steps": [
+        { "name": "configure-raid", "phase": "RAID_CONFIG", "image": "registry.local/shoal/ssacli:1.0", "args": ["--raid1-boot"], "settle_after": true },
+        { "name": "pick-boot-disk", "phase": "DISK_SELECT", "builtin": "select_disk", "selector": { "policy": "smallest", "transport": "any", "model_glob": "*LOGICAL VOLUME*", "min_size_gb": 100 } },
+        { "name": "wipe-disk", "phase": "DISK_PREP", "builtin": "wipe", "target": "${TARGET_DISK}", "wipe_level": "discard" },
+        { "name": "write-windows", "phase": "IMAGE_WRITE", "builtin": "image_write", "source": "/cdrom/images/windows-2022-cloudbase.raw.gz", "target": "${TARGET_DISK}" },
+        { "name": "write-config-2", "phase": "CONFIG_DRIVE", "builtin": "config_drive", "target": "${TARGET_DISK}", "source": "/cdrom/shoal/config-drive", "label": "config-2", "size_mb": 32 }
+      ]
+    }
+  ]
 }
 ```
+*(Or using the built-in workflow: `{"workflow": "deploy-windows-cloudbase", "inputs": {"disk_image": "...", "config_drive": {...}}}`.)*
 
-### 5.2 `POST /v1/jobs` — Engine 1: VMware ESXi 7/8 & ESX 9.0
+### 5.2 Engine 1 (`iso_overlay`): VMware ESXi 8 & ESX 9.0
 **Single-stage** (RAID already configured, or NVMe / Dell BOSS / HPE NS204i boot disk):
 ```json
-POST /v1/jobs
+POST /v1/devices/PROLIANT-02/actions/deploy
 {
-  "device_id": "PROLIANT-02",
-  "bmc_endpoint": "https://192.168.10.51",
-  "serial_transport": "redfish_sol",
-  "iso_overlay": {
+  "workflow": "deploy-esx",
+  "inputs": {
     "base_iso": "VMware-VMvisor-Installer-9.0.0.iso",
-    "preset": "esx",
-    "inject_sol_marker": true,
     "kickstart": "vmaccepteula\nrootpw --iscrypted $6$...\ninstall --firstdisk=local --overwritevmfs\nnetwork --bootproto=static --ip=10.0.10.21 --netmask=255.255.255.0 --gateway=10.0.10.1 --hostname=esx-01.lab\nreboot\n"
   }
 }
 ```
-**Two-stage (RAID / wipe prep before ESXi/ESX 9):** Include both `agent_plan` (`"kind": "prep"`) and `iso_overlay` on the same `POST /v1/jobs` request:
-1. **Stage 1 (`prep`):** Boots Shoal's live image → runs RAID container (`perccli` / `storcli` / `ssacli`) + optional `wipe` → emits `PREP_DONE`.
-2. **Stage 2 (`os_install`):** Shoal swaps the single CD slot to `/iso/jobs/<id>.iso` (the zero-copy ESXi/ESX 9 overlay) → reboots → ESXi installs to the newly created RAID volume → `%post` emits `DONE` → Shoal ejects Virtual Media and transitions to `provisioned`.
+**Two-stage (RAID / wipe prep before ESXi/ESX 9):** Expressed cleanly as a two-stage workflow (`stages: [{ engine: "live_agent", ... }, { engine: "iso_overlay", ... }]`):
+1. **Stage 1 (`live_agent`):** Boots Shoal's live image → runs RAID container (`perccli` / `storcli` / `ssacli`) + optional `wipe` → emits `STAGE_DONE`.
+2. **Stage 2 (`iso_overlay`):** Shoal swaps the single CD slot to `/iso/jobs/<id>.iso` (the zero-copy ESXi/ESX 9 overlay) → reboots → ESXi installs to the newly created RAID volume → `%post` emits `DONE` → Shoal ejects Virtual Media and transitions to `active`.
 
-### 5.3 `POST /v1/jobs` — Engine 2: Flatcar Container Linux + Ignition
+### 5.3 Engine 2 (`live_agent`): Flatcar Container Linux + Ignition
 ```json
-POST /v1/jobs
+POST /v1/devices/NODE-03/actions/deploy
 {
-  "device_id": "NODE-03",
-  "bmc_endpoint": "https://192.168.10.52",
-  "serial_transport": "redfish_sol",
-  "disk_image": {
-    "file": "flatcar_production_image.bin.bz2"
-  },
-  "ignition": "{\"ignition\":{\"version\":\"3.4.0\"},\"passwd\":{\"users\":[{\"name\":\"core\",\"sshAuthorizedKeys\":[\"ssh-ed25519 ...\"]}]} }",
-  "agent_plan": {
-    "kind": "install",
-    "steps": [
-      { "name": "pick-disk", "phase": "DISK_SELECT", "builtin": "select_disk", "selector": { "policy": "smallest" } },
-      { "name": "wipe", "phase": "DISK_PREP", "builtin": "wipe", "target": "${TARGET_DISK}", "wipe_level": "discard" },
-      { "name": "write-flatcar", "phase": "IMAGE_WRITE", "builtin": "image_write", "source": "/cdrom/images/flatcar_production_image.bin.bz2", "target": "${TARGET_DISK}" },
-      { "name": "write-ignition", "phase": "IGNITION", "builtin": "ignition", "target": "${TARGET_DISK}", "source": "/cdrom/shoal/ignition/config.ign" }
-    ]
+  "workflow": "deploy-flatcar",
+  "inputs": {
+    "disk_image": "flatcar_production_image.bin.bz2",
+    "ignition": "{\"ignition\":{\"version\":\"3.4.0\"},\"passwd\":{\"users\":[{\"name\":\"core\",\"sshAuthorizedKeys\":[\"ssh-ed25519 ...\"]}]} }"
   }
 }
 ```
 
-### 5.4 `POST /v1/jobs` — Ubuntu 22.04+ (Engine 2 Cloud Image or Engine 1 Subiquity ISO)
-- **Engine 2 (recommended — fastest, supports RAID/hardware steps in one boot):** Identical to §5.1 using `"disk_image": { "file": "ubuntu-24.04-server-cloudimg-amd64.raw.gz" }` and `#cloud-config` in `config_drive.user_data` (consumed by `cloud-init`'s `DataSourceConfigDrive`).
-- **Engine 1 (Subiquity Live-Server ISO):**
+### 5.4 Ubuntu 22.04+ (Engine 2 Cloud Image or Engine 1 Subiquity ISO)
+- **Engine 2 (`live_agent`, recommended):** `{"workflow": "deploy-ubuntu-cloud", "inputs": {"disk_image": "ubuntu-24.04-server-cloudimg-amd64.raw.gz", "config_drive": {"user_data": "#cloud-config\n..."}}}` (consumed by `cloud-init`'s `DataSourceConfigDrive`).
+- **Engine 1 (`iso_overlay`, Subiquity Live-Server ISO):**
   ```json
-  POST /v1/jobs
+  POST /v1/devices/NODE-04/actions/deploy
   {
-    "device_id": "NODE-04",
-    "bmc_endpoint": "https://192.168.10.53",
-    "serial_transport": "redfish_sol",
-    "iso_overlay": {
-      "base_iso": "ubuntu-24.04.2-live-server-amd64.iso",
-      "preset": "ubuntu",
-      "extra_files": {
-        "nocloud/meta-data": "instance-id: node-04\nlocal-hostname: node-04\n",
-        "nocloud/user-data": "#cloud-config\nautoinstall:\n  version: 1\n  ...\n"
+    "stages": [
+      {
+        "name": "install-ubuntu",
+        "engine": "iso_overlay",
+        "base_iso": "ubuntu-24.04.2-live-server-amd64.iso",
+        "preset": "ubuntu",
+        "extra_files": {
+          "nocloud/meta-data": "instance-id: node-04\nlocal-hostname: node-04\n",
+          "nocloud/user-data": "#cloud-config\nautoinstall:\n  version: 1\n  ...\n"
+        }
       }
-    }
+    ]
   }
   ```
 
-### 5.5 Disk Selection Strategy (No Hardcoded `/dev/sda`)
+### 5.5 Option 3 (`static_iso`): Pass-Through ISO
+```json
+POST /v1/devices/NODE-05/actions/deploy
+{
+  "stages": [
+    {
+      "name": "custom-iso",
+      "engine": "static_iso",
+      "iso_url": "http://192.168.10.5:8088/iso/custom-image.iso",
+      "completion": "timeout",
+      "timeout": "45m"
+    }
+  ]
+}
+```
+
+### 5.6 Disk Selection Strategy (No Hardcoded `/dev/sda`)
 1. **Container-to-step handoff via `/shoal/work/vars.json` *(already built into `shoal-agent`)*:**
    - Any RAID or hardware container step writes `{"TARGET_DISK": "/dev/disk/by-id/..."}` to `/shoal/work/vars.json`.
    - All downstream builtin steps (`wipe`, `image_write`, `config_drive`, `ignition`) resolve `"${TARGET_DISK}"` automatically.
@@ -353,7 +320,7 @@ POST /v1/jobs
 3. **ESXi / ESX 9 `KS.CFG`:**
    - Uses ESXi's native `install --firstdisk=local --overwritevmfs` (or `--firstdisk=nvme,local`, `--firstdisk=dellboss`, or explicit NAA/device selectors).
 
-### 5.6 RAID Configuration Strategy
+### 5.7 RAID Configuration Strategy
 1. **In-band container step (primary, works across all controllers):**
    - Runs vendor CLI containers (`perccli`, `storcli`, `ssacli`) under `shoal-agent`'s `hardware` mount profile (`--privileged`, `/dev`, `/sys`, `/run/udev`) with `settle_after: true` (`udevadm settle`), then hands off the new volume via `vars.json` or `select_disk`.
    - Works identically in Engine 2 (single boot) and Engine 1 (Stage-1 `prep` boot).
@@ -405,39 +372,36 @@ Extend `Step` in `internal/agent/plan.go` (matching existing `builtin` / `target
 - **`config_drive`:** Runs `sgdisk -e <target>`, creates a `size_mb` (default 32 MB) FAT32 partition labeled `label` (default `"config-2"`) at the end of `<target>`, copies `<source>/*` into `/openstack/latest/`, and syncs. Works identically for **Cloudbase-Init (Windows)** and **`cloud-init` (Ubuntu 22.04+)**.
 - **`ignition`:** Runs `sgdisk -e <target>`, mounts Flatcar's existing `PARTLABEL=OEM` partition, copies `<source>` to `<oem>/config.ign`, ensures `flatcar/first_boot` on `PARTLABEL=EFI-SYSTEM`, and syncs.
 
-### 6.3 `models.StartJobRequest` & `Orchestrator`
-1. **Engine 1 (`ISOOverlay`):**
+### 6.3 Workflow Stage Structs & `Orchestrator`
+Stage engine payloads live directly on `WorkflowStage` (replacing flat top-level fields and the legacy `install_strategy` enum):
+1. **`iso_overlay` stage (Engine 1):**
    ```go
-   type ISOOverlayRequest struct {
-       // BaseISO is a filename under SHOAL_ISO_DIR (e.g. "VMware-VMvisor-Installer-9.0.0.iso").
-       BaseISO string `json:"base_iso"`
-       // Preset applies OS-specific boot-config patching: "esxi" | "esx" | "ubuntu" | "rhel" | "" (raw overrides).
-       Preset string `json:"preset,omitempty"`
-       // InjectSOLMarker appends the %post SHOAL|1|...|DONE snippet when true.
-       InjectSOLMarker bool `json:"inject_sol_marker,omitempty"`
-       // Kickstart / Unattend content (e.g. ESXi/ESX KS.CFG), kept in memory only.
-       Kickstart string `json:"kickstart,omitempty"`
-       // ExtraFiles allows arbitrary small file overrides/additions (path -> content).
-       ExtraFiles map[string]string `json:"extra_files,omitempty"`
+   type ISOOverlayStage struct {
+       BaseISO         string            `json:"base_iso"`
+       Preset          string            `json:"preset,omitempty"`            // "esxi" | "esx" | "ubuntu" | "rhel" | ""
+       InjectSOLMarker bool              `json:"inject_sol_marker,omitempty"`
+       Kickstart       string            `json:"kickstart,omitempty"`         // RAM-only secret
+       ExtraFiles      map[string]string `json:"extra_files,omitempty"`
    }
    ```
-2. **Engine 2 (`DiskImage`, `ConfigDrive`, & `Ignition` on `StartJobRequest`):**
+2. **`live_agent` stage (Engine 2):**
    ```go
-   type DiskImageSource struct {
-       // File is a filename under SHOAL_ISO_DIR (e.g. "windows-2022-cloudbase.raw.gz" or
-       // "flatcar_production_image.bin.bz2"), streamed zero-copy into the VirtualISO at /images/<basename>.
-       File string `json:"file"`
+   type LiveAgentStage struct {
+       DiskImage   *DiskImageSource  `json:"disk_image,omitempty"`   // zero-copy /images/<basename> (supports >4 GiB)
+       ConfigDrive *ConfigDriveFiles `json:"config_drive,omitempty"` // RAM-only /shoal/config-drive/*
+       Ignition    string            `json:"ignition,omitempty"`     // RAM-only /shoal/ignition/config.ign
+       Steps       []agent.Step      `json:"steps"`
    }
-
-   type ConfigDriveFiles struct {
-       MetaData    string `json:"meta_data,omitempty"`    // openstack/latest/meta_data.json
-       UserData    string `json:"user_data,omitempty"`    // openstack/latest/user_data
-       NetworkData string `json:"network_data,omitempty"` // openstack/latest/network_data.json
-   }
-   // Plus Ignition string `json:"ignition,omitempty"` -> placed in RAM at /shoal/ignition/config.ign
    ```
-   - `Orchestrator` attaches `DiskImageSource.File` as a zero-copy `FileSource` at `/images/<name>`, `ConfigDriveFiles` under `/shoal/config-drive/`, and `Ignition` at `/shoal/ignition/config.ign` when calling `BuildBootableVirtualISO`.
-   - Both engines honor existing `SHOAL_ISO_DEBUG_DIR` / `-debug-save-iso` (off by default) and automatic `HandleTerminal` cleanup (`Unregister` after `CleanupMediaAndBoot`).
+3. **`static_iso` stage (Option 3):**
+   ```go
+   type StaticISOStage struct {
+       ISOURL     string `json:"iso_url"`
+       Completion string `json:"completion,omitempty"` // "markers" (default) | "timeout"
+       Timeout    string `json:"timeout,omitempty"`    // Go duration when completion == "timeout"
+   }
+   ```
+   - `Orchestrator` executes `stages[0..N]` in order, registers per-stage zero-copy `VirtualISO`s on `/iso/jobs/<jobID>.iso`, honors `SHOAL_ISO_DEBUG_DIR` / `debug_save_iso` (off by default), and runs mandatory `CleanupMediaAndBoot` + `Unregister` in `HandleTerminal`.
 
 ---
 
