@@ -63,6 +63,17 @@ func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, vendo
 			}
 		}
 	}
+	if vendor == VendorHPE {
+		if port, ok := c.dellNetworkProtocolSSH(managers, add); ok {
+			h.eligible = true
+			if h.reason == "" {
+				h.reason = "HPE NetworkProtocol.SSH.ProtocolEnabled"
+			}
+			if h.port == 22 && port > 0 {
+				h.port = port
+			}
+		}
+	}
 	if h.entryCmd != "" && !h.eligible {
 		h.eligible = true
 		h.reason = "ConsoleEntryCommand present"
@@ -271,6 +282,30 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 				_, _ = io.WriteString(stdin, "console com2\r\nconnect\r\n")
 			}
 		}
+	} else if vendor == VendorHPE {
+		// HPE iLO Virtual Serial Port (VSP): try direct `vsp`, then SMASH CLP
+		// `start /system1/oemhp_vsp1`, then interactive shell fallback.
+		session, stdout, stdin, err = startCmd("vsp")
+		if err != nil {
+			if session != nil {
+				_ = session.Close()
+			}
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "vsp rejected; trying start /system1/oemhp_vsp1"})
+			session, stdout, stdin, err = startCmd("start /system1/oemhp_vsp1")
+		}
+		if err != nil {
+			if session != nil {
+				_ = session.Close()
+			}
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "oemhp_vsp1 failed; trying shell + vsp"})
+			session, stdout, stdin, err = openSess()
+			if err == nil {
+				err = session.Shell()
+			}
+			if err == nil && stdin != nil {
+				_, _ = io.WriteString(stdin, "vsp\r\n")
+			}
+		}
 	} else {
 		_ = cl.Close()
 		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh: no ConsoleEntryCommand; vendor attach not implemented"})
@@ -287,7 +322,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 	add(CaptureDebugStep{Phase: "request", Vendor: string(vendor), Method: "SSH", URL: addr, OK: true, Message: "ssh sol session started"})
 
 	return SOLStream{
-		ReadCloser: &sshSOLReadCloser{stdout: stdout, stdin: stdin, session: session, client: cl},
+		ReadCloser: &sshSOLReadCloser{stdout: stdout, stdin: stdin, session: session, client: cl, vendor: vendor},
 		Vendor:     vendor,
 		Kind:       SOLConnectSSH,
 	}, nil
@@ -312,15 +347,22 @@ type sshSOLReadCloser struct {
 	stdin   io.WriteCloser
 	session *ssh.Session
 	client  *ssh.Client
+	vendor  VendorID
 }
 
 func (r *sshSOLReadCloser) Read(p []byte) (int, error) { return r.stdout.Read(p) }
 
 func (r *sshSOLReadCloser) Close() error {
 	if r.stdin != nil {
-		_, _ = r.stdin.Write([]byte("\r\x1c."))
-		time.Sleep(50 * time.Millisecond)
-		_, _ = r.stdin.Write([]byte("\x1d."))
+		if r.vendor == VendorHPE {
+			// HPE iLO VSP escape sequence: ESC (
+			_, _ = r.stdin.Write([]byte("\x1b("))
+			time.Sleep(50 * time.Millisecond)
+		} else {
+			_, _ = r.stdin.Write([]byte("\r\x1c."))
+			time.Sleep(50 * time.Millisecond)
+			_, _ = r.stdin.Write([]byte("\x1d."))
+		}
 		_ = r.stdin.Close()
 	}
 	_ = r.session.Close()

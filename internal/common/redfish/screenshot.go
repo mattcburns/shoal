@@ -29,6 +29,7 @@ const (
 	VendorUnknown    VendorID = "unknown"
 	VendorDell       VendorID = "dell"
 	VendorSupermicro VendorID = "supermicro"
+	VendorHPE        VendorID = "hpe"
 )
 
 // CaptureDebugStep is one probe/HTTP attempt for operator debugging.
@@ -162,6 +163,9 @@ func detectVendor(parts ...string) VendorID {
 	}
 	if strings.Contains(joined, "supermicro") || strings.Contains(joined, "super micro") || strings.Contains(joined, "smci") {
 		return VendorSupermicro
+	}
+	if strings.Contains(joined, "hpe") || strings.Contains(joined, "hewlett") || strings.Contains(joined, "proliant") || strings.Contains(joined, "ilo") {
+		return VendorHPE
 	}
 	return VendorUnknown
 }
