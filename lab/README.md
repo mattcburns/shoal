@@ -56,7 +56,8 @@ go run ./cmd/shoal deploy run \
 ```
 
 ## Notes & Teardown
-- **`sushy-tools` single-CD limit:** `sushy-tools`' libvirt driver only supports one CD slot (`Cd`). Single-CD live ISO boots (`simulate`, `prep`, `write`) work end-to-end; dual-CD `second_media` (`-plan ./plan.json`) requires a multi-CD BMC (such as Dell iDRAC) or manually attaching a second CD in libvirt.
+- **Single-CD `sushy-tools` + custom `plan.json`:** `sushy-tools`' libvirt driver only supports one CD slot (`Cd`). To run custom `plan.json` + container steps on `sushy-tools`, extract `shoal-bootkit-amd64.tar.gz` into `./bootkit`, set `SHOAL_BOOTKIT_DIR=./bootkit`, and start `shoal serve` — Shoal will serve a **zero-copy single bootable VirtualISO** at `/iso/jobs/<job-id>.iso` that mounts cleanly in `sushy-tools`' single CD tray!
+- **Debugging:** Pass `-debug-save-iso` (or set `SHOAL_ISO_DEBUG_DIR=./iso-debug`) and `SHOAL_SOL_DEBUG_DIR=./sol-debug` to capture generated ISOs and raw console output.
 - **Teardown:**
   ```bash
   sudo ./lab/create-node.sh destroy shoal-node-1

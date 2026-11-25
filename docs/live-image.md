@@ -113,6 +113,27 @@ Any step can write key/value pairs to `/shoal/work/vars.json` (e.g. `{"TARGET_DI
 
 Set `"settle_after": true` on storage/RAID configuration steps to run a best-effort `udevadm settle` before the next step starts.
 
+### Authoring a Custom Container Step
+Build a normal `glibc`-based container image and push it to your registry/Nexus:
+
+```dockerfile
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends nvme-cli jq \
+    && rm -rf /var/lib/apt/lists/*
+COPY detect-disk.sh /usr/local/bin/detect-disk.sh
+RUN chmod +x /usr/local/bin/detect-disk.sh
+ENTRYPOINT ["/usr/local/bin/detect-disk.sh"]
+```
+
+Inside `detect-disk.sh`, write any discovered variables for downstream steps to `$SHOAL_WORK_DIR/vars.json`:
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+echo '{"TARGET_DISK":"/dev/sda"}' > "${SHOAL_WORK_DIR}/vars.json"
+```
+
+Then reference `"image": "nexus.local/shoal/detect-disk:1.0"` in `plan.json` — Shoal pulls it automatically via `ocipull`, caches it locally, and bundles it into the job's zero-copy `VirtualISO`.
+
 ---
 
 ## 3. Kernel Command-Line Overrides

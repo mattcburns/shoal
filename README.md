@@ -2,15 +2,20 @@
 
 Shoal is a cross-platform, Go-native, BMC-centric bare-metal lifecycle tool covering **discovery**, **monitoring (observe)**, **provisioning (deploy)**, **AI-assisted reconciliation / OCR / profile generation**, and an **in-guest step runner (`shoal-agent`)**.
 
-It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a strictly minimal dependency footprint (`golang.org/x/crypto` + `golang.org/x/sys` only; everything else is Go standard library) and zero external infrastructure required (no Postgres, NetBox, nginx, or Linux host tools required to develop or run).
+It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a strictly minimal dependency footprint (`golang.org/x/crypto` + `golang.org/x/sys` only; everything else is Go standard library) and zero external infrastructure required (no Postgres, NetBox, nginx, Docker, or Linux host tools required to develop or run).
 
-> New to Shoal? Start with the **[Quickstart Guide](docs/quickstart.md)** or the **[Live Image & Agent Guide](docs/live-image.md)**.
+### Documentation Index
+- **[Quickstart Guide](docs/quickstart.md)** — Windows (PowerShell) & Linux/macOS (bash) hands-on walkthrough
+- **[Live Image, `shoal-agent` & Zero-Copy VirtualISO](docs/live-image.md)** — `plan.json` steps, on-the-fly OCI container bundling, zero-copy single-ISO boot, and debug dumps
+- **[HTTP API & Web UI Reference](docs/api.md)** — `/v1/*` JSON endpoints, `/ui/*` Web UI, and `/iso/*` Range server
+- **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
+- **[KVM + `sushy-tools` Lab](lab/README.md)** — 2-minute Ansible-free Redfish + Virtual Media + `tcp_sol` testbed on any Linux KVM server
 
 ---
 
 ## Architecture
 
-Shoal splits bare-metal lifecycle management into two pure-Go binaries and a reproducible live ISO built in CI:
+Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC management network — no PXE, no TFTP, no provisioning VLAN, and no guest-to-Shoal HTTP callback.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -21,31 +26,31 @@ Shoal splits bare-metal lifecycle management into two pure-Go binaries and a rep
 │  ┌──────────────┐   ┌──────────────────┐   ┌──────────────────────────┐  │
 │  │   Discover   │   │     Observe      │   │          Deploy          │  │
 │  │ probe/ingest │   │ SEL/sensors/fw   │   │ Virtual Media + SOL      │  │
-│  │ hybrid AI    │   │ SOL watch + OCR  │   │ multi-stage + cleanup    │  │
+│  │ hybrid AI    │   │ SOL watch + OCR  │   │ Zero-copy VirtualISO     │  │
 │  └──────┬───────┘   └────────┬─────────┘   └────────────┬─────────────┘  │
 │         │                    │                          │                │
 │         └────────────────────┴──────────┬───────────────┘                │
 │                                         ▼                                │
 │  Local File Stores (~/.shoal/)   Hand-written Redfish / WS / SSH / IPMI  │
-│  devices · jobs · telemetry      Core AI (Ollama / OpenAI-compatible)    │
-│  secrets · profiles · fewshot                                            │
+│  devices · jobs · telemetry      Pure-Go OCI v2 puller (`ocipull`)       │
+│  secrets · profiles · fewshot    Core AI (Ollama / OpenAI-compatible)    │
 └─────────────────────────────────────────┬────────────────────────────────┘
                                           │ Redfish Virtual Media + SOL
                                           ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
-│  Bare-Metal Host (booting shoal-live-amd64.iso — UEFI + BIOS)            │
+│  Bare-Metal Host (booting single El Torito UEFI+BIOS VirtualISO)         │
 │                                                                          │
 │  cmd/shoal-agent (static Linux Go binary)                                │
 │  • Built-in steps: simulate, wipe (BLKDISCARD/zero), image_write (.gz)   │
-│  • OCI container steps (podman hardware mount profile)                   │
+│  • Offline OCI container steps (`podman` hardware mount profile)         │
 │  • Emits SHOAL|1|... progress + heartbeat markers over Serial-over-LAN   │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Key Design Choices
-- **Minimal dependencies**: Only `golang.org/x/crypto` (for SSH SOL) and `golang.org/x/sys` (transitive + Linux `BLKDISCARD` ioctl). Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, console screenshot capture, Ollama/OpenAI HTTP clients, JSON/JSONL persistence, HTTP API, ISO file server, and Web UI are all pure Go stdlib.
-- **No sibling coupling**: `observe` and `deploy` never import each other; they communicate through neutral interfaces in `internal/common/jobport` and `internal/common/watchport`.
-- **Zero external services required**: Durable local file stores (atomic JSON + append-only JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), and `shoal serve -iso-dir ./isos` serves Virtual Media directly with HTTP `Range`/`HEAD` support.
+- **Minimal dependencies**: Only `golang.org/x/crypto` (for SSH SOL) and `golang.org/x/sys` (transitive + Linux `BLKDISCARD` ioctl). Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, Ollama/OpenAI HTTP clients, JSON/JSONL persistence, HTTP API, ISO file server, and Web UI are all pure Go stdlib.
+- **Zero-copy single-ISO provisioning**: With `SHOAL_BOOTKIT_DIR` configured, Shoal combines one shared bootkit + `plan.json` + cached OCI `.tar` container images into a single bootable UEFI+BIOS `VirtualISO` served at `/iso/jobs/<job-id>.iso` — **0 bytes of duplicated disk storage** and works on every single-CD BMC (HPE iLO, Supermicro, Dell iDRAC, OpenBMC, `sushy-tools`).
+- **Zero external services required**: Durable local file stores (atomic JSON + append-only JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), including all telemetry (`events.jsonl`, `sensors.jsonl`, `firmware.jsonl`, `job_logs.jsonl`, `power.json`) and AI few-shot learning (`fewshot/`).
 
 ---
 
@@ -53,12 +58,12 @@ Shoal splits bare-metal lifecycle management into two pure-Go binaries and a rep
 
 | Domain | CLI / Surface | What It Does |
 |---|---|---|
-| **Discover** | `shoal discover probe \| ingest \| confirm`<br>`POST /v1/discover/ingest`, `/confirm` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI fallback & photo vision ingest, few-shot learning loop, local device directory. |
-| **Observe** | `shoal observe status \| poll \| ocr \| power`<br>`GET /v1/devices/{id}/status\|events\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, thermal/power sensors, firmware inventory, power state), native `redfish_sol` (WebSocket → SSH → stdlib IPMI 2.0), byte-level SOL stall detection, host power control, Redfish screenshot capture + vision OCR. |
-| **Deploy** | `shoal deploy run \| status \| cancel \| deprovision`<br>`POST /v1/jobs`, `GET /v1/jobs/{id}[/log]`, `POST /v1/jobs/{id}/cancel` | Multi-stage provisioning & deprovision disk wipe over Redfish Virtual Media + SOL, Dell OEM `VCD-DVD` one-time boot override, mandatory cleanup finalizers (eject media + clear boot override), orphan reconciliation on startup. |
+| **Discover** | `shoal discover probe \| ingest \| confirm`<br>`POST /v1/discover/ingest`, `/confirm` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI fallback & photo vision ingest, local JSONL few-shot learning loop. |
+| **Observe** | `shoal observe status \| poll \| ocr \| power`<br>`GET /v1/devices/{id}/status\|events\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), byte-level SOL stall detection, host power control, Redfish screenshot capture + vision OCR. |
+| **Deploy** | `shoal deploy run \| status \| cancel \| deprovision`<br>`POST /v1/jobs`, `GET /v1/jobs/{id}[/log]`, `POST /v1/jobs/{id}/cancel` | Multi-stage provisioning & deprovision disk wipe over Redfish Virtual Media + SOL, zero-copy El Torito `VirtualISO` + pure-Go OCI container bundling, Dell OEM `VCD-DVD` boot override, mandatory cleanup finalizers, orphan reconciliation. |
 | **Profiles & AI** | `shoal profile generate \| save \| show \| list \| approve`<br>`GET /v1/profiles` | AI-assisted provisioning profile generation with human approval gates for destructive steps; works with local Ollama or OpenAI-compatible cloud endpoints. |
-| **Web UI & ISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/ui/*`, `/iso/*` | Built-in server-rendered Web UI (devices, status, events, jobs, sensors, firmware) and BMC-compatible HTTP ISO server (`GET`/`HEAD`/`Range` `206`). |
-| **In-Guest Agent** | `cmd/shoal-agent` + `live-image/` | Static Linux Go step runner that executes built-in disk/image operations and OCI vendor containers (`podman` with hardware mounts) while streaming `SHOAL\|1\|...` markers over SOL. |
+| **Web UI & ISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/ui/*`, `/iso/*` | Built-in server-rendered Web UI and BMC-compatible HTTP ISO / VirtualISO server (`GET`/`HEAD`/`Range` `206`). |
+| **In-Guest Agent** | `cmd/shoal-agent` + `live-image/` | Static Linux Go step runner executing built-in disk/image steps and air-gapped `podman` hardware containers while streaming `SHOAL\|1\|...` markers over SOL. |
 
 ---
 
@@ -75,7 +80,7 @@ go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 go run ./cmd/shoal-agent -mode simulate -sol-out -
 ```
 
-See **[docs/quickstart.md](docs/quickstart.md)** for a full Windows & Linux walkthrough (live BMC probing, polling, provisioning, deprovisioning, AI setup, and vendoring).
+See **[docs/quickstart.md](docs/quickstart.md)** for the full Windows & Linux walkthrough.
 
 ---
 
@@ -85,16 +90,18 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `telemetry`, `secrets`, `profiles`, and `fewshot`. Individual `SHOAL_*_DIR` vars override it. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `telemetry`, `secrets`, `profiles`, `fewshot`, and `oci-cache`. Individual `SHOAL_*_DIR` vars override it. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
-| `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and login password for `/ui/*`. Does **not** gate `/iso/` so BMCs can mount media. |
+| `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and login password for `/ui/*`. Does **not** gate `/iso/`. |
 | `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). |
-| `SHOAL_BOOTKIT_DIR` | *(empty)* | Extracted `shoal-bootkit-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** (`/iso/jobs/<id>.iso`) that work on every single-CD BMC (HPE iLO, Supermicro, Dell, OpenBMC, `sushy-tools`) with 0 duplicated disk storage. |
-| `SHOAL_ISO_DEBUG_DIR` | *(empty)* | Opt-in global debug directory (off by default). When set (or when `-debug-save-iso` / `debug_save_iso: true` is passed per job), writes the generated ISO and its `.layout.txt` sector map to disk for inspection. |
-| `SHOAL_ISO_BASE_URL` | *(empty)* | Public HTTP prefix used to resolve profile `iso_base` filenames and per-job ISO URLs (e.g. `http://192.168.1.10:8088/iso`). |
-| `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job seed ISOs. |
+| `SHOAL_BOOTKIT_DIR` | *(empty)* | Extracted `shoal-bootkit-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** (`/iso/jobs/<id>.iso`) for every single-CD BMC with 0 duplicated disk storage. |
+| `SHOAL_ISO_BASE_URL` | *(empty)* | Public BMC-reachable HTTP prefix for Virtual Media (e.g. `http://192.168.1.10:8088/iso`). |
+| `SHOAL_ISO_DEBUG_DIR` | *(empty)* | Opt-in global debug directory (off by default). Writes generated per-job `.iso` and `.layout.txt` sector map to disk for inspection. Also triggerable per job via `-debug-save-iso` / `debug_save_iso: true`. |
+| `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job ISOs. |
 | `SHOAL_OCI_USERNAME` / `SHOAL_OCI_PASSWORD` | *(empty)* | Optional registry credentials (Basic or Bearer token exchange) for private Nexus / OCI registries. |
 | `SHOAL_OCI_INSECURE` | `false` | Allow insecure TLS / self-signed certificates for lab OCI registries. |
+| `SHOAL_SERIAL_TRANSPORT` | `redfish_sol` | Default SOL transport: `redfish_sol` (real BMCs) or `tcp_sol` (KVM/QEMU lab). |
+| `SHOAL_SOL_DEBUG_DIR` | *(empty)* | Opt-in directory to tee raw per-session SOL console bytes for debugging (off by default). |
 | `SHOAL_REDFISH_AUTH_MODE` | `basic` | `basic` or `session`. |
 | `SHOAL_REDFISH_TLS_MODE` | `off` | `off`, `insecure`, or `custom_ca` (requires `SHOAL_REDFISH_CA_FILE`). |
 | `SHOAL_REDFISH_CA_FILE` | *(empty)* | PEM CA bundle when `SHOAL_REDFISH_TLS_MODE=custom_ca`. |
@@ -110,7 +117,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 ---
 
-## Cross-Platform Builds
+## Cross-Platform & Offline Builds
 
 ```bash
 # Control plane (shoal)
@@ -120,12 +127,8 @@ CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o shoal ./cmd/shoal
 
 # In-guest agent (shoal-agent)
 CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o shoal-agent ./cmd/shoal-agent
-```
 
-### Offline / Corporate Nexus Builds
-Because `go.mod` only requires `golang.org/x/crypto` and `golang.org/x/sys`, you can vendor them once and build completely offline with zero proxy lookups:
-
-```bash
+# Optional: vendor the 2 golang.org/x/* modules for 100% offline / Nexus-free builds
 go mod vendor
 go build -mod=vendor ./cmd/shoal
 ```
@@ -136,22 +139,24 @@ go build -mod=vendor ./cmd/shoal
 
 ```text
 cmd/
-  shoal/                  # Main CLI, HTTP API, Web UI, and ISO server entrypoint
+  shoal/                  # Main CLI, HTTP API, Web UI, and ISO/VirtualISO server entrypoint
   shoal-agent/            # Static Linux in-guest step runner & SOL marker emitter
 internal/
   agent/                  # Step plan executor, built-ins (simulate/wipe/image_write), PodmanRunner
-  api/                    # Stdlib net/http JSON API + built-in /iso/ Range file server
+  api/                    # Stdlib net/http JSON API + built-in /iso/ Range & VirtualISO server
   cli/                    # Flag-based CLI subcommands + OS-specific signal helpers
-  common/                 # config, directory, jobport, models, redact, redfish (+ ipmi), secrets, telemetry, validate, watchport
+  common/                 # config, directory, jobport, models, ocipull, redact, redfish (+ ipmi),
+                          # secrets, seediso (ISO9660 + El Torito VirtualISO), telemetry, validate, watchport
   core/                   # ai (Ollama/OpenAI), fewshot, ocr, profile, reconcile
   deploy/                 # job (Orchestrator, stages, validation) + jobstore (FileStore/Memory)
   discover/               # Hybrid discovery pipeline, live Redfish probe, adapters, gate, merge
-  observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (watch/parser/RedfishTransport)
+  observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (redfish_sol + tcp_sol)
   ui/                     # Server-rendered built-in Web UI (/ui/*)
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bootkit
+lab/                      # Lightweight Ansible-free KVM + sushy-tools Redfish testbed
 prompts/                  # Embedded AI prompts, JSON schemas, and few-shot seeds
 .github/workflows/        # CI (Ubuntu + Windows matrix) and Live Image & Bootkit release workflow
-docs/                     # Quickstart and Live Image guides
+docs/                     # Quickstart, Live Image, API, and BMC Compatibility guides
 ```
 
 ## License

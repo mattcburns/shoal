@@ -135,42 +135,54 @@ go run ./cmd/shoal-agent -plan ./plan.json -work-dir ./tmp-work -sol-out -
 
 ## 6. Get the Bootable Live ISO & Provision a Node
 
-### Get `shoal-live-amd64.iso`
+### Get `shoal-bootkit-amd64.tar.gz` (and `shoal-live-amd64.iso`)
 1. **GitHub Actions (recommended, works from Windows with zero Docker setup):**
-   - Go to **Actions → Live Image & Bootkit → Run workflow**.
-   - Download `shoal-live-amd64.iso` (and `SHA256SUMS`) from the workflow artifacts and place it in your `isos/` folder.
+   - Go to **Actions → Live Image & Bootkit → Run workflow** (choose `containers` flavor).
+   - Download `shoal-bootkit-amd64.tar.gz` (and `shoal-live-amd64.iso` + `SHA256SUMS`) from the workflow artifacts.
+   - Extract `shoal-bootkit-amd64.tar.gz` into `./bootkit` (for zero-copy single-ISO mode) and/or drop `shoal-live-amd64.iso` into `./isos`.
 2. **Local Docker (if Docker is installed):**
    ```bash
    docker buildx build --file live-image/Dockerfile --target artifacts --output type=local,dest=./isos .
    ```
 
-### Start a Provisioning Job
-Make sure your `shoal serve` host IP is reachable from the BMC (e.g. `192.168.1.10`), then run:
+### Start a Provisioning Job (Zero-Copy Single-ISO Mode — Works on Every BMC)
+Make sure your `shoal serve` host IP is reachable from the BMC (e.g. `192.168.1.10`; see [BMC Compatibility & Networking](bmc-compatibility.md) for firewall and SSH reverse-tunnel tips), then start `shoal serve`:
 
 ```bash
+export SHOAL_BOOTKIT_DIR=./bootkit
 export SHOAL_ISO_DIR=./isos
 export SHOAL_ISO_BASE_URL=http://192.168.1.10:8088/iso
-
-go run ./cmd/shoal deploy run \
-  -device-id <device-id> \
-  -bmc-url https://192.168.1.100 \
-  -bmc-user root \
-  -bmc-pass "your-bmc-password" \
-  -iso-url http://192.168.1.10:8088/iso/shoal-live-amd64.iso \
-  -plan ./plan.json \
-  -stall-timeout 15m
+go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
 
-When `-plan` (or `agent_plan` in `POST /v1/jobs`) is provided, Shoal automatically:
-1. Pulls any non-`preloaded` OCI container images referenced in `plan.json` via its pure-Go OCI v2 client (cached under `~/.shoal/oci-cache/`, no Docker required on your workstation).
-2. Streams `plan.json` and only that job's container `.tar` archives into a per-job ISO9660 seed image (`isos/seeds/<job-id>-plan.iso`).
-3. Mounts both `shoal-live-amd64.iso` and the seed ISO via Redfish Virtual Media (`second_media`), where the air-gapped host auto-loads the containers via `podman load` and runs `shoal-agent`.
+Trigger a job via `POST /v1/jobs` (or the Web UI at `/ui/`, or `shoal deploy run`):
 
-Shoal will:
-1. Attach SOL over `redfish_sol` (WebSocket → SSH → IPMI 2.0 fallback).
-2. Insert the Virtual Media ISO via Redfish and set one-time CD boot override (using Dell OEM `VCD-DVD` on iDRAC).
-3. Power on / restart the host and stream `SHOAL|1|...` markers until `DONE`.
-4. Eject Virtual Media, clear boot override, and transition the device to `provisioned`.
+```bash
+curl -X POST http://192.168.1.10:8088/v1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "device_id": "node-1",
+    "bmc_endpoint": "https://192.168.1.100",
+    "bmc_username": "root",
+    "bmc_password": "your-bmc-password",
+    "agent_plan": {
+      "steps": [
+        { "name": "sim", "phase": "IMAGE_WRITE", "builtin": "simulate" }
+      ]
+    },
+    "debug_save_iso": false
+  }'
+```
+
+When `SHOAL_BOOTKIT_DIR` is set, Shoal automatically:
+1. Pulls any non-`preloaded` OCI container images referenced in `agent_plan` via its pure-Go OCI v2 client (cached under `~/.shoal/oci-cache/`, no Docker required on your workstation).
+2. Registers a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** at `/iso/jobs/<job-id>.iso` backed by your single shared `./bootkit` + `oci-cache` files (**0 bytes of duplicated disk storage**, works on single-CD BMCs like HPE iLO, Supermicro, and `sushy-tools`).
+3. Mounts that single ISO over Redfish Virtual Media, sets one-time CD boot, attaches SOL (`redfish_sol` or `tcp_sol`), streams `SHOAL|1|...` markers until `DONE`, ejects media, and unregisters the virtual ISO.
+
+> **Debugging a generated ISO:** Set `SHOAL_ISO_DEBUG_DIR=./iso-debug` globally or pass `-debug-save-iso` / `"debug_save_iso": true` per deploy (off by default) to write `<job-id>.iso` + `<job-id>.layout.txt` to disk.
+
+### Testing Without Physical Hardware (`lab/`)
+If you have a dedicated Linux KVM server, see **[lab/README.md](../lab/README.md)** to spin up `sushy-tools` + blank KVM VMs with raw TCP serial (`-serial-transport tcp_sol -serial-target <server>:4401`) in ~2 minutes.
 
 ### Deprovision (Wipe Disk & Return to `ready`)
 ```bash
