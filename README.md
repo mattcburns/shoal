@@ -88,8 +88,10 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `telemetry`, `secrets`, `profiles`, and `fewshot`. Individual `SHOAL_*_DIR` vars override it. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and login password for `/ui/*`. Does **not** gate `/iso/` so BMCs can mount media. |
-| `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). Required for per-job `agent_plan` seed ISOs. |
-| `SHOAL_ISO_BASE_URL` | *(empty)* | Public HTTP prefix used to resolve profile `iso_base` filenames and per-job seed ISO URLs (e.g. `http://192.168.1.10:8088/iso`). |
+| `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). |
+| `SHOAL_BOOTKIT_DIR` | *(empty)* | Extracted `shoal-bootkit-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** (`/iso/jobs/<id>.iso`) that work on every single-CD BMC (HPE iLO, Supermicro, Dell, OpenBMC, `sushy-tools`) with 0 duplicated disk storage. |
+| `SHOAL_ISO_DEBUG_DIR` | *(empty)* | Opt-in global debug directory (off by default). When set (or when `-debug-save-iso` / `debug_save_iso: true` is passed per job), writes the generated ISO and its `.layout.txt` sector map to disk for inspection. |
+| `SHOAL_ISO_BASE_URL` | *(empty)* | Public HTTP prefix used to resolve profile `iso_base` filenames and per-job ISO URLs (e.g. `http://192.168.1.10:8088/iso`). |
 | `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job seed ISOs. |
 | `SHOAL_OCI_USERNAME` / `SHOAL_OCI_PASSWORD` | *(empty)* | Optional registry credentials (Basic or Bearer token exchange) for private Nexus / OCI registries. |
 | `SHOAL_OCI_INSECURE` | `false` | Allow insecure TLS / self-signed certificates for lab OCI registries. |

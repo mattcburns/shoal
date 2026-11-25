@@ -43,6 +43,8 @@ func buildOrchestratorOptions(cfg config.Config, log *slog.Logger, deps deployOr
 		Profiles:               deps.Profiles,
 		ISOBaseURL:             cfg.ISOBaseURL,
 		ISODir:                 cfg.ISODir,
+		BootkitDir:             cfg.BootkitDir,
+		ISODebugDir:            cfg.ISODebugDir,
 		ImagePuller:            openImagePuller(cfg),
 		AuthMode:               cfg.RedfishAuthMode,
 		TLSMode:                cfg.RedfishTLSMode,
@@ -99,7 +101,8 @@ func cmdDeployRun(args []string) int {
 	wipeLevel := fs.String("wipe-level", "", "discard|zero")
 	seedDelivery := fs.String("seed-delivery", "", "none|auto|second_media|config_drive")
 	seedISO := fs.String("seed-iso-url", os.Getenv("SHOAL_SEED_ISO_URL"), "BMC-reachable seed ISO (NoCloud or Ignition)")
-	planFile := fs.String("plan", "", "path to shoal-agent plan.json (generates per-job seed ISO under SHOAL_ISO_DIR/seeds/)")
+	planFile := fs.String("plan", "", "path to shoal-agent plan.json (generates per-job ISO)")
+	debugSaveISO := fs.Bool("debug-save-iso", false, "write generated per-job ISO + sector layout to SHOAL_ISO_DEBUG_DIR (off by default)")
 	osFamily := fs.String("os-family", "", "ubuntu|flatcar|esxi|windows")
 	stageTimeout := fs.Duration("stage-timeout", 0, "coarse wait for operator_iso/scripted_iso (default 60m)")
 	serialTransport := fs.String("serial-transport", cfg.SerialTransport, "redfish_sol | tcp_sol serial transport")
@@ -146,6 +149,7 @@ func cmdDeployRun(args []string) int {
 		OsFamily:        *osFamily,
 		StageTimeout:    *stageTimeout,
 		AgentPlan:       agentPlan,
+		DebugSaveISO:    *debugSaveISO,
 	}
 
 	store, dbCloser, err := openJobStore(cfg)

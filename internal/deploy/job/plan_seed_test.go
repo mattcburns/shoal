@@ -13,6 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/seediso"
 	"github.com/mattcburns/shoal/internal/deploy/job"
 	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 )
@@ -148,5 +149,90 @@ func TestOrchestratorAgentPlanBundlesPulledContainersAndSkipsPreloaded(t *testin
 	}
 	if !strings.Contains(string(seedBytes), "IMG_0.TAR;1") || !strings.Contains(string(seedBytes), "FAKE-DOCKER-ARCHIVE-TAR-DATA") {
 		t.Fatal("expected bundled IMG_0.TAR;1 and payload inside generated seed ISO")
+	}
+}
+
+type fakeVirtReg struct {
+	registered   map[string]*seediso.VirtualISO
+	unregistered []string
+}
+
+func (r *fakeVirtReg) Register(name string, iso *seediso.VirtualISO) {
+	if r.registered == nil {
+		r.registered = map[string]*seediso.VirtualISO{}
+	}
+	r.registered[name] = iso
+}
+
+func (r *fakeVirtReg) Unregister(name string) {
+	r.unregistered = append(r.unregistered, name)
+	delete(r.registered, name)
+}
+
+func TestOrchestratorZeroCopyVirtualSingleISOAndDebugDump(t *testing.T) {
+	ctx := context.Background()
+	bkDir := t.TempDir()
+	for _, f := range []string{"vmlinuz", "initrd.gz", "efiboot.img", "isolinux.bin", "ldlinux.c32", "filesystem.squashfs"} {
+		if err := os.WriteFile(filepath.Join(bkDir, f), make([]byte, 2048), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbgDir := t.TempDir()
+	vreg := &fakeVirtReg{}
+	store := jobstore.NewMemory()
+	sec := secrets.NewMemory()
+	// Single-CD BMC (like HPE iLO, Supermicro, sushy-tools) — NOT dual-CD!
+	fakeBMC := redfish.NewFake()
+	watch := &recordingWatch{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	orch := job.NewOrchestrator(job.Options{
+		Log:         log,
+		Store:       store,
+		Secrets:     sec,
+		NewBMC:      func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
+		Watches:     watch,
+		BootkitDir:  bkDir,
+		ISOBaseURL:  "http://192.168.1.10:8088/iso",
+		ISODebugDir: dbgDir,
+		VirtualISOs: vreg,
+		AuthMode:    "basic",
+		TLSMode:     "off",
+	})
+	defer orch.Stop()
+
+	plan := json.RawMessage(`{"steps":[{"name":"sim","phase":"IMAGE_WRITE","builtin":"simulate"}]}`)
+	j, err := orch.Start(ctx, models.StartJobRequest{
+		DeviceID:     "hpe-node-1",
+		BMCEndpoint:  "https://ilo.local",
+		BMCUsername:  "admin",
+		BMCPassword:  "secret",
+		AgentPlan:    plan,
+		DebugSaveISO: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rel := "jobs/" + j.ID + ".iso"
+	if _, ok := vreg.registered[rel]; !ok {
+		t.Fatalf("expected virtual ISO %q registered, got %v", rel, vreg.registered)
+	}
+	wantURL := "http://192.168.1.10:8088/iso/" + rel
+	if j.ISOURL != wantURL {
+		t.Fatalf("ISOURL=%q want %q", j.ISOURL, wantURL)
+	}
+	// Verify debug dump ISO + layout map were written.
+	if _, err := os.Stat(filepath.Join(dbgDir, j.ID+".iso")); err != nil {
+		t.Fatalf("expected debug ISO dump: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dbgDir, j.ID+".layout.txt")); err != nil {
+		t.Fatalf("expected debug layout dump: %v", err)
+	}
+	// Verify HandleTerminal unregisters the virtual ISO automatically.
+	if err := orch.HandleTerminal(ctx, j.ID, job.ReasonDoneOK); err != nil {
+		t.Fatalf("HandleTerminal: %v", err)
+	}
+	if len(vreg.unregistered) == 0 || vreg.unregistered[0] != rel {
+		t.Fatalf("expected virtual ISO %q unregistered on terminal, got %v", rel, vreg.unregistered)
 	}
 }

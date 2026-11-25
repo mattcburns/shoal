@@ -28,6 +28,8 @@ type Config struct {
 	BMCPassword          string
 	ISOBaseURL           string // public HTTP prefix for Virtual Media (e.g. http://192.168.1.10:8088/iso)
 	ISODir               string // optional local directory served at /iso/ by shoal serve (SHOAL_ISO_DIR)
+	BootkitDir           string // optional extracted shoal-bootkit-amd64 dir for zero-copy single-ISO VirtualISOs (SHOAL_BOOTKIT_DIR)
+	ISODebugDir          string // optional debug dump directory for generated VirtualISOs + layout maps (SHOAL_ISO_DEBUG_DIR; off by default)
 	OCICacheDir          string // local cache for pulled OCI container tarballs (SHOAL_OCI_CACHE_DIR)
 	OCIUsername          string // optional registry username (SHOAL_OCI_USERNAME)
 	OCIPassword          string // optional registry password/token (SHOAL_OCI_PASSWORD)
@@ -82,6 +84,8 @@ func Load() (Config, error) {
 		BMCPassword:          os.Getenv("SHOAL_BMC_PASSWORD"),
 		ISOBaseURL:           os.Getenv("SHOAL_ISO_BASE_URL"),
 		ISODir:               strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
+		BootkitDir:           strings.TrimSpace(os.Getenv("SHOAL_BOOTKIT_DIR")),
+		ISODebugDir:          strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
 		OCICacheDir:          sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
 		OCIUsername:          os.Getenv("SHOAL_OCI_USERNAME"),
 		OCIPassword:          os.Getenv("SHOAL_OCI_PASSWORD"),

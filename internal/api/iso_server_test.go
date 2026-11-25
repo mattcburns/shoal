@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mattcburns/shoal/internal/api"
+	"github.com/mattcburns/shoal/internal/common/seediso"
 )
 
 func TestISOHandlerRangeAndIndex(t *testing.T) {
@@ -73,5 +74,44 @@ func TestISOHandlerRangeAndIndex(t *testing.T) {
 	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/iso/shoal-live.iso", nil))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("post status=%d want 405", rr.Code)
+	}
+}
+
+func TestVirtualISORegistryServesRangeWithoutDiskDuplication(t *testing.T) {
+	bkDir := t.TempDir()
+	for _, f := range []string{"vmlinuz", "initrd.gz", "efiboot.img", "isolinux.bin", "ldlinux.c32"} {
+		if err := os.WriteFile(filepath.Join(bkDir, f), make([]byte, 2048), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.BootkitConfig{Dir: bkDir}, []seediso.FileSource{
+		{Name: "plan.json", Data: []byte(`{"steps":[{"phase":"IMAGE_WRITE","builtin":"simulate"}]}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := api.NewVirtualISORegistry()
+	reg.Register("jobs/job-99.iso", viso)
+	h := http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual("", reg))
+
+	// Range request for sector 16 PVD ("CD001" at offset 16*2048+1..16*2048+5).
+	req := httptest.NewRequest(http.MethodGet, "/iso/jobs/job-99.iso", nil)
+	req.Header.Set("Range", "bytes=32769-32773")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusPartialContent {
+		t.Fatalf("virtual range status=%d want 206", rr.Code)
+	}
+	if rr.Body.String() != "CD001" {
+		t.Fatalf("virtual range body=%q want CD001", rr.Body.String())
+	}
+
+	// Unregister removes it cleanly.
+	reg.Unregister("jobs/job-99.iso")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/iso/jobs/job-99.iso", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("after unregister status=%d want 404", rr.Code)
 	}
 }

@@ -340,7 +340,11 @@ type StartJobRequest struct {
 	// deprovision (docs/deprovision-design.md). See JobKindInstall/JobKindDeprovision.
 	Kind string `json:"kind,omitempty"`
 	// AgentPlan is an optional shoal-agent plan.json payload. When provided,
-	// Orchestrator generates a per-job ISO9660 seed image containing plan.json
-	// under SHOAL_ISO_DIR/seeds/ and attaches it via second_media Virtual Media.
+	// Orchestrator generates either a zero-copy single bootable VirtualISO (when
+	// SHOAL_BOOTKIT_DIR is configured) or a per-job ISO9660 seed image.
 	AgentPlan json.RawMessage `json:"agent_plan,omitempty"`
+	// DebugSaveISO writes the generated virtual ISO and sector layout map to
+	// SHOAL_ISO_DEBUG_DIR (or <SHOAL_DATA_DIR>/iso-debug) for troubleshooting.
+	// Off by default.
+	DebugSaveISO bool `json:"debug_save_iso,omitempty"`
 }

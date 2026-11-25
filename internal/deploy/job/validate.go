@@ -23,10 +23,10 @@ func StartJobRequest(r models.StartJobRequest) error {
 	deprovision := strings.TrimSpace(strings.ToLower(r.Kind)) == models.JobKindDeprovision
 	// Kind=deprovision has no os_install stage (see expandDeprovisionStages): no
 	// iso_url to require. Mirrors the same guard in orchestrator.Start.
-	if !deprovision && strings.TrimSpace(r.ISOURL) == "" {
+	if !deprovision && strings.TrimSpace(r.ISOURL) == "" && len(bytes.TrimSpace(r.AgentPlan)) == 0 {
 		ref := strings.TrimSpace(r.ProfileRef)
 		if ref == "" || ref == "spike" {
-			return fmt.Errorf("validate: iso_url is required (or non-spike profile_ref)")
+			return fmt.Errorf("validate: iso_url is required (or non-spike profile_ref / agent_plan with SHOAL_BOOTKIT_DIR)")
 		}
 	}
 	strategy := strings.TrimSpace(r.InstallStrategy)

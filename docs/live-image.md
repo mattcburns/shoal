@@ -24,14 +24,32 @@ SHOAL|1|<seq>|<iso8601_utc>|<phase>|<percent>|<state>|<detail>
 
 ---
 
-## 2. Step Manifest (`plan.json`) & Per-Job Seed ISOs
+## 2. Step Manifest (`plan.json`) & Zero-Copy Single-ISO Boot
 
-You never need to rebuild `shoal-live-amd64.iso` to change steps. Pass a `plan.json` directly when starting a job:
+You never need to rebuild `shoal-live-amd64.iso` to change steps — and you don't need a dual-CD BMC either.
 
-- **CLI:** `shoal deploy run -plan ./plan.json ...` (with `SHOAL_ISO_DIR` and `SHOAL_ISO_BASE_URL` set)
-- **HTTP API:** include `"agent_plan": { ... }` in `POST /v1/jobs`
+### Zero-Copy Single-ISO Mode (Recommended — works on HPE iLO, Supermicro, Dell, OpenBMC, `sushy-tools`)
+Extract `shoal-bootkit-amd64.tar.gz` once into a folder and set `SHOAL_BOOTKIT_DIR`:
+```bash
+export SHOAL_BOOTKIT_DIR=~/.shoal/bootkit
+export SHOAL_ISO_BASE_URL=http://<shoal-host>:8088/iso
+```
+When a job starts with `-plan ./plan.json` (or `"agent_plan": { ... }` in `POST /v1/jobs`), Shoal builds a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** (`internal/common/seediso`) backed directly by the single shared bootkit files and `~/.shoal/oci-cache/*.tar` on disk:
+- **0 bytes of duplicated per-job ISO storage** — serves `GET`/`HEAD`/`Range` (`206 Partial Content`) straight from `/iso/jobs/<job-id>.iso` via `io.ReadSeeker`.
+- **Works on any single-CD BMC** (no `second_media` slot needed).
+- **Automatic cleanup:** Unregisters `/iso/jobs/<job-id>.iso` as soon as the job finishes and Virtual Media is ejected.
 
-Shoal automatically generates a tiny ISO9660 seed image in pure Go (`internal/common/seediso`, zero external tools) at `<SHOAL_ISO_DIR>/seeds/<job-id>-plan.iso` and attaches it as the second Virtual Media slot (`second_media`). At boot, `/init` mounts `/dev/sr0` (`/mnt/cdrom`) and `/dev/sr1` (`/mnt/seed`), detects `/mnt/seed/plan.json`, and runs `shoal-agent -plan /mnt/seed/plan.json`:
+### Debugging Generated ISOs (Off by Default)
+To inspect the exact bytes and El Torito sector map of a generated virtual ISO:
+- **Globally:** set `SHOAL_ISO_DEBUG_DIR=./iso-debug`
+- **Per deploy:** pass `-debug-save-iso` on `shoal deploy run` (or `"debug_save_iso": true` on `POST /v1/jobs`)
+
+Shoal writes `<job-id>.iso` (bootable directly in QEMU/OVMF or inspectable with `xorriso -indev ... -report_el_torito plain`) and `<job-id>.layout.txt` (human-readable LBA/extent map).
+
+### Fallback Dual-CD Seed Mode (when `SHOAL_BOOTKIT_DIR` is unset)
+If `SHOAL_BOOTKIT_DIR` is unset and `SHOAL_ISO_DIR` is set, Shoal generates `<SHOAL_ISO_DIR>/seeds/<job-id>-plan.iso` and attaches it via `second_media` (and removes it automatically on terminal cleanup).
+
+Example `plan.json`:
 
 ```json
 {

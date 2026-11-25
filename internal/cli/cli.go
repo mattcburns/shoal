@@ -162,6 +162,7 @@ func cmdServe(args []string) int {
 	var orch *job.Orchestrator
 	var obsSvc *observe.Service
 	var pollSvc api.DevicePoll
+	virtISOs := api.NewVirtualISORegistry()
 
 	store, closer, err := openJobStore(cfg)
 	if err != nil {
@@ -211,6 +212,9 @@ func cmdServe(args []string) int {
 			Profiles:               profStore,
 			ISOBaseURL:             cfg.ISOBaseURL,
 			ISODir:                 cfg.ISODir,
+			BootkitDir:             cfg.BootkitDir,
+			ISODebugDir:            cfg.ISODebugDir,
+			VirtualISOs:            virtISOs,
 			ImagePuller:            openImagePuller(cfg),
 			AuthMode:               cfg.RedfishAuthMode,
 			TLSMode:                cfg.RedfishTLSMode,
@@ -313,13 +317,14 @@ func cmdServe(args []string) int {
 	topMux := http.NewServeMux()
 	topMux.Handle("/", srvAPI.Handler())
 	topMux.Handle("/ui/", uiSrv.Handler())
-	if cfg.ISODir != "" {
-		if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
-			log.Warn("iso dir unavailable; /iso/ disabled", "dir", cfg.ISODir, "err", err.Error())
-		} else {
-			topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandler(cfg.ISODir)))
-			log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "path", "/iso/")
+	if cfg.ISODir != "" || cfg.BootkitDir != "" {
+		if cfg.ISODir != "" {
+			if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
+				log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
+			}
 		}
+		topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual(cfg.ISODir, virtISOs)))
+		log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "bootkit", cfg.BootkitDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
 	}
 
 	httpSrv := &http.Server{

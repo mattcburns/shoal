@@ -113,7 +113,7 @@ if grep -q "shoal.net=dhcp" /proc/cmdline 2>/dev/null; then
 fi
 
 # Pre-load any offline OCI/Docker image tarballs bundled on the seed or live ISO.
-for dir in /mnt/seed /mnt/seed/images /mnt/cdrom/images; do
+for dir in /mnt/seed /mnt/seed/images /mnt/cdrom /mnt/cdrom/images; do
   if [ -d "\$dir" ]; then
     for tarfile in "\$dir"/*.tar "\$dir"/*.TAR; do
       [ -f "\$tarfile" ] && podman load -i "\$tarfile" >/dev/null 2>&1 || true
@@ -303,6 +303,9 @@ cp "$WORK/efiboot.img" "$BOOTKIT/efiboot.img"
 cp /usr/lib/ISOLINUX/isolinux.bin "$BOOTKIT/isolinux.bin"
 cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$BOOTKIT/ldlinux.c32"
 cp "$AGENT_BIN" "$BOOTKIT/shoal-agent"
+if [[ -f "$ISO_ROOT/live/filesystem.squashfs" ]]; then
+  cp "$ISO_ROOT/live/filesystem.squashfs" "$BOOTKIT/filesystem.squashfs"
+fi
 tar -czf "$OUT_DIR/shoal-bootkit-amd64.tar.gz" -C "$BOOTKIT" .
 
 (cd "$OUT_DIR" && sha256sum shoal-live-amd64.iso shoal-bootkit-amd64.tar.gz > SHA256SUMS)

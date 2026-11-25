@@ -61,12 +61,15 @@ type Orchestrator struct {
 	secrets                secrets.Backend
 	newBMC                 redfish.Factory
 	watches                watchport.WatchRegistrar
-	dir                    directory.Store // optional; device identity & lifecycle sync
-	telemetry              telemetry.Store // optional; durable job_log from SOL markers
-	profiles               profile.Store   // optional; profile approval gate
-	isoBaseURL             string          // resolve profile iso_base → URL
-	isoDir                 string          // optional local directory served at /iso/ for per-job seed ISOs
-	imagePuller            ImagePuller     // optional pure-Go OCI v2 puller for agent_plan container steps
+	dir                    directory.Store     // optional; device identity & lifecycle sync
+	telemetry              telemetry.Store     // optional; durable job_log from SOL markers
+	profiles               profile.Store       // optional; profile approval gate
+	isoBaseURL             string              // resolve profile iso_base → URL
+	isoDir                 string              // optional local directory served at /iso/ for per-job seed ISOs
+	bootkitDir             string              // optional extracted shoal-bootkit-amd64 dir for zero-copy single-ISO VirtualISOs
+	isoDebugDir            string              // optional global debug dump dir for generated VirtualISOs (off by default)
+	virtualISOs            VirtualISORegistrar // optional zero-copy VirtualISO HTTP registry
+	imagePuller            ImagePuller         // optional pure-Go OCI v2 puller for agent_plan container steps
 	authMode               string
 	tlsMode                string
 	caFile                 string
@@ -123,9 +126,15 @@ type terminalEvent struct {
 }
 
 // ImagePuller pulls an OCI container image to a local docker-archive tarball cache
-// so Shoal can bundle it into a per-job Virtual Media seed ISO for air-gapped boots.
+// so Shoal can bundle it into a per-job Virtual Media ISO for air-gapped boots.
 type ImagePuller interface {
 	PullToCache(ctx context.Context, imageRef string) (string, error)
+}
+
+// VirtualISORegistrar exposes zero-copy per-job VirtualISOs on the built-in /iso/ server.
+type VirtualISORegistrar interface {
+	Register(name string, iso *seediso.VirtualISO)
+	Unregister(name string)
 }
 
 // Options configures the Orchestrator.
@@ -139,10 +148,13 @@ type Options struct {
 	// Telemetry is optional; when set, SOL markers are appended to job_log
 	// for GET /v1/jobs/{id}/log.
 	Telemetry           telemetry.Store
-	Profiles            profile.Store // optional profile load/approval
-	ISOBaseURL          string        // optional profile → ISO URL resolve
-	ISODir              string        // optional local dir for per-job seed ISOs (SHOAL_ISO_DIR)
-	ImagePuller         ImagePuller   // optional OCI v2 puller for container steps in agent_plan
+	Profiles            profile.Store       // optional profile load/approval
+	ISOBaseURL          string              // optional profile → ISO URL resolve
+	ISODir              string              // optional local dir for per-job seed ISOs (SHOAL_ISO_DIR)
+	BootkitDir          string              // optional extracted bootkit dir for zero-copy single-ISO VirtualISOs
+	ISODebugDir         string              // optional global debug dump dir for generated VirtualISOs (off by default)
+	VirtualISOs         VirtualISORegistrar // optional zero-copy VirtualISO HTTP registry
+	ImagePuller         ImagePuller         // optional OCI v2 puller for container steps in agent_plan
 	AuthMode            string
 	TLSMode             string
 	CAFile              string
@@ -184,6 +196,9 @@ func NewOrchestrator(opts Options) *Orchestrator {
 		profiles:               opts.Profiles,
 		isoBaseURL:             opts.ISOBaseURL,
 		isoDir:                 opts.ISODir,
+		bootkitDir:             opts.BootkitDir,
+		isoDebugDir:            opts.ISODebugDir,
+		virtualISOs:            opts.VirtualISOs,
 		imagePuller:            opts.ImagePuller,
 		authMode:               auth,
 		tlsMode:                tlsMode,
@@ -374,7 +389,7 @@ func (o *Orchestrator) prepareStart(ctx context.Context, req models.StartJobRequ
 	// expandDeprovisionStages): no ISO to build or resolve, and iso_url
 	// empty is expected, not an error. resolveISOURL in particular would
 	// otherwise reject the default spike profile with iso_url empty.
-	if req.Kind != models.JobKindDeprovision {
+	if req.Kind != models.JobKindDeprovision && len(bytes.TrimSpace(req.AgentPlan)) == 0 {
 		// Legacy resolve if still empty (iso_base only path when media_url not used).
 		if err := o.resolveISOURL(ctx, &req, profileRef); err != nil {
 			return preparedStart{}, err
@@ -389,6 +404,9 @@ func (o *Orchestrator) prepareStart(ctx context.Context, req models.StartJobRequ
 		if err := o.materializeAgentPlanSeed(ctx, jobID, rawPlan, &req); err != nil {
 			return preparedStart{}, err
 		}
+	}
+	if req.Kind != models.JobKindDeprovision && strings.TrimSpace(req.ISOURL) == "" {
+		return preparedStart{}, fmt.Errorf("job: iso_url is required (or set SHOAL_BOOTKIT_DIR + SHOAL_ISO_BASE_URL for zero-copy single-ISO agent_plan)")
 	}
 	credRef := req.CredentialRef
 	if credRef == "" {
@@ -1176,6 +1194,7 @@ func (o *Orchestrator) handleTerminalOnce(ctx context.Context, jobID string, rea
 			o.log.Error("bmc cleanup failed", "job_id", jobID, "err", cleanupErr.Error())
 		}
 	}
+	o.cleanupJobMedia(jobID)
 
 	var to models.LifecycleState
 	var errMsg string
@@ -1456,10 +1475,6 @@ func (o *Orchestrator) resolveISOURL(ctx context.Context, req *models.StartJobRe
 // non-preloaded container steps into <isoDir>/seeds/<jobID>-plan.iso, and
 // wires req.SeedISOURL + SeedDeliverySecondMedia so the live image mounts it on CD2.
 func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID string, rawPlan []byte, req *models.StartJobRequest) error {
-	if strings.TrimSpace(o.isoDir) == "" || strings.TrimSpace(o.isoBaseURL) == "" {
-		return fmt.Errorf("job: agent_plan requires SHOAL_ISO_DIR and SHOAL_ISO_BASE_URL to serve per-job seed ISOs")
-	}
-
 	sources := []seediso.FileSource{
 		{Name: "plan.json", Data: rawPlan},
 	}
@@ -1503,6 +1518,46 @@ func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID strin
 		imgIdx++
 	}
 
+	// Mode 1 (preferred, single-CD universal, zero duplicated disk storage):
+	// When SHOAL_BOOTKIT_DIR and a VirtualISORegistrar are configured, assemble
+	// a single dual-boot (UEFI + BIOS) VirtualISO combining the shared bootkit,
+	// plan.json, and pulled container tarballs, and serve it at /iso/jobs/<jobID>.iso.
+	if strings.TrimSpace(o.bootkitDir) != "" && o.virtualISOs != nil {
+		if strings.TrimSpace(o.isoBaseURL) == "" {
+			return fmt.Errorf("job: virtual single-ISO requires SHOAL_ISO_BASE_URL")
+		}
+		viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.BootkitConfig{Dir: o.bootkitDir}, sources)
+		if err != nil {
+			return fmt.Errorf("job: build virtual boot ISO: %w", err)
+		}
+		relName := "jobs/" + jobID + ".iso"
+		o.virtualISOs.Register(relName, viso)
+		req.ISOURL = strings.TrimRight(strings.TrimSpace(o.isoBaseURL), "/") + "/" + relName
+		o.log.Info("registered zero-copy virtual boot iso",
+			"job_id", jobID,
+			"iso_url", req.ISOURL,
+			"size_bytes", viso.Size(),
+			"bundled_images", imgIdx,
+		)
+		// Opt-in debug dump (off by default): global SHOAL_ISO_DEBUG_DIR or per-job debug_save_iso.
+		if dbgDir := o.resolveISODebugDir(req.DebugSaveISO); dbgDir != "" {
+			isoOut := filepath.Join(dbgDir, jobID+".iso")
+			layoutOut := filepath.Join(dbgDir, jobID+".layout.txt")
+			if err := viso.WriteToFile(isoOut); err != nil {
+				o.log.Warn("debug iso dump failed", "job_id", jobID, "path", isoOut, "err", err.Error())
+			} else {
+				_ = os.WriteFile(layoutOut, []byte(viso.LayoutSummary()), 0o644)
+				o.log.Info("wrote debug virtual iso", "job_id", jobID, "iso", isoOut, "layout", layoutOut)
+			}
+		}
+		return nil
+	}
+
+	// Mode 2 (fallback when SHOAL_BOOTKIT_DIR is unset): write a per-job seed ISO
+	// containing plan.json + pulled container tarballs and attach via second_media.
+	if strings.TrimSpace(o.isoDir) == "" || strings.TrimSpace(o.isoBaseURL) == "" {
+		return fmt.Errorf("job: agent_plan requires SHOAL_ISO_DIR and SHOAL_ISO_BASE_URL (or SHOAL_BOOTKIT_DIR + SHOAL_ISO_BASE_URL)")
+	}
 	fileName := jobID + "-plan.iso"
 	dst := filepath.Join(o.isoDir, "seeds", fileName)
 	if err := seediso.WriteSources(dst, "SHOAL_SEED", sources); err != nil {
@@ -1512,6 +1567,14 @@ func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID strin
 	if strings.TrimSpace(req.SeedDelivery) == "" || strings.EqualFold(req.SeedDelivery, models.SeedDeliveryNone) {
 		req.SeedDelivery = models.SeedDeliverySecondMedia
 	}
+	if dbgDir := o.resolveISODebugDir(req.DebugSaveISO); dbgDir != "" {
+		dbgDst := filepath.Join(dbgDir, fileName)
+		if err := seediso.WriteSources(dbgDst, "SHOAL_SEED", sources); err != nil {
+			o.log.Warn("debug seed iso dump failed", "job_id", jobID, "path", dbgDst, "err", err.Error())
+		} else {
+			o.log.Info("wrote debug seed iso", "job_id", jobID, "path", dbgDst)
+		}
+	}
 	o.log.Info("generated agent_plan seed iso",
 		"job_id", jobID,
 		"path", dst,
@@ -1519,6 +1582,31 @@ func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID strin
 		"bundled_images", imgIdx,
 	)
 	return nil
+}
+
+func (o *Orchestrator) resolveISODebugDir(perJob bool) string {
+	if d := strings.TrimSpace(o.isoDebugDir); d != "" {
+		return d
+	}
+	if !perJob {
+		return ""
+	}
+	if d := strings.TrimSpace(o.isoDir); d != "" {
+		return filepath.Join(d, "debug")
+	}
+	return filepath.Join(os.TempDir(), "shoal-iso-debug")
+}
+
+func (o *Orchestrator) cleanupJobMedia(jobID string) {
+	if o.virtualISOs != nil {
+		o.virtualISOs.Unregister("jobs/" + jobID + ".iso")
+	}
+	if strings.TrimSpace(o.isoDir) != "" {
+		seedPath := filepath.Join(o.isoDir, "seeds", jobID+"-plan.iso")
+		if err := os.Remove(seedPath); err == nil {
+			o.log.Info("removed ephemeral seed iso", "job_id", jobID, "path", seedPath)
+		}
+	}
 }
 
 // syncDirectoryLifecycle best-effort updates device directory lifecycle_state.
