@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# build.sh — packages kernel, storage/CD/overlay modules, UEFI GRUB stub, BIOS isolinux,
+# static shoal-agent, and (when SHOAL_LIVE_FLAVOR=containers) a Debian glibc + podman
+# squashfs rootfs into:
+#   - shoal-live-amd64.iso       (dual-boot UEFI + BIOS El Torito ISO)
+#   - shoal-bootkit-amd64.tar.gz (reusable vmlinuz + initrd.gz + efiboot.img + isolinux + shoal-agent)
+#   - SHA256SUMS
+set -euo pipefail
+
+export PATH="/usr/sbin:/sbin:/usr/local/sbin:$PATH"
+
+OUT_DIR="${1:-/out}"
+AGENT_BIN="${SHOAL_AGENT_BIN:-/build/shoal-agent}"
+ROOTFS_DIR="${SHOAL_ROOTFS_DIR:-/build/rootfs}"
+DEFAULT_MODE="${SHOAL_INSTALL_MODE:-simulate}"
+FLAVOR="${SHOAL_LIVE_FLAVOR:-containers}"
+
+mkdir -p "$OUT_DIR"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+if [[ ! -x "$AGENT_BIN" ]]; then
+  echo "error: shoal-agent binary not found at $AGENT_BIN" >&2
+  exit 1
+fi
+
+KERNEL="$(ls -1 /boot/vmlinuz-* | sort -V | tail -n 1)"
+KVER="$(basename "$KERNEL" | sed 's/^vmlinuz-//')"
+MOD_DIR="/lib/modules/${KVER}"
+echo "Building Shoal live image (flavor=$FLAVOR, mode=$DEFAULT_MODE, kver=$KVER)"
+
+# 1. Assemble initramfs (shared by both flavors; containers flavor switches root into squashfs).
+INITRD_ROOT="$WORK/initrd"
+mkdir -p "$INITRD_ROOT"/{bin,sbin,dev,proc,sys,tmp,run,mnt/cdrom,mnt/seed,mnt/squash,mnt/overlay,newroot,lib/modules/"$KVER"}
+
+cp /bin/busybox "$INITRD_ROOT/bin/busybox"
+chmod 0755 "$INITRD_ROOT/bin/busybox"
+for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr; do
+  ln -sf busybox "$INITRD_ROOT/bin/$applet"
+done
+cp "$AGENT_BIN" "$INITRD_ROOT/bin/shoal-agent"
+chmod 0755 "$INITRD_ROOT/bin/shoal-agent"
+
+MODULES=(
+  ahci libahci libata sd_mod sr_mod cdrom isofs nls_utf8 nls_iso8859-1 vfat fat
+  nvme nvme-core virtio_pci virtio_blk virtio_scsi scsi_mod
+  megaraid_sas mpt3sas
+  loop squashfs overlay
+  e1000e igb ixgbe tg3 bnxt_en mlx5_core virtio_net
+)
+copy_mod() {
+  local mod="$1"
+  local path
+  path="$(modinfo -k "$KVER" -n "$mod" 2>/dev/null || true)"
+  if [[ -z "$path" || "$path" == "(builtin)" || ! -f "$path" ]]; then
+    return 0
+  fi
+  local rel="${path#"$MOD_DIR"/}"
+  if [[ -f "$INITRD_ROOT/lib/modules/$KVER/$rel" ]]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$INITRD_ROOT/lib/modules/$KVER/$rel")"
+  cp "$path" "$INITRD_ROOT/lib/modules/$KVER/$rel"
+  local deps
+  deps="$(modinfo -k "$KVER" -F depends "$mod" 2>/dev/null | tr ',' ' ' || true)"
+  for d in $deps; do
+    copy_mod "$d"
+  done
+}
+for m in "${MODULES[@]}"; do
+  copy_mod "$m"
+done
+depmod -b "$INITRD_ROOT" "$KVER" 2>/dev/null || true
+
+ISO_ROOT="$WORK/iso"
+mkdir -p "$ISO_ROOT/boot/isolinux" "$ISO_ROOT/live"
+
+if [[ "$FLAVOR" == "containers" ]]; then
+  if [[ ! -d "$ROOTFS_DIR" ]]; then
+    echo "error: rootfs dir $ROOTFS_DIR missing for containers flavor" >&2
+    exit 1
+  fi
+
+  # Copy kernel modules into squashfs rootfs so vendor containers can modprobe.
+  mkdir -p "$ROOTFS_DIR/lib/modules"
+  cp -a "$MOD_DIR" "$ROOTFS_DIR/lib/modules/"
+
+  # Install live init entrypoint inside the squashfs rootfs.
+  cat > "$ROOTFS_DIR/sbin/shoal-live-init" <<EOF
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc none /proc 2>/dev/null || true
+mount -t sysfs none /sys 2>/dev/null || true
+mount -t devtmpfs none /dev 2>/dev/null || true
+mkdir -p /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
+
+# Start udevd so lsblk/blkid/nvme-cli/vendor tools see populated /run/udev.
+if [ -x /lib/systemd/systemd-udevd ]; then
+  /lib/systemd/systemd-udevd --daemon 2>/dev/null || true
+  udevadm trigger --action=add 2>/dev/null || true
+  udevadm settle --timeout=15 2>/dev/null || true
+fi
+
+# Optional host-networked servicing (enable with shoal.net=dhcp on kernel cmdline).
+if grep -q "shoal.net=dhcp" /proc/cmdline 2>/dev/null; then
+  ip link set lo up 2>/dev/null || true
+  for iface in \$(ls /sys/class/net 2>/dev/null | grep -v '^lo\$'); do
+    ip link set "\$iface" up 2>/dev/null || true
+    dhclient -1 "\$iface" 2>/dev/null || true
+  done
+fi
+
+# Pre-load any offline OCI/Docker image tarballs bundled on the seed or live ISO.
+for dir in /mnt/seed/images /mnt/cdrom/images; do
+  if [ -d "\$dir" ]; then
+    for tarfile in "\$dir"/*.tar; do
+      [ -f "\$tarfile" ] && podman load -i "\$tarfile" >/dev/null 2>&1 || true
+    done
+  fi
+done
+
+PLAN_ARG=""
+for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
+  if [ -f "\$candidate" ]; then
+    PLAN_ARG="-plan \$candidate"
+    break
+  fi
+done
+
+SOL_OUT="-"
+if [ -c /dev/ttyS0 ]; then
+  SOL_OUT="/dev/ttyS0"
+fi
+
+/usr/local/bin/shoal-agent -mode "${DEFAULT_MODE}" \$PLAN_ARG -work-dir /shoal/work -sol-out "\$SOL_OUT"
+RC=\$?
+sync
+sleep 2
+if [ "\$RC" -eq 0 ]; then
+  poweroff -f 2>/dev/null || reboot -f 2>/dev/null || true
+fi
+while true; do sleep 60; done
+EOF
+  chmod 0755 "$ROOTFS_DIR/sbin/shoal-live-init"
+
+  # Pack squashfs rootfs.
+  mksquashfs "$ROOTFS_DIR" "$ISO_ROOT/live/filesystem.squashfs" \
+    -comp gzip -noappend -quiet \
+    -e proc sys dev run tmp
+
+  # Initramfs /init mounts ISO + squashfs + tmpfs overlay, then switch_root.
+  cat > "$INITRD_ROOT/init" <<'EOF'
+#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev 2>/dev/null || true
+
+for m in isofs sr_mod cdrom loop squashfs overlay ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas vfat e1000e igb ixgbe tg3 bnxt_en mlx5_core virtio_net; do
+  modprobe "$m" 2>/dev/null || true
+done
+sleep 2
+
+if [ -b /dev/sr0 ]; then
+  mount -o ro /dev/sr0 /mnt/cdrom 2>/dev/null || true
+fi
+if [ -b /dev/sr1 ]; then
+  mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
+fi
+
+if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+  mount -t squashfs -o ro,loop /mnt/cdrom/live/filesystem.squashfs /mnt/squash
+  mount -t tmpfs tmpfs /mnt/overlay
+  mkdir -p /mnt/overlay/upper /mnt/overlay/work
+  mount -t overlay overlay -o lowerdir=/mnt/squash,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /newroot
+  mkdir -p /newroot/mnt/cdrom /newroot/mnt/seed
+  mount --move /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || mount --bind /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || true
+  mount --move /mnt/seed /newroot/mnt/seed 2>/dev/null || mount --bind /mnt/seed /newroot/mnt/seed 2>/dev/null || true
+  exec switch_root /newroot /sbin/shoal-live-init
+fi
+
+echo "SHOAL|1|1|1970-01-01T00:00:00Z|ERROR|-|ERROR|filesystem.squashfs not found on /mnt/cdrom"
+while true; do sleep 60; done
+EOF
+  chmod 0755 "$INITRD_ROOT/init"
+else
+  # Slim flavor: run shoal-agent directly from initramfs (no squashfs).
+  cat > "$INITRD_ROOT/init" <<EOF
+#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev 2>/dev/null || true
+
+for m in isofs sr_mod cdrom ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas vfat; do
+  modprobe "\$m" 2>/dev/null || true
+done
+sleep 2
+
+if [ -b /dev/sr0 ]; then
+  mount -o ro /dev/sr0 /mnt/cdrom 2>/dev/null || true
+fi
+if [ -b /dev/sr1 ]; then
+  mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
+fi
+
+PLAN_ARG=""
+for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
+  if [ -f "\$candidate" ]; then
+    PLAN_ARG="-plan \$candidate"
+    break
+  fi
+done
+
+SOL_OUT="-"
+if [ -c /dev/ttyS0 ]; then
+  SOL_OUT="/dev/ttyS0"
+fi
+
+/bin/shoal-agent -mode "${DEFAULT_MODE}" \$PLAN_ARG -sol-out "\$SOL_OUT"
+RC=\$?
+sleep 2
+if [ "\$RC" -eq 0 ]; then
+  poweroff -f 2>/dev/null || reboot -f 2>/dev/null || true
+fi
+while true; do sleep 60; done
+EOF
+  chmod 0755 "$INITRD_ROOT/init"
+fi
+
+(cd "$INITRD_ROOT" && find . | cpio -H newc -o --quiet | gzip -9 > "$WORK/initrd.gz")
+
+# 2. Build UEFI boot image (efiboot.img) via grub-mkstandalone + mtools (no loop mount).
+cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
+cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
+
+CMDLINE="console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 quiet"
+
+cat > "$WORK/grub.cfg" <<EOF
+set timeout=1
+set default=0
+menuentry "Shoal Live Agent (${FLAVOR})" {
+    search --no-floppy --file --set=root /boot/vmlinuz
+    linux /boot/vmlinuz ${CMDLINE}
+    initrd /boot/initrd.gz
+}
+EOF
+
+grub-mkstandalone \
+  --format=x86_64-efi \
+  --output="$WORK/bootx64.efi" \
+  --locales="" \
+  --fonts="" \
+  "boot/grub/grub.cfg=$WORK/grub.cfg"
+
+dd if=/dev/zero of="$WORK/efiboot.img" bs=1M count=8 status=none
+mkfs.vfat "$WORK/efiboot.img" >/dev/null
+mmd -i "$WORK/efiboot.img" ::/EFI ::/EFI/BOOT
+mcopy -i "$WORK/efiboot.img" "$WORK/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+cp "$WORK/efiboot.img" "$ISO_ROOT/boot/efiboot.img"
+
+# 3. BIOS isolinux entry.
+cp /usr/lib/ISOLINUX/isolinux.bin "$ISO_ROOT/boot/isolinux/isolinux.bin"
+cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$ISO_ROOT/boot/isolinux/ldlinux.c32"
+cat > "$ISO_ROOT/boot/isolinux/isolinux.cfg" <<EOF
+DEFAULT shoal
+TIMEOUT 10
+PROMPT 0
+LABEL shoal
+  KERNEL /boot/vmlinuz
+  APPEND initrd=/boot/initrd.gz ${CMDLINE}
+EOF
+
+# 4. Stamp dual-boot UEFI + BIOS El Torito ISO.
+xorriso -as mkisofs \
+  -o "$OUT_DIR/shoal-live-amd64.iso" \
+  -V "SHOAL_LIVE" \
+  -r -J \
+  -b boot/isolinux/isolinux.bin \
+  -c boot/isolinux/boot.cat \
+  -no-emul-boot -boot-load-size 4 -boot-info-table \
+  -eltorito-alt-boot \
+  -e boot/efiboot.img \
+  -no-emul-boot \
+  "$ISO_ROOT"
+
+# 5. Export standalone bootkit tarball for custom ISO repackaging.
+BOOTKIT="$WORK/bootkit"
+mkdir -p "$BOOTKIT"
+cp "$KERNEL" "$BOOTKIT/vmlinuz"
+cp "$WORK/initrd.gz" "$BOOTKIT/initrd.gz"
+cp "$WORK/efiboot.img" "$BOOTKIT/efiboot.img"
+cp /usr/lib/ISOLINUX/isolinux.bin "$BOOTKIT/isolinux.bin"
+cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$BOOTKIT/ldlinux.c32"
+cp "$AGENT_BIN" "$BOOTKIT/shoal-agent"
+tar -czf "$OUT_DIR/shoal-bootkit-amd64.tar.gz" -C "$BOOTKIT" .
+
+(cd "$OUT_DIR" && sha256sum shoal-live-amd64.iso shoal-bootkit-amd64.tar.gz > SHA256SUMS)
+ls -lh "$OUT_DIR"

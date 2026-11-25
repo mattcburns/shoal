@@ -1,0 +1,74 @@
+name: Live Image & Bootkit
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "Live image flavor: containers (Debian glibc + podman squashfs) or slim (initramfs only)"
+        required: false
+        default: "containers"
+        type: choice
+        options:
+          - containers
+          - slim
+      install_mode:
+        description: "Default shoal-agent mode baked into the ISO (simulate|prep|write)"
+        required: false
+        default: "simulate"
+        type: choice
+        options:
+          - simulate
+          - prep
+          - write
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-live-image:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build live ISO and bootkit artifacts
+        run: |
+          mkdir -p dist
+          docker buildx build \
+            --file live-image/Dockerfile \
+            --target artifacts \
+            --build-arg "SHOAL_LIVE_FLAVOR=${{ github.event.inputs.flavor || 'containers' }}" \
+            --build-arg "SHOAL_INSTALL_MODE=${{ github.event.inputs.install_mode || 'simulate' }}" \
+            --output type=local,dest=dist \
+            .
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Verify dual-boot (BIOS + UEFI) El Torito catalog
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso
+          xorriso -indev dist/shoal-live-amd64.iso -report_el_torito plain
+
+      - name: Upload live-image artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shoal-live-amd64-${{ github.event.inputs.flavor || 'containers' }}
+          path: |
+            dist/shoal-live-amd64.iso
+            dist/shoal-bootkit-amd64.tar.gz
+            dist/SHA256SUMS
+
+      - name: Attach artifacts to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/shoal-live-amd64.iso
+            dist/shoal-bootkit-amd64.tar.gz
+            dist/SHA256SUMS

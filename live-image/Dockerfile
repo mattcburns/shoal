@@ -1,0 +1,78 @@
+# Multi-stage reproducible builder for Shoal's dual-boot (UEFI + BIOS) live ISO
+# and standalone kernel/UEFI bootkit. No privileged mode or loop mounts required.
+#
+# Flavors (SHOAL_LIVE_FLAVOR):
+#   - containers (default): minimal Debian glibc squashfs rootfs with podman,
+#                           crun, udev, nvme-cli, and shoal-agent
+#   - slim:                 fast-boot initramfs only (busybox-static + shoal-agent)
+
+FROM golang:1.24-bookworm AS agent-build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd ./cmd
+COPY internal ./internal
+COPY prompts ./prompts
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" -o /out/shoal-agent ./cmd/shoal-agent
+
+# Minimal glibc rootfs for the 'containers' flavor (packed into filesystem.squashfs).
+FROM debian:bookworm-slim AS rootfs-build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      podman \
+      crun \
+      conmon \
+      fuse-overlayfs \
+      slirp4netns \
+      ca-certificates \
+      udev \
+      kmod \
+      util-linux \
+      iproute2 \
+      iputils-ping \
+      isc-dhcp-client \
+      nvme-cli \
+      pciutils \
+      busybox-static \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
+
+COPY --from=agent-build /out/shoal-agent /usr/local/bin/shoal-agent
+RUN chmod 0755 /usr/local/bin/shoal-agent
+
+# Configure podman for tmpfs/overlayfs live-ISO execution (no nested overlayfs issues).
+RUN mkdir -p /etc/containers /run/containers/storage /run/containers/runroot /mnt/cdrom /mnt/seed /shoal/work
+COPY live-image/storage.conf /etc/containers/storage.conf
+
+FROM debian:bookworm-slim AS iso-build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      linux-image-amd64 \
+      busybox-static \
+      kmod \
+      cpio \
+      gzip \
+      squashfs-tools \
+      xorriso \
+      isolinux \
+      syslinux-common \
+      grub-efi-amd64-bin \
+      grub-common \
+      mtools \
+      dosfstools \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY --from=agent-build /out/shoal-agent /build/shoal-agent
+COPY --from=rootfs-build / /build/rootfs/
+COPY live-image/build.sh /build/build.sh
+RUN chmod +x /build/build.sh
+
+ARG SHOAL_INSTALL_MODE=simulate
+ARG SHOAL_LIVE_FLAVOR=containers
+ENV SHOAL_INSTALL_MODE=${SHOAL_INSTALL_MODE}
+ENV SHOAL_LIVE_FLAVOR=${SHOAL_LIVE_FLAVOR}
+
+RUN /build/build.sh /out
+
+FROM scratch AS artifacts
+COPY --from=iso-build /out/ /
