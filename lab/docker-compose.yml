@@ -1,0 +1,12 @@
+services:
+  sushy-tools:
+    image: quay.io/metal3-io/sushy-tools:latest
+    container_name: shoal-sushy-tools
+    volumes:
+      - ./sushy-conf.py:/root/sushy/conf.py:ro
+      - ./auth.htpasswd:/root/sushy/auth.htpasswd:ro
+      - /var/run/libvirt:/var/run/libvirt
+      - /var/lib/libvirt/images:/var/lib/libvirt/images
+    ports:
+      - "8001:8001"
+    restart: unless-stopped

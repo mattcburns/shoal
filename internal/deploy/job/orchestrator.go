@@ -706,6 +706,12 @@ func (o *Orchestrator) startStage(ctx context.Context, job models.Job, req model
 		target = req.BMCEndpoint
 		redfishSystemID = sys.ID
 		credRef = rs.credential
+	case "tcp_sol":
+		if serialTarget == "" && !coarse {
+			_ = bmc.CleanupMediaAndBoot(ctx, sys.ID)
+			return fmt.Errorf("serial_target (host:port) is required for tcp_sol")
+		}
+		target = serialTarget
 	default:
 		_ = bmc.CleanupMediaAndBoot(ctx, sys.ID)
 		return fmt.Errorf("job: unsupported serial_transport %q", transport)

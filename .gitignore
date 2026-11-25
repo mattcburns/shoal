@@ -5,6 +5,7 @@
 data/
 isos/
 *.iso
+lab/auth.htpasswd
 
 # Go binaries & test outputs
 /bin/

@@ -22,6 +22,7 @@ type RedfishSOLConfig struct {
 // NewTransportFactory dispatches on session.Transport:
 //   - "redfish_sol" or "": BMC.OpenSOL (line-oriented WS, then SSH attach, then
 //     IPMI 2.0 SOL last resort inside OpenSOL).
+//   - "tcp_sol": raw TCP serial console (for QEMU/KVM lab VMs with sushy-tools).
 //   - anything else: a transport whose Open() always errors.
 func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Transport {
 	return func(session models.WatchSession) Transport {
@@ -36,6 +37,8 @@ func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Trans
 				Secrets:       rfCfg.Secrets,
 				CredentialRef: session.CredentialRef,
 			}
+		case "tcp_sol":
+			return &TCPTransport{}
 		default:
 			return &errorTransport{err: fmt.Errorf("sol: unsupported serial transport %q", session.Transport)}
 		}

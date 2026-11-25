@@ -34,9 +34,12 @@ func StartJobRequest(r models.StartJobRequest) error {
 	scriptedISO := strategy == models.InstallStrategyScriptedISO
 	serialTransport := strings.TrimSpace(r.SerialTransport)
 	switch serialTransport {
-	case "", "redfish_sol":
+	case "", "redfish_sol", "tcp_sol":
 	default:
 		return fmt.Errorf("validate: unknown serial_transport %q", serialTransport)
+	}
+	if serialTransport == "tcp_sol" && strings.TrimSpace(r.SerialTarget) == "" && !operatorISO && !scriptedISO {
+		return fmt.Errorf("validate: serial_target (host:port) is required for tcp_sol")
 	}
 	hasUserPass := r.BMCUsername != "" || r.BMCPassword != ""
 	hasRef := r.CredentialRef != ""

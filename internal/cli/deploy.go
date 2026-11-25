@@ -102,7 +102,8 @@ func cmdDeployRun(args []string) int {
 	planFile := fs.String("plan", "", "path to shoal-agent plan.json (generates per-job seed ISO under SHOAL_ISO_DIR/seeds/)")
 	osFamily := fs.String("os-family", "", "ubuntu|flatcar|esxi|windows")
 	stageTimeout := fs.Duration("stage-timeout", 0, "coarse wait for operator_iso/scripted_iso (default 60m)")
-	serialTransport := fs.String("serial-transport", cfg.SerialTransport, "redfish_sol serial transport")
+	serialTransport := fs.String("serial-transport", cfg.SerialTransport, "redfish_sol | tcp_sol serial transport")
+	serialTarget := fs.String("serial-target", "", "host:port for tcp_sol (QEMU/KVM lab serial port)")
 	wait := fs.Bool("wait", true, "wait for terminal job state")
 	waitTimeout := fs.Duration("wait-timeout", 30*time.Minute, "max wait when -wait")
 	stallTimeout := fs.Duration("stall-timeout", 3*time.Minute, "SOL silence before stall failure")
@@ -132,6 +133,7 @@ func cmdDeployRun(args []string) int {
 		BMCUsername:     *bmcUser,
 		BMCPassword:     *bmcPass,
 		SerialTransport: *serialTransport,
+		SerialTarget:    *serialTarget,
 		SystemID:        *systemID,
 		StallTimeout:    *stallTimeout,
 		ApproveDestruct: *approveDestruct,
@@ -405,7 +407,8 @@ func cmdDeployDeprovision(args []string) int {
 	wipeLevel := fs.String("wipe-level", "", "discard|zero (required, no default)")
 	approveDestruct := fs.Bool("approve-destruct", false, "required operator consent (this permanently wipes the boot disk)")
 	prepISO := fs.String("prep-iso-url", os.Getenv("SHOAL_PREP_ISO_URL"), "BMC-reachable prep live ISO")
-	serialTransport := fs.String("serial-transport", cfg.SerialTransport, "redfish_sol serial transport")
+	serialTransport := fs.String("serial-transport", cfg.SerialTransport, "redfish_sol | tcp_sol serial transport")
+	serialTarget := fs.String("serial-target", "", "host:port for tcp_sol (QEMU/KVM lab serial port)")
 	wait := fs.Bool("wait", true, "wait for terminal job state")
 	waitTimeout := fs.Duration("wait-timeout", 30*time.Minute, "max wait when -wait")
 	stallTimeout := fs.Duration("stall-timeout", 3*time.Minute, "SOL silence before stall failure")
@@ -423,6 +426,7 @@ func cmdDeployDeprovision(args []string) int {
 		BMCUsername:     *bmcUser,
 		BMCPassword:     *bmcPass,
 		SerialTransport: *serialTransport,
+		SerialTarget:    *serialTarget,
 		SystemID:        *systemID,
 		StallTimeout:    *stallTimeout,
 		Kind:            models.JobKindDeprovision,

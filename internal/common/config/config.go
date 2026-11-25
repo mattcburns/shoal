@@ -147,7 +147,7 @@ func (c Config) validateBasics() error {
 		return fmt.Errorf("config: SHOAL_REDFISH_CA_FILE required when TLS mode is custom_ca")
 	}
 	switch c.SerialTransport {
-	case "redfish_sol":
+	case "redfish_sol", "tcp_sol":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_SERIAL_TRANSPORT %q", c.SerialTransport)
 	}
