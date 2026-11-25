@@ -113,9 +113,9 @@ if grep -q "shoal.net=dhcp" /proc/cmdline 2>/dev/null; then
 fi
 
 # Pre-load any offline OCI/Docker image tarballs bundled on the seed or live ISO.
-for dir in /mnt/seed/images /mnt/cdrom/images; do
+for dir in /mnt/seed /mnt/seed/images /mnt/cdrom/images; do
   if [ -d "\$dir" ]; then
-    for tarfile in "\$dir"/*.tar; do
+    for tarfile in "\$dir"/*.tar "\$dir"/*.TAR; do
       [ -f "\$tarfile" ] && podman load -i "\$tarfile" >/dev/null 2>&1 || true
     done
   fi
@@ -272,6 +272,14 @@ LABEL shoal
   KERNEL /boot/vmlinuz
   APPEND initrd=/boot/initrd.gz ${CMDLINE}
 EOF
+
+# Optional pre-baked offline container tarballs (live-image/images/*.tar).
+if [[ -d /build/images ]]; then
+  mkdir -p "$ISO_ROOT/images"
+  for t in /build/images/*.tar; do
+    [[ -f "$t" ]] && cp "$t" "$ISO_ROOT/images/"
+  done
+fi
 
 # 4. Stamp dual-boot UEFI + BIOS El Torito ISO.
 xorriso -as mkisofs \

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -160,12 +161,149 @@ func Build(volumeID string, files map[string][]byte) ([]byte, error) {
 	return img, nil
 }
 
+// FileSource describes a file to include in the root of a seed ISO, either from
+// in-memory Data or streamed directly from a file on disk at Path.
+type FileSource struct {
+	Name string
+	Data []byte
+	Path string
+}
+
 // WriteFile generates an ISO9660 seed image and writes it atomically to dstPath.
 func WriteFile(dstPath, volumeID string, files map[string][]byte) error {
-	img, err := Build(volumeID, files)
-	if err != nil {
-		return err
+	sources := make([]FileSource, 0, len(files))
+	for k, v := range files {
+		sources = append(sources, FileSource{Name: k, Data: v})
 	}
+	return WriteSources(dstPath, volumeID, sources)
+}
+
+// WriteSources generates an ISO9660 seed image and streams file payloads
+// directly to dstPath (atomically via temp file + rename), avoiding buffering
+// large container tarballs in memory.
+func WriteSources(dstPath, volumeID string, sources []FileSource) error {
+	if len(sources) == 0 {
+		return fmt.Errorf("seediso: at least one file is required")
+	}
+
+	volID := sanitizeISOString(volumeID, 32)
+	if volID == "" {
+		volID = "SHOAL_SEED"
+	}
+
+	type fileEntry struct {
+		isoName string
+		data    []byte
+		path    string
+		size    uint32
+		lba     uint32
+		sectors uint32
+	}
+
+	sorted := make([]FileSource, len(sources))
+	copy(sorted, sources)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+
+	entries := make([]fileEntry, 0, len(sorted))
+	seen := make(map[string]struct{}, len(sorted))
+	nextLBA := uint32(firstDataSector)
+	for _, s := range sorted {
+		isoName := normalizeFileName(s.Name)
+		if isoName == "" {
+			return fmt.Errorf("seediso: invalid filename %q", s.Name)
+		}
+		if _, dup := seen[isoName]; dup {
+			return fmt.Errorf("seediso: duplicate normalized filename %q", isoName)
+		}
+		seen[isoName] = struct{}{}
+
+		var sz int64
+		if s.Path != "" {
+			st, err := os.Stat(s.Path)
+			if err != nil {
+				return fmt.Errorf("seediso: stat %s: %w", s.Path, err)
+			}
+			sz = st.Size()
+		} else {
+			sz = int64(len(s.Data))
+		}
+		if sz > int64(^uint32(0)) {
+			return fmt.Errorf("seediso: file %q exceeds 4 GiB ISO9660 single-extent limit", s.Name)
+		}
+		nSec := sectorsFor(int(sz))
+		if nSec == 0 {
+			nSec = 1
+		}
+		entries = append(entries, fileEntry{
+			isoName: isoName,
+			data:    s.Data,
+			path:    s.Path,
+			size:    uint32(sz),
+			lba:     nextLBA,
+			sectors: nSec,
+		})
+		nextLBA += nSec
+	}
+
+	now := time.Now().UTC()
+
+	var rootBuf bytes.Buffer
+	writeDirRecord(&rootBuf, []byte{0x00}, rootDirSector, sectorSize, 0x02, now)
+	writeDirRecord(&rootBuf, []byte{0x01}, rootDirSector, sectorSize, 0x02, now)
+	for _, e := range entries {
+		rec := makeDirRecord([]byte(e.isoName), e.lba, e.size, 0x00, now)
+		if rootBuf.Len()+len(rec) > sectorSize {
+			return fmt.Errorf("seediso: too many root directory entries for single-sector root")
+		}
+		rootBuf.Write(rec)
+	}
+	rootSectorBytes := padSector(rootBuf.Bytes())
+
+	pathL := make([]byte, 10)
+	pathL[0] = 1
+	binary.LittleEndian.PutUint32(pathL[2:6], rootDirSector)
+	binary.LittleEndian.PutUint16(pathL[6:8], 1)
+
+	pathM := make([]byte, 10)
+	pathM[0] = 1
+	binary.BigEndian.PutUint32(pathM[2:6], rootDirSector)
+	binary.BigEndian.PutUint16(pathM[6:8], 1)
+
+	totalSectors := nextLBA
+
+	pvd := make([]byte, sectorSize)
+	pvd[0] = 1
+	copy(pvd[1:6], "CD001")
+	pvd[6] = 1
+	copyPadded(pvd[8:40], "LINUX", ' ')
+	copyPadded(pvd[40:72], volID, ' ')
+	putBoth32(pvd[80:88], totalSectors)
+	putBoth16(pvd[120:124], 1)
+	putBoth16(pvd[124:128], 1)
+	putBoth16(pvd[128:132], sectorSize)
+	putBoth32(pvd[132:140], uint32(len(pathL)))
+	binary.LittleEndian.PutUint32(pvd[140:144], pathTableLSector)
+	binary.BigEndian.PutUint32(pvd[148:152], pathTableMSector)
+	rootRec := makeDirRecord([]byte{0x00}, rootDirSector, sectorSize, 0x02, now)
+	copy(pvd[156:190], rootRec)
+	copyPadded(pvd[190:318], "", ' ')
+	copyPadded(pvd[318:446], "SHOAL", ' ')
+	copyPadded(pvd[446:574], "SHOAL", ' ')
+	copyPadded(pvd[574:702], "SHOAL SEEDISO", ' ')
+	copyPadded(pvd[702:739], "", ' ')
+	copyPadded(pvd[739:776], "", ' ')
+	copyPadded(pvd[776:813], "", ' ')
+	copy(pvd[813:830], formatPVDTime(now))
+	copy(pvd[830:847], formatPVDTime(now))
+	copy(pvd[847:864], "0000000000000000\x00")
+	copy(pvd[864:881], "0000000000000000\x00")
+	pvd[881] = 1
+
+	term := make([]byte, sectorSize)
+	term[0] = 255
+	copy(term[1:6], "CD001")
+	term[6] = 1
+
 	dir := filepath.Dir(dstPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("seediso: mkdir: %w", err)
@@ -175,11 +313,57 @@ func WriteFile(dstPath, volumeID string, files map[string][]byte) error {
 		return fmt.Errorf("seediso: temp file: %w", err)
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(img); err != nil {
+	cleanup := func() {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("seediso: write: %w", err)
 	}
+
+	// Write system area (16 zero sectors) + PVD + Terminator + Path Tables + Root Dir.
+	if _, err := tmp.Write(make([]byte, pvdSector*sectorSize)); err != nil {
+		cleanup()
+		return fmt.Errorf("seediso: write header: %w", err)
+	}
+	for _, sec := range [][]byte{pvd, term, padSector(pathL), padSector(pathM), rootSectorBytes} {
+		if _, err := tmp.Write(sec); err != nil {
+			cleanup()
+			return fmt.Errorf("seediso: write metadata: %w", err)
+		}
+	}
+
+	// Stream each file payload padded to sector boundaries.
+	zeroPad := make([]byte, sectorSize)
+	for _, e := range entries {
+		var written int64
+		if e.path != "" {
+			f, err := os.Open(e.path)
+			if err != nil {
+				cleanup()
+				return fmt.Errorf("seediso: open %s: %w", e.path, err)
+			}
+			n, err := io.Copy(tmp, f)
+			_ = f.Close()
+			if err != nil {
+				cleanup()
+				return fmt.Errorf("seediso: copy %s: %w", e.path, err)
+			}
+			written = n
+		} else {
+			n, err := tmp.Write(e.data)
+			if err != nil {
+				cleanup()
+				return fmt.Errorf("seediso: write %s: %w", e.isoName, err)
+			}
+			written = int64(n)
+		}
+		targetBytes := int64(e.sectors) * sectorSize
+		if rem := targetBytes - written; rem > 0 {
+			if _, err := tmp.Write(zeroPad[:rem]); err != nil {
+				cleanup()
+				return fmt.Errorf("seediso: pad %s: %w", e.isoName, err)
+			}
+		}
+	}
+
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("seediso: close: %w", err)

@@ -28,6 +28,10 @@ type Config struct {
 	BMCPassword          string
 	ISOBaseURL           string // public HTTP prefix for Virtual Media (e.g. http://192.168.1.10:8088/iso)
 	ISODir               string // optional local directory served at /iso/ by shoal serve (SHOAL_ISO_DIR)
+	OCICacheDir          string // local cache for pulled OCI container tarballs (SHOAL_OCI_CACHE_DIR)
+	OCIUsername          string // optional registry username (SHOAL_OCI_USERNAME)
+	OCIPassword          string // optional registry password/token (SHOAL_OCI_PASSWORD)
+	OCIInsecure          bool   // allow insecure TLS for lab OCI registries (SHOAL_OCI_INSECURE)
 	ReconcileFailOrphans bool
 	SecretsDir           string
 	JobsDir              string
@@ -78,6 +82,9 @@ func Load() (Config, error) {
 		BMCPassword:          os.Getenv("SHOAL_BMC_PASSWORD"),
 		ISOBaseURL:           os.Getenv("SHOAL_ISO_BASE_URL"),
 		ISODir:               strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
+		OCICacheDir:          sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
+		OCIUsername:          os.Getenv("SHOAL_OCI_USERNAME"),
+		OCIPassword:          os.Getenv("SHOAL_OCI_PASSWORD"),
 		ReconcileFailOrphans: true,
 		SecretsDir:           sub("SHOAL_SECRETS_DIR", "secrets"),
 		JobsDir:              sub("SHOAL_JOBS_DIR", "jobs"),
@@ -105,6 +112,13 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_RECONCILE_FAIL_ORPHANS: %w", err)
 		}
 		c.ReconcileFailOrphans = b
+	}
+	if v := os.Getenv("SHOAL_OCI_INSECURE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_OCI_INSECURE: %w", err)
+		}
+		c.OCIInsecure = b
 	}
 
 	if err := c.validateBasics(); err != nil {

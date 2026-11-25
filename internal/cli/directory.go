@@ -8,8 +8,10 @@ import (
 
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
+	"github.com/mattcburns/shoal/internal/deploy/job"
 	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 )
 
@@ -73,4 +75,21 @@ func openSecrets(cfg config.Config) secrets.Backend {
 		return fb
 	}
 	return secrets.NewMemory()
+}
+
+func openImagePuller(cfg config.Config) job.ImagePuller {
+	dir := cfg.OCICacheDir
+	if dir == "" {
+		dir = defaultDataSubdir("oci-cache")
+	}
+	c, err := ocipull.New(ocipull.Config{
+		CacheDir: dir,
+		Username: cfg.OCIUsername,
+		Password: cfg.OCIPassword,
+		Insecure: cfg.OCIInsecure,
+	})
+	if err != nil {
+		return nil
+	}
+	return c
 }

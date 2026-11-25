@@ -38,6 +38,9 @@ type Step struct {
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Profile string            `json:"profile,omitempty"` // "hardware" (default) | "minimal"
+	// Preloaded indicates the image is already baked into the base live ISO, so
+	// Shoal's seed-ISO bundler does not pull or attach it per job.
+	Preloaded bool `json:"preloaded,omitempty"`
 
 	// Per-step timeout (e.g. "10m"). Default 15m.
 	Timeout string `json:"timeout,omitempty"`

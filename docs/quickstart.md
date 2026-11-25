@@ -161,7 +161,10 @@ go run ./cmd/shoal deploy run \
   -stall-timeout 15m
 ```
 
-When `-plan` (or `agent_plan` in `POST /v1/jobs`) is provided, Shoal automatically generates a pure-Go per-job ISO9660 seed image (`isos/seeds/<job-id>-plan.iso`) containing `plan.json` and attaches it alongside `shoal-live-amd64.iso` via Redfish Virtual Media (`second_media`).
+When `-plan` (or `agent_plan` in `POST /v1/jobs`) is provided, Shoal automatically:
+1. Pulls any non-`preloaded` OCI container images referenced in `plan.json` via its pure-Go OCI v2 client (cached under `~/.shoal/oci-cache/`, no Docker required on your workstation).
+2. Streams `plan.json` and only that job's container `.tar` archives into a per-job ISO9660 seed image (`isos/seeds/<job-id>-plan.iso`).
+3. Mounts both `shoal-live-amd64.iso` and the seed ISO via Redfish Virtual Media (`second_media`), where the air-gapped host auto-loads the containers via `podman load` and runs `shoal-agent`.
 
 Shoal will:
 1. Attach SOL over `redfish_sol` (WebSocket → SSH → IPMI 2.0 fallback).

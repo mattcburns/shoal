@@ -88,8 +88,11 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `telemetry`, `secrets`, `profiles`, and `fewshot`. Individual `SHOAL_*_DIR` vars override it. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and login password for `/ui/*`. Does **not** gate `/iso/` so BMCs can mount media. |
-| `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). |
-| `SHOAL_ISO_BASE_URL` | *(empty)* | Public HTTP prefix used to resolve profile `iso_base` filenames (e.g. `http://192.168.1.10:8088/iso`). |
+| `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). Required for per-job `agent_plan` seed ISOs. |
+| `SHOAL_ISO_BASE_URL` | *(empty)* | Public HTTP prefix used to resolve profile `iso_base` filenames and per-job seed ISO URLs (e.g. `http://192.168.1.10:8088/iso`). |
+| `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job seed ISOs. |
+| `SHOAL_OCI_USERNAME` / `SHOAL_OCI_PASSWORD` | *(empty)* | Optional registry credentials (Basic or Bearer token exchange) for private Nexus / OCI registries. |
+| `SHOAL_OCI_INSECURE` | `false` | Allow insecure TLS / self-signed certificates for lab OCI registries. |
 | `SHOAL_REDFISH_AUTH_MODE` | `basic` | `basic` or `session`. |
 | `SHOAL_REDFISH_TLS_MODE` | `off` | `off`, `insecure`, or `custom_ca` (requires `SHOAL_REDFISH_CA_FILE`). |
 | `SHOAL_REDFISH_CA_FILE` | *(empty)* | PEM CA bundle when `SHOAL_REDFISH_TLS_MODE=custom_ca`. |

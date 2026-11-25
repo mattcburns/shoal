@@ -211,6 +211,7 @@ func cmdServe(args []string) int {
 			Profiles:               profStore,
 			ISOBaseURL:             cfg.ISOBaseURL,
 			ISODir:                 cfg.ISODir,
+			ImagePuller:            openImagePuller(cfg),
 			AuthMode:               cfg.RedfishAuthMode,
 			TLSMode:                cfg.RedfishTLSMode,
 			CAFile:                 cfg.RedfishCAFile,

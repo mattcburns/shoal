@@ -71,8 +71,13 @@ Shoal automatically generates a tiny ISO9660 seed image in pure Go (`internal/co
 - **`wipe`**: Wipes `target` using `wipe_level: "discard"` (Linux `BLKDISCARD` ioctl, falling back to zeroing partition metadata if unsupported) or `"zero"` (full zero-fill with progress markers).
 - **`image_write`**: Streams a raw or `.gz` disk image from `source` to `target`, emitting progress markers and calling `fsync` before completing.
 
-### Container Steps (`PodmanRunner` & `hardware` Profile)
+### Container Steps (`PodmanRunner`, On-the-Fly Bundling, & `hardware` Profile)
 When `builtin` is empty, `shoal-agent` runs `image` via daemonless `podman`.
+
+**How container images reach an air-gapped bare-metal host (Virtual Media only):**
+1. **On-the-fly per-job bundling (default):** When you reference any registry image in `plan.json` (e.g. `"image": "nexus.local/shoal/perccli:1.2"`), the `shoal` server pulls the `linux/amd64` manifest & layers in pure Go (`internal/common/ocipull` — zero Docker/Podman needed on Windows/Linux), caches the docker-archive `.tar` under `~/.shoal/oci-cache/` (`SHOAL_OCI_CACHE_DIR`), and streams `plan.json` + only that job's `.tar` images into `<SHOAL_ISO_DIR>/seeds/<job-id>-plan.iso`. At boot, `/sbin/shoal-live-init` runs `podman load -i /mnt/seed/*.tar` completely offline.
+2. **Pre-baked in the base live ISO (optional):** For common tools you want permanently inside `shoal-live-amd64.iso`, place their `.tar` exports in `live-image/images/` before building the ISO, and set `"preloaded": true` on those steps in `plan.json` so `shoal` skips pulling/bundling them per job.
+3. **Private registries / Nexus auth:** Configure `SHOAL_OCI_USERNAME`, `SHOAL_OCI_PASSWORD`, and optionally `SHOAL_OCI_INSECURE=true` (for self-signed lab registries) on `shoal`.
 
 With `"profile": "hardware"` (the default), `shoal-agent` automatically wires the host mounts and namespaces that bare-metal vendor tools (`perccli`, `storcli`, `mlxconfig`, `mstflint`, `efibootmgr`, `nvme-cli`, `dmidecode`) expect:
 - Flags: `--privileged --pid=host --net=host --ipc=host`

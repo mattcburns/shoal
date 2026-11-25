@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -65,6 +66,7 @@ type Orchestrator struct {
 	profiles               profile.Store   // optional; profile approval gate
 	isoBaseURL             string          // resolve profile iso_base → URL
 	isoDir                 string          // optional local directory served at /iso/ for per-job seed ISOs
+	imagePuller            ImagePuller     // optional pure-Go OCI v2 puller for agent_plan container steps
 	authMode               string
 	tlsMode                string
 	caFile                 string
@@ -120,6 +122,12 @@ type terminalEvent struct {
 	reason TerminalReason
 }
 
+// ImagePuller pulls an OCI container image to a local docker-archive tarball cache
+// so Shoal can bundle it into a per-job Virtual Media seed ISO for air-gapped boots.
+type ImagePuller interface {
+	PullToCache(ctx context.Context, imageRef string) (string, error)
+}
+
 // Options configures the Orchestrator.
 type Options struct {
 	Log       *slog.Logger
@@ -134,6 +142,7 @@ type Options struct {
 	Profiles            profile.Store // optional profile load/approval
 	ISOBaseURL          string        // optional profile → ISO URL resolve
 	ISODir              string        // optional local dir for per-job seed ISOs (SHOAL_ISO_DIR)
+	ImagePuller         ImagePuller   // optional OCI v2 puller for container steps in agent_plan
 	AuthMode            string
 	TLSMode             string
 	CAFile              string
@@ -175,6 +184,7 @@ func NewOrchestrator(opts Options) *Orchestrator {
 		profiles:               opts.Profiles,
 		isoBaseURL:             opts.ISOBaseURL,
 		isoDir:                 opts.ISODir,
+		imagePuller:            opts.ImagePuller,
 		authMode:               auth,
 		tlsMode:                tlsMode,
 		caFile:                 opts.CAFile,
@@ -376,7 +386,7 @@ func (o *Orchestrator) prepareStart(ctx context.Context, req models.StartJobRequ
 
 	jobID := newID()
 	if rawPlan := bytes.TrimSpace(req.AgentPlan); len(rawPlan) > 0 {
-		if err := o.materializeAgentPlanSeed(jobID, rawPlan, &req); err != nil {
+		if err := o.materializeAgentPlanSeed(ctx, jobID, rawPlan, &req); err != nil {
 			return preparedStart{}, err
 		}
 	}
@@ -1436,24 +1446,72 @@ func (o *Orchestrator) resolveISOURL(ctx context.Context, req *models.StartJobRe
 }
 
 // materializeAgentPlanSeed writes a pure-Go ISO9660 seed image containing
-// plan.json into <isoDir>/seeds/<jobID>-plan.iso and wires req.SeedISOURL +
-// SeedDeliverySecondMedia so the live image mounts it on CD2.
-func (o *Orchestrator) materializeAgentPlanSeed(jobID string, rawPlan []byte, req *models.StartJobRequest) error {
+// plan.json plus any on-the-fly pulled OCI container tarballs referenced by
+// non-preloaded container steps into <isoDir>/seeds/<jobID>-plan.iso, and
+// wires req.SeedISOURL + SeedDeliverySecondMedia so the live image mounts it on CD2.
+func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID string, rawPlan []byte, req *models.StartJobRequest) error {
 	if strings.TrimSpace(o.isoDir) == "" || strings.TrimSpace(o.isoBaseURL) == "" {
 		return fmt.Errorf("job: agent_plan requires SHOAL_ISO_DIR and SHOAL_ISO_BASE_URL to serve per-job seed ISOs")
 	}
+
+	sources := []seediso.FileSource{
+		{Name: "plan.json", Data: rawPlan},
+	}
+
+	// Pull any unique, non-preloaded OCI container images referenced by plan steps.
+	var parsed struct {
+		Steps []struct {
+			Builtin   string `json:"builtin"`
+			Image     string `json:"image"`
+			Preloaded bool   `json:"preloaded"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(rawPlan, &parsed); err != nil {
+		return fmt.Errorf("job: decode agent_plan: %w", err)
+	}
+	seenImages := map[string]struct{}{}
+	imgIdx := 0
+	for _, st := range parsed.Steps {
+		if strings.TrimSpace(st.Builtin) != "" || st.Preloaded {
+			continue
+		}
+		img := strings.TrimSpace(st.Image)
+		if img == "" || strings.HasPrefix(img, "/") || strings.HasPrefix(img, "docker-archive:") || strings.HasPrefix(img, "oci-archive:") {
+			continue
+		}
+		if _, dup := seenImages[img]; dup {
+			continue
+		}
+		seenImages[img] = struct{}{}
+		if o.imagePuller == nil {
+			return fmt.Errorf("job: agent_plan step uses container image %q but OCI image puller is not configured", img)
+		}
+		tarPath, err := o.imagePuller.PullToCache(ctx, img)
+		if err != nil {
+			return fmt.Errorf("job: pull container image %q: %w", img, err)
+		}
+		sources = append(sources, seediso.FileSource{
+			Name: fmt.Sprintf("img-%d.tar", imgIdx),
+			Path: tarPath,
+		})
+		imgIdx++
+	}
+
 	fileName := jobID + "-plan.iso"
 	dst := filepath.Join(o.isoDir, "seeds", fileName)
-	if err := seediso.WriteFile(dst, "SHOAL_SEED", map[string][]byte{
-		"plan.json": rawPlan,
-	}); err != nil {
+	if err := seediso.WriteSources(dst, "SHOAL_SEED", sources); err != nil {
 		return fmt.Errorf("job: build agent_plan seed iso: %w", err)
 	}
 	req.SeedISOURL = strings.TrimRight(strings.TrimSpace(o.isoBaseURL), "/") + "/seeds/" + fileName
 	if strings.TrimSpace(req.SeedDelivery) == "" || strings.EqualFold(req.SeedDelivery, models.SeedDeliveryNone) {
 		req.SeedDelivery = models.SeedDeliverySecondMedia
 	}
-	o.log.Info("generated agent_plan seed iso", "job_id", jobID, "path", dst, "seed_iso_url", req.SeedISOURL)
+	o.log.Info("generated agent_plan seed iso",
+		"job_id", jobID,
+		"path", dst,
+		"seed_iso_url", req.SeedISOURL,
+		"bundled_images", imgIdx,
+	)
 	return nil
 }
 

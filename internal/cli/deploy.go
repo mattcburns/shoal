@@ -43,6 +43,7 @@ func buildOrchestratorOptions(cfg config.Config, log *slog.Logger, deps deployOr
 		Profiles:               deps.Profiles,
 		ISOBaseURL:             cfg.ISOBaseURL,
 		ISODir:                 cfg.ISODir,
+		ImagePuller:            openImagePuller(cfg),
 		AuthMode:               cfg.RedfishAuthMode,
 		TLSMode:                cfg.RedfishTLSMode,
 		CAFile:                 cfg.RedfishCAFile,
