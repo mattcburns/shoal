@@ -21,7 +21,7 @@
 
 ## Built-in ISO & Zero-Copy VirtualISO Server (`/iso/*`)
 
-Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_BOOTKIT_DIR` is configured:
+Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_LIVE_IMAGE_DIR` is configured:
 
 - **`GET /iso/`** → JSON list of static files in `SHOAL_ISO_DIR` and active zero-copy VirtualISOs (`{"files":[{"name":"...","size":...,"mod_time":"...","virtual":true}]}`).
 - **`GET /iso/<path>`** / **`HEAD /iso/<path>`** → Streams static files or registered zero-copy VirtualISOs (`/iso/jobs/<job-id>.iso`) with `Content-Type: application/octet-stream`, `Accept-Ranges: bytes`, and full `206 Partial Content` HTTP Range support.
@@ -91,7 +91,7 @@ Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_BOOTKIT_DIR` is configured:
   ```
   Key optional fields:
   - `kind`: `"install"` (default) or `"deprovision"` (requires `prep: "wipe_only"`, `wipe_level: "discard"|"zero"`, `approve_destruct: true`, transitions device to `ready` and powers host off on completion).
-  - `iso_url`: Explicit BMC-reachable ISO URL (optional when `agent_plan` + `SHOAL_BOOTKIT_DIR` or a stored `profile_ref` + `SHOAL_ISO_BASE_URL` is used).
+  - `iso_url`: Explicit BMC-reachable ISO URL (optional when `agent_plan` + `SHOAL_LIVE_IMAGE_DIR` or a stored `profile_ref` + `SHOAL_ISO_BASE_URL` is used).
   - `serial_transport`: `"redfish_sol"` (default) or `"tcp_sol"` (requires `serial_target: "<host>:<port>"` for QEMU/KVM lab VMs).
   - `install_strategy`: `"image_write"` (default), `"simulate"`, `"scripted_iso"` (Ubuntu/Flatcar + seed), or `"operator_iso"` (ESXi/Windows coarse timeout).
   - `debug_save_iso`: When `true`, writes the generated per-job ISO and `.layout.txt` sector map to `SHOAL_ISO_DEBUG_DIR` (off by default).

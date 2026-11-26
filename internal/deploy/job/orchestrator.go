@@ -66,7 +66,7 @@ type Orchestrator struct {
 	profiles               profile.Store       // optional; profile approval gate
 	isoBaseURL             string              // resolve profile iso_base → URL
 	isoDir                 string              // optional local directory served at /iso/ for per-job seed ISOs
-	bootkitDir             string              // optional extracted shoal-bootkit-amd64 dir for zero-copy single-ISO VirtualISOs
+	liveImageDir           string              // optional extracted shoal-live-image-amd64 dir for zero-copy single-ISO VirtualISOs
 	isoDebugDir            string              // optional global debug dump dir for generated VirtualISOs (off by default)
 	virtualISOs            VirtualISORegistrar // optional zero-copy VirtualISO HTTP registry
 	imagePuller            ImagePuller         // optional pure-Go OCI v2 puller for agent_plan container steps
@@ -151,7 +151,7 @@ type Options struct {
 	Profiles            profile.Store       // optional profile load/approval
 	ISOBaseURL          string              // optional profile → ISO URL resolve
 	ISODir              string              // optional local dir for per-job seed ISOs (SHOAL_ISO_DIR)
-	BootkitDir          string              // optional extracted bootkit dir for zero-copy single-ISO VirtualISOs
+	LiveImageDir        string              // optional extracted live-image dir for zero-copy single-ISO VirtualISOs
 	ISODebugDir         string              // optional global debug dump dir for generated VirtualISOs (off by default)
 	VirtualISOs         VirtualISORegistrar // optional zero-copy VirtualISO HTTP registry
 	ImagePuller         ImagePuller         // optional OCI v2 puller for container steps in agent_plan
@@ -196,7 +196,7 @@ func NewOrchestrator(opts Options) *Orchestrator {
 		profiles:               opts.Profiles,
 		isoBaseURL:             opts.ISOBaseURL,
 		isoDir:                 opts.ISODir,
-		bootkitDir:             opts.BootkitDir,
+		liveImageDir:           opts.LiveImageDir,
 		isoDebugDir:            opts.ISODebugDir,
 		virtualISOs:            opts.VirtualISOs,
 		imagePuller:            opts.ImagePuller,
@@ -406,7 +406,7 @@ func (o *Orchestrator) prepareStart(ctx context.Context, req models.StartJobRequ
 		}
 	}
 	if req.Kind != models.JobKindDeprovision && strings.TrimSpace(req.ISOURL) == "" {
-		return preparedStart{}, fmt.Errorf("job: iso_url is required (or set SHOAL_BOOTKIT_DIR + SHOAL_ISO_BASE_URL for zero-copy single-ISO agent_plan)")
+		return preparedStart{}, fmt.Errorf("job: iso_url is required (or set SHOAL_LIVE_IMAGE_DIR + SHOAL_ISO_BASE_URL for zero-copy single-ISO agent_plan)")
 	}
 	credRef := req.CredentialRef
 	if credRef == "" {
@@ -1519,14 +1519,14 @@ func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID strin
 	}
 
 	// Mode 1 (preferred, single-CD universal, zero duplicated disk storage):
-	// When SHOAL_BOOTKIT_DIR and a VirtualISORegistrar are configured, assemble
-	// a single dual-boot (UEFI + BIOS) VirtualISO combining the shared bootkit,
+	// When SHOAL_LIVE_IMAGE_DIR and a VirtualISORegistrar are configured, assemble
+	// a single dual-boot (UEFI + BIOS) VirtualISO combining the shared live-image files,
 	// plan.json, and pulled container tarballs, and serve it at /iso/jobs/<jobID>.iso.
-	if strings.TrimSpace(o.bootkitDir) != "" && o.virtualISOs != nil {
+	if strings.TrimSpace(o.liveImageDir) != "" && o.virtualISOs != nil {
 		if strings.TrimSpace(o.isoBaseURL) == "" {
 			return fmt.Errorf("job: virtual single-ISO requires SHOAL_ISO_BASE_URL")
 		}
-		viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.BootkitConfig{Dir: o.bootkitDir}, sources)
+		viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.LiveImageConfig{Dir: o.liveImageDir}, sources)
 		if err != nil {
 			return fmt.Errorf("job: build virtual boot ISO: %w", err)
 		}
@@ -1553,10 +1553,10 @@ func (o *Orchestrator) materializeAgentPlanSeed(ctx context.Context, jobID strin
 		return nil
 	}
 
-	// Mode 2 (fallback when SHOAL_BOOTKIT_DIR is unset): write a per-job seed ISO
+	// Mode 2 (fallback when SHOAL_LIVE_IMAGE_DIR is unset): write a per-job seed ISO
 	// containing plan.json + pulled container tarballs and attach via second_media.
 	if strings.TrimSpace(o.isoDir) == "" || strings.TrimSpace(o.isoBaseURL) == "" {
-		return fmt.Errorf("job: agent_plan requires SHOAL_ISO_DIR and SHOAL_ISO_BASE_URL (or SHOAL_BOOTKIT_DIR + SHOAL_ISO_BASE_URL)")
+		return fmt.Errorf("job: agent_plan requires SHOAL_ISO_DIR and SHOAL_ISO_BASE_URL (or SHOAL_LIVE_IMAGE_DIR + SHOAL_ISO_BASE_URL)")
 	}
 	fileName := jobID + "-plan.iso"
 	dst := filepath.Join(o.isoDir, "seeds", fileName)

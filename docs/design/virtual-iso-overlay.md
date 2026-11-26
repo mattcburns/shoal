@@ -38,7 +38,7 @@ flowchart TB
     end
 
     subgraph Engine2["Engine 2: Live-Image Disk Streaming (Cloudbase Windows & Linux)"]
-        BOOTKIT["Shared Shoal Bootkit<br/>(kernel + initramfs + rootfs)"] --> BISO["BuildBootableVirtualISO<br/>(ISO9660 Level 3 multi-extent)"]
+        LIVEIMG["Shared Shoal Live Image<br/>(kernel + initramfs + rootfs)"] --> BISO["BuildBootableVirtualISO<br/>(ISO9660 Level 3 multi-extent)"]
         DISKIMG["Shared Compressed Disk Image<br/>(e.g. win2022-cloudbase.raw.zst, >4 GB)"] --> BISO
         CFG2["Per-Job Plan + ConfigDrive Files<br/>(meta_data.json + user_data in RAM)"] --> BISO
     end
@@ -128,7 +128,7 @@ Organizations already deploying Windows on bare metal with **Cloudbase-supplied 
 ### 4.2 End-to-End Flow
 ```text
 1. Shoal builds per-job VirtualISO (zero-copy, 1 CD slot):
-   ├── /boot/... + /live/filesystem.squashfs     (Disk: shared SHOAL_BOOTKIT_DIR)
+   ├── /boot/... + /live/filesystem.squashfs     (Disk: shared SHOAL_LIVE_IMAGE_DIR)
    ├── /oci/*.tar                                (Disk: optional shared oci-cache, e.g. perccli/storcli)
    ├── /images/os.raw.gz  (or .raw.zst)          (Disk: shared Cloudbase Windows image, >4 GB via ISO9660 Level 3)
    ├── /shoal/plan.json                          (RAM: wipe -> [optional hardware steps] -> image_write -> config_drive)

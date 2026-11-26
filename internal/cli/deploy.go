@@ -43,7 +43,7 @@ func buildOrchestratorOptions(cfg config.Config, log *slog.Logger, deps deployOr
 		Profiles:               deps.Profiles,
 		ISOBaseURL:             cfg.ISOBaseURL,
 		ISODir:                 cfg.ISODir,
-		BootkitDir:             cfg.BootkitDir,
+		LiveImageDir:           cfg.LiveImageDir,
 		ISODebugDir:            cfg.ISODebugDir,
 		ImagePuller:            openImagePuller(cfg),
 		AuthMode:               cfg.RedfishAuthMode,

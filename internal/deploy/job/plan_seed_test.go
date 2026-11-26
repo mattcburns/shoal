@@ -192,7 +192,7 @@ func TestOrchestratorZeroCopyVirtualSingleISOAndDebugDump(t *testing.T) {
 		Secrets:     sec,
 		NewBMC:      func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
 		Watches:     watch,
-		BootkitDir:  bkDir,
+		LiveImageDir: bkDir,
 		ISOBaseURL:  "http://192.168.1.10:8088/iso",
 		ISODebugDir: dbgDir,
 		VirtualISOs: vreg,

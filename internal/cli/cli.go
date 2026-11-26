@@ -212,7 +212,7 @@ func cmdServe(args []string) int {
 			Profiles:               profStore,
 			ISOBaseURL:             cfg.ISOBaseURL,
 			ISODir:                 cfg.ISODir,
-			BootkitDir:             cfg.BootkitDir,
+			LiveImageDir:           cfg.LiveImageDir,
 			ISODebugDir:            cfg.ISODebugDir,
 			VirtualISOs:            virtISOs,
 			ImagePuller:            openImagePuller(cfg),
@@ -317,14 +317,14 @@ func cmdServe(args []string) int {
 	topMux := http.NewServeMux()
 	topMux.Handle("/", srvAPI.Handler())
 	topMux.Handle("/ui/", uiSrv.Handler())
-	if cfg.ISODir != "" || cfg.BootkitDir != "" {
+	if cfg.ISODir != "" || cfg.LiveImageDir != "" {
 		if cfg.ISODir != "" {
 			if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
 				log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
 			}
 		}
 		topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual(cfg.ISODir, virtISOs)))
-		log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "bootkit", cfg.BootkitDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
+		log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "live_image", cfg.LiveImageDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
 	}
 
 	httpSrv := &http.Server{

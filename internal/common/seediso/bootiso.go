@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// BootkitConfig points to the extracted shoal-bootkit-amd64 files on disk.
+// LiveImageConfig points to the extracted shoal-live-image-amd64 files on disk.
 // A single shared copy on disk backs any number of concurrent per-job VirtualISOs.
-type BootkitConfig struct {
+type LiveImageConfig struct {
 	Dir string // directory containing vmlinuz, initrd.gz, efiboot.img, isolinux.bin, ldlinux.c32, [filesystem.squashfs]
 }
 
@@ -172,11 +172,11 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 }
 
 // BuildBootableVirtualISO constructs a zero-copy dual-boot (UEFI + BIOS El Torito)
-// ISO9660 VirtualISO from a shared Bootkit directory plus per-job root files
+// ISO9660 VirtualISO from a shared live-image directory plus per-job root files
 // (such as plan.json and pulled OCI container img-*.tar archives).
-func BuildBootableVirtualISO(volumeID string, bootkit BootkitConfig, rootFiles []FileSource) (*VirtualISO, error) {
-	if strings.TrimSpace(bootkit.Dir) == "" {
-		return nil, fmt.Errorf("seediso: bootkit directory required")
+func BuildBootableVirtualISO(volumeID string, liveImage LiveImageConfig, rootFiles []FileSource) (*VirtualISO, error) {
+	if strings.TrimSpace(liveImage.Dir) == "" {
+		return nil, fmt.Errorf("seediso: live-image directory required")
 	}
 	volID := sanitizeISOString(volumeID, 32)
 	if volID == "" {
@@ -184,10 +184,10 @@ func BuildBootableVirtualISO(volumeID string, bootkit BootkitConfig, rootFiles [
 	}
 
 	reqFile := func(name string) (string, int64, error) {
-		p := filepath.Join(bootkit.Dir, name)
+		p := filepath.Join(liveImage.Dir, name)
 		st, err := os.Stat(p)
 		if err != nil {
-			return "", 0, fmt.Errorf("seediso: bootkit missing %s: %w", name, err)
+			return "", 0, fmt.Errorf("seediso: live-image missing %s: %w", name, err)
 		}
 		return p, st.Size(), nil
 	}
@@ -218,7 +218,7 @@ func BuildBootableVirtualISO(volumeID string, bootkit BootkitConfig, rootFiles [
 	}
 
 	// Optional containers squashfs rootfs.
-	squashPath := filepath.Join(bootkit.Dir, "filesystem.squashfs")
+	squashPath := filepath.Join(liveImage.Dir, "filesystem.squashfs")
 	var squashSize int64
 	hasSquash := false
 	if st, err := os.Stat(squashPath); err == nil && !st.IsDir() {

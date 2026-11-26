@@ -56,7 +56,7 @@ go run ./cmd/shoal deploy run \
 ```
 
 ## Notes & Teardown
-- **Single-CD `sushy-tools` + custom `plan.json`:** `sushy-tools`' libvirt driver only supports one CD slot (`Cd`). To run custom `plan.json` + container steps on `sushy-tools`, extract `shoal-bootkit-amd64.tar.gz` into `./bootkit`, set `SHOAL_BOOTKIT_DIR=./bootkit`, and start `shoal serve` — Shoal will serve a **zero-copy single bootable VirtualISO** at `/iso/jobs/<job-id>.iso` that mounts cleanly in `sushy-tools`' single CD tray!
+- **Single-CD `sushy-tools` + custom `plan.json`:** `sushy-tools`' libvirt driver only supports one CD slot (`Cd`). To run custom `plan.json` + container steps on `sushy-tools`, extract `shoal-live-image-amd64.tar.gz` into `./live-image`, set `SHOAL_LIVE_IMAGE_DIR=./live-image`, and start `shoal serve` — Shoal will serve a **zero-copy single bootable VirtualISO** at `/iso/jobs/<job-id>.iso` that mounts cleanly in `sushy-tools`' single CD tray!
 - **Debugging:** Pass `-debug-save-iso` (or set `SHOAL_ISO_DEBUG_DIR=./iso-debug`) and `SHOAL_SOL_DEBUG_DIR=./sol-debug` to capture generated ISOs and raw console output.
 - **Teardown:**
   ```bash

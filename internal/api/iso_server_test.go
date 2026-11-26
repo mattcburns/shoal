@@ -84,7 +84,7 @@ func TestVirtualISORegistryServesRangeWithoutDiskDuplication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.BootkitConfig{Dir: bkDir}, []seediso.FileSource{
+	viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.LiveImageConfig{Dir: bkDir}, []seediso.FileSource{
 		{Name: "plan.json", Data: []byte(`{"steps":[{"phase":"IMAGE_WRITE","builtin":"simulate"}]}`)},
 	})
 	if err != nil {

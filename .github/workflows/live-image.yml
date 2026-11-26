@@ -1,4 +1,4 @@
-name: Live Image & Bootkit
+name: Live Image
 
 on:
   workflow_dispatch:
@@ -37,7 +37,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build live ISO and bootkit artifacts
+      - name: Build live ISO and live-image bundle artifacts
         run: |
           mkdir -p dist
           docker buildx build \
@@ -61,7 +61,7 @@ jobs:
           name: shoal-live-amd64-${{ github.event.inputs.flavor || 'containers' }}
           path: |
             dist/shoal-live-amd64.iso
-            dist/shoal-bootkit-amd64.tar.gz
+            dist/shoal-live-image-amd64.tar.gz
             dist/SHA256SUMS
 
       - name: Attach artifacts to GitHub Release on tag
@@ -70,5 +70,5 @@ jobs:
         with:
           files: |
             dist/shoal-live-amd64.iso
-            dist/shoal-bootkit-amd64.tar.gz
+            dist/shoal-live-image-amd64.tar.gz
             dist/SHA256SUMS

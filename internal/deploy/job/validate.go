@@ -26,7 +26,7 @@ func StartJobRequest(r models.StartJobRequest) error {
 	if !deprovision && strings.TrimSpace(r.ISOURL) == "" && len(bytes.TrimSpace(r.AgentPlan)) == 0 {
 		ref := strings.TrimSpace(r.ProfileRef)
 		if ref == "" || ref == "spike" {
-			return fmt.Errorf("validate: iso_url is required (or non-spike profile_ref / agent_plan with SHOAL_BOOTKIT_DIR)")
+			return fmt.Errorf("validate: iso_url is required (or non-spike profile_ref / agent_plan with SHOAL_LIVE_IMAGE_DIR)")
 		}
 	}
 	strategy := strings.TrimSpace(r.InstallStrategy)

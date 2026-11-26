@@ -3,7 +3,7 @@
 # static shoal-agent, and (when SHOAL_LIVE_FLAVOR=containers) a Debian glibc + podman
 # squashfs rootfs into:
 #   - shoal-live-amd64.iso       (dual-boot UEFI + BIOS El Torito ISO)
-#   - shoal-bootkit-amd64.tar.gz (reusable vmlinuz + initrd.gz + efiboot.img + isolinux + shoal-agent)
+#   - shoal-live-image-amd64.tar.gz (reusable vmlinuz + initrd.gz + efiboot.img + isolinux + shoal-agent)
 #   - SHA256SUMS
 set -euo pipefail
 
@@ -294,19 +294,19 @@ xorriso -as mkisofs \
   -no-emul-boot \
   "$ISO_ROOT"
 
-# 5. Export standalone bootkit tarball for custom ISO repackaging.
-BOOTKIT="$WORK/bootkit"
-mkdir -p "$BOOTKIT"
-cp "$KERNEL" "$BOOTKIT/vmlinuz"
-cp "$WORK/initrd.gz" "$BOOTKIT/initrd.gz"
-cp "$WORK/efiboot.img" "$BOOTKIT/efiboot.img"
-cp /usr/lib/ISOLINUX/isolinux.bin "$BOOTKIT/isolinux.bin"
-cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$BOOTKIT/ldlinux.c32"
-cp "$AGENT_BIN" "$BOOTKIT/shoal-agent"
+# 5. Export standalone live-image bundle tarball for zero-copy VirtualISO assembly.
+LIVE_BUNDLE="$WORK/live-image"
+mkdir -p "$LIVE_BUNDLE"
+cp "$KERNEL" "$LIVE_BUNDLE/vmlinuz"
+cp "$WORK/initrd.gz" "$LIVE_BUNDLE/initrd.gz"
+cp "$WORK/efiboot.img" "$LIVE_BUNDLE/efiboot.img"
+cp /usr/lib/ISOLINUX/isolinux.bin "$LIVE_BUNDLE/isolinux.bin"
+cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$LIVE_BUNDLE/ldlinux.c32"
+cp "$AGENT_BIN" "$LIVE_BUNDLE/shoal-agent"
 if [[ -f "$ISO_ROOT/live/filesystem.squashfs" ]]; then
-  cp "$ISO_ROOT/live/filesystem.squashfs" "$BOOTKIT/filesystem.squashfs"
+  cp "$ISO_ROOT/live/filesystem.squashfs" "$LIVE_BUNDLE/filesystem.squashfs"
 fi
-tar -czf "$OUT_DIR/shoal-bootkit-amd64.tar.gz" -C "$BOOTKIT" .
+tar -czf "$OUT_DIR/shoal-live-image-amd64.tar.gz" -C "$LIVE_BUNDLE" .
 
-(cd "$OUT_DIR" && sha256sum shoal-live-amd64.iso shoal-bootkit-amd64.tar.gz > SHA256SUMS)
+(cd "$OUT_DIR" && sha256sum shoal-live-amd64.iso shoal-live-image-amd64.tar.gz > SHA256SUMS)
 ls -lh "$OUT_DIR"

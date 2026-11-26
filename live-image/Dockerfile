@@ -1,5 +1,5 @@
 # Multi-stage reproducible builder for Shoal's dual-boot (UEFI + BIOS) live ISO
-# and standalone kernel/UEFI bootkit. No privileged mode or loop mounts required.
+# and standalone kernel/UEFI live-image bundle. No privileged mode or loop mounts required.
 #
 # Flavors (SHOAL_LIVE_FLAVOR):
 #   - containers (default): minimal Debian glibc squashfs rootfs with podman,

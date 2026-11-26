@@ -135,11 +135,11 @@ go run ./cmd/shoal-agent -plan ./plan.json -work-dir ./tmp-work -sol-out -
 
 ## 6. Get the Bootable Live ISO & Provision a Node
 
-### Get `shoal-bootkit-amd64.tar.gz` (and `shoal-live-amd64.iso`)
+### Get `shoal-live-image-amd64.tar.gz` (and `shoal-live-amd64.iso`)
 1. **GitHub Actions (recommended, works from Windows with zero Docker setup):**
-   - Go to **Actions → Live Image & Bootkit → Run workflow** (choose `containers` flavor).
-   - Download `shoal-bootkit-amd64.tar.gz` (and `shoal-live-amd64.iso` + `SHA256SUMS`) from the workflow artifacts.
-   - Extract `shoal-bootkit-amd64.tar.gz` into `./bootkit` (for zero-copy single-ISO mode) and/or drop `shoal-live-amd64.iso` into `./isos`.
+   - Go to **Actions → Live Image → Run workflow** (choose `containers` flavor).
+   - Download `shoal-live-image-amd64.tar.gz` (and `shoal-live-amd64.iso` + `SHA256SUMS`) from the workflow artifacts.
+   - Extract `shoal-live-image-amd64.tar.gz` into `./live-image` (for zero-copy single-ISO mode) and/or drop `shoal-live-amd64.iso` into `./isos`.
 2. **Local Docker (if Docker is installed):**
    ```bash
    docker buildx build --file live-image/Dockerfile --target artifacts --output type=local,dest=./isos .
@@ -149,7 +149,7 @@ go run ./cmd/shoal-agent -plan ./plan.json -work-dir ./tmp-work -sol-out -
 Make sure your `shoal serve` host IP is reachable from the BMC (e.g. `192.168.1.10`; see [BMC Compatibility & Networking](bmc-compatibility.md) for firewall and SSH reverse-tunnel tips), then start `shoal serve`:
 
 ```bash
-export SHOAL_BOOTKIT_DIR=./bootkit
+export SHOAL_LIVE_IMAGE_DIR=./live-image
 export SHOAL_ISO_DIR=./isos
 export SHOAL_ISO_BASE_URL=http://192.168.1.10:8088/iso
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
@@ -174,9 +174,9 @@ curl -X POST http://192.168.1.10:8088/v1/jobs \
   }'
 ```
 
-When `SHOAL_BOOTKIT_DIR` is set, Shoal automatically:
+When `SHOAL_LIVE_IMAGE_DIR` is set, Shoal automatically:
 1. Pulls any non-`preloaded` OCI container images referenced in `agent_plan` via its pure-Go OCI v2 client (cached under `~/.shoal/oci-cache/`, no Docker required on your workstation).
-2. Registers a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** at `/iso/jobs/<job-id>.iso` backed by your single shared `./bootkit` + `oci-cache` files (**0 bytes of duplicated disk storage**, works on single-CD BMCs like HPE iLO, Supermicro, and `sushy-tools`).
+2. Registers a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** at `/iso/jobs/<job-id>.iso` backed by your single shared `./live-image` + `oci-cache` files (**0 bytes of duplicated disk storage**, works on single-CD BMCs like HPE iLO, Supermicro, and `sushy-tools`).
 3. Mounts that single ISO over Redfish Virtual Media, sets one-time CD boot, attaches SOL (`redfish_sol` or `tcp_sol`), streams `SHOAL|1|...` markers until `DONE`, ejects media, and unregisters the virtual ISO.
 
 > **Debugging a generated ISO:** Set `SHOAL_ISO_DEBUG_DIR=./iso-debug` globally or pass `-debug-save-iso` / `"debug_save_iso": true` per deploy (off by default) to write `<job-id>.iso` + `<job-id>.layout.txt` to disk.

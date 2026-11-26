@@ -34,7 +34,7 @@ func TestBuildBootableVirtualISOElToritoAndSeek(t *testing.T) {
 	}
 	planBytes := []byte(`{"steps":[{"phase":"RAID","image":"nexus/perccli:1"}]}`)
 
-	viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.BootkitConfig{Dir: bkDir}, []seediso.FileSource{
+	viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.LiveImageConfig{Dir: bkDir}, []seediso.FileSource{
 		{Name: "plan.json", Data: planBytes},
 		{Name: "img-0.tar", Path: tarPath},
 	})

@@ -29,12 +29,12 @@ SHOAL|1|<seq>|<iso8601_utc>|<phase>|<percent>|<state>|<detail>
 You never need to rebuild `shoal-live-amd64.iso` to change steps — and you don't need a dual-CD BMC either.
 
 ### Zero-Copy Single-ISO Mode (Recommended — works on HPE iLO, Supermicro, Dell, OpenBMC, `sushy-tools`)
-Extract `shoal-bootkit-amd64.tar.gz` once into a folder and set `SHOAL_BOOTKIT_DIR`:
+Extract `shoal-live-image-amd64.tar.gz` once into a folder and set `SHOAL_LIVE_IMAGE_DIR`:
 ```bash
-export SHOAL_BOOTKIT_DIR=~/.shoal/bootkit
+export SHOAL_LIVE_IMAGE_DIR=~/.shoal/live-image
 export SHOAL_ISO_BASE_URL=http://<shoal-host>:8088/iso
 ```
-When a job starts with `-plan ./plan.json` (or `"agent_plan": { ... }` in `POST /v1/jobs`), Shoal builds a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** (`internal/common/seediso`) backed directly by the single shared bootkit files and `~/.shoal/oci-cache/*.tar` on disk:
+When a job starts with `-plan ./plan.json` (or `"agent_plan": { ... }` in `POST /v1/jobs`), Shoal builds a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** (`internal/common/seediso`) backed directly by the single shared live-image bundle and `~/.shoal/oci-cache/*.tar` on disk:
 - **0 bytes of duplicated per-job ISO storage** — serves `GET`/`HEAD`/`Range` (`206 Partial Content`) straight from `/iso/jobs/<job-id>.iso` via `io.ReadSeeker`.
 - **Works on any single-CD BMC** (no `second_media` slot needed).
 - **Automatic cleanup:** Unregisters `/iso/jobs/<job-id>.iso` as soon as the job finishes and Virtual Media is ejected.
@@ -46,8 +46,8 @@ To inspect the exact bytes and El Torito sector map of a generated virtual ISO:
 
 Shoal writes `<job-id>.iso` (bootable directly in QEMU/OVMF or inspectable with `xorriso -indev ... -report_el_torito plain`) and `<job-id>.layout.txt` (human-readable LBA/extent map).
 
-### Fallback Dual-CD Seed Mode (when `SHOAL_BOOTKIT_DIR` is unset)
-If `SHOAL_BOOTKIT_DIR` is unset and `SHOAL_ISO_DIR` is set, Shoal generates `<SHOAL_ISO_DIR>/seeds/<job-id>-plan.iso` and attaches it via `second_media` (and removes it automatically on terminal cleanup).
+### Fallback Dual-CD Seed Mode (when `SHOAL_LIVE_IMAGE_DIR` is unset)
+If `SHOAL_LIVE_IMAGE_DIR` is unset and `SHOAL_ISO_DIR` is set, Shoal generates `<SHOAL_ISO_DIR>/seeds/<job-id>-plan.iso` and attaches it via `second_media` (and removes it automatically on terminal cleanup).
 
 Example `plan.json`:
 
@@ -147,7 +147,7 @@ When running inside the live ISO, `shoal-agent` and `/sbin/shoal-live-init` supp
 
 ---
 
-## 4. Building the Live ISO & Bootkit
+## 4. Building the Live ISO & Live-Image Bundle
 
 All Linux packaging is isolated inside [`live-image/Dockerfile`](../live-image/Dockerfile) and [`live-image/build.sh`](../live-image/build.sh) — no privileged Docker mode or loop mounts are needed.
 
@@ -157,12 +157,12 @@ All Linux packaging is isolated inside [`live-image/Dockerfile`](../live-image/D
 
 ### Outputs
 - **`shoal-live-amd64.iso`**: Dual-boot (UEFI El Torito `efiboot.img` + BIOS `isolinux`) live ISO with kernel, storage/CD/NVMe/RAID modules, and static `shoal-agent`.
-- **`shoal-bootkit-amd64.tar.gz`**: Reusable tarball containing `vmlinuz`, `initrd.gz`, `efiboot.img`, `isolinux.bin`, `ldlinux.c32`, and `shoal-agent` for custom repackaging.
+- **`shoal-live-image-amd64.tar.gz`**: Reusable tarball containing `vmlinuz`, `initrd.gz`, `efiboot.img`, `isolinux.bin`, `ldlinux.c32`, `filesystem.squashfs`, and `shoal-agent` for zero-copy `VirtualISO` assembly.
 - **`SHA256SUMS`**: Checksums for both artifacts.
 
 ### Trigger via GitHub Actions
 Run **[`.github/workflows/live-image.yml`](../.github/workflows/live-image.yml)**:
-- Manually via **Actions → Live Image & Bootkit → Run workflow** (choose `simulate`, `prep`, or `write`).
+- Manually via **Actions → Live Image → Run workflow** (choose `simulate`, `prep`, or `write`).
 - Automatically on any `v*` git tag push (also attaches all artifacts to the GitHub Release).
 
 ### Build Locally with Docker

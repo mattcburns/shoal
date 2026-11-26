@@ -49,7 +49,7 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 
 ### Key Design Choices
 - **Minimal dependencies**: Only `golang.org/x/crypto` (for SSH SOL) and `golang.org/x/sys` (transitive + Linux `BLKDISCARD` ioctl). Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, Ollama/OpenAI HTTP clients, JSON/JSONL persistence, HTTP API, ISO file server, and Web UI are all pure Go stdlib.
-- **Zero-copy single-ISO provisioning**: With `SHOAL_BOOTKIT_DIR` configured, Shoal combines one shared bootkit + `plan.json` + cached OCI `.tar` container images into a single bootable UEFI+BIOS `VirtualISO` served at `/iso/jobs/<job-id>.iso` — **0 bytes of duplicated disk storage** and works on every single-CD BMC (HPE iLO, Supermicro, Dell iDRAC, OpenBMC, `sushy-tools`).
+- **Zero-copy single-ISO provisioning**: With `SHOAL_LIVE_IMAGE_DIR` configured, Shoal combines one shared live-image bundle + `plan.json` + cached OCI `.tar` container images into a single bootable UEFI+BIOS `VirtualISO` served at `/iso/jobs/<job-id>.iso` — **0 bytes of duplicated disk storage** and works on every single-CD BMC (HPE iLO, Supermicro, Dell iDRAC, OpenBMC, `sushy-tools`).
 - **Zero external services required**: Durable local file stores (atomic JSON + append-only JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), including all telemetry (`events.jsonl`, `sensors.jsonl`, `firmware.jsonl`, `job_logs.jsonl`, `power.json`) and AI few-shot learning (`fewshot/`).
 
 ---
@@ -94,7 +94,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and login password for `/ui/*`. Does **not** gate `/iso/`. |
 | `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). |
-| `SHOAL_BOOTKIT_DIR` | *(empty)* | Extracted `shoal-bootkit-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** (`/iso/jobs/<id>.iso`) for every single-CD BMC with 0 duplicated disk storage. |
+| `SHOAL_LIVE_IMAGE_DIR` | *(empty)* | Extracted `shoal-live-image-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** (`/iso/jobs/<id>.iso`) for every single-CD BMC with 0 duplicated disk storage. |
 | `SHOAL_ISO_BASE_URL` | *(empty)* | Public BMC-reachable HTTP prefix for Virtual Media (e.g. `http://192.168.1.10:8088/iso`). |
 | `SHOAL_ISO_DEBUG_DIR` | *(empty)* | Opt-in global debug directory (off by default). Writes generated per-job `.iso` and `.layout.txt` sector map to disk for inspection. Also triggerable per job via `-debug-save-iso` / `debug_save_iso: true`. |
 | `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job ISOs. |
@@ -152,10 +152,10 @@ internal/
   discover/               # Hybrid discovery pipeline, live Redfish probe, adapters, gate, merge
   observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (redfish_sol + tcp_sol)
   ui/                     # Server-rendered built-in Web UI (/ui/*)
-live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bootkit
+live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
 lab/                      # Lightweight Ansible-free KVM + sushy-tools Redfish testbed
 prompts/                  # Embedded AI prompts, JSON schemas, and few-shot seeds
-.github/workflows/        # CI (Ubuntu + Windows matrix) and Live Image & Bootkit release workflow
+.github/workflows/        # CI (Ubuntu + Windows matrix) and Live Image release workflow
 docs/                     # Quickstart, Live Image, API, and BMC Compatibility guides
 ```
 
