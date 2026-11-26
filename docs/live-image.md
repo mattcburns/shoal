@@ -9,7 +9,7 @@ Shoal's live provisioning environment combines a reproducible dual-boot (UEFI + 
 `cmd/shoal-agent` is a CGO-free Linux binary (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`, ~4.7 MB) baked into the live ISO. It acts as the **inner step runner** during a single boot, while `shoal` (`internal/deploy/job`) acts as the **outer orchestrator** across reboots and BMC lifecycle states.
 
 ### SOL Marker Protocol
-`shoal-agent` emits strictly-sequenced `SHOAL|1|...` lines to stdout and `/dev/ttyS0` (or `-sol-out`):
+`shoal-agent` emits strictly-sequenced `SHOAL|1|...` lines to stdout and `/dev/ttyS0` (or `-sol-out`). See **[SOL Marker Protocol & Parser Specification](sol-protocol.md)** for full field validation rules, reserved phases, and OS installer snippets:
 
 ```text
 SHOAL|1|<seq>|<iso8601_utc>|<phase>|<percent>|<state>|<detail>

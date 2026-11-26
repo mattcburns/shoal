@@ -7,9 +7,11 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 ### Documentation Index
 - **[Quickstart Guide](docs/quickstart.md)** — Windows (PowerShell) & Linux/macOS (bash) hands-on walkthrough
 - **[Live Image, `shoal-agent` & Zero-Copy VirtualISO](docs/live-image.md)** — `plan.json` steps, on-the-fly OCI container bundling, zero-copy single-ISO boot, and debug dumps
+- **[SOL Marker Protocol & Parser Spec](docs/sol-protocol.md)** — exact `SHOAL|1|...` wire grammar, field validation rules, control phases, and OS installer snippets
 - **[HTTP API & Web UI Reference](docs/api.md)** — `/v1/*` JSON endpoints, `/ui/*` Web UI, and `/iso/*` Range server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[KVM + `sushy-tools` Lab](lab/README.md)** — 2-minute Ansible-free Redfish + Virtual Media + `tcp_sol` testbed on any Linux KVM server
+- **[Architecture & Design Docs](docs/design/)** — VirtualISO overlay/streaming, lifecycle workflows, firmware/config, artifact delivery, and resilience specs
 
 ---
 
