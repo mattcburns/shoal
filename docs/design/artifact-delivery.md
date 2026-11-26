@@ -82,10 +82,11 @@ Mirrors `SHOAL_OCI_*` so configuration stays dead-simple:
 
 ## 6. Summary of Shoal's Complete Architecture Suite
 
-All six design documents fit together with zero overlap and zero external Go dependencies:
+All seven design documents fit together with zero overlap and zero external Go dependencies:
 1. [virtual-iso-overlay.md](./virtual-iso-overlay.md) — Zero-copy `VirtualISO` engines (ESXi 8, ESX 9, Cloudbase Windows, Ubuntu 22.04+, Flatcar, + static ISO pass-through)
 2. [lifecycle-workflows.md](./lifecycle-workflows.md) — Ironic-style state machine, self-describing primitives, unified embedded/customer workflows, multi-boot `reboot_after`, and reliable SOL `DATA` framing
 3. [firmware-and-config.md](./firmware-and-config.md) — Imperative OOB Redfish (`SimpleUpdate`, `bios_set`, `bmc_set`) + in-band container/zero-copy `/cdrom/payloads/` updates & read-only Redfish inventory queries
 4. [artifact-delivery.md](./artifact-delivery.md) — Pull-and-cache `ArtifactRef` (`SHOAL_ISO_DIR` + remote/presigned URLs with singleflight, SHA-256 verification, and LRU eviction)
 5. [resilience-and-failure-modes.md](./resilience-and-failure-modes.md) — Crash recovery, graceful drain upgrades, anti-bricking firmware guards, SOL reconnects, and atomic persistence
 6. [app-observability.md](./app-observability.md) — Pure-Go OTLP/HTTP tracing (including air-gapped SOL span reconstruction), Prometheus metrics, correlated `slog`, and local trace ring buffer
+7. [live-image-architecture.md](./live-image-architecture.md) — Live-image boot sequence, unprivileged build pipeline, real-hardware drivers, and 4-tier extension model
