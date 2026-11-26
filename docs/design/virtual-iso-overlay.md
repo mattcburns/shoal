@@ -46,7 +46,7 @@ flowchart TB
     OV --> HTTP["shoal serve /iso/jobs/&lt;id&gt;.iso<br/>http.ServeContent (HEAD + Range 206)"]
     BISO --> HTTP
     HTTP -- "Redfish Virtual Media (1 CD slot)" --> BMC["BMC (iLO / iDRAC / Supermicro / sushy-tools)"]
-    BMC -- "SOL (SHOAL|1|...|PROGRESS / DONE)" --> OBS["Shoal Observe + HandleTerminal<br/>(eject media + Unregister VirtualISO)"]
+    BMC -- "SOL (SHOAL|1|...|<phase>|<pct>|OK / DONE)" --> OBS["Shoal Observe + HandleTerminal<br/>(eject media + Unregister VirtualISO)"]
 ```
 
 ---
@@ -62,7 +62,7 @@ flowchart TB
 - **Deterministic completion over SOL** for both engines (eliminating blind 60-minute `operator_iso` timeouts).
 
 ### Non-Goals
-- Writing a full UDF 1.02 filesystem compiler from scratch (Cloudbase disk imaging avoids Windows Setup ISOs entirely; see §4.5 for optional fallback strategies if an unmodified Windows Setup ISO is ever needed).
+- Writing a full UDF 1.02 filesystem compiler from scratch (Cloudbase disk imaging avoids Windows Setup ISOs entirely; see §4.4 for optional fallback strategies if an unmodified Windows Setup ISO is ever needed).
 - Bypassing or re-signing UEFI Secure Boot binaries.
 - Hosting ESXi VIB slipstreaming (custom vendor VIBs should be baked into the base ESXi/ESX ISO once using Broadcom's Image Builder, then used as the read-only base ISO here).
 
@@ -134,8 +134,8 @@ Organizations already deploying Windows on bare metal with **Cloudbase-supplied 
    ├── /shoal/plan.json                          (RAM: wipe -> [optional hardware steps] -> image_write -> config_drive)
    └── /shoal/config-drive/                      (RAM: per-host meta_data.json, user_data, network_data.json)
 
-2. BMC boots Shoal Live Image from /iso/jobs/<id>.iso.
-3. shoal-agent runs plan steps while streaming SOL heartbeats (SHOAL|1|...|PROGRESS):
+2. BMC boots Shoal Live Image from /iso/jobs/<id>.iso (/mnt/cdrom symlinked at /cdrom).
+3. shoal-agent runs plan steps while streaming SOL markers (SHOAL|1|<seq>|<ts>|<phase>|<pct>|OK|<detail>):
    a. [Optional] Hardware setup container steps (RAID config, NIC firmware, BIOS checks)
    b. wipe: clean target disk signatures / discard blocks
    c. image_write: stream-decompress /cdrom/images/os.raw.gz -> /dev/nvme0n1 (zero tmpfs staging)
@@ -200,7 +200,7 @@ Flatcar's official bare-metal image (`flatcar_production_image.bin.bz2`, ~500 MB
 #### E. BMC Virtual Media Throughput & Stall-Watcher Math
 - Modern BMCs (HPE iLO 5/6, Dell iDRAC9, Supermicro X12+) stream HTTP Redfish Virtual Media at **~10–30 MB/s**.
 - A **5 GB** compressed Cloudbase Windows image streams and writes in **~3–8 minutes** — typically faster than booting a Windows Setup ISO + WinPE (15–25 minutes).
-- Because `shoal-agent` emits `SHOAL|1|...|PROGRESS|<pct>|...` over SOL every few seconds during `image_write`, Shoal's activity-based stall watcher sees continuous progress and never triggers false timeouts even on slower (5 MB/s) BMCs.
+- Because `shoal-agent` emits `SHOAL|1|<seq>|<ts>|IMAGE_WRITE|<pct>|OK|...` (plus 15s `HEARTBEAT`s) over SOL during `image_write`, Shoal's activity-based stall watcher sees continuous progress and never triggers false timeouts even on slower (5 MB/s) BMCs.
 - **Completion semantics:** Unlike ESXi (where completion happens at the end of the installer's `%post`), with Engine 2 `shoal-agent` emits `SHOAL|1|...|DONE` immediately upon verified disk write + `config-2` creation. Shoal ejects Virtual Media and reboots the host straight into Windows Sysprep/Cloudbase-Init. *(Optional future enhancement: a `wait_firstboot_sol` mode where PowerShell `user_data` writes a second-stage `SHOAL|1|...|DONE` to `\\.\COM1`.)*
 
 ### 4.4 Fallback Note: Official Microsoft Windows Setup ISOs (UDF 1.02)
@@ -225,7 +225,7 @@ POST /v1/devices/PROLIANT-01/actions/deploy
     {
       "name": "deploy-windows",
       "engine": "live_agent",
-      "disk_image": { "file": "windows-2022-cloudbase.raw.gz" },
+      "disk_image": "windows-2022-cloudbase.raw.gz",
       "config_drive": {
         "meta_data": "{\"uuid\":\"...\",\"hostname\":\"win-prod-01\",\"admin_pass\":\"...\"}",
         "network_data": "{\"links\":[...],\"networks\":[...]}",
@@ -257,7 +257,7 @@ POST /v1/devices/PROLIANT-02/actions/deploy
 }
 ```
 **Two-stage (RAID / wipe prep before ESXi/ESX 9):** Expressed cleanly as a two-stage workflow (`stages: [{ engine: "live_agent", ... }, { engine: "iso_overlay", ... }]`):
-1. **Stage 1 (`live_agent`):** Boots Shoal's live image → runs RAID container (`perccli` / `storcli` / `ssacli`) + optional `wipe` → emits `STAGE_DONE`.
+1. **Stage 1 (`live_agent`):** Boots Shoal's live image → runs RAID container (`perccli` / `storcli` / `ssacli`) + optional `wipe` → emits `DONE` (`Orchestrator` sees `stage 0 < len(stages)-1` and advances to Stage 2).
 2. **Stage 2 (`iso_overlay`):** Shoal swaps the single CD slot to `/iso/jobs/<id>.iso` (the zero-copy ESXi/ESX 9 overlay) → reboots → ESXi installs to the newly created RAID volume → `%post` emits `DONE` → Shoal ejects Virtual Media and transitions to `active`.
 
 ### 5.3 Engine 2 (`live_agent`): Flatcar Container Linux + Ignition
@@ -301,7 +301,7 @@ POST /v1/devices/NODE-05/actions/deploy
     {
       "name": "custom-iso",
       "engine": "static_iso",
-      "iso_url": "http://192.168.10.5:8088/iso/custom-image.iso",
+      "iso": "http://192.168.10.5:8088/iso/custom-image.iso",
       "completion": "timeout",
       "timeout": "45m"
     }
@@ -332,17 +332,19 @@ POST /v1/devices/NODE-05/actions/deploy
 ## 6. Proposed Go Interfaces & Integration
 
 ### 6.1 `internal/common/seediso`
-1. **Extend `isoExtent` in `bootiso.go` with `fileOffset int64`** (default `0`, preserving existing behavior):
+1. **Extend `isoExtent` & `virtualISOReader` in `bootiso.go`:**
    ```go
    type isoExtent struct {
        start      int64
        end        int64
        data       []byte
        path       string
-       fileOffset int64 // byte offset within path (enables zero-copy slices of a base ISO)
+       fileOffset int64 // byte offset within path (default 0; enables zero-copy slices of a base ISO)
        label      string
    }
    ```
+   - Cache open `*os.File` handles lazily inside `virtualISOReader` (closed in `virtualISOReader.Close()`) instead of opening/closing `ext.path` on every `Read()` call so 5–8 GB image streams avoid ~200k open/close syscalls.
+   - Change `sectorsFor` to accept `int64` (avoiding 32-bit `int` overflow) and support arbitrary slash-separated subdirectories (`/shoal/*`, `/images/*`, `/oci/*`, `/payloads/*`) and multi-sector directories in `BuildBootableVirtualISO`.
 2. **Add ISO9660 Level 3 multi-extent directory encoding in `bootiso.go`:**
    - When `file.Size > maxSingleExtentSize` (`0xFFFFF800`), emit `ceil(size / maxSingleExtentSize)` consecutive directory records with `flags = 0x80` on all non-final extents and `0x00` on the final extent.
    - Update `VirtualISO` PVD volume space size and extent builder to handle >4 GiB files seamlessly.
@@ -365,19 +367,22 @@ POST /v1/devices/NODE-05/actions/deploy
    func BuildOverlayVirtualISO(base *BaseISOIndex, overrides []FileSource) (*VirtualISO, error)
    ```
 
-### 6.2 `internal/agent` (Engine 2 — `select_disk`, `config_drive`, & `ignition` Builtins)
+### 6.2 `internal/agent` & `live-image/` (Engine 2 Builtins & Packaging)
 Extend `Step` in `internal/agent/plan.go` (matching existing `builtin` / `target` / `source` conventions):
-- **`image_write` (.bz2 addition):** Add stdlib `compress/bzip2` alongside `compress/gzip` so official Flatcar `.bin.bz2` images stream natively.
+- **`image_write` (.bz2 / .zst addition):** Add stdlib `compress/bzip2` alongside `compress/gzip` so official Flatcar `.bin.bz2` images stream natively (plus optional `.zst` via `zstdcat` in the `containers` rootfs).
 - **`select_disk`:** Inspects `/sys/block` using `Selector` (`policy`, `transport`, `model_glob`, `min_size_gb`, `max_size_gb`) and writes `{"TARGET_DISK": "<path>"}` into `/shoal/work/vars.json`.
 - **`config_drive`:** Runs `sgdisk -e <target>`, creates a `size_mb` (default 32 MB) FAT32 partition labeled `label` (default `"config-2"`) at the end of `<target>`, copies `<source>/*` into `/openstack/latest/`, and syncs. Works identically for **Cloudbase-Init (Windows)** and **`cloud-init` (Ubuntu 22.04+)**.
 - **`ignition`:** Runs `sgdisk -e <target>`, mounts Flatcar's existing `PARTLABEL=OEM` partition, copies `<source>` to `<oem>/config.ign`, ensures `flatcar/first_boot` on `PARTLABEL=EFI-SYSTEM`, and syncs.
+- **`live-image/` updates required (`containers` flavor):**
+  - `live-image/Dockerfile` (`rootfs-build`): add `gdisk` (`sgdisk`), `dosfstools` (`mkfs.vfat`), `btrfs-progs`, `e2fsprogs`, `zstd`, `smartmontools`, `ethtool`, `ipmitool`. *(Note: the initramfs-only `slim` flavor remains limited to `simulate`/`wipe`/`image_write`.)*
+  - `live-image/build.sh`: include `btrfs` and `ext4` kernel modules in `MODULES` (required to mount Flatcar's `PARTLABEL=OEM`), symlink `/cdrom -> /mnt/cdrom` so `/cdrom/...` paths work identically to `/mnt/cdrom/...`, and check `/cdrom/shoal/plan.json` + `/cdrom/oci/*.tar`.
 
 ### 6.3 Workflow Stage Structs & `Orchestrator`
-Stage engine payloads live directly on `WorkflowStage` (replacing flat top-level fields and the legacy `install_strategy` enum):
+Stage engine payloads live directly on `WorkflowStage`, using `ArtifactRef` from [artifact-delivery.md](./artifact-delivery.md) (accepting a shorthand filename/URL string or `{url, file, sha256, filename}`):
 1. **`iso_overlay` stage (Engine 1):**
    ```go
    type ISOOverlayStage struct {
-       BaseISO         string            `json:"base_iso"`
+       BaseISO         ArtifactRef       `json:"base_iso"`
        Preset          string            `json:"preset,omitempty"`            // "esxi" | "esx" | "ubuntu" | "rhel" | ""
        InjectSOLMarker bool              `json:"inject_sol_marker,omitempty"`
        Kickstart       string            `json:"kickstart,omitempty"`         // RAM-only secret
@@ -387,7 +392,8 @@ Stage engine payloads live directly on `WorkflowStage` (replacing flat top-level
 2. **`live_agent` stage (Engine 2):**
    ```go
    type LiveAgentStage struct {
-       DiskImage   *DiskImageSource  `json:"disk_image,omitempty"`   // zero-copy /images/<basename> (supports >4 GiB)
+       DiskImage   *ArtifactRef      `json:"disk_image,omitempty"`   // zero-copy /images/<filename> (supports >4 GiB)
+       Payloads    []ArtifactRef     `json:"payloads,omitempty"`     // zero-copy /payloads/<filename> (firmware/tools)
        ConfigDrive *ConfigDriveFiles `json:"config_drive,omitempty"` // RAM-only /shoal/config-drive/*
        Ignition    string            `json:"ignition,omitempty"`     // RAM-only /shoal/ignition/config.ign
        Steps       []agent.Step      `json:"steps"`
@@ -396,9 +402,9 @@ Stage engine payloads live directly on `WorkflowStage` (replacing flat top-level
 3. **`static_iso` stage (Option 3):**
    ```go
    type StaticISOStage struct {
-       ISOURL     string `json:"iso_url"`
-       Completion string `json:"completion,omitempty"` // "markers" (default) | "timeout"
-       Timeout    string `json:"timeout,omitempty"`    // Go duration when completion == "timeout"
+       ISO        ArtifactRef `json:"iso"`                  // local SHOAL_ISO_DIR file or remote URL
+       Completion string      `json:"completion,omitempty"` // "markers" (default) | "timeout"
+       Timeout    string      `json:"timeout,omitempty"`    // Go duration when completion == "timeout"
    }
    ```
    - `Orchestrator` executes `stages[0..N]` in order, registers per-stage zero-copy `VirtualISO`s on `/iso/jobs/<jobID>.iso`, honors `SHOAL_ISO_DEBUG_DIR` / `debug_save_iso` (off by default), and runs mandatory `CleanupMediaAndBoot` + `Unregister` in `HandleTerminal`.
@@ -428,9 +434,9 @@ Stage engine payloads live directly on `WorkflowStage` (replacing flat top-level
 
 ---
 
-## 9. Open Questions for Review
+## 9. Locked Design Decisions
 
-1. **Implementation order:** Should we build **Engine 1 (ESXi/ESX 9 ISO9660 overlay)** and **Engine 2 (ISO9660 Level 3 >4 GiB + `config_drive` step)** together in one milestone, or land one first and validate it on hardware before the other?
-2. **Automatic ESXi/ESX SOL marker injection:** Should Shoal automatically append the `%post` `SHOAL|1|...|DONE` snippet to `KS.CFG` by default (with an opt-out flag), or leave it to the operator's Kickstart template?
-3. **Templating:** Should Shoal accept raw rendered `KS.CFG` / `meta_data.json` / `user_data` strings only, or also support simple Go `text/template` variables (e.g. `{{.Hostname}}`, `{{.MgmtIP}}`, `{{.VLAN}}`) populated from device/job metadata?
-4. **Cloudbase image compression format:** Do you want to standardize on `.raw.gz` (100% pure-Go `compress/gzip` in `shoal-agent`), or also support `.raw.zst` (faster & smaller, via `zstdcat` in the live-image rootfs)?
+1. **Unified single-CD engines:** Engine 1 (`iso_overlay`), Engine 2 (`live_agent`), and Option 3 (`static_iso`) replace legacy dual-CD `second_media` / `scripted_iso` and the `install_strategy` enum with no backwards-compatibility baggage.
+2. **ESXi/ESX SOL marker injection:** Supported via `inject_sol_marker: true` (enabled in built-in `deploy-esxi` / `deploy-esx` workflows, optional for custom workflows).
+3. **Workflow input templating:** Workflows render declared `inputs` (`{{.base_iso}}`, `{{.kickstart}}`, etc.) via Go `text/template` at job start while scrubbing `"secret": true` inputs from durable storage.
+4. **Compression formats:** Support raw, `.gz` (`compress/gzip`), and `.bz2` (`compress/bzip2`) in pure Go inside `shoal-agent`, plus `.zst` via `zstdcat` in the `containers` live-image rootfs.

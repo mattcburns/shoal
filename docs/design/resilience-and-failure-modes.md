@@ -1,6 +1,6 @@
 # Design: Failure Modes, Crash Recovery, Upgrades & Resilience
 
-**Status:** Draft for Review  
+**Status:** Approved — Aligned with Architecture Suite  
 **Related:** [virtual-iso-overlay.md](./virtual-iso-overlay.md), [lifecycle-workflows.md](./lifecycle-workflows.md), [firmware-and-config.md](./firmware-and-config.md), [artifact-delivery.md](./artifact-delivery.md)  
 **Scope:** Systematically analyzing what can go wrong across Shoal's single-binary, zero-copy `VirtualISO` + Redfish + SOL architecture — service crashes, binary/live-image upgrades, mid-provision failures, flaky SOL/BMCs, dangerous firmware flash interruptions, and local disk corruption — and specifying concrete, lightweight mitigations for each.
 
@@ -49,7 +49,7 @@ To upgrade the single `shoal` binary without killing active installs:
 2. While draining:
    - `GET /readyz` immediately returns **`503 Service Unavailable`** (`{"status":"draining","active_jobs":3}`).
    - All new mutating action requests (`POST /v1/devices/*/actions/*`) return **`503 Service Unavailable`** with `Retry-After: 30`.
-   - Read endpoints (`GET /v1/*`, `/ui/*`), `/iso/jobs/*`, active SOL watches, and in-flight jobs continue running normally until completion.
+   - Read endpoints (`GET /v1/*`, `/ui/*`), `/iso/jobs/*`, `/iso/cache/*`, active SOL watches, and in-flight jobs continue running normally until completion. *(Note for `internal/cli/cli.go`: the first `SIGTERM` must enter drain mode and keep `httpSrv` serving `/iso/*` until `Orchestrator.Drain` finishes, calling `httpSrv.Shutdown` only after `active_jobs == 0`.)*
 3. As soon as `active_jobs == 0`, Shoal flushes all stores and exits `0` cleanly so systemd/supervisor starts the new binary.
 4. A **second `SIGTERM` / `SIGINT`** (or `SHOAL_DRAIN_TIMEOUT` expiry) forces immediate exit; the new binary's startup orphan reconciler cleans up any remaining jobs safely.
 
@@ -84,7 +84,7 @@ Before issuing `ForceRestart` on a server, `Orchestrator` verifies:
 
 1. **SOL Reconnect Across Reboots & Transient Drops:**
    - BMC SSH SOL (`vsp` on HPE iLO, `console com2` on iDRAC, `cd /system1/sol1` on Supermicro) frequently drops momentarily when a server resets or switches from UEFI → Linux kernel.
-   - `Orchestrator` retries SOL stream reconnects with bounded exponential backoff (`1s → 2s → 4s → 8s`, up to `maxSOLReopens`) during expected reboot windows (stage start, `PREP_DONE` → Stage 2, and `REBOOT_REQUIRED` multi-boot resume) before declaring `ReasonTransport`.
+   - `Orchestrator` retries SOL stream reconnects with bounded exponential backoff (`1s → 2s → 4s → 8s`, up to `maxSOLReopens`) during expected reboot windows (stage start, intermediate stage `DONE` → `stages[i+1]`, and `REBOOT_REQUIRED` multi-boot resume) before declaring `ReasonTransport`.
 2. **Reliable Deep-Inspect `DATA` Framing:**
    - Covered in [lifecycle-workflows.md](./lifecycle-workflows.md) §5: `printk` quieting, ≤64-char paced lines, per-chunk CRC32, whole-payload SHA-256, and `SHOAL_ACK`/`SHOAL_NACK` selective retransmit.
 3. **Zombie Virtual Media Prevention (`cleanup_pending: true`):**

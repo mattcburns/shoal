@@ -19,7 +19,7 @@ Instead, Shoal mirrors the exact same pattern it already uses for OCI container 
 
 ## 2. Unified `ArtifactRef` Schema
 
-Every workflow stage field that references an ISO, disk image, or firmware file (`iso_overlay.base_iso`, `live_agent.disk_image`, `live_agent.payloads[]`, `redfish.firmware_update.file`, `static_iso.iso_url`) accepts a unified **`ArtifactRef`** (either a shorthand string or an object):
+Every workflow stage field that references an ISO, disk image, or firmware file (`iso_overlay.base_iso`, `live_agent.disk_image`, `live_agent.payloads[]`, `redfish.firmware_update.file`, `static_iso.iso`) accepts a unified **`ArtifactRef`** with custom JSON unmarshaling (accepting either a shorthand string or `{url, file, sha256, filename}`):
 
 ```json
 // Shorthand string: local filename in SHOAL_ISO_DIR OR bare http(s):// URL
@@ -55,6 +55,9 @@ Pure Go stdlib (~200 LOC, zero external dependencies):
    - Optional `SHOAL_ARTIFACT_CACHE_MAX_GB` (e.g. `100`, `0` = unbounded) triggers LRU eviction of unpinned cached files whenever a new download would exceed the cap.
 4. **Progress Visibility:**
    - Download progress emits structured job events/status (`phase: "ARTIFACT_PULL"`, percent) so `GET /v1/jobs/{id}` shows clear progress while pulling a multi-GB image before booting the BMC.
+5. **HTTP Serving for Direct BMC Pulls (`/iso/cache/<key>/<filename>`):**
+   - For `VirtualISO` stages (`iso_overlay`, `live_agent`), `seediso` reads cached files directly from disk via `File.ReadAt`.
+   - For direct BMC pulls (`redfish` `SimpleUpdate` and `static_iso` backed by a remote URL), `internal/api/iso_server.go` exposes a read-only `/iso/cache/<key>/<filename>` route with full HTTP `Range` (`206`) support for pinned/cached items.
 
 ---
 
@@ -79,8 +82,9 @@ Mirrors `SHOAL_OCI_*` so configuration stays dead-simple:
 
 ## 6. Summary of Shoal's Complete Architecture Suite
 
-All four design documents now fit together with zero overlap and zero external Go dependencies:
+All five design documents fit together with zero overlap and zero external Go dependencies:
 1. [virtual-iso-overlay.md](./virtual-iso-overlay.md) — Zero-copy `VirtualISO` engines (ESXi 8, ESX 9, Cloudbase Windows, Ubuntu 22.04+, Flatcar, + static ISO pass-through)
 2. [lifecycle-workflows.md](./lifecycle-workflows.md) — Ironic-style state machine, self-describing primitives, unified embedded/customer workflows, multi-boot `reboot_after`, and reliable SOL `DATA` framing
 3. [firmware-and-config.md](./firmware-and-config.md) — Imperative OOB Redfish (`SimpleUpdate`, `bios_set`, `bmc_set`) + in-band container/zero-copy `/cdrom/payloads/` updates & read-only Redfish inventory queries
 4. [artifact-delivery.md](./artifact-delivery.md) — Pull-and-cache `ArtifactRef` (`SHOAL_ISO_DIR` + remote/presigned URLs with singleflight, SHA-256 verification, and LRU eviction)
+5. [resilience-and-failure-modes.md](./resilience-and-failure-modes.md) — Crash recovery, graceful drain upgrades, anti-bricking firmware guards, SOL reconnects, and atomic persistence

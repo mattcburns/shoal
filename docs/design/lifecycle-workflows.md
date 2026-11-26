@@ -45,8 +45,11 @@ Unlike OpenStack Ironic IPA (HTTP polling on a provisioning VLAN) or Tinkerbell 
 | **Transitional** | `maintaining` | Running an imperative maintenance workflow (containers and/or firmware ISO like SPP/SUU). | Locked (Job) |
 | **Error** | `failed` | Last transitional job failed or was canceled. Records `failed_from_state` and `last_error`; requires explicit `manage` or `retry` before re-entering the pool. | No |
 
+> **Model Split (`DeviceState` vs. `JobState` in `internal/common/models`):**
+> To avoid conflating device lifecycle with individual job outcomes, `DeviceIdentity.LifecycleState` uses the 10 `DeviceState` values above, while `Job.State` uses a dedicated `JobState` enum (`pending`, `running`, `succeeded`, `failed`, `canceled`).
+>
 > **Orthogonal `maintenance_mode` Flag (Borrowed from Ironic):**
-> `maintenance_mode: bool` (with `maintenance_reason: string`) is independent of lifecycle state:
+> `maintenance_mode: bool` (with `maintenance_reason: string`) is independent of `DeviceState`:
 > - Prevents automated `deploy` / `deprovision` while allowing `inspect`, `maintain`, and `rescue`.
 > - Lets an `active` node be held for maintenance without erasing its `active` state.
 
@@ -60,10 +63,10 @@ stateDiagram-v2
     enroll --> manageable : manage (verify BMC)
 
     manageable --> inspecting : inspect
-    inspecting --> manageable : INSPECT_DONE
+    inspecting --> manageable : DONE
 
     manageable --> cleaning : clean (prepare for pool)
-    cleaning --> available : CLEAN_DONE (power off)
+    cleaning --> available : DONE (power off)
 
     available --> manageable : manage (pull from pool)
     available --> deploying : deploy
@@ -74,11 +77,11 @@ stateDiagram-v2
     manageable --> maintaining : maintain
     available --> maintaining : maintain
     active --> maintaining : maintain (requires maintenance_mode or allow_disruptive)
-    maintaining --> manageable : MAINTAIN_DONE (from manageable)
-    maintaining --> available : MAINTAIN_DONE (from available)
-    maintaining --> active : MAINTAIN_DONE (from active)
+    maintaining --> manageable : DONE (from manageable)
+    maintaining --> available : DONE (from available)
+    maintaining --> active : DONE (from active)
 
-    manageable --> rescue : rescue
+    manageable --> rescue : rescue (RESCUE_READY)
     active --> rescue : rescue (requires maintenance_mode or allow_disruptive)
     rescue --> manageable : unrescue (from manageable)
     rescue --> active : unrescue (from active)
@@ -148,13 +151,11 @@ stateDiagram-v2
 }
 ```
 
-### 3.2 Multi-Boot Workflows (Two Patterns)
-Workflows are declared up front when invoked, and seamlessly span **1 or more reboots**:
-1. **Multi-stage across different media:** `stages[0]` (`live_agent` prep) → `STAGE_DONE` → `Orchestrator` swaps the single CD slot to `stages[1]` (`iso_overlay` or `static_iso`) → reboots → `DONE`.
-2. **Multi-boot within a `live_agent` stage (`reboot_after: true`):**
-   - For hardware changes requiring a reboot to activate (`mlxconfig` SR-IOV/link mode, RAID/HBA mode switch, BIOS settings, firmware flash), a step declares `"reboot_after": true` (and optional `"reset_type": "ForceRestart" | "GracefulRestart"`).
-   - When that step finishes, `shoal-agent` emits `SHOAL|1|...|REBOOT_REQUIRED|<next_step_idx>|...` over SOL.
-   - `Orchestrator` updates `plan.json` **in RAM** on `/iso/jobs/<id>.iso` with `"start_at": <next_step_idx>` (carrying forward `vars.json`), triggers the Redfish reset, and `shoal-agent` automatically resumes at step `N+1` on the next boot.
+### 3.2 Multi-Boot Workflows & Unified Agent Markers
+`shoal-agent` stays completely decoupled from workflow action names — it only emits three control phases inside the existing 7-field `SHOAL|1|<seq>|<ts>|<phase>|<pct>|<state>|<detail>` grammar (`internal/observe/sol/parse.go`):
+- **`DONE`** (`SHOAL|1|<seq>|<ts>|DONE|100|OK|<detail>`): Current stage's `plan.json` succeeded. If `stageIdx < len(stages)-1`, `Orchestrator` advances to `stages[stageIdx+1]`; if final stage, `Orchestrator` transitions the device to `to_state`.
+- **`REBOOT_REQUIRED`** (`SHOAL|1|<seq>|<ts>|REBOOT_REQUIRED|-|OK|<next_step_idx>|<reset_type>`): Intra-stage reboot requested by a step with `"reboot_after": true` (`reset_type`: `"ForceRestart"` default or `"PowerCycle"`). `Orchestrator` updates `plan.json` **in RAM** on `/iso/jobs/<id>.iso` with `"start_at": <next_step_idx>` (carrying forward `vars.json`), triggers the Redfish reset, and resumes at step `N+1` on the next boot.
+- **`RESCUE_READY`** (`SHOAL|1|<seq>|<ts>|RESCUE_READY|100|OK|rescue shell ready`): Emitted by the `rescue` builtin; `/sbin/shoal-live-init` spawns an interactive shell on `/dev/ttyS0` instead of running `poweroff -f`.
 
 ---
 
@@ -191,10 +192,10 @@ Out-of-band BMC control stays cleanly inside `internal/common/redfish/` using st
      2. **Compact gzipped JSON for `deep: true`:** `shoal-agent inspect` emits a concise JSON summary (block devices, WWNs, NIC MACs/PCI IDs, RAID volumes) compressed with `gzip` (~2–6 KB) and base64-encoded.
      3. **Quiet `printk` + short, paced, CRC-checked lines:** `shoal-agent` lowers `/proc/sys/kernel/printk` to `1` during transfer and sends **≤64-char base64 lines** paced at ~15 ms/line (~1.5s for 4 KB):
         ```text
-        SHOAL|1|<seq>|<ts>|DATA|<xfer_id>|<idx>/<total>|<crc32hex>|<base64-chunk>
-        SHOAL|1|<seq>|<ts>|DATA_END|<xfer_id>|<total>|<sha256hex>
+        SHOAL|1|<seq>|<ts>|DATA|-|OK|<xfer_id>|<idx>/<total>|<crc32hex>|<base64-chunk>
+        SHOAL|1|<seq>|<ts>|DATA_END|-|OK|<xfer_id>|<total>|<sha256hex>
         ```
-     4. **Selective retransmit (`SHOAL_ACK` / `SHOAL_NACK`) over full-duplex SOL:** Shoal verifies every chunk's CRC32 and the final reassembled SHA-256. Missing/corrupted chunks trigger `SHOAL_NACK|<xfer_id>|3,17\n` so `shoal-agent` resends *only* those chunks (up to 5 retries). On verified SHA-256 match, Shoal sends `SHOAL_ACK|<xfer_id>|OK\n` and `shoal-agent` emits `INSPECT_DONE`. *(If no ACK/NACK arrives within 5s on a one-way SOL stream, `shoal-agent` performs one paced full resend before finishing.)*
+     4. **Selective retransmit (`SHOAL_ACK` / `SHOAL_NACK`) over full-duplex SOL:** Promote `redfish.SOLStream` to `io.ReadWriteCloser` and expose an optional `Write([]byte) (int, error)` capability on `sol.Transport` (`RedfishTransport` & `TCPTransport`). Shoal verifies every chunk's CRC32 and the final reassembled SHA-256. Missing/corrupted chunks trigger `SHOAL_NACK|<xfer_id>|3,17\n` so `shoal-agent` resends *only* those chunks (up to 5 retries). On verified SHA-256 match, Shoal sends `SHOAL_ACK|<xfer_id>|OK\n`, and only then does `shoal-agent` emit `DONE` and exit `0` (preventing `shoal-live-init` from powering off mid-retransmit). *(If no ACK/NACK arrives within 5s on a one-way SOL stream, `shoal-agent` performs one paced full resend before emitting `DONE`.)*
 3. **Two-Stage Reboots for Engine 1 + Hardware Prep:** Engine 2 (Windows/Ubuntu/Flatcar) runs RAID + wipe + OS install in one boot; Engine 1 (ESXi 8 / ESX 9) uses a 2-stage workflow (`live_agent` prep → `iso_overlay`) automatically handled inside one `deploying` job.
 
 ---
@@ -223,7 +224,7 @@ Out-of-band BMC control stays cleanly inside `internal/common/redfish/` using st
 1. **State naming:** Ironic-style resting states (`enroll` → `manageable` → `available` → `active`, plus `rescue` and `failed`) with orthogonal `maintenance_mode` flag.
 2. **`inspect` default:** Fast out-of-band Redfish-only by default (zero reboot); `"deep": true` opts into booting Shoal's live image.
 3. **`rescue` mode:** Included in v1 (`rescue` / `unrescue` holding interactive SOL shell on Shoal's live image).
-4. **Unified workflows:** Built-in workflows (`//go:embed`) and customer workflows (`SHOAL_WORKFLOW_DIR`, override-by-name) share the exact same schema and `Orchestrator` runner (profiles will be revisited separately).
+4. **Unified workflows (replaces legacy `ProvisioningProfile`):** Built-in workflows (`//go:embed`) and customer workflows (`SHOAL_WORKFLOW_DIR`, override-by-name) share the exact same schema and `Orchestrator` runner. Legacy `/v1/profiles` / `SHOAL_PROFILE_DIR` deploy wiring is retired (AI profile generation can instead output draft `Workflow` JSON when revisited).
 5. **Primitives & dynamic actions:** Self-describing core primitives (`GET /v1/primitives`) + OCI container actions (self-describing via OCI labels or `actions/*.json` wrappers) instead of Python plugins.
 6. **Multi-boot support:** Both multi-stage (different media) and intra-stage `reboot_after: true` (`REBOOT_REQUIRED` → in-RAM `plan.json` `start_at` resume).
 7. **Deep inspect SOL uplink:** Chunked gzip+base64 `SHOAL|1|...|DATA` frames with `printk` quieting, ≤64-char paced lines, per-chunk CRC32, whole-payload SHA-256, and bidirectional `SHOAL_ACK` / `SHOAL_NACK` selective retransmit (with 1× unidirectional fallback resend).

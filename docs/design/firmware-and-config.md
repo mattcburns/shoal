@@ -1,7 +1,7 @@
 # Design: Imperative Firmware Updates & Hardware/BMC Configuration
 
-**Status:** Draft for Review  
-**Related:** [lifecycle-workflows.md](./lifecycle-workflows.md) (State Machine, Unified Workflows & Primitives), [virtual-iso-overlay.md](./virtual-iso-overlay.md) (Zero-Copy `VirtualISO` Engines)  
+**Status:** Approved — Aligned with Architecture Suite  
+**Related:** [lifecycle-workflows.md](./lifecycle-workflows.md), [virtual-iso-overlay.md](./virtual-iso-overlay.md), [artifact-delivery.md](./artifact-delivery.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Defining Shoal's **imperative** out-of-band (Redfish) and in-band (containerized `live_agent` + `static_iso`) firmware update and hardware/BMC configuration primitives, plus the read-only Redfish inventory query surface for external monitoring and compliance systems.
 
 ---
@@ -39,8 +39,8 @@ All OOB operations run inside the `redfish` stage engine with **no Virtual Media
 
 ### 3.1 `redfish_firmware_update` (OOB Firmware Flash)
 Updates BMC, BIOS, or BMC-managed component firmware via Redfish `UpdateService`:
-1. **Payload delivery:**
-   - **Pull (`SimpleUpdate`):** Shoal serves the firmware file from `SHOAL_ISO_DIR/firmware/<file>` via its existing built-in HTTP server (`/iso/firmware/<file>`, open to the BMC network) and POSTs `{"ImageURI": "http://<shoal>/iso/firmware/<file>", "TransferProtocol": "HTTP"}` to `UpdateService/Actions/UpdateService.SimpleUpdate`.
+1. **Payload delivery (`file` accepts an `ArtifactRef` per [artifact-delivery.md](./artifact-delivery.md)):**
+   - **Pull (`SimpleUpdate`):** Shoal resolves `file` from `SHOAL_ISO_DIR` (`/iso/firmware/<file>`) or `ArtifactCache` (`/iso/cache/<key>/<filename>`, served read-only by `internal/api/iso_server.go`) and POSTs `{"ImageURI": "http://<shoal>/iso/...", "TransferProtocol": "HTTP"}` to `UpdateService/Actions/UpdateService.SimpleUpdate`.
    - **Push (`HttpPushUri` / `MultipartHttpPushUri`):** Fallback when a BMC prefers HTTP upload over `SimpleUpdate` (streams directly from disk via `os.Open`, zero full-file RAM buffering).
 2. **Task & Reboot Handling:**
    - Polls the returned Redfish `Task` (`/redfish/v1/TaskService/Tasks/{id}`) until `Completed` / `Exception`.
@@ -152,7 +152,7 @@ Many PCIe/NIC/CPLD/BIOS flashes do **not** activate on a warm `ForceRestart` —
 ## 5. Vendor Firmware Bundle ISOs (`static_iso` Stage)
 
 When an operator wants to run an all-in-one vendor offline update ISO (**HPE SPP** or **Dell SUU / PSBI**):
-- Invoke a `maintain` workflow with a `static_iso` stage (`iso_url`, `completion: "timeout"`, `timeout: "45m"` — or `"markers"` if wrapped with custom SOL notification).
+- Invoke a `maintain` workflow with a `static_iso` stage (`iso` `ArtifactRef`, `completion: "timeout"`, `timeout: "45m"` — or `"markers"` if wrapped with custom SOL notification).
 - Shoal mounts the ISO on the single CD slot, boots it, cleans up Virtual Media on completion, and returns the host to its prior state.
 
 ---
