@@ -1,0 +1,107 @@
+---
+# Role: lab_services
+# Generates self-signed TLS certs for the local OCI registry, Redfish htpasswd
+# credentials, sushy-tools config, SeaweedFS S3 config + SigV4 CLI helper, and
+# starts the companion Docker Compose stack.
+
+- name: Generate self-signed TLS certificate for local OCI registry ({{ lab_registry_addr }})
+  ansible.builtin.shell:
+    executable: /bin/bash
+    creates: "{{ lab_certs_dir }}/registry.crt"
+    cmd: |
+      set -euo pipefail
+      openssl req -x509 -newkey rsa:4096 -nodes -sha256 -days 3650 \
+        -subj "/CN=shoal-lab-registry" \
+        -addext "subjectAltName=IP:127.0.0.1,IP:{{ lab_airgap_bridge_ip }},DNS:localhost" \
+        -keyout "{{ lab_certs_dir }}/registry.key" \
+        -out "{{ lab_certs_dir }}/registry.crt"
+      chmod 0600 "{{ lab_certs_dir }}/registry.key"
+      chmod 0644 "{{ lab_certs_dir }}/registry.crt"
+
+- name: Trust local OCI registry TLS cert in Docker daemon certs.d
+  ansible.builtin.file:
+    path: "/etc/docker/certs.d/{{ lab_registry_addr }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy registry CA cert into /etc/docker/certs.d/{{ lab_registry_addr }}/ca.crt
+  ansible.builtin.copy:
+    src: "{{ lab_certs_dir }}/registry.crt"
+    dest: "/etc/docker/certs.d/{{ lab_registry_addr }}/ca.crt"
+    remote_src: true
+    mode: "0644"
+
+- name: Generate sushy-tools Basic Auth htpasswd file
+  ansible.builtin.command:
+    cmd: "htpasswd -Bbc {{ lab_services_dir }}/auth.htpasswd {{ lab_bmc_user }} {{ lab_bmc_password }}"
+  no_log: true
+  changed_when: false
+
+- name: Ensure auth.htpasswd permissions
+  ansible.builtin.file:
+    path: "{{ lab_services_dir }}/auth.htpasswd"
+    mode: "0640"
+
+- name: Render sushy-conf.py
+  ansible.builtin.template:
+    src: sushy-conf.py.j2
+    dest: "{{ lab_services_dir }}/sushy-conf.py"
+    mode: "0644"
+
+- name: Render SeaweedFS S3 credentials config
+  ansible.builtin.template:
+    src: seaweedfs-s3.json.j2
+    dest: "{{ lab_services_dir }}/seaweedfs-s3.json"
+    mode: "0644"
+  when: lab_enable_minio | bool
+
+- name: Install /usr/local/bin/shoal-s3-tool SigV4 presign helper
+  ansible.builtin.template:
+    src: shoal-s3-tool.py.j2
+    dest: /usr/local/bin/shoal-s3-tool
+    mode: "0755"
+  when: lab_enable_minio | bool
+
+- name: Render companion services docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ lab_services_dir }}/docker-compose.yml"
+    mode: "0644"
+
+- name: Start companion Docker Compose services
+  community.docker.docker_compose_v2:
+    project_src: "{{ lab_services_dir }}"
+    state: present
+    remove_orphans: true
+
+- name: Wait for sushy-tools Redfish Systems endpoint to become healthy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ lab_bmc_port }}/redfish/v1/Systems"
+    user: "{{ lab_bmc_user }}"
+    password: "{{ lab_bmc_password }}"
+    force_basic_auth: true
+    status_code: 200
+  register: sushy_check
+  until: sushy_check.status == 200
+  retries: 20
+  delay: 2
+
+- name: Wait for local OCI v2 registry to become healthy
+  ansible.builtin.uri:
+    url: "https://{{ lab_registry_addr }}/v2/"
+    validate_certs: false
+    status_code: 200
+  register: registry_check
+  until: registry_check.status == 200
+  retries: 15
+  delay: 2
+
+- name: Ensure default S3 artifact bucket ({{ lab_minio_bucket }}) exists
+  ansible.builtin.command:
+    cmd: "/usr/local/bin/shoal-s3-tool mb {{ lab_minio_bucket }}"
+  register: s3_mb_res
+  until: s3_mb_res.rc == 0
+  retries: 20
+  delay: 2
+  changed_when: false
+  when: lab_enable_minio | bool

@@ -1,0 +1,7 @@
+---
+- name: Restart shoal-lab
+  ansible.builtin.systemd:
+    name: shoal-lab
+    daemon_reload: true
+    state: restarted
+  when: lab_manage_shoal_service | bool

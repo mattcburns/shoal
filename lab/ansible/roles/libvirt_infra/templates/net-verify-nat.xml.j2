@@ -1,0 +1,10 @@
+<network>
+  <name>{{ lab_verify_net_name }}</name>
+  <forward mode='nat'/>
+  <bridge name='{{ lab_verify_bridge_name }}' stp='off' delay='0'/>
+  <ip address='{{ lab_verify_bridge_ip }}' netmask='{{ lab_verify_netmask }}'>
+    <dhcp>
+      <range start='{{ lab_verify_dhcp_start }}' end='{{ lab_verify_dhcp_end }}'/>
+    </dhcp>
+  </ip>
+</network>

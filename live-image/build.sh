@@ -85,14 +85,25 @@ if [[ "$FLAVOR" == "containers" ]]; then
   mkdir -p "$ROOTFS_DIR/lib/modules"
   cp -a "$MOD_DIR" "$ROOTFS_DIR/lib/modules/"
 
+  # Configure podman/crun for non-systemd PID-1 live environment.
+  mkdir -p "$ROOTFS_DIR/etc/containers"
+  cat > "$ROOTFS_DIR/etc/containers/containers.conf" <<'CEOF'
+[engine]
+cgroup_manager = "cgroupfs"
+events_logger = "file"
+runtime = "crun"
+CEOF
+
   # Install live init entrypoint inside the squashfs rootfs.
   cat > "$ROOTFS_DIR/sbin/shoal-live-init" <<EOF
 #!/bin/sh
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mount -t devtmpfs none /dev || true
 mount -t proc none /proc 2>/dev/null || true
 mount -t sysfs none /sys 2>/dev/null || true
-mount -t devtmpfs none /dev 2>/dev/null || true
-mkdir -p /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
+mount -t tmpfs -o mode=0755,exec,dev,suid tmpfs /run 2>/dev/null || true
+mkdir -p /sys/fs/cgroup /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
+mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
 
@@ -175,7 +186,7 @@ if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
   mount -t tmpfs tmpfs /mnt/overlay
   mkdir -p /mnt/overlay/upper /mnt/overlay/work
   mount -t overlay overlay -o lowerdir=/mnt/squash,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /newroot
-  mkdir -p /newroot/mnt/cdrom /newroot/mnt/seed
+  mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/mnt/cdrom /newroot/mnt/seed
   mount --move /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || mount --bind /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || true
   mount --move /mnt/seed /newroot/mnt/seed 2>/dev/null || mount --bind /mnt/seed /newroot/mnt/seed 2>/dev/null || true
   exec switch_root /newroot /sbin/shoal-live-init
@@ -236,7 +247,7 @@ fi
 cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
 cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
 
-CMDLINE="console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 quiet"
+CMDLINE="console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 quiet"
 
 cat > "$WORK/grub.cfg" <<EOF
 set timeout=1

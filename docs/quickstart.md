@@ -182,7 +182,7 @@ When `SHOAL_LIVE_IMAGE_DIR` is set, Shoal automatically:
 > **Debugging a generated ISO:** Set `SHOAL_ISO_DEBUG_DIR=./iso-debug` globally or pass `-debug-save-iso` / `"debug_save_iso": true` per deploy (off by default) to write `<job-id>.iso` + `<job-id>.layout.txt` to disk.
 
 ### Testing Without Physical Hardware (`lab/`)
-If you have a dedicated Linux KVM server, see **[lab/README.md](../lab/README.md)** to spin up `sushy-tools` + blank KVM VMs with raw TCP serial (`-serial-transport tcp_sol -serial-target <server>:4401`) in ~2 minutes.
+If you have a dedicated Ubuntu 24.04 KVM server, see **[lab/README.md](../lab/README.md)** to converge a full multi-archetype UEFI/Secure Boot KVM + `sushy-tools` + local OCI/S3/OTel bare-metal testbed via Ansible (`-serial-transport tcp_sol -serial-target 127.0.0.1:4401`), including **Windows PowerShell SSH port-forwarding** (`ssh.exe -N -L 8088:192.168.124.1:8088 ...`) and `Invoke-RestMethod` / native `shoal.exe` examples.
 
 ### Deprovision (Wipe Disk & Return to `ready`)
 ```bash

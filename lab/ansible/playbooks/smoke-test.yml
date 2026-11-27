@@ -1,0 +1,141 @@
+---
+# Day-2 Playbook: End-to-End Multi-Layer Smoke Test Suite
+# Exercises:
+#   1. Pure-Go `go vet ./...` and `go test ./...`
+#   2. Live Redfish + libvirt `-tags=integration` suite against `sushy-tools`
+#   3. Live zero-copy `VirtualISO` + local TLS OCI hardware container pull +
+#      UEFI KVM boot + `BLKDISCARD` wipe + `tcp_sol` marker stream to `DONE`
+#      and automatic Redfish Virtual Media cleanup!
+#
+# Usage:
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
+
+- name: Reset shoal-uefi-1 to factory-blank before smoke testing
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+
+- name: Run Shoal unit, Redfish integration, and live UEFI KVM E2E smoke tests
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    smoke_node: shoal-uefi-1
+    smoke_serial_port: 4401
+
+  tasks:
+    - name: "Layer 1: Run go vet and unit tests across entire repository"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ shoal_repo_dir }}"
+        cmd: |
+          set -euo pipefail
+          export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+          go vet ./...
+          go test ./...
+      changed_when: false
+
+    - name: Verify shoal-lab.service healthz and /iso/ readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: "Layer 2: Run Redfish + sushy-tools integration test suite"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ shoal_repo_dir }}"
+        cmd: |
+          set -euo pipefail
+          export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+          export SHOAL_BMC_URL="http://127.0.0.1:{{ lab_bmc_port }}"
+          export SHOAL_BMC_USERNAME="{{ lab_bmc_user }}"
+          export SHOAL_BMC_PASSWORD="{{ lab_bmc_password }}"
+          export SHOAL_ISO_URL="{{ lab_shoal_iso_base_url }}/shoal-live-amd64.iso"
+          export SHOAL_SYSTEM_NAME="{{ smoke_node }}"
+          go test ./internal/common/redfish -tags=integration -count=1 -v
+      environment:
+        SHOAL_BMC_PASSWORD: "{{ lab_bmc_password }}"
+      changed_when: false
+
+    - name: Ensure {{ smoke_node }} is powered On so sushy-tools ForceRestart reboots into Virtual Media
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          if ! LC_ALL=C virsh domstate "{{ smoke_node }}" | grep -q "running"; then
+            LC_ALL=C virsh start "{{ smoke_node }}"
+          fi
+      changed_when: false
+
+    - name: "Layer 3: Trigger zero-copy VirtualISO + OCI hardware action + UEFI boot E2E job"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          RESP="$(curl -sf -X POST "http://{{ lab_shoal_http_addr }}/v1/jobs" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "device_id": "{{ smoke_node }}",
+              "system_id": "{{ smoke_node }}",
+              "bmc_endpoint": "http://127.0.0.1:{{ lab_bmc_port }}",
+              "bmc_username": "{{ lab_bmc_user }}",
+              "bmc_password": "{{ lab_bmc_password }}",
+              "serial_transport": "tcp_sol",
+              "serial_target": "{{ lab_serial_bind_ip }}:{{ smoke_serial_port }}",
+              "approve_destruct": true,
+              "agent_plan": {
+                "steps": [
+                  {
+                    "name": "mock-hw-probe",
+                    "phase": "HW_CHECK",
+                    "image": "{{ lab_mock_oci_image }}"
+                  },
+                  {
+                    "name": "wipe-detected-disk",
+                    "phase": "DISK_PREP",
+                    "builtin": "wipe",
+                    "target": "${DETECTED_DISK}",
+                    "wipe_level": "discard"
+                  },
+                  {
+                    "name": "simulate-os-stream",
+                    "phase": "IMAGE_WRITE",
+                    "builtin": "simulate"
+                  }
+                ]
+              }
+            }')"
+          JOB_ID="$(echo "$RESP" | jq -r '.id')"
+          if [[ -z "$JOB_ID" || "$JOB_ID" == "null" ]]; then
+            echo "Failed to start job: $RESP" >&2
+            exit 1
+          fi
+          echo "Started E2E job: $JOB_ID"
+
+          DEADLINE=$((SECONDS + 240))
+          while (( SECONDS < DEADLINE )); do
+            JOB_JSON="$(curl -sf "http://{{ lab_shoal_http_addr }}/v1/jobs/${JOB_ID}")"
+            STATE="$(echo "$JOB_JSON" | jq -r '.state' | tr '[:upper:]' '[:lower:]')"
+            if [[ "$STATE" == "provisioned" || "$STATE" == "succeeded" ]]; then
+              echo "Job ${JOB_ID} succeeded (state=${STATE})"
+              curl -sf "http://{{ lab_shoal_http_addr }}/v1/jobs/${JOB_ID}/log?limit=50" | jq .
+              exit 0
+            fi
+            if [[ "$STATE" == "failed" || "$STATE" == "canceled" ]]; then
+              echo "Job ${JOB_ID} FAILED:" >&2
+              echo "$JOB_JSON" | jq . >&2
+              curl -sf "http://{{ lab_shoal_http_addr }}/v1/jobs/${JOB_ID}/log?limit=50" | jq . >&2 || true
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for job ${JOB_ID}" >&2
+          exit 1
+      register: e2e_result
+      changed_when: false
+
+    - name: Print E2E job log summary
+      ansible.builtin.debug:
+        var: e2e_result.stdout_lines

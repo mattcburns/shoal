@@ -1,0 +1,62 @@
+---
+# Day-0 / Full Idempotent Convergence Playbook for Shoal KVM Bare-Metal Lab
+#
+# Local usage (on the Ubuntu 24.04 server):
+#   ./lab/bootstrap.sh
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml
+#
+# Remote usage (from macOS / Linux / WSL laptop over SSH):
+#   ansible-playbook -i lab/ansible/inventory/hosts.yml lab/ansible/site.yml
+#
+# Selective role execution via tags:
+#   --tags security,storage,toolchain,libvirt,services,shoal,media
+
+- name: Converge Shoal KVM Virtual Bare-Metal Lab
+  hosts: all
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Verify target host is x86_64 Ubuntu Linux
+      ansible.builtin.assert:
+        that:
+          - ansible_system == "Linux"
+          - ansible_architecture == "x86_64"
+          - ansible_distribution == "Ubuntu"
+        fail_msg: >-
+          This Ansible lab targets x86_64 Ubuntu 24.04 LTS servers
+          (detected: {{ ansible_distribution }} {{ ansible_distribution_version }} {{ ansible_architecture }}).
+
+  roles:
+    - role: host_security
+      tags: [security]
+
+    - role: host_storage
+      tags: [storage]
+
+    - role: host_toolchain
+      tags: [toolchain]
+
+    - role: libvirt_infra
+      tags: [libvirt, vms]
+
+    - role: lab_services
+      tags: [services]
+
+    - role: shoal_seed
+      tags: [shoal, live_image, media]
+
+  post_tasks:
+    - name: Display Shoal KVM Lab convergence summary
+      tags: [always]
+      ansible.builtin.debug:
+        msg:
+          - "Shoal KVM Bare-Metal Lab is converged and isolated from public NICs."
+          - "Lab storage root     : {{ lab_root_dir }}"
+          - "Shoal API & Web UI   : http://{{ lab_shoal_http_addr }}/ui/"
+          - "VirtualISO base URL  : {{ lab_shoal_iso_base_url }}"
+          - "Redfish (sushy-tools): http://127.0.0.1:{{ lab_bmc_port }}/redfish/v1/Systems (user={{ lab_bmc_user }})"
+          - "Local OCI Registry   : https://{{ lab_registry_addr }}/v2/ (mock image: {{ lab_mock_oci_image }})"
+          - "MinIO Object Store   : {{ 'http://' ~ lab_minio_bind_ip ~ ':' ~ lab_minio_api_port ~ ' (console :' ~ lab_minio_console_port ~ ')' if (lab_enable_minio | bool) else 'disabled' }}"
+          - "OTel / Grafana UI    : {{ 'http://' ~ lab_otel_bind_ip ~ ':' ~ lab_grafana_port ~ ' (OTLP HTTP :' ~ lab_otel_http_port ~ ')' if (lab_enable_observability | bool) else 'disabled' }}"
+          - "SSH port-forward tip : ssh -L 8088:{{ lab_shoal_http_addr }} -L 3000:127.0.0.1:{{ lab_grafana_port }} -L 9001:127.0.0.1:{{ lab_minio_console_port }} root@<server>"

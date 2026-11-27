@@ -1,0 +1,226 @@
+---
+# ==============================================================================
+# Shoal KVM Bare-Metal Virtual Lab — Single Source of Truth
+# Target Host OS: Ubuntu 24.04 LTS (noble) x86_64 with hardware KVM (/dev/kvm)
+# ==============================================================================
+
+# --- 1. Host Storage Layout ---------------------------------------------------
+# Dedicated raw disk formatted (ext4) and mounted by UUID at lab_root_dir.
+# Safety guards in role `host_storage` abort if lab_storage_device backs / or swap.
+# Set `lab_format_storage_device: false` if lab_root_dir is already on a large disk.
+lab_format_storage_device: true
+lab_storage_device: /dev/sda
+lab_storage_fstype: ext4
+lab_root_dir: /srv/shoal-lab
+
+# Derived directory tree under lab_root_dir:
+lab_docker_data_root: "{{ lab_root_dir }}/docker"
+lab_libvirt_images_dir: "{{ lab_root_dir }}/libvirt/images"
+lab_libvirt_nvram_dir: "{{ lab_root_dir }}/libvirt/nvram"
+lab_iso_dir: "{{ lab_root_dir }}/isos"
+lab_live_images_dir: "{{ lab_root_dir }}/live-images"
+lab_live_image_current: "{{ lab_root_dir }}/live-image-current"
+lab_shoal_data_dir: "{{ lab_root_dir }}/shoal-data"
+lab_workflows_dir: "{{ lab_root_dir }}/workflows"
+lab_services_dir: "{{ lab_root_dir }}/services"
+lab_certs_dir: "{{ lab_root_dir }}/certs"
+lab_debug_iso_dir: "{{ lab_root_dir }}/debug/iso"
+lab_debug_sol_dir: "{{ lab_root_dir }}/debug/sol"
+
+# --- 2. Host Toolchain Versions -----------------------------------------------
+go_version: "1.24.1"
+go_arch: "amd64"
+go_tarball_url: "https://go.dev/dl/go{{ go_version }}.linux-{{ go_arch }}.tar.gz"
+go_install_dir: /usr/local/go
+
+# --- 3. Network & Security Model ----------------------------------------------
+# Rule: NEVER expose sushy-tools, shoal /iso/, QEMU tcp_sol, OCI registry, MinIO,
+# or Grafana on public interfaces (e.g. bond0). Bind strictly to loopback
+# (127.0.0.1) or the isolated libvirt bridge IP (`lab_airgap_bridge_ip`).
+lab_enable_ufw: true
+lab_ssh_port: 22
+
+# Air-gapped provisioning bridge (NO DHCP, NO NAT — enforces Shoal's 100%
+# Virtual Media + SOL / zero-guest-network invariant while providing a stable
+# private host IP reachable from Docker containers and libvirt).
+lab_airgap_net_name: shoal-airgap
+lab_airgap_bridge_name: virbr-shoal0
+lab_airgap_bridge_ip: 192.168.124.1
+lab_airgap_netmask: 255.255.255.0
+lab_airgap_cidr: 192.168.124.0/24
+
+# Opt-in verification network (DHCP + NAT — attach only when verifying post-boot
+# OS SSH/WinRM reachability after cloud-init / Ignition / Cloudbase-Init).
+lab_verify_net_name: shoal-verify-nat
+lab_verify_bridge_name: virbr-shoal1
+lab_verify_bridge_ip: 192.168.125.1
+lab_verify_netmask: 255.255.255.0
+lab_verify_cidr: 192.168.125.0/24
+lab_verify_dhcp_start: 192.168.125.50
+lab_verify_dhcp_end: 192.168.125.200
+
+# --- 4. Companion Services & Credentials --------------------------------------
+# sushy-tools Redfish BMC emulator (bound to lab_airgap_bridge_ip & 127.0.0.1)
+lab_bmc_port: 8001
+lab_bmc_user: admin
+lab_bmc_password: shoal-lab-password
+
+# Local TLS-enabled OCI v2 registry (registry:2 on 127.0.0.1:5000) for testing
+# pure-Go `ocipull`, Tier-1 hardware containers, and `org.shoal.action.*` labels.
+lab_registry_bind_ip: 127.0.0.1
+lab_registry_port: 5000
+lab_registry_addr: "{{ lab_registry_bind_ip }}:{{ lab_registry_port }}"
+
+# Optional Compose services — ENABLED BY DEFAULT for upcoming design validation:
+# 1) MinIO S3-compatible object store (artifact-delivery.md presigned URLs & ETag)
+lab_enable_minio: true
+lab_minio_bind_ip: 127.0.0.1
+lab_minio_api_port: 9000
+lab_minio_console_port: 9001
+lab_minio_root_user: shoaladmin
+lab_minio_root_password: shoal-minio-password
+lab_minio_bucket: shoal-artifacts
+
+# 2) Grafana otel-lgtm all-in-one observability stack (app-observability.md:
+#    OTLP/HTTP collector :4318, Prometheus, Tempo, Loki, Grafana UI :3000)
+lab_enable_observability: true
+lab_otel_bind_ip: 127.0.0.1
+lab_otel_http_port: 4318
+lab_otel_grpc_port: 4317
+lab_grafana_port: 3000
+
+# --- 5. Shoal Service & Live-Image Settings -----------------------------------
+lab_manage_shoal_service: true
+lab_shoal_http_ip: "{{ lab_airgap_bridge_ip }}"
+lab_shoal_http_port: 8088
+lab_shoal_http_addr: "{{ lab_shoal_http_ip }}:{{ lab_shoal_http_port }}"
+lab_shoal_iso_base_url: "http://{{ lab_shoal_http_ip }}:{{ lab_shoal_http_port }}/iso"
+lab_live_image_flavor: containers   # containers (Debian glibc + podman) | slim
+lab_live_image_mode: simulate       # default fallback mode when no plan.json is mounted
+
+# --- 6. Seeded Test Media & Mock OCI Hardware Action --------------------------
+# Enabled by default so Engine 1 (iso_overlay) and Engine 2 (live_agent, >4 GiB
+# ISO9660 Level 3 multi-extent, config-2, Flatcar Ignition) can be tested immediately.
+lab_seed_mock_oci_action: true
+lab_mock_oci_image: "{{ lab_registry_addr }}/shoal/mock-hw-tool:1.0"
+
+# Generates a 5 GiB sparse raw disk compressed with gzip (~5 MB on disk, >4 GiB
+# uncompressed; plus an optional >4 GiB sparse raw test artifact) for ISO9660
+# Level 3 multi-extent and streaming image_write tests.
+lab_seed_sparse_images: true
+
+# Upstream open-source bare-metal OS test images (Ubuntu 24.04 LTS + Flatcar):
+lab_seed_upstream_os_images: true
+lab_upstream_images:
+  - name: ubuntu-24.04-minimal-cloudimg-amd64.img
+    url: "https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img"
+    convert_to_raw_gz: ubuntu-24.04-cloudimg-amd64.raw.gz
+  - name: flatcar_production_image.bin.bz2
+    url: "https://stable.release.flatcar-linux.net/amd64-usr/current/flatcar_production_image.bin.bz2"
+    convert_to_raw_gz: ""
+  - name: ubuntu-24.04-live-server-amd64.iso
+    url: "https://releases.ubuntu.com/noble/ubuntu-24.04.3-live-server-amd64.iso"
+    # Fallback note: set `lab_download_ubuntu_live_iso: false` on slow links (~2.6 GB)
+    enabled_var: lab_download_ubuntu_live_iso
+
+lab_download_ubuntu_live_iso: true
+
+# --- 7. Declarative Virtual Bare-Metal Fleet (`lab_nodes`) --------------------
+# Covers all 4 hardware archetypes required across current code + 7 design docs:
+#   1. uefi         — OVMF UEFI + NVMe + SATA CD (ESX 9, Ubuntu, Flatcar, Windows)
+#   2. uefi-secboot — OVMF Secure Boot (.ms.fd + SMM) + NVMe + SATA CD (ESXi/ESX Secure Boot)
+#   3. hw-realism   — OVMF UEFI + USB CD-ROM (usb-storage) + 3 mixed NVMe/SCSI disks
+#                     with vendor/product strings (DELLBOSS VD, LOGICAL VOLUME) +
+#                     dual UARTs (ttyS0 & ttyS1) for select_disk, /dev/sr* & COM2 SOL
+#   4. bios         — Legacy SeaBIOS q35 + VirtIO disk + SATA CD (BIOS El Torito)
+lab_serial_bind_ip: 127.0.0.1
+
+lab_nodes:
+  - name: shoal-uefi-1
+    archetype: uefi
+    firmware: uefi
+    vcpus: 4
+    memory_mb: 4096
+    cdrom_bus: sata
+    nic_model: e1000e
+    network: "{{ lab_airgap_net_name }}"
+    serial_port: 4401
+    disks:
+      - name: boot
+        size: 40G
+        bus: sata
+        serial: SHOALSATA01
+
+  - name: shoal-uefi-2
+    archetype: uefi
+    firmware: uefi
+    vcpus: 4
+    memory_mb: 4096
+    cdrom_bus: sata
+    nic_model: virtio
+    network: "{{ lab_airgap_net_name }}"
+    serial_port: 4402
+    disks:
+      - name: boot
+        size: 40G
+        bus: virtio
+        serial: SHOALVIRT02
+
+  - name: shoal-secboot-1
+    archetype: uefi-secboot
+    firmware: uefi-secboot
+    vcpus: 4
+    memory_mb: 8192
+    cdrom_bus: sata
+    nic_model: e1000e
+    network: "{{ lab_airgap_net_name }}"
+    serial_port: 4403
+    disks:
+      - name: boot
+        size: 64G
+        bus: sata
+        serial: SHOALSECBOOT01
+
+  - name: shoal-hw-1
+    archetype: hw-realism
+    firmware: uefi
+    vcpus: 4
+    memory_mb: 6144
+    cdrom_bus: scsi
+    extra_empty_sata_cd: true
+    nic_model: e1000e
+    network: "{{ lab_airgap_net_name }}"
+    serial_port: 4404
+    serial_port_com2: 4414
+    disks:
+      - name: boss
+        size: 32G
+        bus: scsi
+        vendor: DELL
+        product: "DELLBOSS VD"
+        serial: BOSSVD0001
+      - name: raidvol
+        size: 120G
+        bus: scsi
+        vendor: HPE
+        product: "LOGICAL VOLUME"
+        serial: HPELOGVOL01
+      - name: nvmedata
+        size: 200G
+        bus: nvme
+        serial: NVMEDATA0001
+
+  - name: shoal-bios-1
+    archetype: bios
+    firmware: bios
+    vcpus: 2
+    memory_mb: 2048
+    cdrom_bus: sata
+    nic_model: virtio
+    network: "{{ lab_airgap_net_name }}"
+    serial_port: 4405
+    disks:
+      - name: boot
+        size: 20G
+        bus: virtio
+        serial: SHOALBIOS01

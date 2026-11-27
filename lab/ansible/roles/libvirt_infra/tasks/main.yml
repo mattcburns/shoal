@@ -1,0 +1,134 @@
+---
+# Role: libvirt_infra
+# Configures the dedicated libvirt storage pool, air-gapped & NAT verification
+# networks, per-VM UEFI/SecureBoot NVRAM stores, qcow2 disks, and VM definitions.
+
+- name: Render libvirt network and storage pool XML definitions
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ lab_root_dir }}/libvirt/{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: net-airgap.xml.j2, dest: net-airgap.xml }
+    - { src: net-verify-nat.xml.j2, dest: net-verify-nat.xml }
+    - { src: pool-shoal.xml.j2, dest: pool-shoal.xml }
+
+- name: Define, start, and autostart libvirt networks
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      if ! LC_ALL=C virsh net-info "{{ item.name }}" >/dev/null 2>&1; then
+        LC_ALL=C virsh net-define "{{ lab_root_dir }}/libvirt/{{ item.xml }}"
+      fi
+      NET_INFO="$(LC_ALL=C virsh net-info "{{ item.name }}")"
+      if [[ "$NET_INFO" != *"Active:"*"yes"* ]]; then
+        LC_ALL=C virsh net-start "{{ item.name }}"
+      fi
+      if [[ "$NET_INFO" != *"Autostart:"*"yes"* ]]; then
+        LC_ALL=C virsh net-autostart "{{ item.name }}"
+      fi
+  register: net_res
+  changed_when: "'started' in net_res.stdout or 'defined' in net_res.stdout or 'marked as autostarted' in net_res.stdout"
+  loop:
+    - { name: "{{ lab_airgap_net_name }}", xml: net-airgap.xml }
+    - { name: "{{ lab_verify_net_name }}", xml: net-verify-nat.xml }
+
+- name: Define, start, and autostart shoal-pool storage pool
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      if ! LC_ALL=C virsh pool-info shoal-pool >/dev/null 2>&1; then
+        LC_ALL=C virsh pool-define "{{ lab_root_dir }}/libvirt/pool-shoal.xml"
+      fi
+      POOL_INFO="$(LC_ALL=C virsh pool-info shoal-pool)"
+      if [[ "$POOL_INFO" != *"State:"*"running"* ]]; then
+        LC_ALL=C virsh pool-start shoal-pool
+      fi
+      if [[ "$POOL_INFO" != *"Autostart:"*"yes"* ]]; then
+        LC_ALL=C virsh pool-autostart shoal-pool
+      fi
+  register: pool_res
+  changed_when: "'started' in pool_res.stdout or 'defined' in pool_res.stdout or 'marked as autostarted' in pool_res.stdout"
+
+- name: Create qcow2 virtual disks for all lab_nodes (idempotent)
+  ansible.builtin.command:
+    cmd: >-
+      qemu-img create -f qcow2
+      "{{ lab_libvirt_images_dir }}/{{ item.0.name }}-{{ item.1.name }}.qcow2"
+      "{{ item.1.size }}"
+    creates: "{{ lab_libvirt_images_dir }}/{{ item.0.name }}-{{ item.1.name }}.qcow2"
+  loop: "{{ lab_nodes | subelements('disks') }}"
+  loop_control:
+    label: "{{ item.0.name }}-{{ item.1.name }} ({{ item.1.size }}, {{ item.1.bus }})"
+
+- name: Seed writable OVMF UEFI / SecureBoot NVRAM vars for UEFI lab_nodes
+  ansible.builtin.copy:
+    src: >-
+      {{ '/usr/share/OVMF/OVMF_VARS_4M.ms.fd'
+         if item.firmware == 'uefi-secboot'
+         else '/usr/share/OVMF/OVMF_VARS_4M.fd' }}
+    dest: "{{ lab_libvirt_nvram_dir }}/{{ item.name }}_VARS.fd"
+    remote_src: true
+    force: false
+    mode: "0644"
+  when: item.firmware in ['uefi', 'uefi-secboot']
+  loop: "{{ lab_nodes }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.firmware }})"
+
+- name: Ensure {{ lab_root_dir }}/libvirt/sol socket directory exists
+  ansible.builtin.file:
+    path: "{{ lab_root_dir }}/libvirt/sol"
+    state: directory
+    mode: "0775"
+
+- name: Render /usr/local/bin/shoal-sol-mux always-on BMC SOL multiplexer
+  ansible.builtin.template:
+    src: shoal-sol-mux.py.j2
+    dest: /usr/local/bin/shoal-sol-mux
+    mode: "0755"
+  register: sol_mux_bin
+
+- name: Install /etc/systemd/system/shoal-sol-mux.service
+  ansible.builtin.template:
+    src: shoal-sol-mux.service.j2
+    dest: /etc/systemd/system/shoal-sol-mux.service
+    mode: "0644"
+  register: sol_mux_unit
+
+- name: Enable and start (or restart) shoal-sol-mux.service
+  ansible.builtin.systemd:
+    name: shoal-sol-mux
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if (sol_mux_bin.changed or sol_mux_unit.changed) else 'started' }}"
+
+- name: Render libvirt domain XML for each node in lab_nodes
+  ansible.builtin.template:
+    src: vm-node.xml.j2
+    dest: "{{ lab_root_dir }}/libvirt/{{ node.name }}.xml"
+    mode: "0644"
+  loop: "{{ lab_nodes }}"
+  loop_control:
+    loop_var: node
+    label: "{{ node.name }} ({{ node.archetype }})"
+  register: rendered_vm_xmls
+
+- name: Define or update libvirt domains in virsh
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      WANT_UUID="{{ ('shoal-lab-vm-' ~ item.node.name) | to_uuid }}"
+      CUR_UUID="$(LC_ALL=C virsh domuuid "{{ item.node.name }}" 2>/dev/null | tr -d '[:space:]' || true)"
+      if [[ -n "$CUR_UUID" && "$CUR_UUID" != "$WANT_UUID" ]]; then
+        LC_ALL=C virsh destroy "{{ item.node.name }}" >/dev/null 2>&1 || true
+        LC_ALL=C virsh undefine --keep-nvram "{{ item.node.name }}" >/dev/null 2>&1 || LC_ALL=C virsh undefine "{{ item.node.name }}" >/dev/null 2>&1 || true
+      fi
+      LC_ALL=C virsh define "{{ lab_root_dir }}/libvirt/{{ item.node.name }}.xml"
+  loop: "{{ rendered_vm_xmls.results }}"
+  loop_control:
+    label: "{{ item.node.name }}"
+  when: item.changed or (force_redefine_vms | default(false) | bool)

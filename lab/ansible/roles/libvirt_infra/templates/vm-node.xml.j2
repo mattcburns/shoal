@@ -1,0 +1,117 @@
+{% set nvme_disks = node.disks | selectattr('bus', 'equalto', 'nvme') | list %}
+{% set std_disks = node.disks | rejectattr('bus', 'equalto', 'nvme') | list %}
+{% set has_scsi = (std_disks | selectattr('bus', 'equalto', 'scsi') | list | length > 0) or (node.cdrom_bus | default('sata') == 'scsi') %}
+<domain type='kvm'{% if nvme_disks | length > 0 %} xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'{% endif %}>
+  <name>{{ node.name }}</name>
+  <uuid>{{ ('shoal-lab-vm-' ~ node.name) | to_uuid }}</uuid>
+  <memory unit='MiB'>{{ node.memory_mb }}</memory>
+  <vcpu placement='static'>{{ node.vcpus }}</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+{% if node.firmware == 'uefi-secboot' %}
+    <loader readonly='yes' secure='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.ms.fd</loader>
+    <nvram>{{ lab_libvirt_nvram_dir }}/{{ node.name }}_VARS.fd</nvram>
+{% elif node.firmware == 'uefi' %}
+    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
+    <nvram>{{ lab_libvirt_nvram_dir }}/{{ node.name }}_VARS.fd</nvram>
+{% endif %}
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+{% if node.firmware == 'uefi-secboot' %}
+    <smm state='on'/>
+{% endif %}
+  </features>
+  <cpu mode='host-passthrough' check='none'/>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+{% set letters = ['a','b','c','d','e','f','g','h'] %}
+{% for disk in std_disks %}
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='{{ lab_libvirt_images_dir }}/{{ node.name }}-{{ disk.name }}.qcow2'/>
+{% if disk.bus == 'virtio' %}
+      <target dev='vd{{ letters[loop.index0] }}' bus='virtio'/>
+{% elif disk.bus == 'sata' %}
+      <target dev='sd{{ letters[loop.index0] }}' bus='sata'/>
+{% elif disk.bus == 'scsi' %}
+      <target dev='sd{{ letters[loop.index0] }}' bus='scsi'/>
+{% endif %}
+{% if disk.serial is defined %}
+      <serial>{{ disk.serial }}</serial>
+{% endif %}
+{% if disk.bus == 'scsi' and disk.vendor is defined %}
+      <vendor>{{ disk.vendor }}</vendor>
+{% endif %}
+{% if disk.bus == 'scsi' and disk.product is defined %}
+      <product>{{ disk.product }}</product>
+{% endif %}
+    </disk>
+{% endfor %}
+
+    <!-- Primary Redfish Virtual Media CD-ROM (MUST appear first in XML so
+         sushy-tools InsertMedia targets this slot). -->
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <target dev='sdz' bus='{{ node.cdrom_bus | default("sata") }}'/>
+      <readonly/>
+    </disk>
+{% if node.extra_empty_sata_cd | default(false) | bool %}
+    <!-- Optional empty physical DVD drive: placed second in XML (ignored by
+         sushy-tools) while AHCI enumerates faster than usb-storage inside Linux,
+         occupying /dev/sr0 and pushing USB Virtual Media to /dev/sr1. -->
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <target dev='sdy' bus='sata'/>
+      <readonly/>
+    </disk>
+{% endif %}
+
+    <controller type='sata' index='0'/>
+    <controller type='usb' index='0' model='qemu-xhci' ports='8'/>
+{% if has_scsi %}
+    <controller type='scsi' index='0' model='virtio-scsi'/>
+{% endif %}
+
+    <interface type='network'>
+      <source network='{{ node.network | default(lab_airgap_net_name) }}'/>
+      <model type='{{ node.nic_model | default("e1000e") }}'/>
+    </interface>
+
+    <!-- Bidirectional UNIX Serial-over-LAN (COM1 / ttyS0) bridged permanently
+         to {{ lab_serial_bind_ip }}:{{ node.serial_port }} by shoal-sol-mux.service
+         so SOL stays reachable while PowerState=Off and across ForceRestart/PowerCycle. -->
+    <serial type='unix'>
+      <source mode='bind' path='{{ lab_root_dir }}/libvirt/sol/{{ node.name }}-com1.sock'/>
+      <target port='0'/>
+    </serial>
+{% if node.serial_port_com2 is defined %}
+    <!-- Secondary UART (COM2 / ttyS1) bridged to {{ lab_serial_bind_ip }}:{{ node.serial_port_com2 }}. -->
+    <serial type='unix'>
+      <source mode='bind' path='{{ lab_root_dir }}/libvirt/sol/{{ node.name }}-com2.sock'/>
+      <target port='1'/>
+    </serial>
+{% endif %}
+    <console type='unix'>
+      <source mode='bind' path='{{ lab_root_dir }}/libvirt/sol/{{ node.name }}-com1.sock'/>
+      <target type='serial' port='0'/>
+    </console>
+    <memballoon model='virtio'/>
+  </devices>
+{% if nvme_disks | length > 0 %}
+  <qemu:commandline>
+{% for disk in nvme_disks %}
+    <qemu:arg value='-drive'/>
+    <qemu:arg value='file={{ lab_libvirt_images_dir }}/{{ node.name }}-{{ disk.name }}.qcow2,if=none,id=nvme{{ loop.index0 }},format=qcow2,discard=unmap'/>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='nvme,drive=nvme{{ loop.index0 }},serial={{ disk.serial | default("SHOALNVME" ~ loop.index0) }}'/>
+{% endfor %}
+  </qemu:commandline>
+{% endif %}
+</domain>

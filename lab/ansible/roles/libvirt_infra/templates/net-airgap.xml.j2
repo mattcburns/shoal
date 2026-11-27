@@ -1,0 +1,9 @@
+<network>
+  <name>{{ lab_airgap_net_name }}</name>
+  <bridge name='{{ lab_airgap_bridge_name }}' stp='off' delay='0'/>
+  <!-- Isolated bridge: NO <forward/> and NO <dhcp/> — enforces Shoal's
+       100% Virtual Media + SOL / zero-guest-network architecture while
+       giving the host a stable private IP ({{ lab_airgap_bridge_ip }})
+       for sushy-tools and shoal /iso/. -->
+  <ip address='{{ lab_airgap_bridge_ip }}' netmask='{{ lab_airgap_netmask }}'/>
+</network>

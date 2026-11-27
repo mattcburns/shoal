@@ -1,0 +1,98 @@
+---
+# Role: host_storage
+# Safely formats a dedicated raw SSD (e.g. /dev/sda) and mounts it by UUID at
+# `/srv/shoal-lab`, creating the full directory hierarchy for libvirt, Docker,
+# ISOs, versioned live images, Shoal data stores, and debug captures.
+
+- name: Gather block device and mount facts
+  ansible.builtin.setup:
+    gather_subset:
+      - hardware
+      - mounts
+
+- name: Configure dedicated lab storage disk ({{ lab_storage_device }})
+  when: lab_format_storage_device | bool
+  block:
+    - name: Verify {{ lab_storage_device }} exists as a block device
+      ansible.builtin.stat:
+        path: "{{ lab_storage_device }}"
+      register: storage_dev_stat
+      failed_when: not storage_dev_stat.stat.exists or not storage_dev_stat.stat.isblk
+
+    - name: Check current mountpoints and swap usage on {{ lab_storage_device }}
+      ansible.builtin.command:
+        cmd: "lsblk -no MOUNTPOINT {{ lab_storage_device }}"
+      register: storage_dev_mounts
+      changed_when: false
+
+    - name: Abort if {{ lab_storage_device }} backs /, /boot, or [SWAP]
+      ansible.builtin.assert:
+        that:
+          - "'/' not in storage_dev_mounts.stdout_lines"
+          - "'/boot' not in storage_dev_mounts.stdout_lines"
+          - "'/boot/efi' not in storage_dev_mounts.stdout_lines"
+          - "'[SWAP]' not in storage_dev_mounts.stdout_lines"
+        fail_msg: >-
+          SAFETY ABORT: {{ lab_storage_device }} contains active system mounts
+          ({{ storage_dev_mounts.stdout_lines }}). Refusing to format.
+
+    - name: Create {{ lab_storage_fstype }} filesystem on {{ lab_storage_device }} (idempotent)
+      community.general.filesystem:
+        fstype: "{{ lab_storage_fstype }}"
+        dev: "{{ lab_storage_device }}"
+        opts: "-L shoal-lab"
+
+    - name: Read filesystem UUID for {{ lab_storage_device }}
+      ansible.builtin.command:
+        cmd: "blkid -s UUID -o value {{ lab_storage_device }}"
+      register: storage_dev_uuid
+      changed_when: false
+      failed_when: storage_dev_uuid.stdout | trim == ""
+
+    - name: Ensure mount point {{ lab_root_dir }} exists
+      ansible.builtin.file:
+        path: "{{ lab_root_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Mount {{ lab_storage_device }} at {{ lab_root_dir }} by UUID in /etc/fstab
+      ansible.posix.mount:
+        path: "{{ lab_root_dir }}"
+        src: "UUID={{ storage_dev_uuid.stdout | trim }}"
+        fstype: "{{ lab_storage_fstype }}"
+        opts: defaults,noatime
+        state: mounted
+
+- name: Create Shoal lab directory hierarchy under {{ lab_root_dir }}
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop:
+    - { path: "{{ lab_root_dir }}" }
+    - { path: "{{ lab_docker_data_root }}", mode: "0710" }
+    - { path: "{{ lab_root_dir }}/libvirt" }
+    - { path: "{{ lab_libvirt_images_dir }}", mode: "0775" }
+    - { path: "{{ lab_libvirt_nvram_dir }}", mode: "0775" }
+    - { path: "{{ lab_root_dir }}/libvirt/sol", mode: "0775" }
+    - { path: "{{ lab_iso_dir }}" }
+    - { path: "{{ lab_iso_dir }}/firmware" }
+    - { path: "{{ lab_live_images_dir }}" }
+    - { path: "{{ lab_shoal_data_dir }}", mode: "0750" }
+    - { path: "{{ lab_shoal_data_dir }}/oci-cache" }
+    - { path: "{{ lab_shoal_data_dir }}/artifact-cache" }
+    - { path: "{{ lab_workflows_dir }}" }
+    - { path: "{{ lab_workflows_dir }}/actions" }
+    - { path: "{{ lab_services_dir }}" }
+    - { path: "{{ lab_certs_dir }}", mode: "0750" }
+    - { path: "{{ lab_debug_iso_dir }}" }
+    - { path: "{{ lab_debug_sol_dir }}" }
+
+- name: Ensure container volume data directories exist without resetting container UIDs
+  ansible.builtin.command:
+    cmd: "mkdir -p {{ lab_services_dir }}/minio-data {{ lab_services_dir }}/registry-data"
+    creates: "{{ lab_services_dir }}/minio-data"

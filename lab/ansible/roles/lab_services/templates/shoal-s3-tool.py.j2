@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""shoal-s3-tool — zero-dependency AWS SigV4 helper for the local lab S3 store.
+
+Commands:
+  shoal-s3-tool mb [bucket]
+  shoal-s3-tool put <local_path> [key] [bucket]
+  shoal-s3-tool presign <key> [expires_sec] [bucket]
+"""
+import datetime
+import hashlib
+import hmac
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ENDPOINT = os.environ.get("SHOAL_LAB_S3_ENDPOINT", "http://{{ lab_minio_bind_ip }}:{{ lab_minio_api_port }}")
+ACCESS_KEY = os.environ.get("SHOAL_LAB_S3_ACCESS_KEY", "{{ lab_minio_root_user }}")
+SECRET_KEY = os.environ.get("SHOAL_LAB_S3_SECRET_KEY", "{{ lab_minio_root_password }}")
+DEFAULT_BUCKET = os.environ.get("SHOAL_LAB_S3_BUCKET", "{{ lab_minio_bucket }}")
+REGION = "us-east-1"
+SERVICE = "s3"
+
+
+def _sign(key: bytes, msg: str) -> bytes:
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _signing_key(secret: str, date_stamp: str) -> bytes:
+    k_date = _sign(("AWS4" + secret).encode("utf-8"), date_stamp)
+    k_region = _sign(k_date, REGION)
+    k_service = _sign(k_region, SERVICE)
+    return _sign(k_service, "aws4_request")
+
+
+def presign_url(bucket: str, key: str, expires: int = 3600) -> str:
+    parsed = urllib.parse.urlparse(ENDPOINT)
+    host = parsed.netloc
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    cred_scope = f"{date_stamp}/{REGION}/{SERVICE}/aws4_request"
+    uri = "/" + urllib.parse.quote(f"{bucket}/{key.lstrip('/')}", safe="/-_.~")
+
+    query_params = [
+        ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+        ("X-Amz-Credential", f"{ACCESS_KEY}/{cred_scope}"),
+        ("X-Amz-Date", amz_date),
+        ("X-Amz-Expires", str(expires)),
+        ("X-Amz-SignedHeaders", "host"),
+    ]
+    canonical_qs = "&".join(
+        f"{urllib.parse.quote(k, safe='')}={urllib.parse.quote(v, safe='')}"
+        for k, v in sorted(query_params)
+    )
+    canonical_req = f"GET\n{uri}\n{canonical_qs}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD"
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{cred_scope}\n"
+        + hashlib.sha256(canonical_req.encode("utf-8")).hexdigest()
+    )
+    sig = hmac.new(_signing_key(SECRET_KEY, date_stamp), string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{parsed.scheme}://{host}{uri}?{canonical_qs}&X-Amz-Signature={sig}"
+
+
+def signed_request(method: str, path: str, body: bytes = b"") -> int:
+    parsed = urllib.parse.urlparse(ENDPOINT)
+    host = parsed.netloc
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    cred_scope = f"{date_stamp}/{REGION}/{SERVICE}/aws4_request"
+    uri = "/" + urllib.parse.quote(path.lstrip("/"), safe="/-_.~")
+    payload_hash = hashlib.sha256(body).hexdigest()
+
+    canonical_headers = f"host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+    canonical_req = f"{method}\n{uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{cred_scope}\n"
+        + hashlib.sha256(canonical_req.encode("utf-8")).hexdigest()
+    )
+    sig = hmac.new(_signing_key(SECRET_KEY, date_stamp), string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    auth = f"AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/{cred_scope}, SignedHeaders={signed_headers}, Signature={sig}"
+
+    req = urllib.request.Request(
+        f"{parsed.scheme}://{host}{uri}",
+        data=body if method in ("PUT", "POST") else None,
+        method=method,
+        headers={
+            "Host": host,
+            "x-amz-date": amz_date,
+            "x-amz-content-sha256": payload_hash,
+            "Authorization": auth,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        if method == "PUT" and e.code == 409:  # BucketAlreadyOwnedByYou
+            return 200
+        raise
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    cmd = sys.argv[1]
+    if cmd == "mb":
+        bucket = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_BUCKET
+        signed_request("PUT", bucket)
+        print(f"s3://{bucket} ready")
+        return 0
+    if cmd == "put":
+        src = sys.argv[2]
+        key = sys.argv[3] if len(sys.argv) > 3 else os.path.basename(src)
+        bucket = sys.argv[4] if len(sys.argv) > 4 else DEFAULT_BUCKET
+        with open(src, "rb") as fh:
+            data = fh.read()
+        signed_request("PUT", f"{bucket}/{key}", data)
+        print(f"uploaded s3://{bucket}/{key} ({len(data)} bytes)")
+        return 0
+    if cmd == "presign":
+        key = sys.argv[2]
+        exp = int(sys.argv[3]) if len(sys.argv) > 3 else 3600
+        bucket = sys.argv[4] if len(sys.argv) > 4 else DEFAULT_BUCKET
+        print(presign_url(bucket, key, exp))
+        return 0
+    print(f"unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

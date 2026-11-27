@@ -6,6 +6,9 @@ data/
 isos/
 *.iso
 lab/auth.htpasswd
+lab/ansible/collections/
+lab/ansible/inventory/hosts.yml
+*.retry
 
 # Go binaries & test outputs
 /bin/

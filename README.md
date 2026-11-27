@@ -10,7 +10,7 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[SOL Marker Protocol & Parser Spec](docs/sol-protocol.md)** — exact `SHOAL|1|...` wire grammar, field validation rules, control phases, and OS installer snippets
 - **[HTTP API & Web UI Reference](docs/api.md)** — `/v1/*` JSON endpoints, `/ui/*` Web UI, and `/iso/*` Range server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
-- **[KVM + `sushy-tools` Lab](lab/README.md)** — 2-minute Ansible-free Redfish + Virtual Media + `tcp_sol` testbed on any Linux KVM server
+- **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu 24.04 KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, MinIO, and OTel/Grafana)
 - **[Architecture & Design Docs](docs/design/)** — VirtualISO overlay/streaming, lifecycle workflows, firmware/config, artifact delivery, and resilience specs
 
 ---
@@ -155,7 +155,7 @@ internal/
   observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (redfish_sol + tcp_sol)
   ui/                     # Server-rendered built-in Web UI (/ui/*)
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
-lab/                      # Lightweight Ansible-free KVM + sushy-tools Redfish testbed
+lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
 prompts/                  # Embedded AI prompts, JSON schemas, and few-shot seeds
 .github/workflows/        # CI (Ubuntu + Windows matrix) and Live Image release workflow
 docs/                     # Quickstart, Live Image, API, and BMC Compatibility guides

@@ -1,0 +1,13 @@
+# Managed by Ansible (role: libvirt_infra)
+[Unit]
+Description=Shoal Lab Always-On BMC Serial-over-LAN Multiplexer
+After=network.target libvirtd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/shoal-sol-mux
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

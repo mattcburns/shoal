@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""shoal-sol-mux — Always-on BMC Serial-over-LAN (SOL) multiplexer for KVM VMs.
+
+Real BMCs (iDRAC, iLO, Supermicro) keep their SOL network endpoint open even
+when the host server is powered Off or resetting (`ForceRestart` / `PowerCycle`),
+whereas QEMU destroys and recreates its serial socket whenever libvirt stops or
+restarts a domain.
+
+This lightweight asyncio daemon listens permanently on each configured lab TCP
+SOL port (127.0.0.1:4401..4405, 4414) and bridges bytes bidirectionally to the
+corresponding QEMU UNIX domain serial socket whenever the VM is running.
+"""
+import asyncio
+import json
+import logging
+import os
+import signal
+import sys
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [shoal-sol-mux] %(message)s",
+)
+log = logging.getLogger("shoal-sol-mux")
+
+PORTS = json.loads(r'''
+[
+{% set entries = [] %}
+{% for node in lab_nodes %}
+  {"name": "{{ node.name }}-com1", "host": "{{ lab_serial_bind_ip }}", "port": {{ node.serial_port }}, "sock": "{{ lab_root_dir }}/libvirt/sol/{{ node.name }}-com1.sock"}{{ "," if (node.serial_port_com2 is defined or not loop.last) else "" }}
+{% if node.serial_port_com2 is defined %}
+  {"name": "{{ node.name }}-com2", "host": "{{ lab_serial_bind_ip }}", "port": {{ node.serial_port_com2 }}, "sock": "{{ lab_root_dir }}/libvirt/sol/{{ node.name }}-com2.sock"}{{ "," if not loop.last else "" }}
+{% endif %}
+{% endfor %}
+]
+''')
+
+
+class SOLBridge:
+    def __init__(self, name: str, host: str, port: int, sock_path: str) -> None:
+        self.name = name
+        self.host = host
+        self.port = port
+        self.sock_path = sock_path
+        self.clients: set[asyncio.StreamWriter] = set()
+        self.vm_writer: asyncio.StreamWriter | None = None
+
+    async def handle_tcp_client(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        peer = writer.get_extra_info("peername")
+        log.info("%s: SOL client connected from %s", self.name, peer)
+        self.clients.add(writer)
+        try:
+            while True:
+                data = await reader.read(4096)
+                if not data:
+                    break
+                if self.vm_writer is not None:
+                    try:
+                        self.vm_writer.write(data)
+                        await self.vm_writer.drain()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            self.clients.discard(writer)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+            log.info("%s: SOL client disconnected (%s)", self.name, peer)
+
+    async def pump_unix_socket(self) -> None:
+        while True:
+            if not os.path.exists(self.sock_path):
+                await asyncio.sleep(0.05)
+                continue
+            try:
+                vm_reader, vm_writer = await asyncio.open_unix_connection(self.sock_path)
+                self.vm_writer = vm_writer
+                log.info("%s: attached to QEMU UART %s", self.name, self.sock_path)
+                while True:
+                    chunk = await vm_reader.read(4096)
+                    if not chunk:
+                        break
+                    dead: list[asyncio.StreamWriter] = []
+                    for cw in list(self.clients):
+                        try:
+                            cw.write(chunk)
+                            await cw.drain()
+                        except Exception:
+                            dead.append(cw)
+                    for cw in dead:
+                        self.clients.discard(cw)
+            except (ConnectionRefusedError, FileNotFoundError, OSError):
+                await asyncio.sleep(0.05)
+            except Exception as exc:
+                log.warning("%s: UART pump error: %s", self.name, exc)
+                await asyncio.sleep(0.1)
+            finally:
+                if self.vm_writer is not None:
+                    try:
+                        self.vm_writer.close()
+                    except Exception:
+                        pass
+                    self.vm_writer = None
+                await asyncio.sleep(0.05)
+
+    async def start(self) -> asyncio.AbstractServer:
+        srv = await asyncio.start_server(self.handle_tcp_client, self.host, self.port)
+        log.info(
+            "%s: listening on %s:%d -> %s",
+            self.name,
+            self.host,
+            self.port,
+            self.sock_path,
+        )
+        asyncio.create_task(self.pump_unix_socket())
+        return srv
+
+
+async def main() -> None:
+    servers = []
+    for entry in PORTS:
+        b = SOLBridge(entry["name"], entry["host"], entry["port"], entry["sock"])
+        servers.append(await b.start())
+
+    stop_ev = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop_ev.set)
+    await stop_ev.wait()
+    for s in servers:
+        s.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

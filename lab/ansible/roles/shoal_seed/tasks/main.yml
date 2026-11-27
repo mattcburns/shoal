@@ -1,0 +1,241 @@
+---
+# Role: shoal_seed
+# Builds `shoal` + `shoal-agent`, builds and versions the bootable `live-image`
+# bundle behind an atomic symlink (`SHOAL_LIVE_IMAGE_DIR`), configures
+# `shoal-lab.service`, pushes a sample Tier-1 hardware action container to the
+# local OCI registry, and seeds sparse + upstream OS test images.
+
+- name: Optionally sync local working tree to remote server
+  ansible.posix.synchronize:
+    src: "{{ (playbook_dir ~ '/../..') | realpath }}/"
+    dest: "{{ shoal_repo_dir }}/"
+    delete: false
+    rsync_opts:
+      - "--exclude=.git"
+      - "--exclude=lab/ansible/collections"
+  when:
+    - ansible_connection != 'local'
+    - shoal_sync_local_repo | default(false) | bool
+
+- name: Build CGO-free shoal and shoal-agent binaries into /usr/local/bin
+  ansible.builtin.shell:
+    executable: /bin/bash
+    chdir: "{{ shoal_repo_dir }}"
+    cmd: |
+      set -euo pipefail
+      export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+      OLD_SUM="$(sha256sum /usr/local/bin/shoal /usr/local/bin/shoal-agent 2>/dev/null || true)"
+      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /usr/local/bin/shoal.new ./cmd/shoal
+      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /usr/local/bin/shoal-agent.new ./cmd/shoal-agent
+      mv -f /usr/local/bin/shoal.new /usr/local/bin/shoal
+      mv -f /usr/local/bin/shoal-agent.new /usr/local/bin/shoal-agent
+      NEW_SUM="$(sha256sum /usr/local/bin/shoal /usr/local/bin/shoal-agent)"
+      if [[ "$OLD_SUM" != "$NEW_SUM" ]]; then
+        echo "binaries_updated"
+      fi
+  register: bin_build_res
+  changed_when: "'binaries_updated' in bin_build_res.stdout"
+  notify: Restart shoal-lab
+
+# --- Versioned Live-Image Build & Symlink Swap --------------------------------
+- name: Compute deterministic content fingerprint for live-image + shoal-agent sources
+  ansible.builtin.shell:
+    executable: /bin/bash
+    chdir: "{{ shoal_repo_dir }}"
+    cmd: |
+      set -euo pipefail
+      find live-image cmd/shoal-agent internal/agent go.mod go.sum -type f -print0 \
+        | sort -z \
+        | xargs -0 sha256sum \
+        | sha256sum \
+        | cut -c1-12
+  register: live_img_hash_cmd
+  changed_when: false
+
+- name: Set target versioned live-image directory
+  ansible.builtin.set_fact:
+    lab_live_image_version: "{{ lab_live_image_flavor }}-{{ live_img_hash_cmd.stdout | trim }}"
+    lab_live_image_target_dir: "{{ lab_live_images_dir }}/{{ lab_live_image_flavor }}-{{ live_img_hash_cmd.stdout | trim }}"
+
+- name: Check whether versioned live-image {{ lab_live_image_version }} already exists
+  ansible.builtin.stat:
+    path: "{{ lab_live_image_target_dir }}/vmlinuz"
+  register: live_img_stat
+
+- name: Build live-image via unprivileged Docker Buildx and extract versioned bundle
+  when: not live_img_stat.stat.exists or (force_live_image | default(false) | bool)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    chdir: "{{ shoal_repo_dir }}"
+    cmd: |
+      set -euo pipefail
+      DIST_TMP="$(mktemp -d "{{ lab_live_images_dir }}/.build-XXXXXX")"
+      trap 'rm -rf "$DIST_TMP"' EXIT
+
+      docker buildx build \
+        --file live-image/Dockerfile \
+        --target artifacts \
+        --build-arg "SHOAL_LIVE_FLAVOR={{ lab_live_image_flavor }}" \
+        --build-arg "SHOAL_INSTALL_MODE={{ lab_live_image_mode }}" \
+        --output "type=local,dest=${DIST_TMP}" \
+        .
+
+      xorriso -indev "${DIST_TMP}/shoal-live-amd64.iso" -report_el_torito plain >/dev/null
+
+      mkdir -p "{{ lab_live_image_target_dir }}"
+      tar -xzf "${DIST_TMP}/shoal-live-image-amd64.tar.gz" -C "{{ lab_live_image_target_dir }}"
+      cp -f "${DIST_TMP}/shoal-live-amd64.iso" "{{ lab_iso_dir }}/shoal-live-amd64.iso"
+      cp -f "${DIST_TMP}/SHA256SUMS" "{{ lab_live_image_target_dir }}/SHA256SUMS"
+
+- name: Atomically point {{ lab_live_image_current }} symlink at {{ lab_live_image_target_dir }}
+  ansible.builtin.file:
+    src: "{{ lab_live_image_target_dir }}"
+    dest: "{{ lab_live_image_current }}"
+    state: link
+    force: true
+
+# --- Systemd Service & Environment File ---------------------------------------
+- name: Ensure /etc/shoal directory exists
+  ansible.builtin.file:
+    path: /etc/shoal
+    state: directory
+    mode: "0750"
+
+- name: Render /etc/shoal/lab.env
+  ansible.builtin.template:
+    src: lab.env.j2
+    dest: /etc/shoal/lab.env
+    mode: "0600"
+  notify: Restart shoal-lab
+
+- name: Install /etc/systemd/system/shoal-lab.service
+  ansible.builtin.template:
+    src: shoal-lab.service.j2
+    dest: /etc/systemd/system/shoal-lab.service
+    mode: "0644"
+  when: lab_manage_shoal_service | bool
+  notify: Restart shoal-lab
+
+- name: Enable and start shoal-lab.service
+  ansible.builtin.systemd:
+    name: shoal-lab
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: lab_manage_shoal_service | bool
+
+# --- Sample Tier-1 OCI Hardware Action Container ------------------------------
+- name: Build and push mock Tier-1 hardware OCI container ({{ lab_mock_oci_image }})
+  when: lab_seed_mock_oci_action | bool
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      if curl -skf -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+           "https://{{ lab_registry_addr }}/v2/shoal/mock-hw-tool/manifests/1.0" >/dev/null 2>&1 \
+         && [[ "{{ force_mock_oci | default('false') }}" != "true" ]]; then
+        echo "already_pushed"
+        exit 0
+      fi
+      CTX="$(mktemp -d)"
+      trap 'rm -rf "$CTX"' EXIT
+      cat > "${CTX}/mock-hw-tool.sh" <<'EOF'
+      #!/bin/sh
+      set -eu
+      echo "[mock-hw-tool] inspecting /sys/block under Shoal hardware profile..."
+      ls -1 /sys/block || true
+      WORK="${SHOAL_WORK_DIR:-/shoal/work}"
+      mkdir -p "$WORK"
+      # Preserve existing vars.json keys if jq isn't needed; write clean JSON handoff:
+      FIRST_DISK=""
+      for b in /sys/block/*; do
+        dev="$(basename "$b")"
+        case "$dev" in
+          loop*|ram*|sr*|zram*) continue ;;
+        esac
+        FIRST_DISK="/dev/${dev}"
+        break
+      done
+      printf '{"MOCK_HW_CHECK":"ok","DETECTED_DISK":"%s"}\n' "$FIRST_DISK" > "${WORK}/vars.json"
+      echo "[mock-hw-tool] wrote ${WORK}/vars.json (DETECTED_DISK=${FIRST_DISK})"
+      EOF
+      chmod +x "${CTX}/mock-hw-tool.sh"
+
+      cat > "${CTX}/Dockerfile" <<'EOF'
+      FROM debian:bookworm-slim
+      LABEL org.shoal.action.description="Lab mock RAID/hardware inspection action"
+      LABEL org.shoal.action.params='{"type":"object","properties":{"raid_level":{"type":"string","default":"raid1"}}}'
+      LABEL org.shoal.action.outputs='["MOCK_HW_CHECK","DETECTED_DISK"]'
+      COPY mock-hw-tool.sh /usr/local/bin/mock-hw-tool
+      ENTRYPOINT ["/usr/local/bin/mock-hw-tool"]
+      EOF
+
+      docker build -t "{{ lab_mock_oci_image }}" "${CTX}"
+      docker push "{{ lab_mock_oci_image }}"
+  register: mock_oci_res
+  changed_when: "'already_pushed' not in mock_oci_res.stdout"
+
+# --- Seed Sparse & Upstream Test OS Images ------------------------------------
+- name: Generate fast sparse disk images (64 MiB smoke .raw.gz + 5 GiB ISO9660 Level 3 sparse file)
+  when: lab_seed_sparse_images | bool
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      CHANGED=0
+      if [[ ! -f "{{ lab_iso_dir }}/sparse-64m-test.raw.gz" ]]; then
+        truncate -s 64M "{{ lab_iso_dir }}/.sparse-64m.raw"
+        gzip -1 -c "{{ lab_iso_dir }}/.sparse-64m.raw" > "{{ lab_iso_dir }}/sparse-64m-test.raw.gz"
+        rm -f "{{ lab_iso_dir }}/.sparse-64m.raw"
+        CHANGED=1
+      fi
+      # 5 GiB sparse file (~0 bytes physical blocks on ext4, >4 GiB st_size)
+      # for testing ISO9660 Level 3 multi-extent VirtualISO streaming!
+      if [[ ! -f "{{ lab_iso_dir }}/sparse-5gib-multiextent.raw" ]]; then
+        truncate -s 5G "{{ lab_iso_dir }}/sparse-5gib-multiextent.raw"
+        CHANGED=1
+      fi
+      # Dummy firmware binary for testing redfish SimpleUpdate & /cdrom/payloads/
+      if [[ ! -f "{{ lab_iso_dir }}/firmware/mock-nic-fw-1.0.bin" ]]; then
+        head -c 65536 /dev/urandom > "{{ lab_iso_dir }}/firmware/mock-nic-fw-1.0.bin"
+        CHANGED=1
+      fi
+      [[ "$CHANGED" -eq 1 ]] && echo "created" || echo "ok"
+  register: sparse_res
+  changed_when: "'created' in sparse_res.stdout"
+
+- name: Download and prepare upstream bare-metal test OS images (Ubuntu 24.04 + Flatcar)
+  when:
+    - lab_seed_upstream_os_images | bool
+    - item.enabled_var is not defined or (lookup('vars', item.enabled_var) | bool)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      TARGET_NAME="{{ item.convert_to_raw_gz if (item.convert_to_raw_gz | default('') != '') else item.name }}"
+      DEST="{{ lab_iso_dir }}/${TARGET_NAME}"
+      if [[ -s "$DEST" ]]; then
+        echo "exists"
+        exit 0
+      fi
+      TMP_DL="{{ lab_iso_dir }}/.tmp-{{ item.name }}"
+      rm -f "$TMP_DL"
+      curl -fL --retry 3 -o "$TMP_DL" "{{ item.url }}"
+      if [[ -n "{{ item.convert_to_raw_gz | default('') }}" ]]; then
+        qemu-img convert -f qcow2 -O raw "$TMP_DL" "{{ lab_iso_dir }}/.tmp-raw-{{ item.name }}"
+        rm -f "$TMP_DL"
+        gzip -1 -c "{{ lab_iso_dir }}/.tmp-raw-{{ item.name }}" > "${DEST}.tmp"
+        rm -f "{{ lab_iso_dir }}/.tmp-raw-{{ item.name }}"
+        mv -f "${DEST}.tmp" "$DEST"
+      else
+        mv -f "$TMP_DL" "$DEST"
+      fi
+      echo "downloaded"
+  register: dl_res
+  changed_when: "'downloaded' in dl_res.stdout"
+  loop: "{{ lab_upstream_images }}"
+  loop_control:
+    label: "{{ item.convert_to_raw_gz if (item.convert_to_raw_gz | default('') != '') else item.name }}"
+
+- name: Flush shoal_seed handlers
+  ansible.builtin.meta: flush_handlers

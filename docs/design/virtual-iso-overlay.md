@@ -104,7 +104,7 @@ An official 600 MB VMware ESXi/ESX ISO is **99.99% static** (signed `.v00` VIB m
 - **Filename casing:**
   - ESX 9's `weasel` installer can be case-sensitive on `ks=cdrom:/KS.CFG`; writing uppercase `KS.CFG;1` in the ISO9660 root directory ensures reliable matching across ESXi 7/8 and ESX 9.
 - **Nested / Lab CD-ROM controller (ESX 9):**
-  - ESX 9 removed legacy IDE CD-ROM drivers in several deployment paths, causing *"cannot find kickstart file on cd-rom"* on IDE virtual drives. Shoal's `lab/vm-node.xml` already uses a **SATA** virtual CD-ROM (`bus='sata'`), which works cleanly with ESX 9.
+  - ESX 9 removed legacy IDE CD-ROM drivers in several deployment paths, causing *"cannot find kickstart file on cd-rom"* on IDE virtual drives. Shoal's `lab/ansible/roles/libvirt_infra/templates/vm-node.xml.j2` uses a **SATA** virtual CD-ROM (`bus='sata'`), which works cleanly with ESX 9.
 - **SOL completion markers (eliminating the 60-minute blind timeout):**
   - Append a `%post --interpreter=busybox` (or `%firstboot`) hook to `KS.CFG`:
     ```sh

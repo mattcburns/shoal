@@ -1,0 +1,75 @@
+---
+# Role: host_security
+# Hardens a public-IP remote Linux KVM server so SSH stays reachable while all
+# lab endpoints (Redfish :8001, Shoal :8088, QEMU TCP SOL :4401+, OCI :5000,
+# MinIO :9000, OTel/Grafana :4318/:3000) remain strictly private to loopback
+# and the isolated libvirt bridge.
+
+- name: Ensure UFW package is installed
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: lab_enable_ufw | bool
+
+- name: Always allow OpenSSH inbound BEFORE enabling UFW (anti-lockout guard)
+  community.general.ufw:
+    rule: allow
+    port: "{{ lab_ssh_port | string }}"
+    proto: tcp
+    comment: "Allow SSH management access"
+  when: lab_enable_ufw | bool
+
+- name: Allow traffic on loopback interface
+  community.general.ufw:
+    rule: allow
+    interface: lo
+    direction: in
+  when: lab_enable_ufw | bool
+
+- name: Allow lab containers and VMs on air-gap bridge to reach host Shoal/BMC ports
+  community.general.ufw:
+    rule: allow
+    interface: "{{ lab_airgap_bridge_name }}"
+    direction: in
+    comment: "Shoal air-gap bridge (sushy-tools <-> shoal /iso/)"
+  when: lab_enable_ufw | bool
+
+- name: Allow opt-in verification NAT bridge traffic
+  community.general.ufw:
+    rule: allow
+    interface: "{{ lab_verify_bridge_name }}"
+    direction: in
+    comment: "Shoal post-install verification NAT bridge"
+  when: lab_enable_ufw | bool
+
+- name: Allow Docker bridge containers to reach host air-gap IP (sushy -> shoal :8088)
+  community.general.ufw:
+    rule: allow
+    to_ip: "{{ lab_airgap_bridge_ip }}"
+    port: "{{ lab_shoal_http_port | string }}"
+    proto: tcp
+    comment: "Allow sushy-tools container to fetch VirtualISOs from host"
+  when: lab_enable_ufw | bool
+
+- name: Enable UFW with default deny incoming and allow outgoing
+  community.general.ufw:
+    state: enabled
+    default: deny
+    direction: incoming
+  when: lab_enable_ufw | bool
+
+- name: Ensure UFW outgoing policy is allow
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+  when: lab_enable_ufw | bool
+
+- name: Enable IPv4 forwarding for Docker builds and opt-in verification NAT bridge
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_set: true
+    state: present
+    reload: true

@@ -1,0 +1,23 @@
+---
+# Day-2 Playbook: Fast rebuild after editing Go code or live-image/ (~10-20s).
+# Recompiles `shoal` and `shoal-agent`, rebuilds the bootable live-image bundle
+# if agent/live-image files changed (or `-e force_live_image=true`), swaps the
+# `/srv/shoal-lab/live-image-current` symlink atomically, and restarts `shoal-lab`.
+#
+# Usage:
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml -e force_live_image=true
+
+- name: Rebuild Shoal binaries and versioned live-image bundle
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    lab_seed_upstream_os_images: false
+    lab_seed_sparse_images: false
+
+  roles:
+    - role: shoal_seed
