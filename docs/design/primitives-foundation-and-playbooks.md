@@ -266,15 +266,28 @@ Instead, **one canonical `.tar.gz` bundle format** (`manifest.json` + `scripts/<
 
 | Priority | Channel | CLI / API Surface | Extra Infra | Why & When to Use |
 |---|---|---|---|---|
-| **1. Primary (Build Now)** | **Peer HTTP Sync, File & URL Import/Export** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import [-file pack.tar.gz \| -url https://...]`<br>`shoal bundle sync -from https://lab-shoal:8088 [-tags ...]` | **None** (`shoal serve` *is* already an HTTP server with `SHOAL_API_TOKEN` auth) | Covers laptop ↔ lab ↔ prod directly over HTTP (`/v1/agent/bundles/{export,import}`), static hosting on S3 presigned URLs / GitHub Releases, and offline air-gap transfer via `scp`/USB (~120 LOC stdlib `archive/tar` + `gzip` + `net/http`). |
-| **2. Primary (Free by Layout)** | **Git-Native Directory Layout** | `git pull` / PR workflow on `$SHOAL_DATA_DIR/{knowledge,scripts}` | Optional Git repo | Zero code cost: because `knowledge/*.md` and `scripts/<id>/{script.json,files/*}` are deterministic plain-text files hot-reloaded from disk, GitOps teams get diffs, PR review, and `git revert` out of the box. |
+| **1. Primary (Build Now)** | **Peer HTTP Sync, File & URL Import/Export** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import [-file pack.tar.gz \| -url https://...]`<br>`shoal bundle sync -from https://lab-shoal:8088 [-tags ...]`<br>`shoal bundle list \| remove <bundle_id>` | **None** (`shoal serve` *is* already an HTTP server with `SHOAL_API_TOKEN` auth) | Covers laptop ↔ lab ↔ prod directly over HTTP (`/v1/agent/bundles*`), static hosting on S3 presigned URLs / GitHub Releases, and offline air-gap transfer via `scp`/USB (~120 LOC stdlib `archive/tar` + `gzip` + `net/http`). |
+| **2. Primary (Free by Layout)** | **Git-Native Local Layer** | `git pull` / PR workflow on `$SHOAL_DATA_DIR/{knowledge,scripts}` | Optional Git repo | Zero code cost: local writable `knowledge/*.md` and `scripts/<id>/{script.json,files/*}` stay deterministic plain-text files on disk for teams using GitOps. |
 | **3. Deferred / Optional** | **OCI Registry Push / Pull** | `shoal bundle push <registry>/<repo>:<tag>`<br>`shoal bundle pull <registry>/<repo>:<tag>` | Existing Harbor / Nexus / Artifactory / GHCR | **Defer until needed:** Only warranted for enterprises that mandate Nexus/Harbor as the sole artifact promotion gate into air-gapped prod. Because an OCI artifact simply wraps the exact same `.tar.gz` in a ~15-line manifest, deferring it costs zero rework later. |
 
-#### Safe Merge, Integrity & Redaction Rules on `bundle export / import / sync`
-- **Mandatory Secret Scrubbing:** Both `export` and `import` run `internal/common/redact` across every `script.json`, `files/*`, and `.md` entry so **zero credentials, Bearer tokens, or site-specific secrets** can ever be exported or imported.
-- **Content-Addressed & Idempotent:** `manifest.json` records `sha256` per item (`shoal_min_version`, `schema_version`); identical `sha256` entries are skipped (`unchanged`).
-- **Safe Upgrade & Instant Rollback:** Newer `version` / higher `verified_count` entries update cleanly while archiving the prior local copy under `scripts/.archive/<id>@<old>/` for instant rollback.
-- **Local Modification Guard:** Refuses to overwrite unexported local edits unless `-force` is passed, returning a structured diff summary.
+#### Unextracted Storage & 3-Layer In-Memory Overlay (`$SHOAL_DATA_DIR/bundles/`)
+
+Imported bundles are **never extracted onto the host filesystem**. Because bundles contain only small text entries (`script.json`, `files/*` templates, and `.md` guidance — typically 10–100 KB total) and `VirtualISO` / `guest.put-file` already consume rendered `[]byte` payloads from RAM, `shoal serve` stores imported archives **unextracted and immutable** under `$SHOAL_DATA_DIR/bundles/` and indexes them into memory behind a 3-layer overlay:
+
+```text
+$SHOAL_DATA_DIR/
+├── bundles/                          # Layer 1 (Read-Only): Unextracted *.tar.gz archives (indexed in RAM)
+│   └── lab-pack-2026.11.tar.gz       #   Byte-for-byte immutable; atomic rename() install & 1-file rm rollback
+├── scripts/                          # Layer 2 (Writable Top Layer): Local `shoal script save`
+└── knowledge/                        # Layer 2 (Writable Top Layer): Local `shoal guidance save`
+    └── .feedback.json                #   Local feedback sidecar (verified_count / outdated) over Layer 0 & 1
+```
+*(With `Layer 0` being `//go:embed` built-in seed scripts inside the `shoal` binary.)*
+
+- **Lookup Precedence (`guidance match`, `script run`):** **Layer 2 (local writable)** → **Layer 1 (`bundles/*.tar.gz`, highest semver / newest `manifest.exported_at`)** → **Layer 0 (`//go:embed` built-ins)**.
+- **Atomic Install, Upgrade & Rollback:** `shoal bundle import` / `sync` validates the entire `.tar.gz` in memory (schema + semantic validator + `internal/common/redact` secret scan + per-entry `sha256` check) and commits via a single atomic `os.Rename` into `bundles/`. Uninstalling or rolling back (`shoal bundle remove <id>`) is a single `os.Remove` with **zero** orphan files, **zero** `.archive/` backup sprawl, and **zero** host extraction (`zip-slip`) surface.
+- **Exact Fleet Provenance:** `shoal bundle list` (`GET /v1/agent/bundles`) reports the exact cryptographic `sha256` of every loaded `.tar.gz` archive so operators can verify two `shoal serve` instances have identical packs loaded.
+- **Clean Separation of Local Writes & Feedback:** Local `shoal guidance save` and `shoal script save` always write to **Layer 2**, and `shoal guidance feedback` updates `knowledge/.feedback.json` so imported `.tar.gz` files in `bundles/` remain 100% immutable. `shoal bundle export` packages Layer 2 (or merged Layer 1+2) into a fresh immutable `.tar.gz` when ready to promote.
 
 ---
 
@@ -288,8 +301,8 @@ Instead, **one canonical `.tar.gz` bundle format** (`manifest.json` + `scripts/<
 ### Milestone B — Portable Script Store (`shoal script`)
 1. Add embedded `prompts/schemas/script.v1.json` + `internal/primitives/script` (`script.json` + `files/` loader, two-layer schema + semantic DAG/capability validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, and `-on-error pause` agent handoff).
 2. Expose `shoal script {schema,list,show,validate,save,run,delete}` and `/v1/agent/scripts*`.
-3. Ship `//go:embed` baseline scripts (`inspect-hardware`, `deprovision-wipe`, `ubuntu-2404-virtualmedia-sol`) hot-overridable via `$SHOAL_DATA_DIR/scripts/`.
+3. Ship `Layer 0` (`//go:embed`) baseline scripts (`inspect-hardware`, `deprovision-wipe`, `ubuntu-2404-virtualmedia-sol`) overridden cleanly by local `Layer 2` (`$SHOAL_DATA_DIR/scripts/`).
 
-### Milestone C — Zero-Infra Bundle Sync (`shoal bundle`) + Enriched Onboarding *(OCI Deferred)*
-1. Implement canonical `.tar.gz` bundle packager and `shoal bundle {export,import,sync}` (`GET /v1/agent/bundles/export`, `POST /v1/agent/bundles/import`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification and `.archive/` rollback *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
+### Milestone C — Unextracted Bundle Overlay (`shoal bundle`) + Enriched Onboarding *(OCI Deferred)*
+1. Implement canonical `.tar.gz` bundle packager, in-memory `Layer 1` (`$SHOAL_DATA_DIR/bundles/*.tar.gz`) overlay index, `.feedback.json` sidecar, and `shoal bundle {list,export,import,sync,remove}` (`GET/POST/DELETE /v1/agent/bundles*`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
 2. Enrich `guest.ready` / hardware discovery fingerprinting with storage & NIC PCI tags so `shoal guidance match` and `shoal script list -match-job <id>` auto-recommend both guidance and scripts for newly discovered hardware.
