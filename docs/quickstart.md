@@ -226,7 +226,7 @@ Once configured, you can run:
 
 ## 8. Agent-Composable CLI Primitives (Gemini CLI / Interactive)
 
-With `shoal serve` running (`SHOAL_LIVE_IMAGE_DIR` + `SHOAL_ISO_DIR` + `SHOAL_ISO_BASE_URL`), any CLI-capable AI agent (such as Gemini CLI) or operator can dynamically compose bare-metal provisioning from self-describing primitives (see **[docs/design/agentic-primitives-experiment.md](design/agentic-primitives-experiment.md)**):
+With `shoal serve` running (`SHOAL_LIVE_IMAGE_DIR` + `SHOAL_ISO_DIR` + `SHOAL_ISO_BASE_URL`), any CLI-capable AI agent (such as Gemini CLI) or operator can dynamically onboard new hardware and compose bare-metal provisioning from self-describing primitives (see **[docs/primitives-kernel.md](primitives-kernel.md)**):
 
 ```bash
 # 1. Inspect available primitives & schemas offline or against shoal serve

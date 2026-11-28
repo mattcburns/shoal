@@ -1,0 +1,273 @@
+# Design: Unifying on the Primitives Kernel, New-Hardware Agentic Onboarding & Distributed Script Store
+
+**Status:** Proposed Next Phase (Building on [primitives-kernel.md](../primitives-kernel.md))  
+**Related:** [primitives-kernel.md](../primitives-kernel.md), [lifecycle-workflows.md](./lifecycle-workflows.md), [virtual-iso-overlay.md](./virtual-iso-overlay.md), [app-observability.md](./app-observability.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
+**Scope:** Consolidating Shoal onto a single execution foundation (`internal/primitives.Kernel`), positioning **Agentic Mode + Guidance Store** as the primary workflow for onboarding unfamiliar hardware/BMCs/OSes, and introducing a **Portable Script / Playbook Store (`scripts.*` + Bundle Sync)** so proven agent runs can graduate into zero-LLM deterministic automation and sync across `shoal serve` instances without rebuilding the Go binary.
+
+---
+
+## 1. Executive Summary: Two Execution Modes, One Kernel
+
+Live KVM bare-metal validation ([primitives-kernel.md](../primitives-kernel.md#9-live-bare-metal-kvm-lab-validation-results)) proved two complementary truths:
+
+1. **Composable primitives + an AI agent shine on the "0 → 1" problem:** When facing a brand-new server model, unfamiliar BMC firmware, heterogeneous disk/RAID layouts (`DELLBOSS` vs. `LOGICAL VOLUME` vs. `NVMe` vs. `VirtIO`), or new OS installers, inspecting live hardware in `7ms` over SOL (`shoal guest exec -- lsblk -J`) and iterating in RAM beats pre-boot Go workflow DSLs every time.
+2. **Deterministic replay shines on the "1 → 1,000" problem:** Once a sequence is proven and verified on a hardware/OS combination, re-running LLM reasoning across 200 identical nodes wastes tokens, adds turn latency, and introduces unnecessary variance — yet encoding that sequence in Go would defeat the agility we just gained.
+
+The natural architecture is **not** two competing engines (`internal/deploy/job` vs. `internal/primitives`), but **one Primitives Kernel** with a clean graduation lifecycle:
+
+```mermaid
+flowchart LR
+    NEW["1. New Hardware / BMC / OS<br/>(0 → 1 Discovery)"] --> AGENT["Agentic Mode (`shoal` CLI / AI)<br/>Explores via primitives, adapts live,<br/>passes OOB VerificationReceipt"]
+    AGENT -->|"shoal guidance save"| GUIDE["Guidance Store (`~/.shoal/knowledge/`)<br/>Markdown quirks & runbooks<br/>for adaptive AI runs"]
+    GUIDE -->|"shoal script save<br/>(verified_count >= N)"| SCRIPT["Script Store (`~/.shoal/scripts/`)<br/>Parameterized primitive playbooks<br/>(data, zero Go rebuild)"]
+    SCRIPT -->|"shoal script run<br/>(1 → 1,000 Fleet Scale)"| KERNEL["Primitives Kernel (`shoal serve`)<br/>Zero-LLM deterministic execution<br/>+ full safety/event/verify gates"]
+    KERNEL -.->|"On unexpected hardware/error:<br/>pause or hand off live job_id"| AGENT
+    GUIDE <-->|"Bundle HTTP / OCI / Git"| PEERS["Other `shoal serve` Instances"]
+    SCRIPT <-->|"Bundle HTTP / OCI / Git"| PEERS
+```
+
+---
+
+## 2. Pillar 1: Make the Primitives Kernel the Single Foundation
+
+Today, `shoal serve` runs two provisioning paths side-by-side:
+- **Legacy Prescriptive Engine (`internal/deploy/job` + `/v1/jobs` + `shoal deploy`):** Fixed stage orchestrator (`simulate`, `wipe`, `image_write`, `scripted_iso`, `operator_iso`) backed by `internal/deploy/jobstore` and `internal/common/telemetry`.
+- **Primitives Capability Kernel (`internal/primitives` + `/v1/agent/*` + `/v1/events/*`):** Lease/safety kernel, segmented `eventlog`, CAS/RAM `blobstore`, zero-copy `ComposeVirtualISO` overlays, full-duplex `shoal-guestd` SOL RPC, and `VerificationReceipt` verifiers.
+
+### Consolidation Plan
+Everything in the legacy engine is strictly a subset of a 5–8 call primitive sequence. Retiring the parallel orchestrator simplifies the codebase and gives every job identical safety, observability, and UI visibility:
+
+1. **Unify Job & Device State on `Kernel` + `eventlog`:**
+   - Promote `AgentJob` (with `PlanLedger`, `StartSeq`/`LatestSeq`, and `VerificationReceipt`) to the single canonical job model in `shoal serve`.
+   - Route background `observe/poll` edge transitions (`bmc.power_changed`, new `bmc.sel_entry`, critical thermal/PSU crossings) directly into `internal/common/eventlog` (keeping high-frequency numeric sensor time-series in `sensors.jsonl`).
+2. **Startup Orphan Reconciliation & Graceful Drain on `Kernel`:**
+   - Extend `shoal serve` startup reconciliation to scan active `AgentJob` leases interrupted by an unclean host crash: if `flash_lock == false`, run `CleanupMediaAndBoot` on the BMC, append `lease.orphan_recovered` + `job.failed` to `eventlog`, and release the device lease; if `flash_lock == true`, hold power untouched and mark for operator inspection.
+   - Integrate `VirtualISO` active HTTP `Range` stream refcounts with `/readyz` graceful drain ([resilience-and-failure-modes.md](./resilience-and-failure-modes.md)).
+3. **Web UI (`/ui/*`) & OTLP Tracing Powered by `PlanLedger` + `eventlog`:**
+   - Update `/ui/` Device & Job views to render the live `PlanLedger` checklist, real-time `eventlog` timeline (`media.first_byte_read`, `media.progress`, `guest.rpc_completed`, `verify.assertion_recorded`), live sanitized SOL console tail, and final `VerificationReceipt` badge — regardless of whether the job is being driven by Gemini CLI, a human operator, or a deterministic Script!
+   - Emit W3C OTLP spans (`internal/common/telemetry`) per `PlanTask` transition and `Kernel` primitive call ([app-observability.md](./app-observability.md)).
+4. **Re-express `shoal deploy` / `deprovision` as Built-in Scripts:**
+   - Keep ergonomic top-level shortcuts (`shoal deploy`, `shoal deprovision`) as thin aliases that invoke standard entries in the Script Store on top of `Kernel`, deleting ~2,000 lines of duplicate stage/media/SOL orchestration in `internal/deploy/job`.
+
+---
+
+## 3. Pillar 2: Focus Agentic Mode + Guidance Store on New Hardware Onboarding
+
+Agentic mode does not need to compete with static automation on homogeneous bulk imaging; its superpower is **onboarding unknown hardware, diagnosing vendor BMC quirks, and adapting to site-specific topologies without writing Go code**.
+
+### Target Workflows for Agentic Mode
+1. **First-of-Kind Rack / Server Bring-Up ("Day-0 Hardware Onboarding"):**
+   - Point an agent (`gemini`, Claude Code, or built-in AI loop) at a newly racked server's BMC IP:
+     - Crawl `/redfish/v1/` (`shoal redfish map`) to identify OEM extensions (`Oem.Dell`, `Oem.Hpe`, `Oem.Supermicro`, `Oem.Lenovo`), `BootSourceOverrideTarget@Redfish.AllowableValues`, and `VirtualMedia` attachment points.
+     - Test one-time Virtual Media boot (`shoal guest boot-live`) and verify `media.first_byte_read` within 60s; if the standard `Cd` override is ignored (e.g. Dell iDRAC9), discover and validate the OEM attribute workaround (`ServerBoot.1.FirstBootDevice=VCD-DVD`) live.
+     - Inspect real PCIe, storage, RAID, and NIC topology inside Linux (`lsblk -J`, `nvme list -o json`, `lspci -nn`, `ethtool`, `ipmitool`) over SOL.
+     - Record every discovered hardware/BMC nuance as an atomic **Quirk** (`shoal guidance save -kind quirk`) tagged with `vendor:...`, `model:...`, `bmc_fw:...`.
+2. **New Target OS / Installer Bring-Up:**
+   - Inspect an unfamiliar vendor ISO (`shoal blob inspect-iso -blob <id> -read-path efi/boot/boot.cfg`), craft Kickstart / Autoinstall / Ignition / Cloudbase-Init overlays in RAM, test first-boot serial/KVM banners, verify `oob.bmc_hygiene` + `oob.sol`/`oob.kvm`, and save a verified **Runbook** (`shoal guidance save -kind runbook`).
+3. **Exception & Rescue Escalation:**
+   - When a deterministic script fails mid-flight (e.g. foreign RAID metadata, degraded NVMe namespace, BIOS `BootMode` mismatch), the agent attaches to the **already-open `job_id`** (`shoal events since`, `shoal console read`, `shoal guest exec`), diagnoses the root cause without losing RAM state, either resolves it with operator approval (`shoal plan pause`) or updates the Guidance Store so the fleet learns permanently.
+
+### Guidance Store Refinements for Hardware Onboarding
+- **Richer Auto-Fingerprinting:** When `guest.ready` or `lsblk`/`lspci` runs, optionally enrich `job.fingerprint_tags` with storage controller & NIC PCI vendor/model tags (e.g. `storage:dellboss`, `raid:perc-h755`, `nic:mlx5`) so quirks match storage/NIC peripherals as well as chassis `Manufacturer`/`Model`.
+- **Confidence & Staleness Lifecycle:** Track `verified_count`, `helped_count`, `outdated_count`, and `bmc_fw` version ranges so `shoal guidance match` ranks battle-tested notes first and flags guidance when a BMC firmware upgrade changes Redfish behavior.
+
+---
+
+## 4. Pillar 3: Portable Script Store & Cross-Instance Distribution (Zero Go Rebuild)
+
+### 4.1 Design Question: Should We Build a Script Store, and In What Format?
+
+**Yes — with one critical architectural choice:**  
+Scripts should **not** be host-side `bash` or `python` files. If scripts were raw host shell scripts:
+1. They would break Shoal's cross-platform guarantee (**Windows PowerShell, macOS, and Linux**).
+2. Distributing executable host scripts across `shoal serve` instances would create a remote-code-execution (RCE) surface on the control plane.
+3. Host-side scripts running outside `shoal serve` cannot survive client disconnects, render structured step progress in `/ui/`, or hand off cleanly to an agent mid-run.
+
+Instead, a **Shoal Script (Playbook)** should be a **pure-data JSON/YAML document (`~/.shoal/scripts/<id>.json`) whose steps invoke the exact `Primitives Kernel` operations** already compiled into `shoal serve`!
+
+> [!IMPORTANT]
+> **Host vs. Ephemeral Guest Shell Boundary:**  
+> On the **Shoal control plane**, scripts only invoke typed Kernel primitives (`redfish.request`, `blob.fetch`, `media.compose-iso`, `guest.boot-live`, `guest.exec`, `guest.stream-image`, `guest.put-file`, `console.expect`, `verify.*`) — 100% OS-neutral pure Go, zero host shell execution.  
+> Inside **`guest.exec`**, full Linux `sh`, `sgdisk`, `mkfs.*`, and air-gapped `podman` containers *are* available because `guest.exec` runs inside the target server's ephemeral `shoal-live` Linux RAM-disk over SOL!
+
+### 4.2 Script Schema (`~/.shoal/scripts/<id>.json`)
+
+Compact enough for both humans and LLMs to read/author in seconds, expressive enough to handle real hardware parameterization (such as `/dev/sda` vs. `/dev/vda` vs. `/dev/nvme0n1`):
+
+```json
+{
+  "id": "ubuntu-2404-virtualmedia-sol",
+  "version": "1.0.0",
+  "title": "Provision Ubuntu 24.04 Cloud Image via VirtualISO + SOL",
+  "derived_from_guidance": "ubuntu-2404-virtualmedia-sol",
+  "verified_jobs": ["agjob_3226ea4d1c1c3764", "agjob_efcf66c1bb35b95e"],
+  "tags": ["os:ubuntu-24.04", "transport:oob_bmc"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "hostname":   { "type": "string", "required": true, "pattern": "^[a-z0-9-]+$" },
+    "image_src":  { "type": "string", "default": "ubuntu-24.04-cloudimg-amd64.raw.gz" },
+    "disk_match": { "type": "string", "default": "smallest", "description": "smallest | largest | /dev/disk-path | model substring" }
+  },
+  "steps": [
+    {
+      "id": "fetch-os",
+      "title": "Resolve OS image artifact",
+      "primitive": "blob.fetch",
+      "with": { "source": "{{param.image_src}}" },
+      "register": { "os_blob": "$.blob.blob_id" }
+    },
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-guestd with zero-copy OS overlay",
+      "primitive": "guest.boot-live",
+      "with": {
+        "overlays": [{ "iso_path": "images/os.raw.gz", "blob_id": "{{var.os_blob}}" }],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "select-disk",
+      "title": "Select target boot disk inside live Linux",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["-ceu", "lsblk -dnbo PATH,SIZE,TYPE,MODEL | awk '$3==\"disk\"{print $1}' | head -n1"]
+      },
+      "register": { "target_disk": "$.response.stdout_trimmed" }
+    },
+    {
+      "id": "stream-os",
+      "title": "Stream Ubuntu 24.04 image to target disk",
+      "primitive": "guest.stream-image",
+      "with": { "source": "/cdrom/images/os.raw.gz", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "seed-cidata",
+      "title": "Create 32 MiB CIDATA NoCloud partition and mount",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": [
+          "-ceu",
+          "D={{var.target_disk}}; P=\"${D}12\"; case \"$D\" in *[0-9]) P=\"${D}p12\";; esac; sgdisk -e \"$D\"; sgdisk -n 12:-32M:0 -t 12:0700 -c 12:cidata \"$D\"; partprobe \"$D\" || true; udevadm settle || sleep 1; mkfs.vfat -F 32 -n CIDATA \"$P\"; mkdir -p /mnt/cidata; mount \"$P\" /mnt/cidata"
+        ]
+      }
+    },
+    {
+      "id": "write-metadata",
+      "title": "Write NoCloud meta-data, user-data, and airgap network-config",
+      "primitive": "guest.put-file",
+      "with": {
+        "path": "/mnt/cidata/meta-data",
+        "content": "instance-id: iid-{{param.hostname}}\nlocal-hostname: {{param.hostname}}\n"
+      }
+    },
+    {
+      "id": "write-userdata",
+      "title": "Write cloud-config user-data",
+      "primitive": "guest.put-file",
+      "with": {
+        "path": "/mnt/cidata/user-data",
+        "content": "#cloud-config\nhostname: {{param.hostname}}\nmanage_etc_hosts: true\n"
+      }
+    },
+    {
+      "id": "write-netcfg",
+      "title": "Write optional:true network-config for fast airgap boot",
+      "primitive": "guest.put-file",
+      "with": {
+        "path": "/mnt/cidata/network-config",
+        "content": "version: 2\nethernets:\n  anynic:\n    match:\n      name: \"e*\"\n    dhcp4: false\n    optional: true\n"
+      }
+    },
+    {
+      "id": "verify-disk",
+      "title": "Verify GPT and CIDATA seed before reboot",
+      "primitive": "verify.inband",
+      "with": {
+        "checks": [
+          { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
+          { "kind": "partlabel_exists", "path": "cidata" },
+          { "kind": "file_exists", "path": "/mnt/cidata/user-data" }
+        ]
+      }
+    },
+    {
+      "id": "unmount-sync",
+      "title": "Sync and unmount CIDATA",
+      "primitive": "guest.exec",
+      "with": { "command": "sh", "args": ["-ceu", "sync && umount /mnt/cidata && sync"] }
+    },
+    {
+      "id": "eject-and-reboot",
+      "title": "Eject Virtual Media and reboot into installed disk",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "host-restart",
+      "title": "Reset host to boot local OS",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceRestart" }
+    },
+    {
+      "id": "wait-login",
+      "title": "Wait for OS login prompt on SOL",
+      "primitive": "console.expect",
+      "with": { "patterns": ["{{param.hostname}} login:"], "error_patterns": ["Kernel panic"], "timeout": "3m" }
+    },
+    {
+      "id": "verify-final",
+      "title": "Record OOB boot evidence and BMC hygiene receipt",
+      "primitive": "verify.all-oob",
+      "with": { "sol_pattern": "{{param.hostname}} login:" }
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}
+```
+
+### 4.3 Why This Runner Stays Tiny (~400 LOC Pure Go)
+- **Zero Turing-complete DSL bloat:** No loops or nested conditionals in the JSON schema — parameters (`{{param.*}}`), secret references (`{{secret.*}}` resolved strictly inside daemon RAM), and step output captures (`{{var.*}}` via simple dot-path extraction) cover 99% of orchestration, while any complex storage filtering happens inside standard Linux `guest.exec` commands or OCI containers.
+- **Automatic `PlanLedger` & `eventlog` integration:** When `shoal script run` starts, the Kernel initializes `job.Plan.Tasks` 1:1 from `script.steps[]` and checkpoints each step automatically as it runs.
+- **Agent Escalation (`-on-error pause`):** Running `shoal script run ... -on-error pause` parks the job in `awaiting_approval` on any step failure *without* tearing down `shoal-guestd` or Virtual Media — so an operator or AI agent can inspect `shoal events since -job <id>`, fix the surprise hardware condition interactively, update the script/guidance, and finish the job!
+- **Built-in Seed Scripts (`//go:embed`) + Hot Reload on Disk:** Core default scripts (`deprovision-wipe`, `inspect-hardware`, `ubuntu-cloud-stream`, `esxi-kickstart-overlay`) can ship embedded in `shoal` while any file written via `shoal script save` to `$SHOAL_DATA_DIR/scripts/` overrides or extends them immediately with **zero Go compilation**.
+
+### 4.4 Easy Distribution Across `shoal serve` Instances (`shoal bundle`)
+
+In real deployments, a team discovers a quirk and authors a verified script in a **staging lab** (`lab/`) or **Site A**, and wants **Site B / Production `shoal serve` instances** (including air-gapped sites) to get both the **Guidance (`quirks/` + `runbooks/`)** and **Scripts (`scripts/`)** immediately without rebuilding binaries.
+
+We can support **three zero-dependency distribution channels** using primitives Shoal already has:
+
+| Channel | CLI / API Surface | Best For | How It Works |
+|---|---|---|---|
+| **1. Peer HTTP Sync / Portable `.tar.gz` Bundle** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import -file pack.tar.gz`<br>`shoal bundle sync -from https://lab-shoal:8088` | Direct lab → prod promotion, laptop sharing, REST automation | Exports selected `scripts/*.json` + `knowledge/{quirks,runbooks}/*.md` + a `manifest.json` (`sha256` per entry, `shoal_min_version`, exported timestamp). Enforces `internal/common/redact` on both export and import so **zero credentials, tokens, or site-specific BMC IPs** ever travel in a bundle. |
+| **2. OCI Registry Push / Pull** | `shoal bundle push registry.internal/shoal/packs/dell-gen16:1.0`<br>`shoal bundle pull registry.internal/shoal/packs/dell-gen16:1.0` | **Air-gapped data centers** already running Nexus / Harbor / Artifactory / Docker `registry:2` | Uses Shoal's existing pure-Go OCI v2 client (`internal/common/ocipull`, extended with `PUT`/`POST` blob/manifest push ~150 LOC) to store bundles as versioned, content-addressed OCI artifacts right alongside hardware tool containers! |
+| **3. Git-Native Directory Layout** | `git clone` / PR workflow on `$SHOAL_DATA_DIR/{knowledge,scripts}` | GitOps teams wanting code review & version history | Because quirks/runbooks are plain Markdown and scripts are deterministic formatted JSON, teams can keep them in a Git repo and point `SHOAL_KNOWLEDGE_DIR` / `SHOAL_SCRIPT_DIR` directly at the checkout. |
+
+#### Safe Merge & Conflict Rules on `bundle import` / `pull`
+- **Content-addressed & versioned:** Identical `sha256` entries are skipped idempotently (`unchanged`).
+- **Newer `version` / higher `verified_count`:** Imported cleanly (`updated`), preserving the previous local version in `scripts/.archive/<id>@<old>.json` for instant rollback.
+- **Local modifications conflict:** Refuses to clobber unexported local edits unless `-force` is passed, reporting a clear diff summary.
+- **Signature / Digest Pinning:** `shoal bundle pull registry.local/shoal/packs/core@sha256:...` verifies exact SHA-256 digests before installing any script into `shoal serve`.
+
+---
+
+## 5. Proposed Implementation Milestones
+
+### Milestone A — Kernel Consolidation (Single Foundation)
+1. Wire `observe/poll` edge events into `internal/common/eventlog` and add startup orphan `AgentJob` lease recovery (`flash_lock`-aware) + graceful HTTP `Range` stream drain.
+2. Point `/ui/*` Web UI and OTLP tracing at `Kernel` (`AgentJob`, `PlanLedger`, `eventlog`, live SOL tail, `VerificationReceipt`).
+3. Retire `internal/deploy/job`'s duplicate stage runner once `shoal deploy` / `deprovision` delegate to `Kernel`.
+
+### Milestone B — Portable Script Store (`shoal script`)
+1. Implement `internal/primitives/script` (`Schema` validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, `-on-error pause` agent handoff).
+2. Expose `shoal script {list,show,validate,save,run,delete}` and `/v1/agent/scripts*`.
+3. Ship `//go:embed` baseline scripts (`inspect-hardware`, `deprovision-wipe`, `ubuntu-2404-virtualmedia-sol`) hot-overridable via `$SHOAL_DATA_DIR/scripts/`.
+
+### Milestone C — Cross-Instance Bundle Sync (`shoal bundle`) + Enriched Onboarding
+1. Implement `shoal bundle {export,import,sync,push,pull}` (`/v1/agent/bundles/{export,import}` + OCI artifact push/pull) with mandatory secret-scrubbing verification and `.archive/` rollback.
+2. Enrich `guest.ready` / hardware discovery fingerprinting with storage & NIC PCI tags so `shoal guidance match` and `shoal script list -match-job <id>` auto-recommend both guidance and scripts for newly discovered hardware.

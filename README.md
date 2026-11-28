@@ -11,8 +11,8 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[HTTP API & Web UI Reference](docs/api.md)** — `/v1/*` JSON endpoints, `/ui/*` Web UI, and `/iso/*` Range server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu 24.04 KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, MinIO, and OTel/Grafana)
-- **[Agent-Composable Bare-Metal Primitives](docs/design/agentic-primitives-experiment.md)** — Capability kernel (`job`, `events`, `plan`, `redfish`, `blob`, `media`, `guest`, `console`, `verify`, `guidance`) for CLI-driven AI orchestration (e.g. Gemini CLI)
-- **[Architecture & Design Docs](docs/design/)** — VirtualISO overlay/streaming, lifecycle workflows, firmware/config, artifact delivery, and resilience specs
+- **[Primitives Kernel, Agentic Onboarding & Guidance Store](docs/primitives-kernel.md)** — Implemented capability kernel (`job`, `events`, `plan`, `redfish`, `blob`, `media`, `guest`, `console`, `verify`, `guidance`) for CLI-driven AI hardware onboarding and OOB verification
+- **[Architecture & Design Docs](docs/design/)** — [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), VirtualISO overlay/streaming, lifecycle workflows, firmware/config, artifact delivery, and resilience specs
 
 ---
 

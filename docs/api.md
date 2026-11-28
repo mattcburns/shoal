@@ -109,7 +109,7 @@ Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_LIVE_IMAGE_DIR` is configure
 
 ## Agentic Primitives, Causal Event Stream & Guidance (`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`)
 
-See **[docs/design/agentic-primitives-experiment.md](design/agentic-primitives-experiment.md)** for full architecture and CLI usage (`shoal <group> <verb> -json`). Error responses return structured JSON (`{"code":"...","error":"..."}`) mapped deterministically to HTTP status codes (`400`/`404` → CLI exit `2`, `401`/`403` → exit `3`, `409` → exit `4`, `408`/`504` → exit `5`, `502`/`503` → exit `6`).
+See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture, safety invariants, and CLI usage (`shoal <group> <verb> -json`). Error responses return structured JSON (`{"code":"...","error":"..."}`) mapped deterministically to HTTP status codes (`400`/`404` → CLI exit `2`, `401`/`403` → exit `3`, `409` → exit `4`, `408`/`504` → exit `5`, `502`/`503` → exit `6`).
 
 ### Self-Discovery
 - **`GET /v1/primitives[?group=<group>]`** — Machine-readable catalog of all agentic primitives, CLI flags, capability gates, and examples.
