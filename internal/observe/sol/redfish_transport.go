@@ -140,4 +140,18 @@ func (t *RedfishTransport) Close() error {
 	return firstErr
 }
 
-var _ Transport = (*RedfishTransport)(nil)
+// Write sends outbound bytes over the open Redfish SOL stream (SSH stdin / WebSocket).
+func (t *RedfishTransport) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	stream := t.stream
+	t.mu.Unlock()
+	if stream.ReadCloser == nil && stream.Writer == nil {
+		return 0, fmt.Errorf("sol: redfish transport not connected")
+	}
+	return stream.Write(p)
+}
+
+var (
+	_ Transport         = (*RedfishTransport)(nil)
+	_ WritableTransport = (*RedfishTransport)(nil)
+)

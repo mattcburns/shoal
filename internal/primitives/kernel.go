@@ -25,6 +25,8 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/seediso"
+	"github.com/mattcburns/shoal/internal/core/ocr"
+	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
@@ -50,11 +52,15 @@ type KernelOptions struct {
 	Secrets            secrets.Backend
 	Directory          directory.Store
 	NewBMC             redfish.Factory
+	NewSOLTransport    func(models.WatchSession) sol.Transport
+	OCRService         *ocr.Service
 	VirtualISOs        ReadObservedVirtualISORegistrar
 	ImagePuller        ImagePuller
 	ISOBaseURL         string // e.g. "http://192.168.1.10:8088/iso"
 	HTTPListenAddr     string // fallback for local bmc_url generation when ISOBaseURL empty
 	LiveImageDir       string
+	SerialTransport    string // "redfish_sol" (default) | "tcp_sol"
+	SOLLinePace        time.Duration
 	AuthMode           string
 	TLSMode            string
 	CAFile             string
@@ -102,23 +108,28 @@ type Kernel struct {
 	events      eventlog.Store
 	blobs       *blobstore.Store
 	guidance    *guidance.Store
-	secrets     secrets.Backend
-	dir         directory.Store
-	newBMC      redfish.Factory
-	virtualISOs ReadObservedVirtualISORegistrar
-	imagePuller ImagePuller
-	isoBaseURL  string
-	httpAddr    string
-	liveImgDir  string
-	authMode    string
-	tlsMode     string
-	caFile      string
-	defBMCUser  string
-	defBMCPass  string
+	secrets         secrets.Backend
+	dir             directory.Store
+	newBMC          redfish.Factory
+	newSOLTransport func(models.WatchSession) sol.Transport
+	ocrSvc          *ocr.Service
+	virtualISOs     ReadObservedVirtualISORegistrar
+	imagePuller     ImagePuller
+	isoBaseURL      string
+	httpAddr        string
+	liveImgDir      string
+	serialTransport string
+	solLinePace     time.Duration
+	authMode        string
+	tlsMode         string
+	caFile          string
+	defBMCUser      string
+	defBMCPass      string
 
 	mu           sync.Mutex
 	jobs         map[string]*AgentJob // jobID -> AgentJob
 	deviceLeases map[string]string    // deviceID -> active jobID
+	solSessions  map[string]*jobSOLSession
 	verifiers    map[string]VerifierProvider
 }
 
@@ -169,22 +180,27 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		events:       ev,
 		blobs:        blobs,
 		guidance:     guid,
-		secrets:      sec,
-		dir:          opts.Directory,
-		newBMC:       newBMC,
-		virtualISOs:  opts.VirtualISOs,
-		imagePuller:  opts.ImagePuller,
-		isoBaseURL:   strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
-		httpAddr:     strings.TrimSpace(opts.HTTPListenAddr),
-		liveImgDir:   strings.TrimSpace(opts.LiveImageDir),
-		authMode:     auth,
-		tlsMode:      tlsMode,
-		caFile:       opts.CAFile,
-		defBMCUser:   opts.DefaultBMCUsername,
-		defBMCPass:   opts.DefaultBMCPassword,
-		jobs:         make(map[string]*AgentJob),
-		deviceLeases: make(map[string]string),
-		verifiers:    make(map[string]VerifierProvider),
+		secrets:         sec,
+		dir:             opts.Directory,
+		newBMC:          newBMC,
+		newSOLTransport: opts.NewSOLTransport,
+		ocrSvc:          opts.OCRService,
+		virtualISOs:     opts.VirtualISOs,
+		imagePuller:     opts.ImagePuller,
+		isoBaseURL:      strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
+		httpAddr:        strings.TrimSpace(opts.HTTPListenAddr),
+		liveImgDir:      strings.TrimSpace(opts.LiveImageDir),
+		serialTransport: strings.TrimSpace(opts.SerialTransport),
+		solLinePace:     opts.SOLLinePace,
+		authMode:        auth,
+		tlsMode:         tlsMode,
+		caFile:          opts.CAFile,
+		defBMCUser:      opts.DefaultBMCUsername,
+		defBMCPass:      opts.DefaultBMCPassword,
+		jobs:            make(map[string]*AgentJob),
+		deviceLeases:    make(map[string]string),
+		solSessions:     make(map[string]*jobSOLSession),
+		verifiers:       make(map[string]VerifierProvider),
 	}
 	if jobsDir != "" {
 		k.loadJobs()
@@ -328,6 +344,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		Transport:               transport,
 		BMCEndpoint:             bmcURL,
 		SystemID:                sysID,
+		SerialTarget:            strings.TrimSpace(in.SerialTarget),
 		CredentialRef:           credRef,
 		Intent:                  intent,
 		State:                   JobStateActive,
@@ -1650,6 +1667,13 @@ func (k *Kernel) SaveGuidance(ctx context.Context, jobID string, entry guidance.
 }
 
 func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) {
+	k.mu.Lock()
+	sess := k.solSessions[jobID]
+	delete(k.solSessions, jobID)
+	k.mu.Unlock()
+	if sess != nil {
+		sess.close()
+	}
 	if k.virtualISOs != nil {
 		for _, m := range mounts {
 			k.virtualISOs.Unregister(m.RelPath)

@@ -29,6 +29,8 @@ func run(args []string) int {
 	payload := fs.String("payload", "", "payload image path for write mode (raw or .gz)")
 	wipeLevel := fs.String("wipe-level", "discard", "wipe level for prep mode: discard | zero")
 	solOut := fs.String("sol-out", "-", "SOL marker output path ('-' = stdout)")
+	solIn := fs.String("sol-in", "-", "SOL RPC input path for -mode=guestd ('-' = stdin)")
+	readOnly := fs.Bool("ro-disks", false, "enforce read-only disk guard in guestd mode")
 	workDir := fs.String("work-dir", "/tmp/shoal-work", "shared scratch/vars directory")
 	heartbeat := fs.Duration("heartbeat", 15*time.Second, "heartbeat marker interval")
 	if err := fs.Parse(args); err != nil {
@@ -49,6 +51,9 @@ func run(args []string) int {
 	if v := cmdline["shoal.wipe_level"]; v != "" && *wipeLevel == "discard" {
 		*wipeLevel = v
 	}
+	if cmdline["shoal.ro"] == "1" || strings.EqualFold(cmdline["shoal.ro"], "true") {
+		*readOnly = true
+	}
 
 	var out io.Writer = os.Stdout
 	if *solOut != "" && *solOut != "-" {
@@ -59,6 +64,33 @@ func run(args []string) int {
 		}
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(*mode), "guestd") {
+		var in io.Reader = os.Stdin
+		if *solIn != "" && *solIn != "-" {
+			inf, err := os.OpenFile(*solIn, os.O_RDONLY, 0)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "shoal-agent: open sol-in: %v\n", err)
+				return 1
+			}
+			defer inf.Close()
+			in = inf
+		}
+		gd := &agent.GuestDaemon{
+			In:                in,
+			Emitter:           agent.NewEmitter(out),
+			Runner:            &agent.PodmanRunner{},
+			WorkDir:           *workDir,
+			ReadOnlyDisks:     *readOnly,
+			LinePace:          5 * time.Millisecond,
+			HeartbeatInterval: *heartbeat,
+		}
+		if err := gd.Serve(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "shoal-agent guestd: %v\n", err)
+			return 1
+		}
+		return 0
 	}
 
 	plan, err := loadOrBuildPlan(*planPath, *mode, *target, *payload, *wipeLevel)

@@ -85,3 +85,18 @@ func (t *TCPTransport) Close() error {
 	}
 	return nil
 }
+
+// Write sends outbound bytes over the open TCP serial socket.
+func (t *TCPTransport) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	conn := t.conn
+	t.mu.Unlock()
+	if conn == nil {
+		return 0, fmt.Errorf("sol: tcp transport not connected")
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+	return conn.Write(p)
+}
+
+var _ WritableTransport = (*TCPTransport)(nil)

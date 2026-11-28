@@ -7,15 +7,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/cli"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -229,5 +234,125 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		"-intent", "Overlay kickstart on second node")
 	if code != 0 || !strings.Contains(out, "hpe-dl380-gen11-overlay") {
 		t.Fatalf("expected saved runbook in second job's matched_guidance (%d): out=%s err=%s", code, out, errOut)
+	}
+}
+
+func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
+	liveDir := t.TempDir()
+	for name, content := range map[string][]byte{
+		"vmlinuz":      []byte("KERNEL"),
+		"initrd.gz":    []byte("INITRD"),
+		"efiboot.img":  make([]byte, 4096),
+		"isolinux.bin": make([]byte, 2048),
+		"ldlinux.c32":  []byte("LDLINUX"),
+	} {
+		if err := os.WriteFile(filepath.Join(liveDir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	guestInR, hostW := io.Pipe()
+	hostR, guestOutW := io.Pipe()
+	defer hostW.Close()
+	defer guestOutW.Close()
+
+	workDir := t.TempDir()
+	gd := &agent.GuestDaemon{
+		In:                guestInR,
+		Emitter:           agent.NewEmitter(guestOutW),
+		WorkDir:           workDir,
+		CDROMDir:          liveDir,
+		LinePace:          0,
+		HeartbeatInterval: time.Hour,
+	}
+
+	fakeBMC := redfish.NewFake()
+	fakeBMC.Screenshot = &redfish.Screenshot{
+		Vendor:    redfish.VendorDell,
+		MediaType: "image/png",
+		Image:     []byte("\x89PNG\r\n\x1a\nFRAME"),
+	}
+
+	evStore := eventlog.NewMemoryStore(256)
+	blobs, _ := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	guid, _ := guidance.New(t.TempDir())
+	virtISOs := api.NewVirtualISORegistry()
+
+	cfg, _ := config.Load()
+	srvAPI := api.New(cfg, nil)
+	topMux := http.NewServeMux()
+	topMux.Handle("/", srvAPI.Handler())
+	topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual("", virtISOs)))
+	ts := httptest.NewServer(topMux)
+	defer ts.Close()
+
+	kern, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir:      t.TempDir(),
+		LiveImageDir: liveDir,
+		Events:       evStore,
+		Blobs:        blobs,
+		Guidance:     guid,
+		VirtualISOs:  virtISOs,
+		ISOBaseURL:   ts.URL + "/iso",
+		NewBMC:       func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
+		NewSOLTransport: func(models.WatchSession) sol.Transport {
+			return sol.NewDuplexTransport(hostR, hostW)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvAPI.WithPrimitives(kern)
+	t.Setenv("SHOAL_API_URL", ts.URL)
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = gd.Serve(t.Context())
+	}()
+
+	code, out, errOut := runCLI(t, "job", "start",
+		"-device", "kvm-node-1",
+		"-bmc-url", "https://10.2.2.10",
+		"-intent", "Boot live Linux and inspect via CLI",
+		"-allow-disruptive",
+		"-allow-destructive")
+	if code != 0 {
+		t.Fatalf("job start (%d): %s", code, errOut)
+	}
+	var startResp primitives.StartJobResult
+	_ = json.Unmarshal([]byte(out), &startResp)
+	jobID := startResp.Job.ID
+
+	// 1. shoal guest boot-live
+	code, out, errOut = runCLI(t, "guest", "boot-live", "-job", jobID, "-timeout", "5s")
+	if code != 0 || !strings.Contains(out, "vmlinuz") {
+		t.Fatalf("guest boot-live (%d): out=%s err=%s", code, out, errOut)
+	}
+
+	// 2. shoal guest exec -- sh -c ...
+	code, out, errOut = runCLI(t, "guest", "exec", "-job", jobID, "--", "sh", "-c", "echo cli-guest-exec-works")
+	if code != 0 || !strings.Contains(out, "cli-guest-exec-works") {
+		t.Fatalf("guest exec (%d): out=%s err=%s", code, out, errOut)
+	}
+
+	// 3. shoal guest put-file & get-file
+	dstFile := filepath.Join(workDir, "hello.txt")
+	code, _, errOut = runCLI(t, "guest", "put-file", "-job", jobID, "-path", dstFile, "-data", "over-sol-payload")
+	if code != 0 {
+		t.Fatalf("guest put-file (%d): %s", code, errOut)
+	}
+	code, out, errOut = runCLI(t, "guest", "get-file", "-job", jobID, "-path", dstFile)
+	if code != 0 || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("guest get-file (%d): out=%s err=%s", code, out, errOut)
+	}
+
+	// 4. shoal console screenshot & console read
+	code, out, errOut = runCLI(t, "console", "screenshot", "-job", jobID)
+	if code != 0 || !strings.Contains(out, `"blob_id"`) {
+		t.Fatalf("console screenshot (%d): out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, "console", "read", "-job", jobID, "-tail", "10")
+	if code != 0 || !strings.Contains(out, "GUEST_READY") {
+		t.Fatalf("console read (%d): out=%s err=%s", code, out, errOut)
 	}
 }

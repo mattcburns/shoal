@@ -329,6 +329,15 @@ func NewFakeSOLLines(kind SOLConnectKind, lines ...string) SOLStream {
 	}
 }
 
+// NewFakeSOLReadWrite constructs a full-duplex SOLStream backed by r and w for tests.
+func NewFakeSOLReadWrite(kind SOLConnectKind, r io.ReadCloser, w io.Writer) SOLStream {
+	return SOLStream{
+		ReadCloser: r,
+		Writer:     w,
+		Kind:       kind,
+	}
+}
+
 // MediaInserted reports whether any media is inserted (test helper).
 func (f *Fake) MediaInserted() bool {
 	f.mu.Lock()

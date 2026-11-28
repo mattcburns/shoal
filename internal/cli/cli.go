@@ -22,6 +22,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/core/ai"
 	"github.com/mattcburns/shoal/internal/core/fewshot"
+	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/core/profile"
 	"github.com/mattcburns/shoal/internal/core/reconcile"
 	"github.com/mattcburns/shoal/internal/deploy/job"
@@ -70,6 +71,10 @@ func Run(args []string) int {
 		return cmdBlob(args[1:])
 	case "media":
 		return cmdMedia(args[1:])
+	case "console":
+		return cmdConsole(args[1:])
+	case "guest":
+		return cmdGuest(args[1:])
 	case "verify":
 		return cmdVerify(args[1:])
 	case "guidance":
@@ -106,6 +111,8 @@ Agentic Primitives (CLI -> shoal serve):
   redfish    Authenticated BMC access: map | request | wait-task
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
   media      Zero-copy VirtualISO: compose-iso | insert | eject
+  console    SOL & KVM I/O: read | expect | send | screenshot
+  guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
   verify     OOB correctness proofs: bmc-hygiene | redfish | boot-evidence
   guidance   In-context memory: match | search | get | save | feedback
 
@@ -165,6 +172,7 @@ func cmdServe(args []string) int {
 	// Discover + optional AI / few-shot learning.
 	var fsStore fewshot.Store
 	var rec reconcile.Reconciler
+	var ocrSvc *ocr.Service
 	if cfg.FewShotDir != "" {
 		if st, err := fewshot.NewFileStore(cfg.FewShotDir); err != nil {
 			log.Warn("fewshot store unavailable", "err", err.Error())
@@ -181,6 +189,9 @@ func cmdServe(args []string) int {
 			log.Warn("reconciler init failed", "err", err.Error())
 		} else {
 			rec = r
+		}
+		if o, oerr := ocr.New(llm, log); oerr == nil {
+			ocrSvc = o
 		}
 	}
 	disc := discover.NewWithFewShot(log, rec, secretBackend, dirStore, fsStore)
@@ -223,11 +234,14 @@ func cmdServe(args []string) int {
 		Secrets:            secretBackend,
 		Directory:          dirStore,
 		NewBMC:             redfish.NewBMC,
+		OCRService:         ocrSvc,
 		VirtualISOs:        virtISOs,
 		ImagePuller:        imgPuller,
 		ISOBaseURL:         cfg.ISOBaseURL,
 		HTTPListenAddr:     cfg.HTTPAddr,
 		LiveImageDir:       cfg.LiveImageDir,
+		SerialTransport:    cfg.SerialTransport,
+		SOLLinePace:        5 * time.Millisecond,
 		AuthMode:           cfg.RedfishAuthMode,
 		TLSMode:            cfg.RedfishTLSMode,
 		CAFile:             cfg.RedfishCAFile,

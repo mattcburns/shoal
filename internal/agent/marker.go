@@ -30,6 +30,18 @@ func NewEmitter(w io.Writer) *Emitter {
 
 // Emit writes a single SHOAL|1|... marker line. Pass percent < 0 for unknown ("-").
 func (e *Emitter) Emit(phase string, percent int, state, detail string) error {
+	return e.emitInternal(phase, percent, state, sanitizeDetail(detail))
+}
+
+// EmitStructured writes a SHOAL|1|... marker preserving '|' delimiters in detail
+// (used by DATA and RPC_DONE sub-protocols per docs/sol-protocol.md).
+func (e *Emitter) EmitStructured(phase string, percent int, state, rawDetail string) error {
+	clean := strings.ReplaceAll(rawDetail, "\r", "")
+	clean = strings.ReplaceAll(clean, "\n", "")
+	return e.emitInternal(phase, percent, state, strings.TrimSpace(clean))
+}
+
+func (e *Emitter) emitInternal(phase string, percent int, state, detail string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.seq++
@@ -40,9 +52,8 @@ func (e *Emitter) Emit(phase string, percent int, state, detail string) error {
 		}
 		pct = fmt.Sprintf("%d", percent)
 	}
-	clean := sanitizeDetail(detail)
 	ts := e.now().UTC().Format(time.RFC3339)
-	line := fmt.Sprintf("SHOAL|1|%d|%s|%s|%s|%s|%s\n", e.seq, ts, strings.ToUpper(strings.TrimSpace(phase)), pct, strings.ToUpper(strings.TrimSpace(state)), clean)
+	line := fmt.Sprintf("SHOAL|1|%d|%s|%s|%s|%s|%s\n", e.seq, ts, strings.ToUpper(strings.TrimSpace(phase)), pct, strings.ToUpper(strings.TrimSpace(state)), detail)
 	_, err := io.WriteString(e.w, line)
 	return err
 }

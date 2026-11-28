@@ -77,11 +77,26 @@ const (
 // raw bytes; line-splitting/marker parsing happens above this package.
 type SOLStream struct {
 	io.ReadCloser
+	// Writer is an optional explicit outbound writer; when nil, Write checks
+	// whether ReadCloser also implements io.Writer.
+	Writer io.Writer
 	Vendor VendorID
 	Kind   SOLConnectKind
 	// Debug is ordered discovery/connect steps for operator diagnosis on real
 	// hardware (never contains secrets — see sanitizePreview).
 	Debug []CaptureDebugStep
+}
+
+// Write sends raw outbound bytes over full-duplex SOL (SSH stdin, WebSocket text frame,
+// or injected test pipe). Returns an error if the underlying SOL backend is read-only.
+func (s SOLStream) Write(p []byte) (int, error) {
+	if s.Writer != nil {
+		return s.Writer.Write(p)
+	}
+	if w, ok := s.ReadCloser.(io.Writer); ok {
+		return w.Write(p)
+	}
+	return 0, fmt.Errorf("redfish: SOL stream (%s) does not support outbound writes", s.Kind)
 }
 
 // SOLUnsupportedError is returned when no OpenSOL backend attached: WebSocket

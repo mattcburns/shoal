@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -53,6 +54,14 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/compose-iso", s.handleAgentMediaCompose)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/insert", s.handleAgentMediaInsert)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/eject", s.handleAgentMediaEject)
+
+	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/console/read", s.handleAgentConsoleRead)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/console/expect", s.handleAgentConsoleExpect)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/console/send", s.handleAgentConsoleSend)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/console/screenshot", s.handleAgentConsoleScreenshot)
+
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/guest/boot-live", s.handleAgentGuestBootLive)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/guest/rpc", s.handleAgentGuestRPC)
 
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/bmc-hygiene", s.handleAgentVerifyHygiene)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/redfish", s.handleAgentVerifyRedfish)
@@ -630,6 +639,166 @@ func (s *Server) handleAgentMediaEject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latest_seq": seq})
+}
+
+func (s *Server) handleAgentConsoleRead(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	q := r.URL.Query()
+	sinceOff, _ := strconv.Atoi(q.Get("since_offset"))
+	tailLines, _ := strconv.Atoi(q.Get("tail"))
+	res, err := k.ConsoleRead(r.Context(), r.PathValue("id"), sinceOff, tailLines, q.Get("serial_target"))
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentConsoleExpect(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		Patterns      []string `json:"patterns"`
+		ErrorPatterns []string `json:"error_patterns"`
+		StallTimeout  string   `json:"stall_timeout"`
+		Timeout       string   `json:"timeout"`
+		SerialTarget  string   `json:"serial_target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	var stallDur time.Duration
+	if body.StallTimeout != "" {
+		stallDur, _ = time.ParseDuration(body.StallTimeout)
+	}
+	timeout := 5 * time.Minute
+	if body.Timeout != "" {
+		if d, err := time.ParseDuration(body.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	res, err := k.ConsoleExpect(ctx, r.PathValue("id"), body.Patterns, body.ErrorPatterns, stallDur, body.SerialTarget)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentConsoleSend(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		Text         string `json:"text"`
+		Key          string `json:"key"`
+		SerialTarget string `json:"serial_target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	n, seq, err := k.ConsoleSend(r.Context(), r.PathValue("id"), body.Text, body.Key, body.SerialTarget)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bytes_written": n, "latest_seq": seq})
+}
+
+func (s *Server) handleAgentConsoleScreenshot(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		Kind   string `json:"kind"`
+		RunOCR bool   `json:"run_ocr"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	res, err := k.ConsoleScreenshot(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind), body.RunOCR)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentGuestBootLive(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.GuestBootLiveRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	req.JobID = r.PathValue("id")
+	timeout := 5 * time.Minute
+	if req.TimeoutStr != "" {
+		if d, err := time.ParseDuration(req.TimeoutStr); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	res, err := k.GuestBootLive(ctx, req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentGuestRPC(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		Request       agent.GuestRPCRequest `json:"request"`
+		FirmwareFlash bool                  `json:"firmware_flash"`
+		SerialTarget  string                `json:"serial_target"`
+		Timeout       string                `json:"timeout"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	timeout := 15 * time.Minute
+	if body.Timeout != "" {
+		if d, err := time.ParseDuration(body.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	} else if body.Request.Timeout != "" {
+		if d, err := time.ParseDuration(body.Request.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	resp, seq, err := k.CallGuestRPC(ctx, r.PathValue("id"), body.Request, body.FirmwareFlash, body.SerialTarget)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"response":   resp,
+		"latest_seq": seq,
+	})
 }
 
 func (s *Server) handleAgentVerifyHygiene(w http.ResponseWriter, r *http.Request) {

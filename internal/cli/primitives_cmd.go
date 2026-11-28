@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
@@ -214,6 +215,7 @@ func cmdAgentJob(args []string) int {
 		bmcUser := fs.String("bmc-user", "", "optional BMC username override")
 		bmcPass := fs.String("bmc-pass", "", "optional BMC password override")
 		sysID := fs.String("system-id", "", "optional Redfish ComputerSystem ID")
+		serialTarget := fs.String("serial-target", "", "optional host:port for tcp_sol")
 		disrupt := fs.Bool("allow-disruptive", false, "allow host resets, boot overrides, and BIOS/storage changes")
 		destruct := fs.Bool("allow-destructive", false, "allow disk wipes and volume deletes")
 		credMut := fs.Bool("allow-credential-mutation", false, "allow BMC AccountService password updates")
@@ -227,6 +229,7 @@ func cmdAgentJob(args []string) int {
 			BMCUsername:             *bmcUser,
 			BMCPassword:             *bmcPass,
 			SystemID:                *sysID,
+			SerialTarget:            *serialTarget,
 			Intent:                  *intent,
 			AllowDisruptive:         *disrupt,
 			AllowDestructive:        *destruct,
@@ -752,6 +755,288 @@ func cmdMedia(args []string) int {
 		fmt.Fprintf(os.Stderr, "usage: shoal media <compose-iso|insert|eject> [flags]\n")
 		return 2
 	}
+}
+
+func cmdConsole(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screenshot> [flags]\n")
+		return 2
+	}
+	switch args[0] {
+	case "read":
+		fs := flag.NewFlagSet("console read", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		sinceOff := fs.Int("since-offset", 0, "byte offset from prior NextOffset")
+		tailLines := fs.Int("tail", 0, "tail last N lines (when since-offset is 0)")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		v := url.Values{}
+		v.Set("since_offset", fmt.Sprintf("%d", *sinceOff))
+		if *tailLines > 0 {
+			v.Set("tail", fmt.Sprintf("%d", *tailLines))
+		}
+		if *serialTarget != "" {
+			v.Set("serial_target", *serialTarget)
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/read?"+v.Encode(), nil)
+
+	case "expect":
+		fs := flag.NewFlagSet("console expect", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		var patterns repeatFlag
+		var errPatterns repeatFlag
+		fs.Var(&patterns, "pattern", "repeatable regex to match on SOL")
+		fs.Var(&errPatterns, "error-pattern", "repeatable error regex (e.g. Kernel panic)")
+		stall := fs.Duration("stall-timeout", 0, "optional serial stall timeout")
+		timeout := fs.Duration("timeout", 5*time.Minute, "overall wait timeout")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		stallStr := ""
+		if *stall > 0 {
+			stallStr = stall.String()
+		}
+		c := newPrimClient(*apiURL, *tok, *timeout+10*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/expect", map[string]any{
+			"patterns":       []string(patterns),
+			"error_patterns": []string(errPatterns),
+			"stall_timeout":  stallStr,
+			"timeout":        timeout.String(),
+			"serial_target":  *serialTarget,
+		})
+
+	case "send":
+		fs := flag.NewFlagSet("console send", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		text := fs.String("text", "", "raw text to write over SOL")
+		key := fs.String("key", "", "named key (ENTER, ESC, TAB, F1..F12, UP, DOWN, CTRL_C, CTRL_ALT_DEL)")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/send", map[string]any{
+			"text":          *text,
+			"key":           *key,
+			"serial_target": *serialTarget,
+		})
+
+	case "screenshot":
+		fs := flag.NewFlagSet("console screenshot", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		kind := fs.String("kind", "current", "current | last_crash")
+		runOCR := fs.Bool("ocr", false, "run vision OCR analysis on captured frame")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/screenshot", map[string]any{
+			"kind":    *kind,
+			"run_ocr": *runOCR,
+		})
+
+	default:
+		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screenshot> [flags]\n")
+		return 2
+	}
+}
+
+func cmdGuest(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintf(os.Stderr, "usage: shoal guest <boot-live|exec|stream-image|put-file|get-file> [flags]\n")
+		return 2
+	}
+	switch args[0] {
+	case "boot-live":
+		fs := flag.NewFlagSet("guest boot-live", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		timeout := fs.Duration("timeout", 5*time.Minute, "boot wait timeout")
+		var overlays repeatFlag
+		fs.Var(&overlays, "overlay", "repeatable <iso_path>=<blob_id|@inline_text>")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		specs, err := parseOverlayFlags(overlays)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/boot-live", primitives.GuestBootLiveRequest{
+			Overlays:     specs,
+			SerialTarget: *serialTarget,
+			TimeoutStr:   timeout.String(),
+		})
+
+	case "exec":
+		fs := flag.NewFlagSet("guest exec", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		container := fs.String("container", "", "optional OCI .tar path inside guest (e.g. /cdrom/oci/tool.tar)")
+		fwFlash := fs.Bool("firmware-flash", false, "engage anti-bricking flash_lock while command runs")
+		timeout := fs.Duration("timeout", 15*time.Minute, "command timeout")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		var envs repeatFlag
+		fs.Var(&envs, "env", "repeatable KEY=VALUE environment variable")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		cmdArgs := fs.Args()
+		if len(cmdArgs) > 0 && cmdArgs[0] == "--" {
+			cmdArgs = cmdArgs[1:]
+		}
+		if len(cmdArgs) == 0 {
+			fmt.Fprintf(os.Stderr, `{"error":"guest exec requires a command after flags (e.g. -- lsblk -J)","code":"validation_error"}`+"\n")
+			return 2
+		}
+		envMap := map[string]string{}
+		for _, e := range envs {
+			if k, v, ok := strings.Cut(e, "="); ok {
+				envMap[k] = v
+			}
+		}
+		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+			"firmware_flash": *fwFlash,
+			"serial_target":  *serialTarget,
+			"timeout":        timeout.String(),
+			"request": agent.GuestRPCRequest{
+				Method:       "exec",
+				Command:      cmdArgs[0],
+				Args:         cmdArgs[1:],
+				Env:          envMap,
+				ContainerTar: *container,
+				Timeout:      timeout.String(),
+			},
+		})
+
+	case "stream-image":
+		fs := flag.NewFlagSet("guest stream-image", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		src := fs.String("src", "", "source image path in guest (e.g. /cdrom/images/os.raw.gz)")
+		dst := fs.String("dst", "", "target block device in guest (e.g. /dev/nvme0n1)")
+		timeout := fs.Duration("timeout", 30*time.Minute, "streaming timeout")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+			"serial_target": *serialTarget,
+			"timeout":       timeout.String(),
+			"request": agent.GuestRPCRequest{
+				Method:  "stream_image",
+				Source:  *src,
+				Target:  *dst,
+				Timeout: timeout.String(),
+			},
+		})
+
+	case "put-file":
+		fs := flag.NewFlagSet("guest put-file", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		dstPath := fs.String("path", "", "destination path in guest")
+		dataStr := fs.String("data", "", "inline text payload")
+		filePath := fs.String("file", "", "local file to upload")
+		useStdin := fs.Bool("stdin", false, "read payload from stdin")
+		mode := fs.Uint("mode", 0o644, "file mode (octal)")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		var raw []byte
+		switch {
+		case *filePath != "":
+			b, err := os.ReadFile(*filePath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+				return 2
+			}
+			raw = b
+		case *useStdin:
+			b, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+				return 2
+			}
+			raw = b
+		default:
+			raw = []byte(*dataStr)
+		}
+		c := newPrimClient(*apiURL, *tok, 2*time.Minute)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+			"serial_target": *serialTarget,
+			"request": agent.GuestRPCRequest{
+				Method:        "put_file",
+				Path:          *dstPath,
+				ContentBase64: base64.StdEncoding.EncodeToString(raw),
+				Mode:          uint32(*mode),
+			},
+		})
+
+	case "get-file":
+		fs := flag.NewFlagSet("guest get-file", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		srcPath := fs.String("path", "", "file path in guest")
+		maxBytes := fs.Int64("max-bytes", 128<<10, "maximum bytes to read")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 2*time.Minute)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+			"serial_target": *serialTarget,
+			"request": agent.GuestRPCRequest{
+				Method:   "get_file",
+				Path:     *srcPath,
+				MaxBytes: *maxBytes,
+			},
+		})
+
+	default:
+		fmt.Fprintf(os.Stderr, "usage: shoal guest <boot-live|exec|stream-image|put-file|get-file> [flags]\n")
+		return 2
+	}
+}
+
+func parseOverlayFlags(overlays []string) ([]primitives.OverlaySpec, error) {
+	var specs []primitives.OverlaySpec
+	for _, raw := range overlays {
+		eq := strings.IndexByte(raw, '=')
+		if eq <= 0 {
+			return nil, fmt.Errorf("invalid -overlay (expected iso_path=blob_id or iso_path=@text): %s", raw)
+		}
+		isoPath := raw[:eq]
+		val := raw[eq+1:]
+		if strings.HasPrefix(val, "@") {
+			specs = append(specs, primitives.OverlaySpec{ISOPath: isoPath, InlineText: val[1:]})
+		} else {
+			specs = append(specs, primitives.OverlaySpec{ISOPath: isoPath, BlobID: val})
+		}
+	}
+	return specs, nil
 }
 
 func cmdVerify(args []string) int {

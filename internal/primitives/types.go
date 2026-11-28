@@ -138,6 +138,7 @@ type AgentJob struct {
 	Transport               ControlTransport        `json:"transport"`
 	BMCEndpoint             string                  `json:"bmc_endpoint"`
 	SystemID                string                  `json:"system_id,omitempty"`
+	SerialTarget            string                  `json:"serial_target,omitempty"`
 	CredentialRef           string                  `json:"credential_ref,omitempty"`
 	Intent                  string                  `json:"intent"`
 	State                   string                  `json:"state"`
@@ -169,6 +170,7 @@ type StartJobInput struct {
 	BMCUsername             string           `json:"bmc_username,omitempty"`
 	BMCPassword             string           `json:"bmc_password,omitempty"`
 	SystemID                string           `json:"system_id,omitempty"`
+	SerialTarget            string           `json:"serial_target,omitempty"`
 	Intent                  string           `json:"intent"`
 	AllowDisruptive         bool             `json:"allow_disruptive"`
 	AllowDestructive        bool             `json:"allow_destructive"`
