@@ -22,8 +22,8 @@ flowchart LR
     GUIDE -->|"shoal script save<br/>(verified_count >= N)"| SCRIPT["Script Store (`~/.shoal/scripts/`)<br/>Parameterized primitive playbooks<br/>(data, zero Go rebuild)"]
     SCRIPT -->|"shoal script run<br/>(1 → 1,000 Fleet Scale)"| KERNEL["Primitives Kernel (`shoal serve`)<br/>Zero-LLM deterministic execution<br/>+ full safety/event/verify gates"]
     KERNEL -.->|"On unexpected hardware/error:<br/>pause or hand off live job_id"| AGENT
-    GUIDE <-->|"Bundle HTTP / OCI / Git"| PEERS["Other `shoal serve` Instances"]
-    SCRIPT <-->|"Bundle HTTP / OCI / Git"| PEERS
+    GUIDE <-->|"Bundle .tar.gz / Peer HTTP / Git"| PEERS["Other `shoal serve` Instances"]
+    SCRIPT <-->|"Bundle .tar.gz / Peer HTTP / Git"| PEERS
 ```
 
 ---
@@ -256,21 +256,25 @@ Example `script.json`:
 
 ### 4.4 Easy Distribution Across `shoal serve` Instances (`shoal bundle`)
 
-In real deployments, a team discovers a quirk and authors a verified script in a **staging lab** (`lab/`) or **Site A**, and wants **Site B / Production `shoal serve` instances** (including air-gapped sites) to get both the **Guidance (`quirks/` + `runbooks/`)** and **Scripts (`scripts/`)** immediately without rebuilding binaries.
+In real deployments, a team discovers a quirk and authors a verified script in a **staging lab** (`lab/`) or **Site A**, and wants **Site B / Production `shoal serve` instances** (including air-gapped sites) to get both the **Guidance (`quirks/` + `runbooks/`)** and **Scripts (`scripts/<id>/`)** immediately without rebuilding binaries.
 
-We can support **three zero-dependency distribution channels** using primitives Shoal already has:
+#### Chosen Strategy: Canonical `.tar.gz` Bundle + Peer HTTP & Git First, Defer OCI Push/Pull
 
-| Channel | CLI / API Surface | Best For | How It Works |
-|---|---|---|---|
-| **1. Peer HTTP Sync / Portable `.tar.gz` Bundle** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import -file pack.tar.gz`<br>`shoal bundle sync -from https://lab-shoal:8088` | Direct lab → prod promotion, laptop sharing, REST automation | Exports selected `scripts/*.json` + `knowledge/{quirks,runbooks}/*.md` + a `manifest.json` (`sha256` per entry, `shoal_min_version`, exported timestamp). Enforces `internal/common/redact` on both export and import so **zero credentials, tokens, or site-specific BMC IPs** ever travel in a bundle. |
-| **2. OCI Registry Push / Pull** | `shoal bundle push registry.internal/shoal/packs/dell-gen16:1.0`<br>`shoal bundle pull registry.internal/shoal/packs/dell-gen16:1.0` | **Air-gapped data centers** already running Nexus / Harbor / Artifactory / Docker `registry:2` | Uses Shoal's existing pure-Go OCI v2 client (`internal/common/ocipull`, extended with `PUT`/`POST` blob/manifest push ~150 LOC) to store bundles as versioned, content-addressed OCI artifacts right alongside hardware tool containers! |
-| **3. Git-Native Directory Layout** | `git clone` / PR workflow on `$SHOAL_DATA_DIR/{knowledge,scripts}` | GitOps teams wanting code review & version history | Because quirks/runbooks are plain Markdown and scripts are deterministic formatted JSON, teams can keep them in a Git repo and point `SHOAL_KNOWLEDGE_DIR` / `SHOAL_SCRIPT_DIR` directly at the checkout. |
+While wrapping bundles as OCI Registry Artifacts (`helm push`-style) is possible using [`internal/common/ocipull`](../../internal/common/ocipull/ocipull.go), requiring an OCI registry just to move 10–50 KB of JSON + Markdown adds heavy infrastructure overhead where no registry exists, and OCI *push* carries significant cross-vendor friction (ECR/Harbor repository pre-creation APIs, S3 presigned `PUT` redirect header stripping, and OCI 1.0 vs. 1.1 `mediaType` rejections on older Nexus/`registry:2` servers).
 
-#### Safe Merge & Conflict Rules on `bundle import` / `pull`
-- **Content-addressed & versioned:** Identical `sha256` entries are skipped idempotently (`unchanged`).
-- **Newer `version` / higher `verified_count`:** Imported cleanly (`updated`), preserving the previous local version in `scripts/.archive/<id>@<old>.json` for instant rollback.
-- **Local modifications conflict:** Refuses to clobber unexported local edits unless `-force` is passed, reporting a clear diff summary.
-- **Signature / Digest Pinning:** `shoal bundle pull registry.local/shoal/packs/core@sha256:...` verifies exact SHA-256 digests before installing any script into `shoal serve`.
+Instead, **one canonical `.tar.gz` bundle format** (`manifest.json` + `scripts/<id>/{script.json,files/*}` + `knowledge/{quirks,runbooks}/*.md`) gives zero-infrastructure distribution today while keeping OCI trivial to layer on later if needed:
+
+| Priority | Channel | CLI / API Surface | Extra Infra | Why & When to Use |
+|---|---|---|---|---|
+| **1. Primary (Build Now)** | **Peer HTTP Sync, File & URL Import/Export** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import [-file pack.tar.gz \| -url https://...]`<br>`shoal bundle sync -from https://lab-shoal:8088 [-tags ...]` | **None** (`shoal serve` *is* already an HTTP server with `SHOAL_API_TOKEN` auth) | Covers laptop ↔ lab ↔ prod directly over HTTP (`/v1/agent/bundles/{export,import}`), static hosting on S3 presigned URLs / GitHub Releases, and offline air-gap transfer via `scp`/USB (~120 LOC stdlib `archive/tar` + `gzip` + `net/http`). |
+| **2. Primary (Free by Layout)** | **Git-Native Directory Layout** | `git pull` / PR workflow on `$SHOAL_DATA_DIR/{knowledge,scripts}` | Optional Git repo | Zero code cost: because `knowledge/*.md` and `scripts/<id>/{script.json,files/*}` are deterministic plain-text files hot-reloaded from disk, GitOps teams get diffs, PR review, and `git revert` out of the box. |
+| **3. Deferred / Optional** | **OCI Registry Push / Pull** | `shoal bundle push <registry>/<repo>:<tag>`<br>`shoal bundle pull <registry>/<repo>:<tag>` | Existing Harbor / Nexus / Artifactory / GHCR | **Defer until needed:** Only warranted for enterprises that mandate Nexus/Harbor as the sole artifact promotion gate into air-gapped prod. Because an OCI artifact simply wraps the exact same `.tar.gz` in a ~15-line manifest, deferring it costs zero rework later. |
+
+#### Safe Merge, Integrity & Redaction Rules on `bundle export / import / sync`
+- **Mandatory Secret Scrubbing:** Both `export` and `import` run `internal/common/redact` across every `script.json`, `files/*`, and `.md` entry so **zero credentials, Bearer tokens, or site-specific secrets** can ever be exported or imported.
+- **Content-Addressed & Idempotent:** `manifest.json` records `sha256` per item (`shoal_min_version`, `schema_version`); identical `sha256` entries are skipped (`unchanged`).
+- **Safe Upgrade & Instant Rollback:** Newer `version` / higher `verified_count` entries update cleanly while archiving the prior local copy under `scripts/.archive/<id>@<old>/` for instant rollback.
+- **Local Modification Guard:** Refuses to overwrite unexported local edits unless `-force` is passed, returning a structured diff summary.
 
 ---
 
@@ -282,10 +286,10 @@ We can support **three zero-dependency distribution channels** using primitives 
 3. Retire `internal/deploy/job`'s duplicate stage runner once `shoal deploy` / `deprovision` delegate to `Kernel`.
 
 ### Milestone B — Portable Script Store (`shoal script`)
-1. Implement `internal/primitives/script` (`Schema` validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, `-on-error pause` agent handoff).
-2. Expose `shoal script {list,show,validate,save,run,delete}` and `/v1/agent/scripts*`.
+1. Add embedded `prompts/schemas/script.v1.json` + `internal/primitives/script` (`script.json` + `files/` loader, two-layer schema + semantic DAG/capability validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, and `-on-error pause` agent handoff).
+2. Expose `shoal script {schema,list,show,validate,save,run,delete}` and `/v1/agent/scripts*`.
 3. Ship `//go:embed` baseline scripts (`inspect-hardware`, `deprovision-wipe`, `ubuntu-2404-virtualmedia-sol`) hot-overridable via `$SHOAL_DATA_DIR/scripts/`.
 
-### Milestone C — Cross-Instance Bundle Sync (`shoal bundle`) + Enriched Onboarding
-1. Implement `shoal bundle {export,import,sync,push,pull}` (`/v1/agent/bundles/{export,import}` + OCI artifact push/pull) with mandatory secret-scrubbing verification and `.archive/` rollback.
+### Milestone C — Zero-Infra Bundle Sync (`shoal bundle`) + Enriched Onboarding *(OCI Deferred)*
+1. Implement canonical `.tar.gz` bundle packager and `shoal bundle {export,import,sync}` (`GET /v1/agent/bundles/export`, `POST /v1/agent/bundles/import`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification and `.archive/` rollback *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
 2. Enrich `guest.ready` / hardware discovery fingerprinting with storage & NIC PCI tags so `shoal guidance match` and `shoal script list -match-job <id>` auto-recommend both guidance and scripts for newly discovered hardware.
