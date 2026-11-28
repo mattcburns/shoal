@@ -19,11 +19,12 @@ type LiveImageConfig struct {
 }
 
 type isoExtent struct {
-	start int64
-	end   int64
-	data  []byte // in-memory bytes (metadata, plan.json, patched isolinux.bin, isolinux.cfg)
-	path  string // disk file path (vmlinuz, initrd.gz, efiboot.img, filesystem.squashfs, img-*.tar)
-	label string // human-readable debug label
+	start      int64
+	end        int64
+	data       []byte // in-memory bytes (metadata, plan.json, patched isolinux.bin, isolinux.cfg)
+	path       string // disk file path (vmlinuz, initrd.gz, efiboot.img, filesystem.squashfs, img-*.tar)
+	fileOffset int64  // byte offset inside path (enables zero-copy slices of a base ISO)
+	label      string // human-readable debug label
 }
 
 // VirtualISO is a zero-copy, thread-safe El Torito (UEFI + BIOS) ISO9660 image
@@ -157,7 +158,7 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("seediso: open backing file %s: %w", ext.path, err)
 		}
-		n, rerr := f.ReadAt(p[:want], rel)
+		n, rerr := f.ReadAt(p[:want], ext.fileOffset+rel)
 		_ = f.Close()
 		r.pos += int64(n)
 		if rerr != nil && rerr != io.EOF {

@@ -6,13 +6,16 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/deploy/job"
 	"github.com/mattcburns/shoal/internal/deploy/jobstore"
+	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func defaultDataSubdir(name string) string {
@@ -92,4 +95,38 @@ func openImagePuller(cfg config.Config) job.ImagePuller {
 		return nil
 	}
 	return c
+}
+
+func openEventStore(cfg config.Config) (eventlog.Store, error) {
+	dir := cfg.EventsDir
+	if dir == "" {
+		dir = defaultDataSubdir("events")
+	}
+	return eventlog.NewFileStore(eventlog.FileOptions{Dir: dir})
+}
+
+func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
+	dir := cfg.BlobsDir
+	if dir == "" {
+		dir = defaultDataSubdir("blobs")
+	}
+	return blobstore.New(blobstore.Options{
+		Dir:    dir,
+		ISODir: cfg.ISODir,
+	})
+}
+
+func openGuidanceStore(cfg config.Config) (*guidance.Store, error) {
+	dir := cfg.KnowledgeDir
+	if dir == "" {
+		dir = defaultDataSubdir("knowledge")
+	}
+	return guidance.New(dir)
+}
+
+func agentJobsDir(cfg config.Config) string {
+	if cfg.AgentJobsDir != "" {
+		return cfg.AgentJobsDir
+	}
+	return defaultDataSubdir("agent-jobs")
 }

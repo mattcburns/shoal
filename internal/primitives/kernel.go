@@ -1,0 +1,1863 @@
+package primitives
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mattcburns/shoal/internal/common/blobstore"
+	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/seediso"
+	"github.com/mattcburns/shoal/internal/primitives/guidance"
+)
+
+// ImagePuller pulls an OCI container image to a local .tar archive on disk.
+type ImagePuller interface {
+	PullToCache(ctx context.Context, imageRef string) (string, error)
+}
+
+// ReadObservedVirtualISORegistrar registers zero-copy VirtualISOs and invokes onRead
+// whenever an HTTP client (such as a BMC) reads bytes from the mounted image.
+type ReadObservedVirtualISORegistrar interface {
+	RegisterObserved(name string, iso *seediso.VirtualISO, onRead func(offset int64, n int))
+	Unregister(name string)
+}
+
+// KernelOptions configures the agentic capability Kernel.
+type KernelOptions struct {
+	Log                *slog.Logger
+	JobsDir            string // durable directory for AgentJob JSON snapshots
+	Events             eventlog.Store
+	Blobs              *blobstore.Store
+	Guidance           *guidance.Store
+	Secrets            secrets.Backend
+	Directory          directory.Store
+	NewBMC             redfish.Factory
+	VirtualISOs        ReadObservedVirtualISORegistrar
+	ImagePuller        ImagePuller
+	ISOBaseURL         string // e.g. "http://192.168.1.10:8088/iso"
+	HTTPListenAddr     string // fallback for local bmc_url generation when ISOBaseURL empty
+	LiveImageDir       string
+	AuthMode           string
+	TLSMode            string
+	CAFile             string
+	DefaultBMCUsername string
+	DefaultBMCPassword string
+}
+
+// OverlaySpec describes one overlay item passed to ComposeISO.
+type OverlaySpec struct {
+	ISOPath    string `json:"iso_path"`
+	BlobID     string `json:"blob_id,omitempty"`
+	InlineText string `json:"inline_text,omitempty"`
+}
+
+// ComposeISORequest synthesizes a zero-copy VirtualISO for an active job.
+type ComposeISORequest struct {
+	JobID       string        `json:"job_id"`
+	Base        string        `json:"base"` // "shoal-live" | "empty" | <blob_id>
+	Overlays    []OverlaySpec `json:"overlays,omitempty"`
+	VolumeLabel string        `json:"volume_label,omitempty"`
+}
+
+// ComposeISOResult describes a newly mounted in-RAM VirtualISO.
+type ComposeISOResult struct {
+	Mount         MountedVirtualISO `json:"mount"`
+	LayoutSummary string            `json:"layout_summary"`
+	LatestSeq     uint64            `json:"latest_seq"`
+}
+
+type mountTracker struct {
+	jobID      string
+	deviceID   string
+	mountID    string
+	totalBytes int64
+	firstSeen  atomic.Bool
+	served     atomic.Int64
+	lastBucket atomic.Int32 // 0, 25, 50, 75, 100
+}
+
+// Kernel enforces device leases, safety interceptors, event emission, plan tracking,
+// media composition, OOB verification gates, and guidance persistence.
+type Kernel struct {
+	log         *slog.Logger
+	jobsDir     string
+	events      eventlog.Store
+	blobs       *blobstore.Store
+	guidance    *guidance.Store
+	secrets     secrets.Backend
+	dir         directory.Store
+	newBMC      redfish.Factory
+	virtualISOs ReadObservedVirtualISORegistrar
+	imagePuller ImagePuller
+	isoBaseURL  string
+	httpAddr    string
+	liveImgDir  string
+	authMode    string
+	tlsMode     string
+	caFile      string
+	defBMCUser  string
+	defBMCPass  string
+
+	mu           sync.Mutex
+	jobs         map[string]*AgentJob // jobID -> AgentJob
+	deviceLeases map[string]string    // deviceID -> active jobID
+	verifiers    map[string]VerifierProvider
+}
+
+// NewKernel constructs and recovers a Kernel.
+func NewKernel(opts KernelOptions) (*Kernel, error) {
+	log := opts.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	ev := opts.Events
+	if ev == nil {
+		ev = eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
+	}
+	blobs := opts.Blobs
+	if blobs == nil {
+		blobs, _ = blobstore.New(blobstore.Options{})
+	}
+	guid := opts.Guidance
+	if guid == nil {
+		guid, _ = guidance.New("")
+	}
+	sec := opts.Secrets
+	if sec == nil {
+		sec = secrets.NewMemory()
+	}
+	newBMC := opts.NewBMC
+	if newBMC == nil {
+		newBMC = redfish.NewBMC
+	}
+	auth := opts.AuthMode
+	if auth == "" {
+		auth = "basic"
+	}
+	tlsMode := opts.TLSMode
+	if tlsMode == "" {
+		tlsMode = "off"
+	}
+	jobsDir := strings.TrimSpace(opts.JobsDir)
+	if jobsDir != "" {
+		if err := os.MkdirAll(jobsDir, 0o700); err != nil {
+			return nil, fmt.Errorf("primitives: mkdir jobs dir: %w", err)
+		}
+	}
+
+	k := &Kernel{
+		log:          log,
+		jobsDir:      jobsDir,
+		events:       ev,
+		blobs:        blobs,
+		guidance:     guid,
+		secrets:      sec,
+		dir:          opts.Directory,
+		newBMC:       newBMC,
+		virtualISOs:  opts.VirtualISOs,
+		imagePuller:  opts.ImagePuller,
+		isoBaseURL:   strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
+		httpAddr:     strings.TrimSpace(opts.HTTPListenAddr),
+		liveImgDir:   strings.TrimSpace(opts.LiveImageDir),
+		authMode:     auth,
+		tlsMode:      tlsMode,
+		caFile:       opts.CAFile,
+		defBMCUser:   opts.DefaultBMCUsername,
+		defBMCPass:   opts.DefaultBMCPassword,
+		jobs:         make(map[string]*AgentJob),
+		deviceLeases: make(map[string]string),
+		verifiers:    make(map[string]VerifierProvider),
+	}
+	if jobsDir != "" {
+		k.loadJobs()
+	}
+	return k, nil
+}
+
+// RegisterVerifier registers an additional VerifierProvider (architectural seam for
+// future KVM OCR, workload-network L3 probes, or non-BMC transports).
+func (k *Kernel) RegisterVerifier(v VerifierProvider) {
+	if v == nil || v.Scheme() == "" {
+		return
+	}
+	k.mu.Lock()
+	k.verifiers[v.Scheme()] = v
+	k.mu.Unlock()
+}
+
+// Events returns the Kernel's underlying causal event store.
+func (k *Kernel) Events() eventlog.Store { return k.events }
+
+// Blobs returns the Kernel's blob store.
+func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
+
+// Guidance returns the Kernel's guidance store.
+func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
+
+func (k *Kernel) loadJobs() {
+	ents, err := os.ReadDir(k.jobsDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range ents {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(k.jobsDir, ent.Name()))
+		if err != nil {
+			continue
+		}
+		var j AgentJob
+		if json.Unmarshal(raw, &j) != nil || j.ID == "" {
+			continue
+		}
+		cp := j
+		k.jobs[cp.ID] = &cp
+		if isLeaseHoldingState(cp.State) && cp.DeviceID != "" {
+			k.deviceLeases[cp.DeviceID] = cp.ID
+			k.events.PinJob(cp.ID)
+		}
+	}
+}
+
+func isLeaseHoldingState(st string) bool {
+	return st == JobStateActive || st == JobStateAwaitingApproval
+}
+
+// StartJob acquires an exclusive safety lease on DeviceID, fingerprints the server
+// over Redfish (best-effort), records lease.acquired, and returns matched guidance.
+func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult, error) {
+	devID := strings.TrimSpace(in.DeviceID)
+	intent := strings.TrimSpace(in.Intent)
+	if devID == "" {
+		return StartJobResult{}, fmt.Errorf("%w: device_id is required", ErrValidation)
+	}
+	if intent == "" {
+		return StartJobResult{}, fmt.Errorf("%w: intent is required", ErrValidation)
+	}
+	transport := in.Transport
+	if transport == "" {
+		transport = ControlTransportOOBBMC
+	}
+	if transport != ControlTransportOOBBMC {
+		return StartJobResult{}, fmt.Errorf("%w: transport %q is reserved for future expansion; only %q is active in v1", ErrValidation, transport, ControlTransportOOBBMC)
+	}
+
+	bmcURL := strings.TrimSpace(in.BMCEndpoint)
+	sysID := strings.TrimSpace(in.SystemID)
+	credRef := ""
+
+	// Resolve device directory record if registered.
+	if k.dir != nil {
+		if dev, ok, err := k.lookupDevice(ctx, devID); err == nil && ok {
+			devID = dev.ID
+			if bmcURL == "" && dev.BMCIP != "" {
+				if strings.HasPrefix(dev.BMCIP, "http://") || strings.HasPrefix(dev.BMCIP, "https://") {
+					bmcURL = dev.BMCIP
+				} else {
+					scheme := "https://"
+					if k.tlsMode == "off" {
+						scheme = "http://"
+					}
+					bmcURL = scheme + dev.BMCIP
+				}
+			}
+			if credRef == "" {
+				credRef = dev.CredentialRef
+			}
+			if credRef == "" && k.secrets != nil {
+				for _, cand := range []string{"bmc-" + dev.Serial, "bmc-" + dev.ID} {
+					if cand != "bmc-" {
+						if _, cerr := k.secrets.Get(ctx, cand); cerr == nil {
+							credRef = cand
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if bmcURL == "" {
+		return StartJobResult{}, fmt.Errorf("%w: bmc_endpoint is required (device %q has no registered BMC address)", ErrValidation, devID)
+	}
+
+	jobID := "agjob_" + randToken(8)
+	if strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != "" {
+		credRef = "agcred-" + jobID
+		if err := k.secrets.Put(ctx, credRef, secrets.Credential{
+			Username: in.BMCUsername,
+			Password: in.BMCPassword,
+		}); err != nil {
+			return StartJobResult{}, fmt.Errorf("store job credentials: %w", err)
+		}
+	} else if credRef == "" && k.defBMCUser != "" {
+		credRef = "agcred-" + jobID
+		_ = k.secrets.Put(ctx, credRef, secrets.Credential{
+			Username: k.defBMCUser,
+			Password: k.defBMCPass,
+		})
+	}
+
+	k.mu.Lock()
+	if activeID, busy := k.deviceLeases[devID]; busy {
+		k.mu.Unlock()
+		return StartJobResult{}, fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
+	}
+	now := time.Now().UTC()
+	j := &AgentJob{
+		ID:                      jobID,
+		DeviceID:                devID,
+		Transport:               transport,
+		BMCEndpoint:             bmcURL,
+		SystemID:                sysID,
+		CredentialRef:           credRef,
+		Intent:                  intent,
+		State:                   JobStateActive,
+		AllowDisruptive:         in.AllowDisruptive,
+		AllowDestructive:        in.AllowDestructive,
+		AllowCredentialMutation: in.AllowCredentialMutation,
+		Plan:                    PlanLedger{Revision: 0, Tasks: []PlanTask{}},
+		CreatedAt:               now,
+		UpdatedAt:               now,
+	}
+	k.jobs[jobID] = j
+	k.deviceLeases[devID] = jobID
+	k.events.PinJob(jobID)
+	k.mu.Unlock()
+
+	// Best-effort Redfish hardware fingerprint so guidance matches vendor/model immediately.
+	fpTags, detectedSysID := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "lease",
+		Type:     "lease.acquired",
+		Summary:  fmt.Sprintf("acquired exclusive lease on %s (%s)", devID, intent),
+		Data: map[string]any{
+			"transport":          string(transport),
+			"allow_disruptive":   in.AllowDisruptive,
+			"allow_destructive":  in.AllowDestructive,
+			"fingerprint_tags":   fpTags,
+			"detected_system_id": detectedSysID,
+		},
+	})
+
+	k.mu.Lock()
+	j.FingerprintTags = fpTags
+	if j.SystemID == "" && detectedSysID != "" {
+		j.SystemID = detectedSysID
+	}
+	j.StartSeq = ev.Seq
+	j.LatestSeq = ev.Seq
+	_ = k.persistJobLocked(j)
+	snap := cloneJob(j)
+	k.mu.Unlock()
+
+	matched := k.guidance.Match(fpTags, intent, 10)
+	return StartJobResult{
+		Job:             snap,
+		MatchedGuidance: matched,
+		LatestSeq:       k.events.LatestSeq(),
+	}, nil
+}
+
+// GetJob returns a snapshot of an AgentJob.
+func (k *Kernel) GetJob(jobID string) (AgentJob, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	j, ok := k.jobs[strings.TrimSpace(jobID)]
+	if !ok {
+		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
+	}
+	j.LatestSeq = k.events.LatestSeq()
+	return cloneJob(j), nil
+}
+
+// ListJobs returns all AgentJobs newest-first.
+func (k *Kernel) ListJobs(deviceID string) []AgentJob {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make([]AgentJob, 0, len(k.jobs))
+	for _, j := range k.jobs {
+		if deviceID != "" && j.DeviceID != deviceID {
+			continue
+		}
+		out = append(out, cloneJob(j))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+// SetPlan initializes or updates the dynamic Plan Ledger on an active job.
+func (k *Kernel) SetPlan(ctx context.Context, jobID string, tasks []PlanTask, rationale string) (AgentJob, error) {
+	if len(tasks) == 0 {
+		return AgentJob{}, fmt.Errorf("%w: at least one plan task is required", ErrValidation)
+	}
+	now := time.Now().UTC()
+	seen := map[string]bool{}
+	cleanTasks := make([]PlanTask, 0, len(tasks))
+	for _, t := range tasks {
+		t.ID = strings.TrimSpace(t.ID)
+		t.Title = strings.TrimSpace(t.Title)
+		if t.ID == "" || t.Title == "" {
+			return AgentJob{}, fmt.Errorf("%w: every plan task requires id and title", ErrValidation)
+		}
+		if seen[t.ID] {
+			return AgentJob{}, fmt.Errorf("%w: duplicate task id %q", ErrValidation, t.ID)
+		}
+		seen[t.ID] = true
+		if t.Status == "" {
+			t.Status = "pending"
+		}
+		if !validTaskStatus(t.Status) {
+			return AgentJob{}, fmt.Errorf("%w: invalid task status %q", ErrValidation, t.Status)
+		}
+		t.UpdatedAt = now
+		cleanTasks = append(cleanTasks, t)
+	}
+
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return AgentJob{}, err
+	}
+	for _, t := range cleanTasks {
+		if t.Destructive && t.Status == "in_progress" && !j.AllowDestructive {
+			k.mu.Unlock()
+			return AgentJob{}, fmt.Errorf("%w: task %q is destructive but job lacks allow_destructive", ErrPolicyBlocked, t.ID)
+		}
+	}
+	j.Plan.Revision++
+	rev := j.Plan.Revision
+	j.Plan.Tasks = cleanTasks
+	if rev > 1 || strings.TrimSpace(rationale) != "" {
+		j.Plan.ReplanLog = append(j.Plan.ReplanLog, ReplanEntry{
+			Revision:  rev,
+			At:        now,
+			Rationale: strings.TrimSpace(rationale),
+		})
+	}
+	j.UpdatedAt = now
+	_ = k.persistJobLocked(j)
+	devID := j.DeviceID
+	k.mu.Unlock()
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "plan",
+		Type:     "plan.revised",
+		Summary:  fmt.Sprintf("plan revision %d (%d tasks): %s", rev, len(cleanTasks), strings.TrimSpace(rationale)),
+		Data:     map[string]any{"revision": rev, "task_count": len(cleanTasks), "rationale": rationale},
+	})
+
+	k.mu.Lock()
+	j.LatestSeq = ev.Seq
+	snap := cloneJob(j)
+	k.mu.Unlock()
+	return snap, nil
+}
+
+// CheckpointTask updates one task's status and evidence in the Job's Plan Ledger.
+func (k *Kernel) CheckpointTask(ctx context.Context, jobID, taskID, status, evidence string) (AgentJob, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if !validTaskStatus(status) {
+		return AgentJob{}, fmt.Errorf("%w: invalid task status %q", ErrValidation, status)
+	}
+
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return AgentJob{}, err
+	}
+	idx := -1
+	for i := range j.Plan.Tasks {
+		if j.Plan.Tasks[i].ID == taskID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		k.mu.Unlock()
+		return AgentJob{}, fmt.Errorf("%w: task %q not found in plan", ErrNotFound, taskID)
+	}
+	if j.Plan.Tasks[idx].Destructive && status == "in_progress" && !j.AllowDestructive {
+		k.mu.Unlock()
+		return AgentJob{}, fmt.Errorf("%w: task %q is destructive but job lacks allow_destructive", ErrPolicyBlocked, taskID)
+	}
+	now := time.Now().UTC()
+	j.Plan.Tasks[idx].Status = status
+	if strings.TrimSpace(evidence) != "" {
+		j.Plan.Tasks[idx].Evidence = strings.TrimSpace(evidence)
+	}
+	j.Plan.Tasks[idx].UpdatedAt = now
+	j.UpdatedAt = now
+	title := j.Plan.Tasks[idx].Title
+	devID := j.DeviceID
+	_ = k.persistJobLocked(j)
+	k.mu.Unlock()
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "plan",
+		Type:     "plan.task_updated",
+		Summary:  fmt.Sprintf("task %s (%s) -> %s", taskID, title, status),
+		Data:     map[string]any{"task_id": taskID, "status": status, "evidence": evidence},
+	})
+
+	k.mu.Lock()
+	j.LatestSeq = ev.Seq
+	snap := cloneJob(j)
+	k.mu.Unlock()
+	return snap, nil
+}
+
+// PauseForApproval parks an active job in awaiting_approval when unexpected state is found.
+func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedState string) (AgentJob, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return AgentJob{}, fmt.Errorf("%w: approval prompt is required", ErrValidation)
+	}
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return AgentJob{}, err
+	}
+	now := time.Now().UTC()
+	j.State = JobStateAwaitingApproval
+	j.Plan.PendingApproval = &ApprovalPrompt{
+		Prompt:        strings.TrimSpace(prompt),
+		DetectedState: strings.TrimSpace(detectedState),
+		RequestedAt:   now,
+	}
+	j.UpdatedAt = now
+	devID := j.DeviceID
+	_ = k.persistJobLocked(j)
+	k.mu.Unlock()
+
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "plan",
+		Type:     "plan.awaiting_approval",
+		Severity: eventlog.SeverityWarn,
+		Summary:  prompt,
+		Data:     map[string]any{"detected_state": detectedState},
+	})
+	return k.GetJob(jobID)
+}
+
+// RedfishMap returns the top-level Redfish topology map for the leased BMC.
+func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.ResourceMap, error) {
+	j, err := k.getActiveOrPausedJob(jobID)
+	if err != nil {
+		return redfish.ResourceMap{}, err
+	}
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return redfish.ResourceMap{}, fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok {
+		return redfish.ResourceMap{}, fmt.Errorf("%w: BMC client does not implement RawClient", ErrHardware)
+	}
+	rm, err := rc.DiscoverMap(ctx)
+	if err != nil {
+		return redfish.ResourceMap{}, fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	return rm, nil
+}
+
+// RedfishRequest executes a safety-screened raw Redfish HTTP call against the leased BMC.
+func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.RawHTTPRequest) (redfish.RawHTTPResponse, uint64, error) {
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	req.Method = method
+	subPath := strings.TrimSpace(req.Path)
+
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return redfish.RawHTTPResponse{}, 0, err
+	}
+	if err := evaluateRedfishPolicy(j, method, subPath, req.Body); err != nil {
+		k.mu.Unlock()
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: j.DeviceID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "policy.blocked",
+			Severity: eventlog.SeverityWarn,
+			Summary:  err.Error(),
+			Data:     map[string]any{"method": method, "path": subPath},
+		})
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), err
+	}
+	jobCopy := cloneJob(j)
+	k.mu.Unlock()
+
+	bmc, err := k.openJobBMC(ctx, jobCopy)
+	if err != nil {
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok {
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: BMC client does not implement RawClient", ErrHardware)
+	}
+	resp, err := rc.RawRequest(ctx, req)
+	if err != nil {
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+
+	// Emit mutation & flash_lock events on state-changing Redfish calls.
+	if method != http.MethodGet && method != http.MethodHead {
+		ev, _ := k.events.Append(ctx, eventlog.Event{
+			DeviceID: jobCopy.DeviceID,
+			JobID:    jobID,
+			Source:   "redfish",
+			Type:     "redfish.mutated",
+			Summary:  fmt.Sprintf("%s %s -> HTTP %d", method, subPath, resp.StatusCode),
+			Data: map[string]any{
+				"method":      method,
+				"path":        subPath,
+				"status_code": resp.StatusCode,
+				"task_uri":    resp.TaskURI,
+			},
+		})
+
+		isFlash := isFirmwareUpdatePath(subPath) && resp.StatusCode >= 200 && resp.StatusCode < 300
+		isMediaOrBoot := isMediaOrBootMutation(method, subPath, req.Body) && resp.StatusCode >= 200 && resp.StatusCode < 300
+
+		k.mu.Lock()
+		if live, ok := k.jobs[jobID]; ok {
+			live.LatestSeq = ev.Seq
+			if isMediaOrBoot {
+				live.LastMediaBootMutSeq = ev.Seq
+			}
+			if isFlash {
+				live.FlashLock = true
+				live.FlashTaskURI = resp.TaskURI
+			}
+			live.UpdatedAt = time.Now().UTC()
+			_ = k.persistJobLocked(live)
+		}
+		k.mu.Unlock()
+
+		if isFlash {
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: jobCopy.DeviceID,
+				JobID:    jobID,
+				Source:   "lease",
+				Type:     "lease.flash_lock_changed",
+				Severity: eventlog.SeverityWarn,
+				Summary:  "engaged anti-bricking flash_lock during firmware update",
+				Data:     map[string]any{"flash_lock": true, "task_uri": resp.TaskURI},
+			})
+		}
+	}
+	return resp, k.events.LatestSeq(), nil
+}
+
+// evaluateRedfishPolicy enforces capability gates and anti-bricking flash_lock at the kernel boundary.
+func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) error {
+	if strings.HasPrefix(subPath, "http://") || strings.HasPrefix(subPath, "https://") || !strings.HasPrefix(subPath, "/redfish") {
+		return fmt.Errorf("%w: path %q must be a relative /redfish/... URI on the leased BMC", ErrValidation, subPath)
+	}
+	if method == http.MethodGet || method == http.MethodHead {
+		return nil
+	}
+	lp := strings.ToLower(subPath)
+
+	// 1. AccountService credential mutations require explicit allow_credential_mutation.
+	if strings.Contains(lp, "/accountservice") && !j.AllowCredentialMutation {
+		return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
+	}
+
+	// 2. Anti-bricking flash_lock blocks host power resets even when allow_disruptive is true.
+	if strings.Contains(lp, "computersystem.reset") || strings.HasSuffix(lp, "/actions/ chassis.reset") {
+		if j.FlashLock {
+			return fmt.Errorf("%w: flash_lock is active (%s); power resets are blocked to prevent hardware bricking", ErrPolicyBlocked, j.FlashTaskURI)
+		}
+		if !j.AllowDisruptive {
+			return fmt.Errorf("%w: ComputerSystem.Reset requires allow_disruptive", ErrPolicyBlocked)
+		}
+		return nil
+	}
+
+	// 3. Destructive storage volume operations require allow_destructive + allow_disruptive.
+	if strings.Contains(lp, "/volumes") && (method == http.MethodDelete || method == http.MethodPost || strings.Contains(lp, "initialize")) {
+		if !j.AllowDisruptive || !j.AllowDestructive {
+			return fmt.Errorf("%w: storage volume mutation requires allow_disruptive and allow_destructive", ErrPolicyBlocked)
+		}
+		return nil
+	}
+
+	// 4. Other host-affecting mutations require allow_disruptive.
+	if !j.AllowDisruptive {
+		return fmt.Errorf("%w: mutating %s %s requires allow_disruptive", ErrPolicyBlocked, method, subPath)
+	}
+	_ = body
+	return nil
+}
+
+func isFirmwareUpdatePath(subPath string) bool {
+	lp := strings.ToLower(subPath)
+	return strings.Contains(lp, "updateservice.simpleupdate") || strings.Contains(lp, "updateservice") && !strings.HasSuffix(lp, "/firmwareinventory")
+}
+
+func isMediaOrBootMutation(method, subPath string, body []byte) bool {
+	lp := strings.ToLower(subPath)
+	if strings.Contains(lp, "insertmedia") {
+		return true
+	}
+	if method == http.MethodPatch && (strings.Contains(lp, "/systems/") || strings.Contains(lp, "dellattributes") || strings.Contains(lp, "/attributes")) {
+		lb := strings.ToLower(string(body))
+		if strings.Contains(lb, "bootsourceoverride") || strings.Contains(lb, "firstbootdevice") || strings.Contains(lb, "bootonce") {
+			return true
+		}
+	}
+	return false
+}
+
+// RedfishWaitTask polls a Redfish Task URI to completion, tolerating BMC self-reboots
+// when bmcRebootExpected is true, and clears flash_lock upon completion.
+func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmcRebootExpected bool, pollInterval time.Duration) (map[string]any, error) {
+	taskURI = strings.TrimSpace(taskURI)
+	if !strings.HasPrefix(taskURI, "/redfish/") {
+		return nil, fmt.Errorf("%w: task_uri must start with /redfish/", ErrValidation)
+	}
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+	j, err := k.getActiveOrPausedJob(jobID)
+	if err != nil {
+		return nil, err
+	}
+
+	lastState := ""
+	lastPct := -1
+	for {
+		resp, err := k.pollTaskOnce(ctx, j, taskURI)
+		if err != nil {
+			if !bmcRebootExpected {
+				return nil, fmt.Errorf("%w: poll task %s: %v", ErrHardware, taskURI, err)
+			}
+			// Transient BMC reset expected during iLO/iDRAC firmware flash; wait and retry.
+		} else if m, ok := resp.BodyJSON.(map[string]any); ok {
+			state, _ := m["TaskState"].(string)
+			if state == "" {
+				state, _ := m["JobState"].(string)
+				_ = state
+			}
+			pct := -1
+			if f, ok := m["PercentComplete"].(float64); ok {
+				pct = int(f)
+			}
+			if state != lastState || pct != lastPct {
+				lastState = state
+				lastPct = pct
+				_, _ = k.events.Append(ctx, eventlog.Event{
+					DeviceID: j.DeviceID,
+					JobID:    jobID,
+					Source:   "redfish",
+					Type:     "redfish.task_updated",
+					Summary:  fmt.Sprintf("task %s state=%s (%d%%)", taskURI, state, pct),
+					Data:     map[string]any{"task_uri": taskURI, "task_state": state, "percent": pct},
+				})
+			}
+			if isTerminalRedfishTaskState(state) {
+				k.clearFlashLockIfMatch(ctx, jobID, j.DeviceID, taskURI)
+				_, _ = k.events.Append(ctx, eventlog.Event{
+					DeviceID: j.DeviceID,
+					JobID:    jobID,
+					Source:   "redfish",
+					Type:     "redfish.task_completed",
+					Summary:  fmt.Sprintf("task %s finished with state=%s", taskURI, state),
+					Data:     map[string]any{"task_uri": taskURI, "task_state": state, "percent": pct},
+				})
+				return m, nil
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: waiting for task %s: %v", ErrTimeout, taskURI, ctx.Err())
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (redfish.RawHTTPResponse, error) {
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return redfish.RawHTTPResponse{}, err
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok {
+		return redfish.RawHTTPResponse{}, fmt.Errorf("BMC client lacks RawClient")
+	}
+	return rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
+}
+
+func isTerminalRedfishTaskState(st string) bool {
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case "completed", "completedwithwarnings", "exception", "killed", "cancelled", "canceled", "failed":
+		return true
+	}
+	return false
+}
+
+func (k *Kernel) clearFlashLockIfMatch(ctx context.Context, jobID, devID, taskURI string) {
+	k.mu.Lock()
+	cleared := false
+	if j, ok := k.jobs[jobID]; ok && j.FlashLock && (j.FlashTaskURI == "" || j.FlashTaskURI == taskURI) {
+		j.FlashLock = false
+		j.FlashTaskURI = ""
+		_ = k.persistJobLocked(j)
+		cleared = true
+	}
+	k.mu.Unlock()
+	if cleared {
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: devID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "lease.flash_lock_changed",
+			Summary:  "released flash_lock after firmware task reached terminal state",
+			Data:     map[string]any{"flash_lock": false, "task_uri": taskURI},
+		})
+	}
+}
+
+// BlobPut stores inline content (resolving any {{secret:<name>}} server-side from secrets.Backend).
+func (k *Kernel) BlobPut(ctx context.Context, jobID, filename string, data []byte, secret bool) (blobstore.Meta, error) {
+	if jobID != "" {
+		if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+			return blobstore.Meta{}, err
+		}
+	}
+	tmplSecrets := map[string]string{}
+	if bytes.Contains(data, []byte("{{secret:")) {
+		secret = true
+		for _, key := range extractSecretPlaceholders(string(data)) {
+			if cred, err := k.secrets.Get(ctx, key); err == nil {
+				if cred.Password != "" {
+					tmplSecrets[key] = cred.Password
+				}
+			}
+		}
+	}
+	m, err := k.blobs.Put(ctx, blobstore.PutRequest{
+		JobID:           jobID,
+		Filename:        filename,
+		Data:            data,
+		Secret:          secret,
+		TemplateSecrets: tmplSecrets,
+	})
+	if err != nil {
+		return blobstore.Meta{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	return m, nil
+}
+
+var secretPlaceholderRe = regexp.MustCompile(`\{\{secret:([a-zA-Z0-9._-]+)\}\}`)
+
+func extractSecretPlaceholders(s string) []string {
+	matches := secretPlaceholderRe.FindAllStringSubmatch(s, -1)
+	var out []string
+	for _, m := range matches {
+		if len(m) == 2 {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// BlobFetch resolves a local ISO or pulls a remote artifact into CAS.
+func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, filename string) (blobstore.Meta, error) {
+	var devID string
+	if jobID != "" {
+		j, err := k.getActiveOrPausedJob(jobID)
+		if err != nil {
+			return blobstore.Meta{}, err
+		}
+		devID = j.DeviceID
+	}
+	m, err := k.blobs.Fetch(ctx, blobstore.FetchRequest{
+		JobID:          jobID,
+		Source:         source,
+		ExpectedSHA256: expectedSHA256,
+		Filename:       filename,
+	})
+	if err != nil {
+		return blobstore.Meta{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if jobID != "" {
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: devID,
+			JobID:    jobID,
+			Source:   "blob",
+			Type:     "blob.fetched",
+			Summary:  fmt.Sprintf("resolved artifact %s (%d bytes)", m.Filename, m.SizeBytes),
+			Data:     map[string]any{"blob_id": m.ID, "filename": m.Filename, "size_bytes": m.SizeBytes, "source": m.Source},
+		})
+	}
+	return m, nil
+}
+
+// BlobPullOCI pulls an OCI container image to local cache and registers it as a blob.
+func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (blobstore.Meta, error) {
+	if k.imagePuller == nil {
+		return blobstore.Meta{}, fmt.Errorf("%w: OCI image puller not configured", ErrValidation)
+	}
+	tarPath, err := k.imagePuller.PullToCache(ctx, strings.TrimSpace(imageRef))
+	if err != nil {
+		return blobstore.Meta{}, fmt.Errorf("%w: oci pull %q: %v", ErrHardware, imageRef, err)
+	}
+	return k.blobs.RegisterDiskFile(tarPath, filepath.Base(tarPath), "oci")
+}
+
+// BlobInspectISO indexes an ISO blob and optionally reads a text config file from inside it.
+func (k *Kernel) BlobInspectISO(blobID, readPath string) (*seediso.BaseISOIndex, string, error) {
+	res, err := k.blobs.Resolve(blobID)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	if res.DiskPath == "" {
+		idx, err := seediso.IndexReaderAt(bytes.NewReader(res.RAMData), int64(len(res.RAMData)), "")
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+		return idx, "", nil
+	}
+	idx, err := seediso.IndexISO(res.DiskPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	content := ""
+	if strings.TrimSpace(readPath) != "" {
+		raw, err := seediso.ReadIndexedFile(idx, readPath, 256<<10)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: %v", ErrNotFound, err)
+		}
+		content = string(raw)
+	}
+	return idx, content, nil
+}
+
+// BlobExpose exposes a blob on Shoal's /iso/ HTTP server with a capability token bound to jobID.
+func (k *Kernel) BlobExpose(jobID, blobID, filename string) (string, blobstore.Exposure, error) {
+	if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+		return "", blobstore.Exposure{}, err
+	}
+	exp, err := k.blobs.Expose(jobID, blobID, filename)
+	if err != nil {
+		return "", blobstore.Exposure{}, fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	return k.buildISOURL(exp.RelPath), exp, nil
+}
+
+// ComposeISO synthesizes a zero-copy VirtualISO in RAM and mounts it on /iso/mounts/<id>.iso.
+func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (ComposeISOResult, error) {
+	if k.virtualISOs == nil {
+		return ComposeISOResult{}, fmt.Errorf("%w: VirtualISO HTTP registry is not configured", ErrValidation)
+	}
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(req.JobID)
+	if err != nil {
+		k.mu.Unlock()
+		return ComposeISOResult{}, err
+	}
+	devID := j.DeviceID
+	k.mu.Unlock()
+
+	base := strings.TrimSpace(req.Base)
+	if base == "" {
+		base = "empty"
+	}
+	var compOpts seediso.ComposeOptions
+	compOpts.VolumeID = req.VolumeLabel
+
+	switch base {
+	case "empty":
+	case "shoal-live":
+		if k.liveImgDir == "" {
+			return ComposeISOResult{}, fmt.Errorf("%w: base 'shoal-live' requires SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+		}
+		compOpts.LiveImage = &seediso.LiveImageConfig{Dir: k.liveImgDir}
+	default:
+		res, err := k.blobs.Resolve(base)
+		if err != nil {
+			return ComposeISOResult{}, fmt.Errorf("%w: resolve base blob %q: %v", ErrNotFound, base, err)
+		}
+		if res.DiskPath == "" {
+			return ComposeISOResult{}, fmt.Errorf("%w: base ISO %q must be a file-backed blob", ErrValidation, base)
+		}
+		idx, err := seediso.IndexISO(res.DiskPath)
+		if err != nil {
+			return ComposeISOResult{}, fmt.Errorf("%w: index base ISO %q: %v", ErrValidation, base, err)
+		}
+		compOpts.BaseISO = idx
+	}
+
+	for _, ov := range req.Overlays {
+		isoPath := strings.TrimSpace(ov.ISOPath)
+		if isoPath == "" {
+			return ComposeISOResult{}, fmt.Errorf("%w: overlay iso_path is required", ErrValidation)
+		}
+		if strings.TrimSpace(ov.BlobID) != "" {
+			res, err := k.blobs.Resolve(ov.BlobID)
+			if err != nil {
+				return ComposeISOResult{}, fmt.Errorf("%w: resolve overlay blob %q: %v", ErrNotFound, ov.BlobID, err)
+			}
+			compOpts.Overlays = append(compOpts.Overlays, seediso.OverlayFile{
+				ISOPath:  isoPath,
+				Data:     res.RAMData,
+				DiskPath: res.DiskPath,
+				Size:     res.Meta.SizeBytes,
+			})
+		} else {
+			compOpts.Overlays = append(compOpts.Overlays, seediso.OverlayFile{
+				ISOPath: isoPath,
+				Data:    []byte(ov.InlineText),
+			})
+		}
+	}
+
+	viso, err := seediso.ComposeVirtualISO(compOpts)
+	if err != nil {
+		return ComposeISOResult{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	mountID := "mnt_" + randToken(8)
+	relPath := "mounts/" + mountID + ".iso"
+	bmcURL := k.buildISOURL(relPath)
+
+	tracker := &mountTracker{
+		jobID:      req.JobID,
+		deviceID:   devID,
+		mountID:    mountID,
+		totalBytes: viso.Size(),
+	}
+	k.virtualISOs.RegisterObserved(relPath, viso, func(offset int64, n int) {
+		k.onMountBytesRead(tracker, offset, n)
+	})
+
+	mount := MountedVirtualISO{
+		MountID:   mountID,
+		RelPath:   relPath,
+		BMCURL:    bmcURL,
+		Base:      base,
+		SizeBytes: viso.Size(),
+		CreatedAt: time.Now().UTC(),
+	}
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    req.JobID,
+		Source:   "media",
+		Type:     "media.composed",
+		Summary:  fmt.Sprintf("composed VirtualISO %s (%d bytes, base=%s)", mountID, viso.Size(), base),
+		Data: map[string]any{
+			"mount_id":   mountID,
+			"bmc_url":    bmcURL,
+			"base":       base,
+			"size_bytes": viso.Size(),
+			"overlays":   len(req.Overlays),
+		},
+	})
+
+	k.mu.Lock()
+	if live, ok := k.jobs[req.JobID]; ok {
+		live.Mounts = append(live.Mounts, mount)
+		live.LatestSeq = ev.Seq
+		live.UpdatedAt = time.Now().UTC()
+		_ = k.persistJobLocked(live)
+	}
+	k.mu.Unlock()
+
+	return ComposeISOResult{
+		Mount:         mount,
+		LayoutSummary: viso.LayoutSummary(),
+		LatestSeq:     k.events.LatestSeq(),
+	}, nil
+}
+
+func (k *Kernel) onMountBytesRead(tr *mountTracker, offset int64, n int) {
+	if n <= 0 {
+		return
+	}
+	totalServed := tr.served.Add(int64(n))
+	if tr.firstSeen.CompareAndSwap(false, true) {
+		_, _ = k.events.Append(context.Background(), eventlog.Event{
+			DeviceID: tr.deviceID,
+			JobID:    tr.jobID,
+			Source:   "media",
+			Type:     "media.first_byte_read",
+			Summary:  fmt.Sprintf("BMC read first bytes from VirtualISO %s (offset=%d, bytes=%d)", tr.mountID, offset, n),
+			Data:     map[string]any{"mount_id": tr.mountID, "first_offset": offset, "bytes": n},
+		})
+	}
+	if tr.totalBytes > 0 {
+		pct := int((totalServed * 100) / tr.totalBytes)
+		if pct > 100 {
+			pct = 100
+		}
+		bucket := int32((pct / 25) * 25)
+		if bucket >= 25 {
+			prev := tr.lastBucket.Load()
+			if bucket > prev && tr.lastBucket.CompareAndSwap(prev, bucket) {
+				_, _ = k.events.Append(context.Background(), eventlog.Event{
+					DeviceID: tr.deviceID,
+					JobID:    tr.jobID,
+					Source:   "media",
+					Type:     "media.progress",
+					Summary:  fmt.Sprintf("VirtualISO %s streamed %d%% (%d bytes)", tr.mountID, bucket, totalServed),
+					Data:     map[string]any{"mount_id": tr.mountID, "milestone_pct": bucket, "bytes_served": totalServed},
+				})
+			}
+		}
+	}
+	k.mu.Lock()
+	if j, ok := k.jobs[tr.jobID]; ok {
+		for i := range j.Mounts {
+			if j.Mounts[i].MountID == tr.mountID {
+				j.Mounts[i].FirstByteRead = true
+				j.Mounts[i].BytesServed = totalServed
+				j.Mounts[i].LastMilestonePct = int(tr.lastBucket.Load())
+				break
+			}
+		}
+	}
+	k.mu.Unlock()
+}
+
+// MediaInsert mounts imageURL onto the leased BMC's VirtualMedia CD slot(s) and optionally sets one-time CD boot.
+func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOnce bool) (uint64, error) {
+	imageURL = strings.TrimSpace(imageURL)
+	if imageURL == "" {
+		return 0, fmt.Errorf("%w: url is required", ErrValidation)
+	}
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return 0, err
+	}
+	if !j.AllowDisruptive {
+		k.mu.Unlock()
+		return 0, fmt.Errorf("%w: media.insert requires allow_disruptive", ErrPolicyBlocked)
+	}
+	jobCopy := cloneJob(j)
+	k.mu.Unlock()
+
+	bmc, err := k.openJobBMC(ctx, jobCopy)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	sys, err := bmc.GetSystem(ctx, jobCopy.SystemID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+	}
+	vms, err := bmc.ListVirtualMedia(ctx, sys.ID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: list virtual media: %v", ErrHardware, err)
+	}
+	var cdURIs []string
+	for _, vm := range vms {
+		if vm.SupportsCD {
+			cdURIs = append(cdURIs, vm.URI)
+		}
+	}
+	if len(cdURIs) == 0 {
+		return 0, fmt.Errorf("%w: no CD-capable VirtualMedia slot on BMC", ErrHardware)
+	}
+	if err := bmc.InsertVirtualMedia(ctx, cdURIs[0], imageURL); err != nil {
+		return 0, fmt.Errorf("%w: insert media: %v", ErrHardware, err)
+	}
+	for _, extra := range cdURIs[1:] {
+		_ = bmc.InsertVirtualMedia(ctx, extra, imageURL)
+	}
+	if bootOnce {
+		if err := bmc.SetBootOverrideOnceCD(ctx, sys.ID); err != nil {
+			return 0, fmt.Errorf("%w: set one-time CD boot override: %v", ErrHardware, err)
+		}
+	}
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: jobCopy.DeviceID,
+		JobID:    jobID,
+		Source:   "media",
+		Type:     "media.inserted",
+		Summary:  fmt.Sprintf("inserted VirtualMedia %s (boot_once=%v)", imageURL, bootOnce),
+		Data:     map[string]any{"url": imageURL, "slots": cdURIs, "boot_once": bootOnce},
+	})
+
+	k.mu.Lock()
+	if live, ok := k.jobs[jobID]; ok {
+		live.LastMediaBootMutSeq = ev.Seq
+		live.LatestSeq = ev.Seq
+		live.UpdatedAt = time.Now().UTC()
+		_ = k.persistJobLocked(live)
+	}
+	k.mu.Unlock()
+	return ev.Seq, nil
+}
+
+// MediaEject ejects all Virtual Media and clears boot overrides on the leased BMC.
+func (k *Kernel) MediaEject(ctx context.Context, jobID string) (uint64, error) {
+	j, err := k.getActiveOrPausedJob(jobID)
+	if err != nil {
+		return 0, err
+	}
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	sys, err := bmc.GetSystem(ctx, j.SystemID)
+	if err != nil {
+		return 0, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+	}
+	if err := bmc.CleanupMediaAndBoot(ctx, sys.ID); err != nil {
+		return 0, fmt.Errorf("%w: cleanup media and boot: %v", ErrHardware, err)
+	}
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: j.DeviceID,
+		JobID:    jobID,
+		Source:   "media",
+		Type:     "media.ejected",
+		Summary:  "ejected VirtualMedia and cleared boot override",
+	})
+	return ev.Seq, nil
+}
+
+// VerifyBMCHygiene checks live Redfish state to prove VirtualMedia is ejected,
+// boot overrides are cleared, and no new Critical SEL entries appeared during the job.
+func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (VerificationAssertion, error) {
+	j, err := k.getActiveOrPausedJob(jobID)
+	if err != nil {
+		return VerificationAssertion{}, err
+	}
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return VerificationAssertion{}, fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	sys, err := bmc.GetSystem(ctx, j.SystemID)
+	if err != nil {
+		return VerificationAssertion{}, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+	}
+	vms, err := bmc.ListVirtualMedia(ctx, sys.ID)
+	if err != nil {
+		return VerificationAssertion{}, fmt.Errorf("%w: list virtual media: %v", ErrHardware, err)
+	}
+	var stillInserted []string
+	for _, vm := range vms {
+		if vm.Inserted {
+			stillInserted = append(stillInserted, vm.URI)
+		}
+	}
+	boot, err := bmc.GetBoot(ctx, sys.ID)
+	if err != nil {
+		return VerificationAssertion{}, fmt.Errorf("%w: get boot: %v", ErrHardware, err)
+	}
+	bootClean := boot.OverrideEnabled == "" || strings.EqualFold(boot.OverrideEnabled, "Disabled") ||
+		(strings.EqualFold(boot.OverrideEnabled, "Continuous") && strings.EqualFold(boot.OverrideTarget, "Hdd"))
+
+	selEntries, _ := bmc.ListSEL(ctx, sys.ID, redfish.SELOptions{Since: j.CreatedAt, MaxEntries: 100})
+	var critSEL []string
+	for _, se := range selEntries {
+		if strings.EqualFold(se.Severity, "Critical") {
+			critSEL = append(critSEL, se.Message)
+		}
+	}
+
+	passed := len(stillInserted) == 0 && bootClean && len(critSEL) == 0
+	summary := "BMC hygiene verified: media ejected, boot override cleared, 0 critical SEL alerts"
+	if !passed {
+		summary = fmt.Sprintf("BMC hygiene failed: inserted=%v boot=%s/%s critical_sel=%d",
+			stillInserted, boot.OverrideEnabled, boot.OverrideTarget, len(critSEL))
+	}
+
+	return k.recordAssertion(ctx, jobID, j.DeviceID, SchemeOOBBMCHygiene, passed, summary, map[string]any{
+		"inserted_media":      stillInserted,
+		"boot_override":       boot.OverrideEnabled,
+		"boot_target":         boot.OverrideTarget,
+		"critical_sel_alerts": critSEL,
+	}, true)
+}
+
+// VerifyRedfish asserts dot-separated JSON field expectations on a live Redfish resource.
+func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectations map[string]string) (VerificationAssertion, error) {
+	if len(expectations) == 0 {
+		return VerificationAssertion{}, fmt.Errorf("%w: at least one expectation (key=value) is required", ErrValidation)
+	}
+	resp, _, err := k.RedfishRequest(ctx, jobID, redfish.RawHTTPRequest{
+		Method: http.MethodGet,
+		Path:   path,
+	})
+	if err != nil {
+		return VerificationAssertion{}, err
+	}
+	j, _ := k.getActiveOrPausedJob(jobID)
+	doc, ok := resp.BodyJSON.(map[string]any)
+	if !ok {
+		return k.recordAssertion(ctx, jobID, j.DeviceID, SchemeOOBRedfish, false,
+			fmt.Sprintf("GET %s returned non-object HTTP %d", path, resp.StatusCode), nil, false)
+	}
+
+	mismatches := map[string]string{}
+	actuals := map[string]string{}
+	for dotPath, want := range expectations {
+		got, found := lookupDotPath(doc, dotPath)
+		actuals[dotPath] = got
+		if !found || got != want {
+			mismatches[dotPath] = fmt.Sprintf("got %q, want %q", got, want)
+		}
+	}
+	passed := resp.StatusCode >= 200 && resp.StatusCode < 300 && len(mismatches) == 0
+	summary := fmt.Sprintf("Redfish %s matched %d assertion(s)", path, len(expectations))
+	if !passed {
+		summary = fmt.Sprintf("Redfish %s failed assertions: %v", path, mismatches)
+	}
+	return k.recordAssertion(ctx, jobID, j.DeviceID, SchemeOOBRedfish, passed, summary, map[string]any{
+		"path":       path,
+		"actuals":    actuals,
+		"mismatches": mismatches,
+	}, false)
+}
+
+// VerifyBootEvidence checks OOB SOL events/markers (or registered VerifierProviders)
+// to prove target OS boot completion.
+func (k *Kernel) VerifyBootEvidence(ctx context.Context, jobID, scheme, solPattern string, params map[string]any) (VerificationAssertion, error) {
+	j, err := k.getActiveOrPausedJob(jobID)
+	if err != nil {
+		return VerificationAssertion{}, err
+	}
+	if scheme == "" {
+		scheme = SchemeOOBSOL
+	}
+	k.mu.Lock()
+	customVerifier := k.verifiers[scheme]
+	k.mu.Unlock()
+	if customVerifier != nil {
+		a, err := customVerifier.Verify(ctx, &j, params)
+		if err != nil {
+			return VerificationAssertion{}, err
+		}
+		return k.recordAssertion(ctx, jobID, j.DeviceID, a.Scheme, a.Passed, a.Summary, a.Details, false)
+	}
+	if scheme != SchemeOOBSOL {
+		return VerificationAssertion{}, fmt.Errorf("%w: verifier scheme %q is not active in v1 OOB mode (reserved extension seam)", ErrValidation, scheme)
+	}
+	if strings.TrimSpace(solPattern) == "" {
+		solPattern = `DONE|FIRSTBOOT_OK|login:`
+	}
+	re, err := regexp.Compile(solPattern)
+	if err != nil {
+		return VerificationAssertion{}, fmt.Errorf("%w: invalid sol_pattern regex: %v", ErrValidation, err)
+	}
+
+	sinceRes, err := k.events.Since(ctx, eventlog.SinceFilter{
+		JobID:    jobID,
+		AfterSeq: j.StartSeq,
+		Limit:    eventlog.MaxQueryLimit,
+	})
+	if err != nil {
+		return VerificationAssertion{}, err
+	}
+	matchedLine := ""
+	var matchedSeq uint64
+	for _, ev := range sinceRes.Events {
+		if strings.HasPrefix(ev.Type, "sol.") || strings.HasPrefix(ev.Type, "console.") || strings.HasPrefix(ev.Type, "guest.") {
+			raw, _ := json.Marshal(ev.Data)
+			hay := ev.Summary + " " + string(raw)
+			if re.MatchString(hay) {
+				matchedLine = ev.Summary
+				matchedSeq = ev.Seq
+				break
+			}
+		}
+	}
+	passed := matchedSeq > 0
+	summary := fmt.Sprintf("OOB SOL boot evidence matched %q at event seq %d", solPattern, matchedSeq)
+	if !passed {
+		summary = fmt.Sprintf("no SOL/console event matched boot pattern %q yet", solPattern)
+	}
+	return k.recordAssertion(ctx, jobID, j.DeviceID, SchemeOOBSOL, passed, summary, map[string]any{
+		"pattern":      solPattern,
+		"matched_line": matchedLine,
+		"matched_seq":  matchedSeq,
+	}, false)
+}
+
+func (k *Kernel) recordAssertion(ctx context.Context, jobID, devID, scheme string, passed bool, summary string, details map[string]any, isHygiene bool) (VerificationAssertion, error) {
+	sev := eventlog.SeverityInfo
+	if !passed {
+		sev = eventlog.SeverityWarn
+	}
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "verify",
+		Type:     "verify.assertion_recorded",
+		Severity: sev,
+		Summary:  summary,
+		Data:     map[string]any{"scheme": scheme, "passed": passed, "details": details},
+	})
+	a := VerificationAssertion{
+		ID:        "ver_" + randToken(6),
+		Scheme:    scheme,
+		Passed:    passed,
+		Summary:   summary,
+		Details:   details,
+		EventSeq:  ev.Seq,
+		CheckedAt: ev.TS,
+	}
+	k.mu.Lock()
+	if j, ok := k.jobs[jobID]; ok {
+		j.Assertions = append(j.Assertions, a)
+		if isHygiene && passed {
+			j.HygieneVerifiedSeq = ev.Seq
+		}
+		j.LatestSeq = ev.Seq
+		j.UpdatedAt = time.Now().UTC()
+		_ = k.persistJobLocked(j)
+	}
+	k.mu.Unlock()
+	return a, nil
+}
+
+// CompleteJob validates the VerificationReceipt gate, tears down ephemeral mounts/secrets,
+// releases the exclusive device lease, and marks the job completed.
+func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRescue bool) (AgentJob, error) {
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return AgentJob{}, err
+	}
+	if j.FlashLock {
+		k.mu.Unlock()
+		return AgentJob{}, fmt.Errorf("%w: cannot complete job while flash_lock is active (%s)", ErrPolicyBlocked, j.FlashTaskURI)
+	}
+	if !holdRescue {
+		if j.HygieneVerifiedSeq == 0 || j.HygieneVerifiedSeq < j.LastMediaBootMutSeq {
+			k.mu.Unlock()
+			return AgentJob{}, fmt.Errorf("%w: job.complete requires a passing verify.bmc-hygiene check recorded AFTER the last media/boot mutation (hygiene_seq=%d, last_mutation_seq=%d)",
+				ErrPolicyBlocked, j.HygieneVerifiedSeq, j.LastMediaBootMutSeq)
+		}
+	}
+
+	var passedAssertions []VerificationAssertion
+	hygieneID := ""
+	for _, a := range j.Assertions {
+		if a.Passed {
+			passedAssertions = append(passedAssertions, a)
+			if a.Scheme == SchemeOOBBMCHygiene && a.EventSeq == j.HygieneVerifiedSeq {
+				hygieneID = a.ID
+			}
+		}
+	}
+	now := time.Now().UTC()
+	j.Receipt = &VerificationReceipt{
+		CompletedAt:      now,
+		Summary:          strings.TrimSpace(summary),
+		HygieneAssertion: hygieneID,
+		Assertions:       passedAssertions,
+	}
+	j.State = JobStateCompleted
+	if holdRescue {
+		j.HoldState = "rescue"
+	}
+	j.CompletedAt = &now
+	j.UpdatedAt = now
+	mounts := append([]MountedVirtualISO(nil), j.Mounts...)
+	devID := j.DeviceID
+	if !holdRescue {
+		delete(k.deviceLeases, devID)
+	}
+	_ = k.persistJobLocked(j)
+	k.mu.Unlock()
+
+	if !holdRescue {
+		k.teardownJobEphemeral(jobID, mounts)
+	}
+
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "lease",
+		Type:     "job.completed",
+		Summary:  fmt.Sprintf("completed job (%d verified assertions): %s", len(passedAssertions), strings.TrimSpace(summary)),
+		Data:     map[string]any{"hygiene_assertion_id": hygieneID, "hold_rescue": holdRescue},
+	})
+	if !holdRescue {
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: devID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "lease.released",
+			Summary:  fmt.Sprintf("released device lease on %s", devID),
+		})
+		k.events.UnpinJob(jobID)
+	}
+	return k.GetJob(jobID)
+}
+
+// CancelJob aborts an active or paused job, performs best-effort BMC media cleanup
+// (respecting flash_lock), and releases the device lease.
+func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (AgentJob, error) {
+	k.mu.Lock()
+	j, ok := k.jobs[strings.TrimSpace(jobID)]
+	if !ok {
+		k.mu.Unlock()
+		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
+	}
+	if !isLeaseHoldingState(j.State) {
+		snap := cloneJob(j)
+		k.mu.Unlock()
+		return snap, nil
+	}
+	flashLocked := j.FlashLock
+	jobCopy := cloneJob(j)
+	mounts := append([]MountedVirtualISO(nil), j.Mounts...)
+	now := time.Now().UTC()
+	j.State = JobStateCanceled
+	j.CompletedAt = &now
+	j.UpdatedAt = now
+	delete(k.deviceLeases, j.DeviceID)
+	_ = k.persistJobLocked(j)
+	k.mu.Unlock()
+
+	if !flashLocked {
+		if bmc, err := k.openJobBMC(ctx, jobCopy); err == nil {
+			if sys, serr := bmc.GetSystem(ctx, jobCopy.SystemID); serr == nil {
+				_ = bmc.CleanupMediaAndBoot(ctx, sys.ID)
+			}
+			_ = bmc.Close(context.Background())
+		}
+		k.teardownJobEphemeral(jobID, mounts)
+	} else {
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: jobCopy.DeviceID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "lease.flash_lock_preserved",
+			Severity: eventlog.SeverityCritical,
+			Summary:  "job canceled while firmware flash active; skipped BMC reset/eject to prevent hardware bricking",
+		})
+	}
+
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: jobCopy.DeviceID,
+		JobID:    jobID,
+		Source:   "lease",
+		Type:     "job.canceled",
+		Severity: eventlog.SeverityWarn,
+		Summary:  fmt.Sprintf("job canceled: %s", strings.TrimSpace(reason)),
+	})
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: jobCopy.DeviceID,
+		JobID:    jobID,
+		Source:   "lease",
+		Type:     "lease.released",
+		Summary:  fmt.Sprintf("released device lease on %s", jobCopy.DeviceID),
+	})
+	k.events.UnpinJob(jobID)
+	return k.GetJob(jobID)
+}
+
+// SaveGuidance saves a quirk or runbook, requiring a verified job when saving a runbook.
+func (k *Kernel) SaveGuidance(ctx context.Context, jobID string, entry guidance.Entry) (guidance.Entry, error) {
+	var devID string
+	if strings.EqualFold(entry.Kind, guidance.KindRunbook) {
+		if strings.TrimSpace(jobID) == "" {
+			return guidance.Entry{}, fmt.Errorf("%w: saving a runbook requires -job referencing a job with verified assertions", ErrPolicyBlocked)
+		}
+		j, err := k.GetJob(jobID)
+		if err != nil {
+			return guidance.Entry{}, err
+		}
+		devID = j.DeviceID
+		hasPassed := false
+		for _, a := range j.Assertions {
+			if a.Passed {
+				hasPassed = true
+				break
+			}
+		}
+		if !hasPassed {
+			return guidance.Entry{}, fmt.Errorf("%w: saving a runbook requires at least one passed verify.* assertion on job %q", ErrPolicyBlocked, jobID)
+		}
+		entry.LastVerifiedJob = jobID
+	} else if strings.TrimSpace(jobID) != "" {
+		if j, err := k.GetJob(jobID); err == nil {
+			devID = j.DeviceID
+			entry.LastVerifiedJob = jobID
+		}
+	}
+
+	saved, err := k.guidance.Save(entry)
+	if err != nil {
+		return guidance.Entry{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "guidance",
+		Type:     "guidance.saved",
+		Summary:  fmt.Sprintf("saved %s %q", saved.Kind, saved.ID),
+		Data:     map[string]any{"id": saved.ID, "kind": saved.Kind, "tags": saved.Tags},
+	})
+	return saved, nil
+}
+
+func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) {
+	if k.virtualISOs != nil {
+		for _, m := range mounts {
+			k.virtualISOs.Unregister(m.RelPath)
+		}
+	}
+	k.blobs.ReleaseJob(jobID)
+}
+
+func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) ([]string, string) {
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	bmc, err := k.openBMCWith(pctx, bmcURL, credRef)
+	if err != nil {
+		return nil, wantSysID
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	var tags []string
+	detectedSys := wantSysID
+	if rc, ok := bmc.(redfish.RawClient); ok {
+		if rm, err := rc.DiscoverMap(pctx); err == nil {
+			if rm.VendorHint != "" && rm.VendorHint != "unknown" {
+				tags = append(tags, "vendor:"+strings.ToLower(rm.VendorHint))
+			}
+			for _, s := range rm.Systems {
+				if detectedSys == "" || s.ID == detectedSys {
+					detectedSys = s.ID
+					if s.Manufacturer != "" {
+						tags = append(tags, "manufacturer:"+strings.ToLower(strings.TrimSpace(s.Manufacturer)))
+					}
+					if s.Model != "" {
+						tags = append(tags, "model:"+strings.ToLower(strings.TrimSpace(s.Model)))
+					}
+					break
+				}
+			}
+			for _, m := range rm.Managers {
+				if m.FirmwareVersion != "" {
+					tags = append(tags, "bmc_fw:"+strings.ToLower(strings.TrimSpace(m.FirmwareVersion)))
+					break
+				}
+			}
+			return tags, detectedSys
+		}
+	}
+	if sys, err := bmc.GetSystem(pctx, wantSysID); err == nil {
+		detectedSys = sys.ID
+		if sys.Manufacturer != "" {
+			tags = append(tags, "manufacturer:"+strings.ToLower(strings.TrimSpace(sys.Manufacturer)))
+		}
+		if sys.Model != "" {
+			tags = append(tags, "model:"+strings.ToLower(strings.TrimSpace(sys.Model)))
+		}
+	}
+	return tags, detectedSys
+}
+
+func (k *Kernel) openJobBMC(ctx context.Context, j AgentJob) (redfish.BMC, error) {
+	return k.openBMCWith(ctx, j.BMCEndpoint, j.CredentialRef)
+}
+
+func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfish.BMC, error) {
+	user, pass := k.defBMCUser, k.defBMCPass
+	if credRef != "" && k.secrets != nil {
+		if c, err := k.secrets.Get(ctx, credRef); err == nil {
+			user, pass = c.Username, c.Password
+		}
+	}
+	bmc, err := k.newBMC(redfish.Config{
+		BaseURL:       bmcURL,
+		Username:      user,
+		Password:      pass,
+		AuthMode:      k.authMode,
+		TLSMode:       k.tlsMode,
+		CAFile:        k.caFile,
+		MaxConcurrent: 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := bmc.Open(ctx); err != nil {
+		return nil, err
+	}
+	return bmc, nil
+}
+
+func (k *Kernel) lookupDevice(ctx context.Context, ref string) (models.DeviceIdentity, bool, error) {
+	id, err := k.dir.ResolveDeviceID(ctx, ref)
+	if err != nil {
+		return models.DeviceIdentity{}, false, nil
+	}
+	d, err := k.dir.GetDevice(ctx, id)
+	if err != nil {
+		return models.DeviceIdentity{}, false, err
+	}
+	return d, true, nil
+}
+
+func (k *Kernel) requireActiveJobLocked(jobID string) (*AgentJob, error) {
+	j, ok := k.jobs[strings.TrimSpace(jobID)]
+	if !ok {
+		return nil, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
+	}
+	if j.State != JobStateActive {
+		return nil, fmt.Errorf("%w: job %q is in state %q (must be active)", ErrPolicyBlocked, jobID, j.State)
+	}
+	return j, nil
+}
+
+func (k *Kernel) getActiveOrPausedJob(jobID string) (AgentJob, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	j, ok := k.jobs[strings.TrimSpace(jobID)]
+	if !ok {
+		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
+	}
+	if !isLeaseHoldingState(j.State) {
+		return AgentJob{}, fmt.Errorf("%w: job %q is already terminal (%s)", ErrPolicyBlocked, jobID, j.State)
+	}
+	return cloneJob(j), nil
+}
+
+func (k *Kernel) persistJobLocked(j *AgentJob) error {
+	if k.jobsDir == "" {
+		return nil
+	}
+	raw, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(k.jobsDir, j.ID+".json")
+	tmp, err := os.CreateTemp(k.jobsDir, ".agjob-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, dst)
+}
+
+func (k *Kernel) buildISOURL(relPath string) string {
+	relPath = strings.TrimLeft(relPath, "/")
+	if k.isoBaseURL != "" {
+		return k.isoBaseURL + "/" + relPath
+	}
+	addr := k.httpAddr
+	if addr == "" {
+		addr = "localhost:8088"
+	} else if strings.HasPrefix(addr, ":") {
+		addr = "localhost" + addr
+	}
+	return "http://" + addr + "/iso/" + relPath
+}
+
+func cloneJob(j *AgentJob) AgentJob {
+	b, _ := json.Marshal(j)
+	var out AgentJob
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func validTaskStatus(s string) bool {
+	switch s {
+	case "pending", "in_progress", "done", "failed", "skipped":
+		return true
+	}
+	return false
+}
+
+func lookupDotPath(doc map[string]any, dotPath string) (string, bool) {
+	parts := strings.Split(strings.TrimSpace(dotPath), ".")
+	var cur any = doc
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		v, exists := m[p]
+		if !exists {
+			return "", false
+		}
+		cur = v
+	}
+	switch t := cur.(type) {
+	case string:
+		return t, true
+	case nil:
+		return "null", true
+	default:
+		return fmt.Sprint(t), true
+	}
+}
+
+func randToken(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}

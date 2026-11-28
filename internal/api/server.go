@@ -12,6 +12,7 @@ import (
 	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 // maxListLimit bounds the ?limit= query param on list endpoints (jobs-by-device,
@@ -31,8 +32,9 @@ type Server struct {
 	power     DevicePower
 	creds     DeviceCredentials
 	poll      DevicePoll
-	profiles  profile.Store
-	directory directory.Store
+	profiles   profile.Store
+	directory  directory.Store
+	primitives *primitives.Kernel
 }
 
 // New constructs a Server with routes registered.
@@ -76,6 +78,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
 	s.mux.HandleFunc("GET /v1/profiles", s.handleListProfiles)
+	s.registerPrimitiveRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

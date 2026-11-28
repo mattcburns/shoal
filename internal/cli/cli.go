@@ -13,6 +13,8 @@ import (
 
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/jobport"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
@@ -28,6 +30,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/observe/sol"
+	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/ui"
 )
 
@@ -53,6 +56,24 @@ func Run(args []string) int {
 		return cmdObserve(args[1:])
 	case "profile":
 		return cmdProfile(args[1:])
+	case "primitives":
+		return cmdPrimitives(args[1:])
+	case "job":
+		return cmdAgentJob(args[1:])
+	case "events":
+		return cmdEvents(args[1:])
+	case "plan":
+		return cmdPlan(args[1:])
+	case "redfish":
+		return cmdRedfish(args[1:])
+	case "blob":
+		return cmdBlob(args[1:])
+	case "media":
+		return cmdMedia(args[1:])
+	case "verify":
+		return cmdVerify(args[1:])
+	case "guidance":
+		return cmdGuidance(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -76,6 +97,17 @@ Commands:
   discover   Assets: probe | ingest | confirm
   observe    Monitoring: status | poll | ocr | power
   profile    Profiles: generate | save | show | list | approve
+
+Agentic Primitives (CLI -> shoal serve):
+  primitives Self-discovery: list | describe <name>
+  job        Device lease & receipt: start | status | list | complete | cancel
+  events     Causal event stream: since | wait | history
+  plan       Dynamic plan ledger: set | checkpoint | pause
+  redfish    Authenticated BMC access: map | request | wait-task
+  blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
+  media      Zero-copy VirtualISO: compose-iso | insert | eject
+  verify     OOB correctness proofs: bmc-hygiene | redfish | boot-evidence
+  guidance   In-context memory: match | search | get | save | feedback
 
 Examples:
   shoal serve -addr :8088
@@ -163,6 +195,51 @@ func cmdServe(args []string) int {
 	var obsSvc *observe.Service
 	var pollSvc api.DevicePoll
 	virtISOs := api.NewVirtualISORegistry()
+	imgPuller := openImagePuller(cfg)
+
+	evStore, evErr := openEventStore(cfg)
+	if evErr != nil {
+		log.Warn("eventlog file store unavailable; falling back to memory", "err", evErr.Error())
+		evStore = eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
+	} else {
+		defer func() { _ = evStore.Close() }()
+	}
+	blobStore, bErr := openBlobStore(cfg)
+	if bErr != nil {
+		log.Warn("blob store unavailable", "err", bErr.Error())
+	} else {
+		virtISOs.SetBlobStore(blobStore)
+	}
+	guidStore, gErr := openGuidanceStore(cfg)
+	if gErr != nil {
+		log.Warn("guidance store unavailable", "err", gErr.Error())
+	}
+	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
+		Log:                log,
+		JobsDir:            agentJobsDir(cfg),
+		Events:             evStore,
+		Blobs:              blobStore,
+		Guidance:           guidStore,
+		Secrets:            secretBackend,
+		Directory:          dirStore,
+		NewBMC:             redfish.NewBMC,
+		VirtualISOs:        virtISOs,
+		ImagePuller:        imgPuller,
+		ISOBaseURL:         cfg.ISOBaseURL,
+		HTTPListenAddr:     cfg.HTTPAddr,
+		LiveImageDir:       cfg.LiveImageDir,
+		AuthMode:           cfg.RedfishAuthMode,
+		TLSMode:            cfg.RedfishTLSMode,
+		CAFile:             cfg.RedfishCAFile,
+		DefaultBMCUsername: cfg.BMCUsername,
+		DefaultBMCPassword: cfg.BMCPassword,
+	})
+	if pkErr != nil {
+		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
+	} else {
+		srvAPI.WithPrimitives(primKernel)
+		log.Info("agentic primitives kernel enabled")
+	}
 
 	store, closer, err := openJobStore(cfg)
 	if err != nil {
@@ -226,7 +303,7 @@ func cmdServe(args []string) int {
 		}
 		orch = job.NewOrchestrator(orchOpts)
 		defer orch.Stop()
-		watchSvc.SetProgress(orch.ProgressPort())
+		watchSvc.SetProgress(eventProgressTee{inner: orch.ProgressPort(), events: evStore})
 		srvAPI.WithJobCanceler(orch)
 		srvAPI.WithJobStarter(orch)
 		if err := orch.ReconcileOrphans(ctx); err != nil {
@@ -317,15 +394,13 @@ func cmdServe(args []string) int {
 	topMux := http.NewServeMux()
 	topMux.Handle("/", srvAPI.Handler())
 	topMux.Handle("/ui/", uiSrv.Handler())
-	if cfg.ISODir != "" || cfg.LiveImageDir != "" {
-		if cfg.ISODir != "" {
-			if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
-				log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
-			}
+	if cfg.ISODir != "" {
+		if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
+			log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
 		}
-		topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual(cfg.ISODir, virtISOs)))
-		log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "live_image", cfg.LiveImageDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
 	}
+	topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual(cfg.ISODir, virtISOs)))
+	log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "live_image", cfg.LiveImageDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
 
 	httpSrv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -429,4 +504,69 @@ func newLogger(level string) *slog.Logger {
 		ReplaceAttr: redact.ReplaceAttr,
 	})
 	return slog.New(h)
+}
+
+type eventProgressTee struct {
+	inner  jobport.JobProgress
+	events eventlog.Store
+}
+
+func (t eventProgressTee) ApplyMarker(ctx context.Context, jobID string, m models.SOLMarker) error {
+	if t.events != nil {
+		sev := eventlog.SeverityInfo
+		if m.State == "ERROR" {
+			sev = eventlog.SeverityError
+		} else if m.State == "WARN" {
+			sev = eventlog.SeverityWarn
+		}
+		_, _ = t.events.Append(ctx, eventlog.Event{
+			JobID:    jobID,
+			Source:   "console",
+			Type:     "sol.marker",
+			Severity: sev,
+			Summary:  fmt.Sprintf("SOL %s (%s) %s", m.Phase, m.State, m.Detail),
+			Data: map[string]any{
+				"phase":   m.Phase,
+				"state":   m.State,
+				"percent": m.Percent,
+				"detail":  m.Detail,
+			},
+		})
+	}
+	if t.inner != nil {
+		return t.inner.ApplyMarker(ctx, jobID, m)
+	}
+	return nil
+}
+
+func (t eventProgressTee) ReportStall(ctx context.Context, jobID, reason string) error {
+	if t.events != nil {
+		_, _ = t.events.Append(ctx, eventlog.Event{
+			JobID:    jobID,
+			Source:   "console",
+			Type:     "sol.stalled",
+			Severity: eventlog.SeverityWarn,
+			Summary:  "SOL stall detected: " + reason,
+		})
+	}
+	if t.inner != nil {
+		return t.inner.ReportStall(ctx, jobID, reason)
+	}
+	return nil
+}
+
+func (t eventProgressTee) ReportTransportError(ctx context.Context, jobID string, err error) error {
+	if t.events != nil && err != nil {
+		_, _ = t.events.Append(ctx, eventlog.Event{
+			JobID:    jobID,
+			Source:   "console",
+			Type:     "sol.disconnected",
+			Severity: eventlog.SeverityWarn,
+			Summary:  "SOL transport disconnected: " + err.Error(),
+		})
+	}
+	if t.inner != nil {
+		return t.inner.ReportTransportError(ctx, jobID, err)
+	}
+	return nil
 }

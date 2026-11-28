@@ -46,6 +46,11 @@ type Config struct {
 	ProfileDir string
 	// DeviceStoreDir is the local file-backed device directory store.
 	DeviceStoreDir string
+	// Experimental agentic primitives stores (populated when DataDir or explicit env vars are set).
+	EventsDir    string
+	BlobsDir     string
+	KnowledgeDir string
+	AgentJobsDir string
 	// APIToken protects /v1/* and /ui/* when non-empty (Bearer). Empty = open.
 	APIToken string
 	// PollIdleInterval is the background SEL/sensor poll period when no SOL watch is active.
@@ -97,6 +102,10 @@ func Load() (Config, error) {
 		FewShotDir:           sub("SHOAL_FEWSHOT_DIR", "fewshot"),
 		ProfileDir:           sub("SHOAL_PROFILE_DIR", "profiles"),
 		DeviceStoreDir:       sub("SHOAL_DEVICE_STORE_DIR", "devices"),
+		EventsDir:            sub("SHOAL_EVENTS_DIR", "events"),
+		BlobsDir:             sub("SHOAL_BLOBS_DIR", "blobs"),
+		KnowledgeDir:         sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
+		AgentJobsDir:         sub("SHOAL_AGENT_JOBS_DIR", "agent-jobs"),
 		APIToken:             os.Getenv("SHOAL_API_TOKEN"),
 	}
 	idle, err := envDuration("SHOAL_POLL_IDLE_INTERVAL", 5*time.Minute)
