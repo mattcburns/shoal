@@ -1,6 +1,6 @@
 # Design (Experiment): Agent-Composable Bare-Metal Primitives, Event Stream, Plan Ledger & Guidance Store
 
-**Status:** Implemented on `exp/agentic-primitives` (Milestones 1–3 Complete)  
+**Status:** Implemented & Live-Validated on `exp/agentic-primitives` (Milestones 1–3 + Multi-Node KVM E2E Complete)  
 **Related:** [lifecycle-workflows.md](./lifecycle-workflows.md) *(Prescriptive Workflow Baseline)*, [virtual-iso-overlay.md](./virtual-iso-overlay.md), [live-image-architecture.md](./live-image-architecture.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [sol-protocol.md](../sol-protocol.md)  
 **Scope:** Exploring an alternative architecture where Shoal replaces prescriptive workflows, rigid stage engines, and hardcoded vendor adapters with **composable CLI/HTTP primitives**, a **Safety & Lease Kernel**, a **Unified Causal Event Stream (`events.*`)**, a **Job & Dynamic Plan Ledger (`plan.*`)**, **OOB Verification Primitives (`verify.*` with an explicit future non-BMC seam)**, and an **In-Context Guidance Store (`guidance.*`)** — enabling an AI agent (starting immediately with Gemini CLI driving `shoal` subcommands!) to dynamically compose, observe, verify, and document bare-metal operations.
 
@@ -207,10 +207,10 @@ An agent cannot mark a job complete with free-text claims; `shoal job complete` 
 #### Phase 1 Scope: Strictly Out-of-Band (BMC + SOL + Pre-Reboot In-Band)
 | CLI / Primitive | What It Proves (100% BMC/SOL Network Only) |
 |---|---|
-| `shoal verify bmc-hygiene --job <id>` | **Mandatory before `job complete`:** Live Redfish check proving (1) all `VirtualMedia` slots have `Inserted == false`, (2) `BootSourceOverrideEnabled` is cleared, (3) no stuck `Pending` BIOS/Task config jobs remain, and (4) no new `Critical` hardware SEL faults occurred during the job. |
-| `shoal verify redfish --job <id> <PATH> --assert <expr...>` | Asserts live Redfish JSON predicates (e.g. `PowerState==On`, `Attributes.SriovGlobalEnable==Enabled`, `SecureBootCurrentBoot==Enabled`, RAID Volume `Status.Health==OK`). |
-| `shoal verify inband --job <id> --check <spec...>` | Executed via `shoal-guestd` *before* leaving Live Linux: verifies GPT backup headers (`sgdisk -v`), partition labels (`config-2`, `OEM`, `EFI-SYSTEM`), mounted config checksums/syntax, and `efibootmgr` boot entries. |
-| `shoal verify boot-evidence --job <id> [--sol-pattern <re>] [--kvm-ocr <re>]` | Proves the installed target OS actually booted from local disk after media ejection via SOL console output (`FIRSTBOOT_OK` marker or OS login banner) and/or BMC KVM screenshot OCR (e.g. ESXi DCUI showing management IP). |
+| `shoal verify bmc-hygiene -job <id>` | **Mandatory before `job complete`:** Live Redfish check proving (1) all `VirtualMedia` slots have `Inserted == false`, (2) `BootSourceOverrideEnabled` is cleared, and (3) no new `Critical` hardware SEL faults occurred during the job. |
+| `shoal verify redfish -job <id> -path <PATH> -expect <dot.path=val>...` | Asserts live Redfish JSON predicates (e.g. `-expect PowerState=On`, `-expect Attributes.SriovGlobalEnable=Enabled`, `-expect SecureBootCurrentBoot=Enabled`). |
+| `shoal verify inband -job <id> -check <kind:path[:expect]>...` | Executed via `shoal-guestd` *before* leaving Live Linux: supports `gpt_or_mbr:<disk>`, `partlabel_exists:<label>`, `file_exists:<path>` (>0 B), `file_sha256:<path>:<hex>`, `file_contains:<path>:<regex>`, `json_valid:<path>`, and `cmd_zero:<cmd args...>`. |
+| `shoal verify boot-evidence -job <id> [-sol-pattern <re>] [-kvm-ocr <re>]` | Proves the installed target OS actually booted from local disk after media ejection via SOL console output (`FIRSTBOOT_OK` marker or `<hostname> login:` banner) and/or BMC KVM screenshot OCR (`oob.kvm`). |
 
 > [!NOTE]
 > **Architectural Seam: Future Non-BMC Transports & Workload-Network Verification**  
@@ -285,26 +285,36 @@ verify OOB BMC hygiene and clean console boot, and save a runbook in shoal guida
 ```
 
 Behind the scenes, Gemini CLI runs:
-1. `shoal primitives list --json` & `shoal events history --device shoal-node-1 --limit 20 --json` (checks recent device history).
-2. `shoal job start --device shoal-node-1 --intent "Ubuntu 24.04 on smallest disk" --allow-disruptive --allow-destructive --json` → gets `job_id` + auto-matched `guidance`.
-3. `shoal redfish map --job $JOB --json` → inspects hardware, then `shoal plan set --job $JOB ...` to publish its plan.
-4. `shoal blob fetch --job $JOB ubuntu-24.04-cloudimg.raw.gz --json` & `shoal guest boot-live --job $JOB --overlay images/ubuntu.raw.gz=$BLOB --json`.
-   - *(Internally or explicitly via `shoal events wait --job $JOB --until media.first_byte_read,guest.ready`, Gemini sees `media.first_byte_read` at +8s and `guest.ready` at +24s!)*
-5. `shoal guest exec --job $JOB -- lsblk -J -b -o NAME,SIZE,TYPE,MODEL,TRAN --json` → picks the exact target disk dynamically from real Linux block metadata.
-6. `shoal guest stream-image --job $JOB --src /cdrom/images/ubuntu.raw.gz --dst /dev/vda --json` + `shoal guest put-file` / `sgdisk` / `mkfs.vfat` to write `config-2` with `hostname: exp-node-01` (fixing any syntax mistake live via `guest.exec` without rebooting!).
-7. `shoal verify inband --job $JOB ...` → `shoal media eject --job $JOB` → `shoal redfish request --job $JOB POST .../ComputerSystem.Reset -d '{"ResetType":"ForceRestart"}'`.
-8. `shoal verify boot-evidence --job $JOB --sol-pattern "exp-node-01 login:" --timeout 3m --json` & `shoal verify bmc-hygiene --job $JOB --json`.
-9. `shoal guidance save --job $JOB --kind runbook --id kvm-sushy-ubuntu24-cloud ...` & `shoal job complete --job $JOB --json`.
+1. `shoal primitives list -json` & `shoal events history -device shoal-hw-1 -limit 20 -json` (checks recent device history).
+2. `shoal job start -device shoal-hw-1 -bmc-url http://127.0.0.1:8001 -system-id shoal-hw-1 -serial-target 127.0.0.1:4404 -intent "Ubuntu 24.04 on BOSS boot disk" -allow-disruptive -allow-destructive -json` → resolves `shoal-hw-1` to its Redfish System UUID, acquires the lease, and returns Turn-0 `matched_guidance`.
+3. `shoal redfish map -job $JOB -json` → inspects hardware, then `shoal plan set -job $JOB -tasks-json '[...]' -rationale "..."` to publish its plan.
+4. `shoal blob fetch -job $JOB -source ubuntu-24.04-cloudimg-amd64.raw.gz -json` & `shoal guest boot-live -job $JOB -overlay images/ubuntu.raw.gz=$BLOB -json`.
+   - *(Internally or explicitly via `shoal events since -job $JOB`, the agent observes `media.first_byte_read`, `media.progress` 25%→100%, and `guest.ready` in ~18s!)*
+5. `shoal guest exec -job $JOB -- lsblk -J -b -o NAME,SIZE,TYPE,MODEL,TRAN` → discovers `/dev/sda` (`DELLBOSS VD`, 32 GiB), `/dev/sdb` (`LOGICAL VOLUME`, 120 GiB), and `/dev/nvme0n1` (200 GiB) dynamically.
+6. `shoal guest stream-image -job $JOB -src /cdrom/images/ubuntu.raw.gz -dst /dev/sda` + `sgdisk -e /dev/sda` + `mkfs.vfat -F 32 -n CIDATA` + `shoal guest put-file` to write `meta-data`, `user-data` (`hostname: exp-node-01`), and `network-config` (`optional: true` for air-gapped fast boot).
+7. `shoal verify inband -job $JOB -check gpt_or_mbr:/dev/sda -check partlabel_exists:cidata -check file_exists:/mnt/cidata/user-data` → `shoal media eject -job $JOB` → `shoal redfish request -job $JOB -method POST -path /redfish/v1/Systems/$SYS_ID/Actions/ComputerSystem.Reset -body '{"ResetType":"ForceRestart"}'`.
+8. `shoal console expect -job $JOB -pattern "exp-node-01 login:" -timeout 2m` → `shoal verify boot-evidence -job $JOB -sol-pattern "exp-node-01"` & `shoal verify bmc-hygiene -job $JOB`.
+9. `shoal guidance save -job $JOB -kind runbook -id ubuntu-2404-virtualmedia-sol ...` & `shoal job complete -job $JOB -summary "Provisioned exp-node-01"`.
 
 ---
 
-## 8. Incremental Experiment Roadmap (On `exp/agentic-primitives`)
+## 8. Incremental Experiment Roadmap (Completed on `exp/agentic-primitives`)
 
-1. **Milestone 1 — Event Bus, Lease Kernel & CLI Primitives for OOB + ISO Synthesis:**
-   - Add append-only `events` ledger + `/v1/events/{since,wait,history}` (including `media.first_byte_read` hooks on `/iso/`!).
-   - Add `Lease` guardrails + `shoal redfish {map,request,wait-task}`, `shoal blob {put,fetch,inspect-iso,expose}`, `shoal media {compose-iso,insert,eject}`, `shoal plan`, and `shoal guidance`.
-   - Test Gemini CLI driving OOB inspection, BIOS/boot config, and zero-copy ISO overlays on `lab/`.
-2. **Milestone 2 — Interactive `shoal-guestd` Over SOL (`guest.*` & `console.*`):**
-   - Extend `cmd/shoal-agent` with `guestd` SOL JSON-RPC mode so Gemini CLI can `shoal guest boot-live`, `shoal guest exec`, `shoal guest stream-image`, and `shoal guest put-file` interactively over serial.
-3. **Milestone 3 — `verify.*` OOB Receipt Gate & Multi-Run Guidance Validation:**
-   - Enforce `VerificationReceipt` (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence` + pluggable `VerifierProvider` seam) on `shoal job complete`, and test Run #1 (cold discovery → saves guidance) vs. Run #2 (guided fast execution with modified customer parameters).
+1. **Milestone 1 (Complete) — Event Bus, Lease Kernel & CLI Primitives for OOB + ISO Synthesis:**
+   - Segmented append-only `eventlog` (`seg-*.jsonl`, crash-tail recovery, `<1ms` reactive `Wait`) + `/v1/events/{since,wait,history}` + `media.first_byte_read` / `media.progress` hooks on `/iso/mounts/*`.
+   - Safety & Lease Kernel + `shoal redfish {map,request,wait-task}`, `shoal blob {list,put,fetch,pull-oci,inspect-iso,expose}`, `shoal media {compose-iso,insert,eject}`, `shoal plan {set,checkpoint,pause}`, and `shoal guidance {match,search,get,save,feedback}`.
+2. **Milestone 2 (Complete) — Interactive `shoal-guestd` Over SOL (`guest.*` & `console.*`):**
+   - Full-duplex `Write([]byte)` across `redfish_sol` (SSH, WebSocket) & `tcp_sol`, `<80`-col `SHOAL_RPC_PART` / `DATA` / `RPC_DONE` / `SHOAL_NACK` framing in `cmd/shoal-agent -mode guestd`, and `shoal guest {boot-live,exec,stream-image,put-file,get-file}` + `shoal console {read,expect,send,screenshot}`.
+3. **Milestone 3 (Complete) — `verify.*` OOB Receipt Gate, Live-Image Packaging & Multi-Node KVM Validation:**
+   - Updated `live-image/` (`gdisk`, `dosfstools`, `e2fsprogs`, `btrfs-progs`, `zstd`, `efibootmgr`, `smartmontools`, `ethtool`, `ipmitool`, `virtio_pci` + `/dev/sr*` polling + automatic `shoal-guestd` launch), implemented `verify {bmc-hygiene,redfish,inband,boot-evidence}` with `VerifierProvider` (`oob.*` active; `net.*` and non-BMC `ControlTransport` seams reserved), and validated end-to-end on the live KVM + `sushy-tools` fleet.
+
+---
+
+## 9. Live Bare-Metal KVM Lab Validation Results
+
+Validated end-to-end against real UEFI KVM virtual servers managed by `sushy-tools` Redfish + `shoal-sol-mux` (`tcp_sol`) on an isolated air-gapped bridge (`virbr-shoal0`, zero DHCP/PXE/guest HTTP callbacks):
+
+| Run | Node & Hardware Topology | Highlights | End-to-End Duration |
+|---|---|---|---|
+| **Run #1 (Cold Discovery)** | `shoal-hw-1`: OVMF UEFI, `32G DELLBOSS VD` (`/dev/sda`), `120G HPE LOGICAL VOLUME` (`/dev/sdb`), `200G` PCIe NVMe (`/dev/nvme0n1`), SCSI Virtual Media CD | Booted zero-copy `VirtualISO` (Ubuntu 24.04 `.raw.gz` + OCI hardware container) into `shoal-guestd` in **18.1s**; executed `lsblk -J` (`7ms`) and air-gapped Podman container (`744ms`) over SOL; streamed **3.75 GiB** image to `/dev/sda` in **12.6s**; appended `CIDATA` NoCloud partition; rebooted to `hw-node-01 login:` on `ttyS0` (**37s**); passed `oob.sol`, `oob.redfish`, and `oob.bmc_hygiene`; saved `ubuntu-2404-virtualmedia-sol` runbook + `sushy-uefi-nocloud-airgap` quirk. | **2m 33s** |
+| **Run #2 (Guided Replay)** | `shoal-uefi-2`: OVMF UEFI, `40G` VirtIO disk (`/dev/vda`), SATA Virtual Media CD | `shoal job start` surfaced both saved guidance entries at **Turn 0**; dynamically adapted via `lsblk` from `/dev/sda` to `/dev/vda` (`/dev/vda12`) and hostname `uefi-node-02`; passed **5/5** `oob.inband_guest` checks + `oob.sol` (`uefi-node-02 login:`) + `oob.bmc_hygiene`; recorded `guidance feedback -outcome helped` (`verified_count: 2`). | **1m 16s** |

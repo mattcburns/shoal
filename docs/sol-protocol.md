@@ -43,8 +43,27 @@ SHOAL|<schema_ver>|<seq>|<timestamp_utc>|<phase>|<percent>|<state>|<detail>
 | `ERROR` *(or any phase)* | `ERROR` | `-` or `-1` | Immediate terminal failure (`marker_error`); `<detail>` is recorded as the job failure reason and BMC cleanup runs immediately. |
 | *(current phase)* | `HEARTBEAT` | `-` | Periodic liveness ping emitted every 15s by `shoal-agent` during silent steps. |
 
-### Planned Workflow & Inspection Extensions ([`docs/design/lifecycle-workflows.md`](./design/lifecycle-workflows.md))
-All planned extensions preserve `<percent> = -` (or `100`) and `<state> = OK` so `sol.ParseLine` parses them without grammar changes:
+### Implemented Interactive `shoal-guestd` Protocol (`internal/agent/guestd.go`)
+When `shoal-agent -mode guestd` runs inside the live image, it multiplexes framed JSON-RPC over full-duplex SOL (`redfish_sol` SSH/WebSocket or `tcp_sol`) while keeping every line strictly **<80 columns** (`MaxGuestChunkBase64Len = 36`, ~76 chars max) so `80x24` BMC SSH PTYs never line-wrap frames:
+
+```text
+# Uplink (Guest → Shoal): valid SHOAL|1|... markers
+SHOAL|1|<seq>|<ts>|GUEST_READY|100|OK|<GuestHello JSON>
+SHOAL|1|<seq>|<ts>|DATA|-|OK|<req_id>|<idx>/<total>|<crc32hex>|<b64_chunk>
+SHOAL|1|<seq>|<ts>|RPC_DONE|100|OK|<req_id>|<total>|<sha256hex>
+SHOAL|1|<seq>|<ts>|RPC_NACK|-|WARN|<req_id>|<comma_separated_missing_indices>
+
+# Downlink (Shoal → Guest over Full-Duplex SOL Write):
+SHOAL_RPC_PART|1|<req_id>|<idx>/<total>|<crc32hex>|<b64_chunk>
+SHOAL_NACK|<req_id>|<comma_separated_missing_indices>
+```
+
+- Every RPC request and response is `gzip`ped, `base64`-encoded, split into 36-byte chunks with per-chunk IEEE `CRC32`, and verified end-to-end by `SHA-256` on reassembly (`RPC_DONE`).
+- If any uplink or downlink chunk is dropped or corrupted by UART noise, the receiver emits `SHOAL_NACK` / `RPC_NACK` requesting selective retransmission of only the missing chunk indices.
+- `shoal console read` automatically filters internal `DATA`, `RPC_DONE`, and `HEARTBEAT` frames from the human/LLM console view while preserving 100% of raw bytes in `<job_id>.sol.raw`.
+
+### Planned Workflow Extensions ([`docs/design/lifecycle-workflows.md`](./design/lifecycle-workflows.md))
+Additional workflow extensions also preserve `<percent> = -` (or `100`) and `<state> = OK`:
 
 ```text
 # Unified stage/workflow completion (Orchestrator checks stageIdx < len(stages)-1):
@@ -55,17 +74,6 @@ SHOAL|1|<seq>|<ts>|REBOOT_REQUIRED|-|OK|<next_step_idx>|<reset_type>
 
 # Interactive rescue shell ready on /dev/ttyS0:
 SHOAL|1|<seq>|<ts>|RESCUE_READY|100|OK|rescue shell ready
-
-# Reliable gzip+base64 chunked uplink (<=64-char base64, ~15ms pacing, CRC32 + SHA-256):
-SHOAL|1|<seq>|<ts>|DATA|-|OK|<xfer_id>|<idx>/<total>|<crc32hex>|<base64-chunk>
-SHOAL|1|<seq>|<ts>|DATA_END|-|OK|<xfer_id>|<total>|<sha256hex>
-```
-
-### Planned Downlink Control Frames (`Shoal → Host` over Full-Duplex SOL)
-Used only during `DATA` transfers when `sol.Transport` supports `Write`:
-```text
-SHOAL_ACK|<xfer_id>|OK
-SHOAL_NACK|<xfer_id>|<comma_separated_missing_indices>
 ```
 
 ---

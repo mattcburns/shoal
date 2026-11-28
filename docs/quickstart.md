@@ -221,3 +221,37 @@ Once configured, you can run:
 - `shoal discover ingest -kind photo -file rack-label.jpg` (vision asset ingest)
 - `shoal observe ocr -device-id <id> -bmc-url https://...` (Redfish screenshot capture + failure-screen OCR)
 - `shoal profile generate -os-family ubuntu -hostname node-1 -save` (AI profile generation)
+
+---
+
+## 8. Agent-Composable CLI Primitives (Gemini CLI / Interactive)
+
+With `shoal serve` running (`SHOAL_LIVE_IMAGE_DIR` + `SHOAL_ISO_DIR` + `SHOAL_ISO_BASE_URL`), any CLI-capable AI agent (such as Gemini CLI) or operator can dynamically compose bare-metal provisioning from self-describing primitives (see **[docs/design/agentic-primitives-experiment.md](design/agentic-primitives-experiment.md)**):
+
+```bash
+# 1. Inspect available primitives & schemas offline or against shoal serve
+shoal primitives list
+shoal primitives describe guest.boot-live
+
+# 2. Acquire an exclusive device lease & retrieve Turn-0 matched guidance
+shoal job start \
+  -device node-1 \
+  -bmc-url https://192.168.1.100 \
+  -bmc-user root \
+  -bmc-pass "your-bmc-password" \
+  -intent "Provision Ubuntu 24.04 on boot disk with hostname edge-01" \
+  -allow-disruptive \
+  -allow-destructive
+
+# 3. Stage OS artifact zero-copy & boot into interactive shoal-guestd over SOL
+shoal blob fetch -job <job_id> -source ubuntu-24.04-cloudimg-amd64.raw.gz
+shoal guest boot-live -job <job_id> -overlay images/ubuntu.raw.gz=<blob_id>
+
+# 4. Inspect disks live, stream OS image, verify in-band, eject & verify OOB hygiene
+shoal guest exec -job <job_id> -- lsblk -J -b -o NAME,SIZE,TYPE,MODEL,TRAN
+shoal guest stream-image -job <job_id> -src /cdrom/images/ubuntu.raw.gz -dst /dev/nvme0n1
+shoal verify inband -job <job_id> -check gpt_or_mbr:/dev/nvme0n1
+shoal media eject -job <job_id>
+shoal verify bmc-hygiene -job <job_id>
+shoal job complete -job <job_id> -summary "Provisioned edge-01"
+```

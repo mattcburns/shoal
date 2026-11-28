@@ -136,23 +136,41 @@ Then reference `"image": "nexus.local/shoal/detect-disk:1.0"` in `plan.json` —
 
 ---
 
-## 3. Kernel Command-Line Overrides
+## 3. Interactive `shoal-guestd` Mode (`-mode guestd` over SOL)
+
+In addition to one-shot `plan.json` execution, `cmd/shoal-agent` includes an **interactive, zero-network SOL JSON-RPC responder (`-mode guestd`)** used by `shoal guest boot-live`, `shoal guest exec`, `shoal guest stream-image`, `shoal guest put-file`, `shoal guest get-file`, and `shoal verify inband`.
+
+### How `guestd` Starts Automatically
+- When `shoal guest boot-live` composes a `VirtualISO`, it overlays `/shoal/guestd.json` (`{"mode":"guestd","read_only_disks":false}` — or `true` when the job lease lacks `-allow-destructive`).
+- `/sbin/shoal-live-init` (or initramfs `/init` in `slim` flavor) polls `/dev/sr0..sr3` up to 30s (handling servers with an empty physical DVD at `/dev/sr0` and Virtual Media at `/dev/sr1`), symlinks `/cdrom -> /mnt/cdrom`, configures the active serial UART (`stty 115200 -echo -icanon`), and launches `shoal-agent -mode guestd`.
+- When `-ro-disks` is set, `shoal-guestd` runs `blockdev --setro` on non-removable local disks and rejects `stream_image` calls at the daemon level.
+
+### Supported SOL RPC Methods
+- **`ping`** — Returns `GuestHello` (`os`, `arch`, `hostname`, `cdrom_mount`, `cdrom_files`, `read_only_disks`).
+- **`exec`** — Executes any binary in the live rootfs (`lsblk -J`, `sgdisk`, `mkfs.vfat`, `mkfs.ext4`, `mkfs.btrfs`, `efibootmgr`, `nvme`, `smartctl`, `ethtool`, `ipmitool`) **or** loads and runs an air-gapped OCI `.tar` archive (`-container /cdrom/oci/tool.tar`) via `podman` with the full `hardware` mount profile.
+- **`stream_image`** — Streams `.raw`, `.gz`, `.bz2`, or `.zst`/`.zstd` images directly from `/cdrom/...` to `/dev/...` using 1 MiB buffers, computing the uncompressed `sha256`, `fsync`ing the block device, and running `partprobe` + `udevadm settle`.
+- **`put_file` / `get_file`** — Uploads or downloads small config/state files (e.g. `meta-data`, `user-data`, `network-config`, `/shoal/work/vars.json`) directly over CRC32/SHA-256 verified SOL frames without rebuilding the ISO.
+- **`inband_check`** — Evaluates deterministic pre-reboot assertions (`file_exists`, `file_sha256`, `file_contains`, `json_valid`, `gpt_or_mbr`, `partlabel_exists`, `cmd_zero`).
+
+---
+
+## 4. Kernel Command-Line Overrides
 
 When running inside the live ISO, `shoal-agent` and `/sbin/shoal-live-init` support kernel cmdline flags:
 - `shoal.plan=/path/to/plan.json`
-- `shoal.mode=simulate|prep|write`
+- `shoal.mode=simulate|prep|write|guestd`
 - `shoal.target=/dev/sda`
 - `shoal.wipe_level=discard|zero`
 - `shoal.net=dhcp` — brings up host NICs via DHCP in the `containers` flavor when pulling OCI images from a registry/Nexus instead of running fully air-gapped.
 
 ---
 
-## 4. Building the Live ISO & Live-Image Bundle
+## 5. Building the Live ISO & Live-Image Bundle
 
 All Linux packaging is isolated inside [`live-image/Dockerfile`](../live-image/Dockerfile) and [`live-image/build.sh`](../live-image/build.sh) — no privileged Docker mode or loop mounts are needed.
 
 ### Flavors (`SHOAL_LIVE_FLAVOR`)
-- **`containers` (default):** Minimal Debian `glibc` squashfs rootfs (`live/filesystem.squashfs`) with `podman`, `crun`, `udev`, `nvme-cli`, `iproute2`, `ca-certificates`, and `shoal-agent`. Automatically runs `podman load` on any `*.tar` archives placed under `/mnt/seed/images/` or `/mnt/cdrom/images/` for air-gapped BMC-only container execution.
+- **`containers` (default):** Minimal Debian `glibc` squashfs rootfs (`live/filesystem.squashfs`) with `podman`, `crun`, `udev`, `gdisk` (`sgdisk`), `parted`, `dosfstools`, `e2fsprogs`, `btrfs-progs`, `zstd`, `efibootmgr`, `nvme-cli`, `smartmontools`, `pciutils`, `ethtool`, `ipmitool`, `iproute2`, `ca-certificates`, and `shoal-agent`. Automatically runs `podman load` on any `*.tar` archives placed under `/mnt/seed/images/`, `/mnt/cdrom/images/`, or `/mnt/cdrom/oci/` for air-gapped BMC-only container execution.
 - **`slim`:** Fast-boot initramfs only (`busybox-static` + `shoal-agent` + storage modules) for built-in `simulate` / `wipe` / `image_write` steps without container overhead.
 
 ### Outputs

@@ -11,6 +11,7 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[HTTP API & Web UI Reference](docs/api.md)** — `/v1/*` JSON endpoints, `/ui/*` Web UI, and `/iso/*` Range server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu 24.04 KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, MinIO, and OTel/Grafana)
+- **[Agent-Composable Bare-Metal Primitives](docs/design/agentic-primitives-experiment.md)** — Capability kernel (`job`, `events`, `plan`, `redfish`, `blob`, `media`, `guest`, `console`, `verify`, `guidance`) for CLI-driven AI orchestration (e.g. Gemini CLI)
 - **[Architecture & Design Docs](docs/design/)** — VirtualISO overlay/streaming, lifecycle workflows, firmware/config, artifact delivery, and resilience specs
 
 ---
@@ -63,6 +64,7 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 | **Discover** | `shoal discover probe \| ingest \| confirm`<br>`POST /v1/discover/ingest`, `/confirm` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI fallback & photo vision ingest, local JSONL few-shot learning loop. |
 | **Observe** | `shoal observe status \| poll \| ocr \| power`<br>`GET /v1/devices/{id}/status\|events\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), byte-level SOL stall detection, host power control, Redfish screenshot capture + vision OCR. |
 | **Deploy** | `shoal deploy run \| status \| cancel \| deprovision`<br>`POST /v1/jobs`, `GET /v1/jobs/{id}[/log]`, `POST /v1/jobs/{id}/cancel` | Multi-stage provisioning & deprovision disk wipe over Redfish Virtual Media + SOL, zero-copy El Torito `VirtualISO` + pure-Go OCI container bundling, Dell OEM `VCD-DVD` boot override, mandatory cleanup finalizers, orphan reconciliation. |
+| **Agentic Primitives** | `shoal primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| guidance`<br>`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*` | Self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`, CAS + RAM `--secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), segmented causal event log, and Markdown `~/.shoal/knowledge/` guidance store. |
 | **Profiles & AI** | `shoal profile generate \| save \| show \| list \| approve`<br>`GET /v1/profiles` | AI-assisted provisioning profile generation with human approval gates for destructive steps; works with local Ollama or OpenAI-compatible cloud endpoints. |
 | **Web UI & ISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/ui/*`, `/iso/*` | Built-in server-rendered Web UI and BMC-compatible HTTP ISO / VirtualISO server (`GET`/`HEAD`/`Range` `206`). |
 | **In-Guest Agent** | `cmd/shoal-agent` + `live-image/` | Static Linux Go step runner executing built-in disk/image steps and air-gapped `podman` hardware containers while streaming `SHOAL\|1\|...` markers over SOL. |
@@ -94,6 +96,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 |---|---|---|
 | `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `telemetry`, `secrets`, `profiles`, `fewshot`, and `oci-cache`. Individual `SHOAL_*_DIR` vars override it. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
+| `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI primitive commands (`job`, `events`, `redfish`, `guest`, etc.). |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and login password for `/ui/*`. Does **not** gate `/iso/`. |
 | `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). |
 | `SHOAL_LIVE_IMAGE_DIR` | *(empty)* | Extracted `shoal-live-image-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** (`/iso/jobs/<id>.iso`) for every single-CD BMC with 0 duplicated disk storage. |
@@ -144,15 +147,17 @@ cmd/
   shoal/                  # Main CLI, HTTP API, Web UI, and ISO/VirtualISO server entrypoint
   shoal-agent/            # Static Linux in-guest step runner & SOL marker emitter
 internal/
-  agent/                  # Step plan executor, built-ins (simulate/wipe/image_write), PodmanRunner
-  api/                    # Stdlib net/http JSON API + built-in /iso/ Range & VirtualISO server
-  cli/                    # Flag-based CLI subcommands + OS-specific signal helpers
-  common/                 # config, directory, jobport, models, ocipull, redact, redfish (+ ipmi),
-                          # secrets, seediso (ISO9660 + El Torito VirtualISO), telemetry, validate, watchport
+  agent/                  # Step plan executor, built-ins (simulate/wipe/image_write), shoal-guestd SOL RPC, PodmanRunner
+  api/                    # Stdlib net/http JSON API + /v1/agent/* primitives + built-in /iso/ Range & VirtualISO server
+  cli/                    # Flag-based CLI subcommands (including self-describing agentic primitives)
+  common/                 # blobstore, config, directory, eventlog (segmented JSONL + reactive wait), jobport, models,
+                          # ocipull, redact, redfish (+ ipmi & raw client), secrets, seediso (ISO9660 + VirtualISO overlays),
+                          # telemetry, validate, watchport
   core/                   # ai (Ollama/OpenAI), fewshot, ocr, profile, reconcile
   deploy/                 # job (Orchestrator, stages, validation) + jobstore (FileStore/Memory)
   discover/               # Hybrid discovery pipeline, live Redfish probe, adapters, gate, merge
-  observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (redfish_sol + tcp_sol)
+  observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
+  primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL console/guest RPC, OOB verifiers, guidance/ store
   ui/                     # Server-rendered built-in Web UI (/ui/*)
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
 lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
