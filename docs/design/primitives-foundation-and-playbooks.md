@@ -276,18 +276,53 @@ Imported bundles are **never extracted onto the host filesystem**. Because bundl
 
 ```text
 $SHOAL_DATA_DIR/
-├── bundles/                          # Layer 1 (Read-Only): Unextracted *.tar.gz archives (indexed in RAM)
-│   └── lab-pack-2026.11.tar.gz       #   Byte-for-byte immutable; atomic rename() install & 1-file rm rollback
-├── scripts/                          # Layer 2 (Writable Top Layer): Local `shoal script save`
-└── knowledge/                        # Layer 2 (Writable Top Layer): Local `shoal guidance save`
-    └── .feedback.json                #   Local feedback sidecar (verified_count / outdated) over Layer 0 & 1
+├── bundles/                                # Layer 1 (Read-Only): Unextracted *.tar.gz archives (indexed in RAM)
+│   └── dell-gen16-pack@1.2.0.tar.gz        #   Byte-for-byte immutable; atomic rename() install & 1-file rm rollback
+├── scripts/                                # Layer 2 (Writable Top Layer): Local `shoal script save`
+└── knowledge/                              # Layer 2 (Writable Top Layer): Local `shoal guidance save`
+    └── .feedback.json                      #   Local feedback sidecar (verified_count / outdated) over Layer 0 & 1
 ```
 *(With `Layer 0` being `//go:embed` built-in seed scripts inside the `shoal` binary.)*
 
-- **Lookup Precedence (`guidance match`, `script run`):** **Layer 2 (local writable)** → **Layer 1 (`bundles/*.tar.gz`, highest semver / newest `manifest.exported_at`)** → **Layer 0 (`//go:embed` built-ins)**.
-- **Atomic Install, Upgrade & Rollback:** `shoal bundle import` / `sync` validates the entire `.tar.gz` in memory (schema + semantic validator + `internal/common/redact` secret scan + per-entry `sha256` check) and commits via a single atomic `os.Rename` into `bundles/`. Uninstalling or rolling back (`shoal bundle remove <id>`) is a single `os.Remove` with **zero** orphan files, **zero** `.archive/` backup sprawl, and **zero** host extraction (`zip-slip`) surface.
-- **Exact Fleet Provenance:** `shoal bundle list` (`GET /v1/agent/bundles`) reports the exact cryptographic `sha256` of every loaded `.tar.gz` archive so operators can verify two `shoal serve` instances have identical packs loaded.
-- **Clean Separation of Local Writes & Feedback:** Local `shoal guidance save` and `shoal script save` always write to **Layer 2**, and `shoal guidance feedback` updates `knowledge/.feedback.json` so imported `.tar.gz` files in `bundles/` remain 100% immutable. `shoal bundle export` packages Layer 2 (or merged Layer 1+2) into a fresh immutable `.tar.gz` when ready to promote.
+#### Bundle Manifest Schema (`prompts/schemas/bundle_manifest.v1.json`) & Versioning
+
+Every `.tar.gz` bundle carries a root `manifest.json` tracking **three distinct version fields** (bundle SemVer, wire/binary compatibility, and per-entry SemVer):
+
+```json
+{
+  "$schema": "shoal://schemas/bundle_manifest.v1.json",
+  "schema_version": 1,
+  "id": "dell-gen16-pack",
+  "version": "1.2.0",
+  "shoal_min_version": "0.8.0",
+  "exported_at": "2026-11-28T23:30:00Z",
+  "description": "Dell 16G iDRAC9 quirks and Ubuntu 24.04 / ESX 9 scripts",
+  "entries": [
+    {
+      "kind": "script",
+      "id": "ubuntu-2404-virtualmedia-sol",
+      "version": "1.1.0",
+      "path": "scripts/ubuntu-2404-virtualmedia-sol/script.json",
+      "sha256": "8f24717bd906474ad4ceb15596d1acb860d3ad6602fc1569bcdcc891a0dcb6dd"
+    },
+    {
+      "kind": "quirk",
+      "id": "dell-r750-vcd-boot",
+      "version": "1.0.0",
+      "path": "knowledge/quirks/dell-r750-vcd-boot.md",
+      "sha256": "2da411f2ae98c309b7062ef90ac525d946e01e41c7cd92c8afb5cfefe82351b3"
+    }
+  ]
+}
+```
+
+- **Bundle SemVer (`id` + `version`, e.g. `dell-gen16-pack@1.2.0`):** Stored as `bundles/<id>@<version>.tar.gz`. Importing a newer version of the same bundle `id` automatically supersedes prior versions of that `id` in the RAM index (while optionally retaining `1.1.0` on disk for instant `shoal bundle remove dell-gen16-pack@1.2.0` rollback). Ad-hoc `shoal bundle export` / `sync` defaults to `local-sync@0.1.0+<YYYYMMDDHHMMSS>` when `-id` / `-version` are omitted.
+- **Compatibility Gate (`schema_version` + `shoal_min_version`):** Verified upfront during `import` / `sync` so an older `shoal serve` rejects incompatible schemas or newer primitives cleanly before installing.
+- **Deterministic Lookup & Cross-Bundle Precedence:**
+  1. **Layer 2 (local writable)** overrides Layer 1 and Layer 0 for unpinned lookups.
+  2. **Within Layer 1 (`bundles/*.tar.gz`):** If two *different* bundles define the same script/quirk `id`, highest `entries[].version` SemVer wins (breaking ties by `exported_at`, then lexical `bundle.id`); callers can also pin an exact version (`shoal script run -script ubuntu-2404-virtualmedia-sol@1.0.0`).
+  3. **Layer 0 (`//go:embed` built-ins)** acts as fallback when neither Layer 2 nor Layer 1 defines the entry.
+- **Atomic Install, Provenance & Immutability:** `shoal bundle import` / `sync` validates the entire `.tar.gz` in memory (`bundle_manifest.v1.json` + `script.v1.json` + semantic validator + `internal/common/redact` secret scan + per-entry `sha256`) and commits via a single atomic `os.Rename` into `bundles/`. `shoal bundle list` (`GET /v1/agent/bundles`) reports `(id, version, archive_sha256, entry_count)` across instances, while local `guidance save` / `script save` (Layer 2) and `knowledge/.feedback.json` never mutate imported `.tar.gz` files.
 
 ---
 
@@ -304,5 +339,5 @@ $SHOAL_DATA_DIR/
 3. Ship `Layer 0` (`//go:embed`) baseline scripts (`inspect-hardware`, `deprovision-wipe`, `ubuntu-2404-virtualmedia-sol`) overridden cleanly by local `Layer 2` (`$SHOAL_DATA_DIR/scripts/`).
 
 ### Milestone C — Unextracted Bundle Overlay (`shoal bundle`) + Enriched Onboarding *(OCI Deferred)*
-1. Implement canonical `.tar.gz` bundle packager, in-memory `Layer 1` (`$SHOAL_DATA_DIR/bundles/*.tar.gz`) overlay index, `.feedback.json` sidecar, and `shoal bundle {list,export,import,sync,remove}` (`GET/POST/DELETE /v1/agent/bundles*`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
+1. Add embedded `prompts/schemas/bundle_manifest.v1.json`, canonical `.tar.gz` bundle packager, SemVer-ordered in-memory `Layer 1` (`$SHOAL_DATA_DIR/bundles/<id>@<version>.tar.gz`) overlay index, `.feedback.json` sidecar, and `shoal bundle {list,export,import,sync,remove}` (`GET/POST/DELETE /v1/agent/bundles*`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
 2. Enrich `guest.ready` / hardware discovery fingerprinting with storage & NIC PCI tags so `shoal guidance match` and `shoal script list -match-job <id>` auto-recommend both guidance and scripts for newly discovered hardware.
