@@ -93,6 +93,7 @@
     dest: "{{ lab_live_image_current }}"
     state: link
     force: true
+  notify: Restart shoal-lab
 
 # --- Systemd Service & Environment File ---------------------------------------
 - name: Ensure /etc/shoal directory exists

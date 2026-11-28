@@ -832,10 +832,13 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (G
 		_ = bmc.Close(context.Background())
 		return GuestBootLiveResult{}, fmt.Errorf("%w: %v", ErrHardware, err)
 	}
-	if err := bmc.Power(ctx, sys.ID, "ForceRestart"); err != nil {
-		if err2 := bmc.Power(ctx, sys.ID, "On"); err2 != nil {
+	// bmc.Power(..., "On") automatically rewrites On -> ForceRestart when the host
+	// is already powered on, while cleanly powering on cold (PowerState=Off) hosts
+	// where ForceRestart is a no-op or rejected on some BMCs/emulators.
+	if err := bmc.Power(ctx, sys.ID, "On"); err != nil {
+		if err2 := bmc.Power(ctx, sys.ID, "ForceRestart"); err2 != nil {
 			_ = bmc.Close(context.Background())
-			return GuestBootLiveResult{}, fmt.Errorf("%w: power reset: %v", ErrHardware, err2)
+			return GuestBootLiveResult{}, fmt.Errorf("%w: power on/restart: %v", ErrHardware, err)
 		}
 	}
 	_ = bmc.Close(context.Background())

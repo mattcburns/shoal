@@ -206,17 +206,23 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net; do
   modprobe "$m" 2>/dev/null || true
 done
 
-# Poll up to 30s for BMC USB/SATA virtual CD-ROM enumeration across all /dev/sr* devices.
+# Poll up to 30s for BMC USB/SATA/SCSI virtual CD-ROM enumeration across all /dev/sr* devices.
 MOUNTED=0
+SQUASHFS_FILE=""
 for attempt in $(seq 1 30); do
   for dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do
     [ -b "$dev" ] || continue
     if mount -o ro "$dev" /mnt/cdrom 2>/dev/null; then
-      if [ -f /mnt/cdrom/live/filesystem.squashfs ] || [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS ]; then
+      if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+        SQUASHFS_FILE="/mnt/cdrom/live/filesystem.squashfs"
+        MOUNTED=1
+        break
+      elif [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS ]; then
+        SQUASHFS_FILE="/mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS"
         MOUNTED=1
         break
       fi
@@ -230,8 +236,8 @@ if [ -b /dev/sr1 ] && ! grep -q " /mnt/cdrom " /proc/mounts 2>/dev/null; then
   mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
 fi
 
-if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
-  mount -t squashfs -o ro,loop /mnt/cdrom/live/filesystem.squashfs /mnt/squash
+if [ -n "$SQUASHFS_FILE" ] && [ -f "$SQUASHFS_FILE" ]; then
+  mount -t squashfs -o ro,loop "$SQUASHFS_FILE" /mnt/squash
   mount -t tmpfs tmpfs /mnt/overlay
   mkdir -p /mnt/overlay/upper /mnt/overlay/work
   mount -t overlay overlay -o lowerdir=/mnt/squash,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /newroot
@@ -242,7 +248,10 @@ if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
   exec switch_root /newroot /sbin/shoal-live-init
 fi
 
-echo "SHOAL|1|1|1970-01-01T00:00:00Z|ERROR|-|ERROR|filesystem.squashfs not found on /mnt/cdrom"
+ERR_LINE="SHOAL|1|1|1970-01-01T00:00:00Z|ERROR|-|ERROR|filesystem.squashfs not found on /mnt/cdrom"
+echo "$ERR_LINE"
+[ -c /dev/ttyS0 ] && echo "$ERR_LINE" > /dev/ttyS0 2>/dev/null || true
+[ -c /dev/ttyS1 ] && echo "$ERR_LINE" > /dev/ttyS1 2>/dev/null || true
 while true; do sleep 60; done
 EOF
   chmod 0755 "$INITRD_ROOT/init"
@@ -255,7 +264,7 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4; do
   modprobe "\$m" 2>/dev/null || true
 done
 sleep 2

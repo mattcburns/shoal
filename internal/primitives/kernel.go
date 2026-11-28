@@ -381,7 +381,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 
 	k.mu.Lock()
 	j.FingerprintTags = fpTags
-	if j.SystemID == "" && detectedSysID != "" {
+	if detectedSysID != "" {
 		j.SystemID = detectedSysID
 	}
 	j.StartSeq = ev.Seq
@@ -1700,7 +1700,7 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 				tags = append(tags, "vendor:"+strings.ToLower(rm.VendorHint))
 			}
 			for _, s := range rm.Systems {
-				if detectedSys == "" || s.ID == detectedSys {
+				if detectedSys == "" || s.ID == detectedSys || strings.EqualFold(s.Name, detectedSys) {
 					detectedSys = s.ID
 					if s.Manufacturer != "" {
 						tags = append(tags, "manufacturer:"+strings.ToLower(strings.TrimSpace(s.Manufacturer)))
