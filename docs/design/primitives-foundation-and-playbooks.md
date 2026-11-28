@@ -83,19 +83,46 @@ Scripts should **not** be host-side `bash` or `python` files. If scripts were ra
 2. Distributing executable host scripts across `shoal serve` instances would create a remote-code-execution (RCE) surface on the control plane.
 3. Host-side scripts running outside `shoal serve` cannot survive client disconnects, render structured step progress in `/ui/`, or hand off cleanly to an agent mid-run.
 
-Instead, a **Shoal Script (Playbook)** should be a **pure-data JSON/YAML document (`~/.shoal/scripts/<id>.json`) whose steps invoke the exact `Primitives Kernel` operations** already compiled into `shoal serve`!
+Instead, a **Shoal Script** uses a **directory-per-script `script.json` + `files/` layout (`~/.shoal/scripts/<id>/`)** whose steps invoke the exact `Primitives Kernel` operations already compiled into `shoal serve`:
+
+```text
+~/.shoal/scripts/ubuntu-2404-virtualmedia-sol/
+├── script.json                  # Strict stdlib JSON orchestration (validated against script.v1.json)
+└── files/                       # Unescaped companion templates/scripts (packed 1:1 into bundles)
+    ├── seed-cidata.sh
+    ├── meta-data.tmpl
+    ├── user-data.yaml.tmpl
+    └── network-config.yaml
+```
+
+- **Zero external `go.mod` dependencies:** `encoding/json` + `archive/tar` in Go stdlib.
+- **Zero multi-line JSON string escaping:** Multi-line `cloud-config`, Kickstart (`KS.CFG`), `unattend.xml`, Ignition, and guest `.sh` scripts live as clean companion files under `files/` (preventing LLM string-escaping hallucinations while keeping `script.json` compact and deterministic).
 
 > [!IMPORTANT]
 > **Host vs. Ephemeral Guest Shell Boundary:**  
 > On the **Shoal control plane**, scripts only invoke typed Kernel primitives (`redfish.request`, `blob.fetch`, `media.compose-iso`, `guest.boot-live`, `guest.exec`, `guest.stream-image`, `guest.put-file`, `console.expect`, `verify.*`) — 100% OS-neutral pure Go, zero host shell execution.  
 > Inside **`guest.exec`**, full Linux `sh`, `sgdisk`, `mkfs.*`, and air-gapped `podman` containers *are* available because `guest.exec` runs inside the target server's ephemeral `shoal-live` Linux RAM-disk over SOL!
 
-### 4.2 Script Schema (`~/.shoal/scripts/<id>.json`)
+### 4.2 Formal JSON Schema (`prompts/schemas/script.v1.json`) & Two-Layer Validation
 
-Compact enough for both humans and LLMs to read/author in seconds, expressive enough to handle real hardware parameterization (such as `/dev/sda` vs. `/dev/vda` vs. `/dev/nvme0n1`):
+Because **AI agents** are the primary authors of `script.json`, defining an explicit, versioned **JSON Schema (`prompts/schemas/script.v1.json`, Draft 2020-12)** — matching Shoal's existing embedded schema pattern in [`prompts/embed.go`](../../prompts/embed.go) — pays off in two distinct ways:
+
+1. **Layer 1 — Embedded JSON Schema (`shoal script schema` / `GET /v1/agent/scripts/schema`):**
+   - Agents (e.g. Gemini CLI) fetch the exact Draft 2020-12 schema in one command before generating a script, and built-in LLM calls (`Ollama` `format` / OpenAI & Gemini `response_format: json_schema`) can use **grammar-constrained decoding** so the model literally cannot emit invalid JSON keys, wrong field types, or invented primitive names.
+   - Carries `"schema_version": 1` so future schema evolutions remain cleanly backwards-checkable across `shoal bundle` peers.
+2. **Layer 2 — Pure-Go Semantic Validator (`shoal script validate`, enforced on `save` & `bundle import`):**
+   - Requires **zero** third-party Go JSON-schema libraries (`json.Decoder.DisallowUnknownFields()` + typed Go validation) and enforces cross-step bare-metal invariants that static JSON Schema alone cannot express:
+     - **Primitive & input type check:** Every `step.primitive` exists in `primitives.Catalog()` and supplies required fields.
+     - **DAG / variable resolution check:** Every `{{param.X}}` is declared in `params`, and every `{{var.Y}}` is produced by a *prior* step's `register` map (catching typos and forward references before a server ever reboots).
+     - **Companion `files/` integrity & traversal guard:** Every `"file": "files/..."` resolves strictly inside `<script_dir>/files/` (rejecting `..` or absolute paths) and records its SHA-256 in `files_sha256`.
+     - **Capability & hygiene consistency:** Any script invoking destructive primitives (`guest.stream-image`, storage volume deletes) must declare `"allow_destructive": true` up front, must end with `oob.bmc_hygiene` verification, and must pass `internal/common/redact` secret scanning (allowing `{{secret.*}}` placeholders while rejecting raw passwords/tokens).
+
+Example `script.json`:
 
 ```json
 {
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
   "id": "ubuntu-2404-virtualmedia-sol",
   "version": "1.0.0",
   "title": "Provision Ubuntu 24.04 Cloud Image via VirtualISO + SOL",
@@ -124,7 +151,10 @@ Compact enough for both humans and LLMs to read/author in seconds, expressive en
       "title": "Boot target into shoal-guestd with zero-copy OS overlay",
       "primitive": "guest.boot-live",
       "with": {
-        "overlays": [{ "iso_path": "images/os.raw.gz", "blob_id": "{{var.os_blob}}" }],
+        "overlays": [
+          { "iso_path": "images/os.raw.gz", "blob_id": "{{var.os_blob}}" },
+          { "iso_path": "shoal/seed-cidata.sh", "file": "files/seed-cidata.sh" }
+        ],
         "timeout": "3m"
       }
     },
@@ -150,38 +180,26 @@ Compact enough for both humans and LLMs to read/author in seconds, expressive en
       "primitive": "guest.exec",
       "with": {
         "command": "sh",
-        "args": [
-          "-ceu",
-          "D={{var.target_disk}}; P=\"${D}12\"; case \"$D\" in *[0-9]) P=\"${D}p12\";; esac; sgdisk -e \"$D\"; sgdisk -n 12:-32M:0 -t 12:0700 -c 12:cidata \"$D\"; partprobe \"$D\" || true; udevadm settle || sleep 1; mkfs.vfat -F 32 -n CIDATA \"$P\"; mkdir -p /mnt/cidata; mount \"$P\" /mnt/cidata"
-        ]
+        "args": ["/cdrom/shoal/seed-cidata.sh", "{{var.target_disk}}"]
       }
     },
     {
       "id": "write-metadata",
-      "title": "Write NoCloud meta-data, user-data, and airgap network-config",
+      "title": "Write NoCloud meta-data from companion template",
       "primitive": "guest.put-file",
-      "with": {
-        "path": "/mnt/cidata/meta-data",
-        "content": "instance-id: iid-{{param.hostname}}\nlocal-hostname: {{param.hostname}}\n"
-      }
+      "with": { "path": "/mnt/cidata/meta-data", "file": "files/meta-data.tmpl" }
     },
     {
       "id": "write-userdata",
-      "title": "Write cloud-config user-data",
+      "title": "Write cloud-config user-data from companion template",
       "primitive": "guest.put-file",
-      "with": {
-        "path": "/mnt/cidata/user-data",
-        "content": "#cloud-config\nhostname: {{param.hostname}}\nmanage_etc_hosts: true\n"
-      }
+      "with": { "path": "/mnt/cidata/user-data", "file": "files/user-data.yaml.tmpl" }
     },
     {
       "id": "write-netcfg",
       "title": "Write optional:true network-config for fast airgap boot",
       "primitive": "guest.put-file",
-      "with": {
-        "path": "/mnt/cidata/network-config",
-        "content": "version: 2\nethernets:\n  anynic:\n    match:\n      name: \"e*\"\n    dhcp4: false\n    optional: true\n"
-      }
+      "with": { "path": "/mnt/cidata/network-config", "file": "files/network-config.yaml" }
     },
     {
       "id": "verify-disk",
@@ -203,7 +221,7 @@ Compact enough for both humans and LLMs to read/author in seconds, expressive en
     },
     {
       "id": "eject-and-reboot",
-      "title": "Eject Virtual Media and reboot into installed disk",
+      "title": "Eject Virtual Media and clear boot override",
       "primitive": "media.eject",
       "with": {}
     },
