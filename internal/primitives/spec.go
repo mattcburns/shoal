@@ -316,12 +316,23 @@ func Catalog() []PrimitiveSpec {
 			},
 		},
 		{
+			Name:       "verify.inband",
+			Group:      "verify",
+			CLI:        "shoal verify inband -job <job_id> [-check <kind:path[:expect]>... | -checks-json <json>] [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/jobs/{id}/verify/inband",
+			Summary:    "Run deterministic read-only checks inside shoal-guestd over SOL (gpt_or_mbr, json_valid, file_exists, file_sha256, file_contains, partlabel_exists, cmd_zero).",
+			Examples: []string{
+				`shoal verify inband -job agjob_123 -check gpt_or_mbr:/dev/vda -check json_valid:/mnt/cfg/openstack/latest/meta_data.json -json`,
+			},
+		},
+		{
 			Name:       "verify.boot-evidence",
 			Group:      "verify",
-			CLI:        "shoal verify boot-evidence -job <job_id> [-sol-pattern <regex>] [-json]",
+			CLI:        "shoal verify boot-evidence -job <job_id> [-sol-pattern <regex>] [-kvm-ocr <regex>] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/verify/boot-evidence",
-			Summary:    "Verify out-of-band target OS boot evidence from SOL markers/console events (with pluggable VerifierProvider seam for future KVM/network verifiers).",
+			Summary:    "Verify out-of-band target OS boot evidence via SOL console markers/banners and/or BMC KVM screenshot vision OCR (with VerifierProvider seam for future network probes).",
 		},
 		{
 			Name:       "guidance.match",

@@ -33,6 +33,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       isc-dhcp-client \
       nvme-cli \
       pciutils \
+      gdisk \
+      dosfstools \
+      e2fsprogs \
+      btrfs-progs \
+      zstd \
+      efibootmgr \
+      smartmontools \
+      ethtool \
+      ipmitool \
       busybox-static \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 

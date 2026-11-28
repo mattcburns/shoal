@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -40,10 +41,27 @@ type GuestHello struct {
 	ReadOnlyDisks bool     `json:"read_only_disks"`
 }
 
+// InbandCheckSpec describes one deterministic read-only assertion evaluated inside shoal-guestd.
+type InbandCheckSpec struct {
+	Kind    string   `json:"kind"`              // file_exists | file_sha256 | file_contains | json_valid | gpt_or_mbr | partlabel_exists | cmd_zero
+	Path    string   `json:"path,omitempty"`    // file or block device path
+	Expect  string   `json:"expect,omitempty"`  // expected sha256, regex, or partition label
+	Command string   `json:"command,omitempty"` // for cmd_zero
+	Args    []string `json:"args,omitempty"`    // for cmd_zero
+}
+
+// InbandCheckResult reports the outcome of one InbandCheckSpec.
+type InbandCheckResult struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail"`
+}
+
 // GuestRPCRequest is one framed command sent from Shoal -> shoal-guestd over SOL.
 type GuestRPCRequest struct {
 	ID            string            `json:"id"`
-	Method        string            `json:"method"` // ping | exec | stream_image | put_file | get_file
+	Method        string            `json:"method"` // ping | exec | stream_image | put_file | get_file | inband_check
 	Command       string            `json:"command,omitempty"`
 	Args          []string          `json:"args,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
@@ -54,23 +72,25 @@ type GuestRPCRequest struct {
 	ContentBase64 string            `json:"content_base64,omitempty"`
 	Mode          uint32            `json:"mode,omitempty"`
 	MaxBytes      int64             `json:"max_bytes,omitempty"`
+	Checks        []InbandCheckSpec `json:"checks,omitempty"`
 	Timeout       string            `json:"timeout,omitempty"`
 }
 
 // GuestRPCResponse is gzip+base64 chunked back from shoal-guestd -> Shoal over SOL.
 type GuestRPCResponse struct {
-	ID            string      `json:"id"`
-	OK            bool        `json:"ok"`
-	ExitCode      int         `json:"exit_code"`
-	Stdout        string      `json:"stdout,omitempty"`
-	Stderr        string      `json:"stderr,omitempty"`
-	Truncated     bool        `json:"truncated,omitempty"`
-	BytesWritten  int64       `json:"bytes_written,omitempty"`
-	SHA256        string      `json:"sha256,omitempty"`
-	ContentBase64 string      `json:"content_base64,omitempty"`
-	DurationMS    int64       `json:"duration_ms"`
-	Hello         *GuestHello `json:"hello,omitempty"`
-	Error         string      `json:"error,omitempty"`
+	ID            string              `json:"id"`
+	OK            bool                `json:"ok"`
+	ExitCode      int                 `json:"exit_code"`
+	Stdout        string              `json:"stdout,omitempty"`
+	Stderr        string              `json:"stderr,omitempty"`
+	Truncated     bool                `json:"truncated,omitempty"`
+	BytesWritten  int64               `json:"bytes_written,omitempty"`
+	SHA256        string              `json:"sha256,omitempty"`
+	ContentBase64 string              `json:"content_base64,omitempty"`
+	DurationMS    int64               `json:"duration_ms"`
+	Hello         *GuestHello         `json:"hello,omitempty"`
+	CheckResults  []InbandCheckResult `json:"check_results,omitempty"`
+	Error         string              `json:"error,omitempty"`
 }
 
 // EncodeDownlinkRPC serializes req with gzip+base64 and splits it into <80-col
@@ -411,6 +431,8 @@ func (d *GuestDaemon) dispatch(ctx context.Context, req GuestRPCRequest) GuestRP
 		resp = d.putFile(req)
 	case "get_file":
 		resp = d.getFile(req)
+	case "inband_check":
+		resp = d.runInbandChecks(rctx, req.Checks)
 	default:
 		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "unknown method " + req.Method}
 	}
@@ -637,6 +659,146 @@ func (d *GuestDaemon) getFile(req GuestRPCRequest) GuestRPCResponse {
 		ContentBase64: base64.StdEncoding.EncodeToString(data),
 		SHA256:        hex.EncodeToString(sum[:]),
 		Truncated:     trunc,
+	}
+}
+
+func (d *GuestDaemon) runInbandChecks(ctx context.Context, checks []InbandCheckSpec) GuestRPCResponse {
+	if len(checks) == 0 {
+		return GuestRPCResponse{OK: false, ExitCode: 2, Error: "at least one check is required"}
+	}
+	allOK := true
+	results := make([]InbandCheckResult, 0, len(checks))
+	for _, c := range checks {
+		res := evalSingleInbandCheck(ctx, c)
+		if !res.Passed {
+			allOK = false
+		}
+		results = append(results, res)
+	}
+	code := 0
+	if !allOK {
+		code = 1
+	}
+	return GuestRPCResponse{
+		OK:           allOK,
+		ExitCode:     code,
+		CheckResults: results,
+	}
+}
+
+func evalSingleInbandCheck(ctx context.Context, c InbandCheckSpec) InbandCheckResult {
+	kind := strings.ToLower(strings.TrimSpace(c.Kind))
+	switch kind {
+	case "file_exists":
+		st, err := os.Stat(c.Path)
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: err.Error()}
+		}
+		if st.Size() == 0 {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: "file is empty (0 bytes)"}
+		}
+		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: true, Detail: fmt.Sprintf("exists (%d bytes)", st.Size())}
+
+	case "file_sha256":
+		f, err := os.Open(c.Path)
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: err.Error()}
+		}
+		h := sha256.New()
+		_, cerr := io.Copy(h, f)
+		_ = f.Close()
+		if cerr != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: cerr.Error()}
+		}
+		got := hex.EncodeToString(h.Sum(nil))
+		want := strings.ToLower(strings.TrimSpace(c.Expect))
+		if got != want {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: fmt.Sprintf("sha256=%s, want %s", got, want)}
+		}
+		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: true, Detail: "sha256=" + got}
+
+	case "file_contains":
+		b, err := os.ReadFile(c.Path)
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: err.Error()}
+		}
+		re, err := regexp.Compile(c.Expect)
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: "bad regex: " + err.Error()}
+		}
+		if !re.Match(b) {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: fmt.Sprintf("pattern %q not found", c.Expect)}
+		}
+		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: true, Detail: fmt.Sprintf("matched %q", c.Expect)}
+
+	case "json_valid":
+		b, err := os.ReadFile(c.Path)
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: err.Error()}
+		}
+		var v any
+		if err := json.Unmarshal(b, &v); err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: "invalid JSON: " + err.Error()}
+		}
+		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: true, Detail: "valid JSON"}
+
+	case "gpt_or_mbr":
+		f, err := os.Open(c.Path)
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: err.Error()}
+		}
+		defer f.Close()
+		hdr := make([]byte, 1024)
+		n, _ := io.ReadFull(f, hdr)
+		if n < 512 {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: fmt.Sprintf("read %d bytes (<512)", n)}
+		}
+		hasGPT := n >= 520 && string(hdr[512:520]) == "EFI PART"
+		hasMBR := hdr[510] == 0x55 && hdr[511] == 0xAA
+		if !hasGPT && !hasMBR {
+			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: "missing GPT ('EFI PART') and MBR (0x55AA) signatures"}
+		}
+		sig := "MBR"
+		if hasGPT {
+			sig = "GPT"
+		}
+		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: true, Detail: sig + " partition table signature present"}
+
+	case "partlabel_exists":
+		label := strings.TrimSpace(c.Expect)
+		if label == "" {
+			label = strings.TrimSpace(c.Path)
+		}
+		byPart := filepath.Join("/dev/disk/by-partlabel", label)
+		if _, err := os.Stat(byPart); err == nil {
+			return InbandCheckResult{Kind: kind, Target: label, Passed: true, Detail: byPart + " present"}
+		}
+		// Fallback: scan /sys/class/block/*/uevent for PARTNAME=<label>.
+		matches, _ := filepath.Glob("/sys/class/block/*/uevent")
+		for _, uev := range matches {
+			if b, err := os.ReadFile(uev); err == nil {
+				for _, ln := range strings.Split(string(b), "\n") {
+					if strings.TrimSpace(ln) == "PARTNAME="+label {
+						return InbandCheckResult{Kind: kind, Target: label, Passed: true, Detail: filepath.Dir(uev) + " has PARTNAME=" + label}
+					}
+				}
+			}
+		}
+		return InbandCheckResult{Kind: kind, Target: label, Passed: false, Detail: "partition label not found"}
+
+	case "cmd_zero":
+		if strings.TrimSpace(c.Command) == "" {
+			return InbandCheckResult{Kind: kind, Target: "", Passed: false, Detail: "command required"}
+		}
+		cmd := exec.CommandContext(ctx, c.Command, c.Args...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return InbandCheckResult{Kind: kind, Target: c.Command, Passed: false, Detail: fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))}
+		}
+		return InbandCheckResult{Kind: kind, Target: c.Command, Passed: true, Detail: "exit 0"}
+
+	default:
+		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: "unknown check kind " + kind}
 	}
 }
 

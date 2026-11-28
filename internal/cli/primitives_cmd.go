@@ -1041,7 +1041,7 @@ func parseOverlayFlags(overlays []string) ([]primitives.OverlaySpec, error) {
 
 func cmdVerify(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal verify <bmc-hygiene|redfish|boot-evidence> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal verify <bmc-hygiene|redfish|inband|boot-evidence> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -1082,26 +1082,94 @@ func cmdVerify(args []string) int {
 			"expectations": expMap,
 		})
 
+	case "inband":
+		fs := flag.NewFlagSet("verify inband", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		checksJSON := fs.String("checks-json", "", "JSON array of InbandCheckSpec objects")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		var checkFlags repeatFlag
+		fs.Var(&checkFlags, "check", "repeatable shorthand <kind>:<path>[:<expect>]")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		var specs []agent.InbandCheckSpec
+		if strings.TrimSpace(*checksJSON) != "" {
+			if err := json.Unmarshal([]byte(*checksJSON), &specs); err != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", "invalid -checks-json: "+err.Error())
+				return 2
+			}
+		}
+		for _, raw := range checkFlags {
+			sp, err := parseInbandCheckFlag(raw)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+				return 2
+			}
+			specs = append(specs, sp)
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/inband", map[string]any{
+			"checks":        specs,
+			"serial_target": *serialTarget,
+		})
+
 	case "boot-evidence":
 		fs := flag.NewFlagSet("verify boot-evidence", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok, _ := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
-		scheme := fs.String("scheme", primitives.SchemeOOBSOL, "verifier scheme (oob.sol default; future seam)")
+		scheme := fs.String("scheme", "", "verifier scheme (oob.sol default, or oob.kvm when -kvm-ocr is set)")
 		solPat := fs.String("sol-pattern", "", "regex matched against SOL markers/console events")
+		kvmOCR := fs.String("kvm-ocr", "", "regex matched against BMC KVM screenshot vision OCR")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		effScheme := strings.TrimSpace(*scheme)
+		params := map[string]any{}
+		if *kvmOCR != "" {
+			if effScheme == "" {
+				effScheme = primitives.SchemeOOBKVM
+			}
+			params["kvm_ocr_pattern"] = *kvmOCR
+		}
+		if effScheme == "" {
+			effScheme = primitives.SchemeOOBSOL
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/boot-evidence", map[string]any{
-			"scheme":      *scheme,
+			"scheme":      effScheme,
 			"sol_pattern": *solPat,
+			"params":      params,
 		})
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal verify <bmc-hygiene|redfish|boot-evidence> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal verify <bmc-hygiene|redfish|inband|boot-evidence> [flags]\n")
 		return 2
 	}
+}
+
+func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
+	parts := strings.SplitN(raw, ":", 3)
+	if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		return agent.InbandCheckSpec{}, fmt.Errorf("invalid -check %q (want kind:path or kind:path:expect)", raw)
+	}
+	spec := agent.InbandCheckSpec{
+		Kind: strings.TrimSpace(parts[0]),
+		Path: strings.TrimSpace(parts[1]),
+	}
+	if len(parts) == 3 {
+		spec.Expect = parts[2]
+	}
+	if strings.EqualFold(spec.Kind, "cmd_zero") {
+		fields := strings.Fields(spec.Path)
+		if len(fields) > 0 {
+			spec.Command = fields[0]
+			spec.Args = fields[1:]
+		}
+	}
+	return spec, nil
 }
 
 func cmdGuidance(args []string) int {

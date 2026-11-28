@@ -65,6 +65,7 @@ func (s *Server) registerPrimitiveRoutes() {
 
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/bmc-hygiene", s.handleAgentVerifyHygiene)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/redfish", s.handleAgentVerifyRedfish)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/inband", s.handleAgentVerifyInband)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/boot-evidence", s.handleAgentVerifyBoot)
 
 	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/guidance", s.handleAgentJobGuidance)
@@ -828,6 +829,27 @@ func (s *Server) handleAgentVerifyRedfish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	a, err := k.VerifyRedfish(r.Context(), r.PathValue("id"), body.Path, body.Expectations)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"assertion": a, "latest_seq": k.Events().LatestSeq()})
+}
+
+func (s *Server) handleAgentVerifyInband(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		Checks       []agent.InbandCheckSpec `json:"checks"`
+		SerialTarget string                  `json:"serial_target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	a, err := k.VerifyInband(r.Context(), r.PathValue("id"), body.Checks, body.SerialTarget)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

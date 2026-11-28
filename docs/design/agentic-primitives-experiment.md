@@ -1,6 +1,6 @@
 # Design (Experiment): Agent-Composable Bare-Metal Primitives, Event Stream, Plan Ledger & Guidance Store
 
-**Status:** Experimental Proposal (`exp/agentic-primitives`)  
+**Status:** Implemented on `exp/agentic-primitives` (Milestones 1–3 Complete)  
 **Related:** [lifecycle-workflows.md](./lifecycle-workflows.md) *(Prescriptive Workflow Baseline)*, [virtual-iso-overlay.md](./virtual-iso-overlay.md), [live-image-architecture.md](./live-image-architecture.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [sol-protocol.md](../sol-protocol.md)  
 **Scope:** Exploring an alternative architecture where Shoal replaces prescriptive workflows, rigid stage engines, and hardcoded vendor adapters with **composable CLI/HTTP primitives**, a **Safety & Lease Kernel**, a **Unified Causal Event Stream (`events.*`)**, a **Job & Dynamic Plan Ledger (`plan.*`)**, **OOB Verification Primitives (`verify.*` with an explicit future non-BMC seam)**, and an **In-Context Guidance Store (`guidance.*`)** — enabling an AI agent (starting immediately with Gemini CLI driving `shoal` subcommands!) to dynamically compose, observe, verify, and document bare-metal operations.
 

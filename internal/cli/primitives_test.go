@@ -335,15 +335,21 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 		t.Fatalf("guest exec (%d): out=%s err=%s", code, out, errOut)
 	}
 
-	// 3. shoal guest put-file & get-file
-	dstFile := filepath.Join(workDir, "hello.txt")
-	code, _, errOut = runCLI(t, "guest", "put-file", "-job", jobID, "-path", dstFile, "-data", "over-sol-payload")
+	// 3. shoal guest put-file & get-file & verify inband
+	dstFile := filepath.Join(workDir, "meta_data.json")
+	code, _, errOut = runCLI(t, "guest", "put-file", "-job", jobID, "-path", dstFile, "-data", `{"hostname":"cli-exp-01"}`)
 	if code != 0 {
 		t.Fatalf("guest put-file (%d): %s", code, errOut)
 	}
 	code, out, errOut = runCLI(t, "guest", "get-file", "-job", jobID, "-path", dstFile)
 	if code != 0 || !strings.Contains(out, `"ok": true`) {
 		t.Fatalf("guest get-file (%d): out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, "verify", "inband", "-job", jobID,
+		"-check", "json_valid:"+dstFile,
+		"-check", "file_contains:"+dstFile+":cli-exp-01")
+	if code != 0 || !strings.Contains(out, `"passed": true`) {
+		t.Fatalf("verify inband (%d): out=%s err=%s", code, out, errOut)
 	}
 
 	// 4. shoal console screenshot & console read

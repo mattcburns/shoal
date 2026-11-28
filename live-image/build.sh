@@ -35,18 +35,19 @@ mkdir -p "$INITRD_ROOT"/{bin,sbin,dev,proc,sys,tmp,run,mnt/cdrom,mnt/seed,mnt/sq
 
 cp /bin/busybox "$INITRD_ROOT/bin/busybox"
 chmod 0755 "$INITRD_ROOT/bin/busybox"
-for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr; do
+for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr ln stty; do
   ln -sf busybox "$INITRD_ROOT/bin/$applet"
 done
 cp "$AGENT_BIN" "$INITRD_ROOT/bin/shoal-agent"
 chmod 0755 "$INITRD_ROOT/bin/shoal-agent"
 
 MODULES=(
-  ahci libahci libata sd_mod sr_mod cdrom isofs nls_utf8 nls_iso8859-1 vfat fat
+  xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas usbhid
+  ahci libahci libata sd_mod sr_mod cdrom isofs nls_utf8 nls_iso8859-1 vfat fat ext4 btrfs
   nvme nvme-core virtio_pci virtio_blk virtio_scsi scsi_mod
-  megaraid_sas mpt3sas
+  megaraid_sas mpt3sas smartpqi hpsa
   loop squashfs overlay
-  e1000e igb ixgbe tg3 bnxt_en mlx5_core virtio_net
+  e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net
 )
 copy_mod() {
   local mod="$1"
@@ -103,6 +104,7 @@ mount -t proc none /proc 2>/dev/null || true
 mount -t sysfs none /sys 2>/dev/null || true
 mount -t tmpfs -o mode=0755,exec,dev,suid tmpfs /run 2>/dev/null || true
 mkdir -p /sys/fs/cgroup /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
+ln -sfn /mnt/cdrom /cdrom 2>/dev/null || true
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
@@ -124,7 +126,7 @@ if grep -q "shoal.net=dhcp" /proc/cmdline 2>/dev/null; then
 fi
 
 # Pre-load any offline OCI/Docker image tarballs bundled on the seed or live ISO.
-for dir in /mnt/seed /mnt/seed/images /mnt/cdrom /mnt/cdrom/images; do
+for dir in /mnt/seed /mnt/seed/images /mnt/cdrom /mnt/cdrom/images /mnt/cdrom/oci /mnt/cdrom/OCI; do
   if [ -d "\$dir" ]; then
     for tarfile in "\$dir"/*.tar "\$dir"/*.TAR; do
       [ -f "\$tarfile" ] && podman load -i "\$tarfile" >/dev/null 2>&1 || true
@@ -132,18 +134,53 @@ for dir in /mnt/seed /mnt/seed/images /mnt/cdrom /mnt/cdrom/images; do
   fi
 done
 
+# Select active serial console port (prefer console= on cmdline, fallback ttyS0 then ttyS1).
+SOL_TTY=""
+for tok in \$(cat /proc/cmdline 2>/dev/null); do
+  case "\$tok" in
+    console=ttyS0*) [ -c /dev/ttyS0 ] && SOL_TTY="/dev/ttyS0" ;;
+    console=ttyS1*) [ -c /dev/ttyS1 ] && SOL_TTY="/dev/ttyS1" ;;
+  esac
+done
+if [ -z "\$SOL_TTY" ]; then
+  if [ -c /dev/ttyS0 ]; then
+    SOL_TTY="/dev/ttyS0"
+  elif [ -c /dev/ttyS1 ]; then
+    SOL_TTY="/dev/ttyS1"
+  fi
+fi
+SOL_OUT="-"
+[ -n "\$SOL_TTY" ] && SOL_OUT="\$SOL_TTY"
+
+# Interactive shoal-guestd mode (triggered by /cdrom/shoal/guestd.json or shoal.mode=guestd).
+GUESTD_CFG=""
+for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON /mnt/seed/shoal/guestd.json; do
+  if [ -f "\$gcand" ]; then
+    GUESTD_CFG="\$gcand"
+    break
+  fi
+done
+if [ -n "\$GUESTD_CFG" ] || grep -q "shoal.mode=guestd" /proc/cmdline 2>/dev/null; then
+  RO_ARG=""
+  if [ -n "\$GUESTD_CFG" ] && grep -qi '"read_only_disks":true' "\$GUESTD_CFG" 2>/dev/null; then
+    RO_ARG="-ro-disks"
+  fi
+  if [ -n "\$SOL_TTY" ]; then
+    stty -F "\$SOL_TTY" 115200 -echo -icanon min 1 time 0 2>/dev/null || stty -F "\$SOL_TTY" -echo 2>/dev/null || true
+    /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
+  else
+    /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in - -sol-out -
+  fi
+  while true; do sleep 60; done
+fi
+
 PLAN_ARG=""
-for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
+for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/shoal/plan.json /mnt/cdrom/SHOAL/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
   if [ -f "\$candidate" ]; then
     PLAN_ARG="-plan \$candidate"
     break
   fi
 done
-
-SOL_OUT="-"
-if [ -c /dev/ttyS0 ]; then
-  SOL_OUT="/dev/ttyS0"
-fi
 
 /usr/local/bin/shoal-agent -mode "${DEFAULT_MODE}" \$PLAN_ARG -work-dir /shoal/work -sol-out "\$SOL_OUT"
 RC=\$?
@@ -169,15 +206,27 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in isofs sr_mod cdrom loop squashfs overlay ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas vfat e1000e igb ixgbe tg3 bnxt_en mlx5_core virtio_net; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net; do
   modprobe "$m" 2>/dev/null || true
 done
-sleep 2
 
-if [ -b /dev/sr0 ]; then
-  mount -o ro /dev/sr0 /mnt/cdrom 2>/dev/null || true
-fi
-if [ -b /dev/sr1 ]; then
+# Poll up to 30s for BMC USB/SATA virtual CD-ROM enumeration across all /dev/sr* devices.
+MOUNTED=0
+for attempt in $(seq 1 30); do
+  for dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do
+    [ -b "$dev" ] || continue
+    if mount -o ro "$dev" /mnt/cdrom 2>/dev/null; then
+      if [ -f /mnt/cdrom/live/filesystem.squashfs ] || [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS ]; then
+        MOUNTED=1
+        break
+      fi
+      umount /mnt/cdrom 2>/dev/null || true
+    fi
+  done
+  [ "$MOUNTED" -eq 1 ] && break
+  sleep 1
+done
+if [ -b /dev/sr1 ] && ! grep -q " /mnt/cdrom " /proc/mounts 2>/dev/null; then
   mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
 fi
 
@@ -189,6 +238,7 @@ if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
   mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/mnt/cdrom /newroot/mnt/seed
   mount --move /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || mount --bind /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || true
   mount --move /mnt/seed /newroot/mnt/seed 2>/dev/null || mount --bind /mnt/seed /newroot/mnt/seed 2>/dev/null || true
+  ln -sfn /mnt/cdrom /newroot/cdrom 2>/dev/null || true
   exec switch_root /newroot /sbin/shoal-live-init
 fi
 
@@ -205,30 +255,43 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in isofs sr_mod cdrom ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas vfat; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom ahci nvme sd_mod virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4; do
   modprobe "\$m" 2>/dev/null || true
 done
 sleep 2
 
-if [ -b /dev/sr0 ]; then
-  mount -o ro /dev/sr0 /mnt/cdrom 2>/dev/null || true
-fi
-if [ -b /dev/sr1 ]; then
-  mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
+for dev in /dev/sr0 /dev/sr1; do
+  [ -b "\$dev" ] && mount -o ro "\$dev" /mnt/cdrom 2>/dev/null && break
+done
+ln -sfn /mnt/cdrom /cdrom 2>/dev/null || true
+
+SOL_OUT="-"
+SOL_TTY=""
+if [ -c /dev/ttyS0 ]; then
+  SOL_TTY="/dev/ttyS0"
+  SOL_OUT="/dev/ttyS0"
+elif [ -c /dev/ttyS1 ]; then
+  SOL_TTY="/dev/ttyS1"
+  SOL_OUT="/dev/ttyS1"
 fi
 
+for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON; do
+  if [ -f "\$gcand" ]; then
+    RO_ARG=""
+    grep -qi '"read_only_disks":true' "\$gcand" 2>/dev/null && RO_ARG="-ro-disks"
+    [ -n "\$SOL_TTY" ] && stty -F "\$SOL_TTY" -echo 2>/dev/null || true
+    /bin/shoal-agent -mode guestd \$RO_ARG -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
+    while true; do sleep 60; done
+  fi
+done
+
 PLAN_ARG=""
-for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
+for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/shoal/plan.json /mnt/cdrom/SHOAL/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
   if [ -f "\$candidate" ]; then
     PLAN_ARG="-plan \$candidate"
     break
   fi
 done
-
-SOL_OUT="-"
-if [ -c /dev/ttyS0 ]; then
-  SOL_OUT="/dev/ttyS0"
-fi
 
 /bin/shoal-agent -mode "${DEFAULT_MODE}" \$PLAN_ARG -sol-out "\$SOL_OUT"
 RC=\$?

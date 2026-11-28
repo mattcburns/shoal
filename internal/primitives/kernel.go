@@ -205,6 +205,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if jobsDir != "" {
 		k.loadJobs()
 	}
+	k.RegisterVerifier(&kvmOCRVerifier{k: k})
 	return k, nil
 }
 

@@ -902,7 +902,7 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		k.mu.Unlock()
 		return agent.GuestRPCResponse{}, 0, err
 	}
-	if method != "ping" && method != "get_file" && !j.AllowDisruptive {
+	if method != "ping" && method != "get_file" && method != "inband_check" && !j.AllowDisruptive {
 		k.mu.Unlock()
 		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.%s requires allow_disruptive", ErrPolicyBlocked, method)
 	}

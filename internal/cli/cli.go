@@ -113,7 +113,7 @@ Agentic Primitives (CLI -> shoal serve):
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
   guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
-  verify     OOB correctness proofs: bmc-hygiene | redfish | boot-evidence
+  verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
   guidance   In-context memory: match | search | get | save | feedback
 
 Examples:
