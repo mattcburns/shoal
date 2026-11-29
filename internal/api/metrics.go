@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -50,6 +51,31 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("# HELP shoal_jobs_cancel_total Job cancel requests accepted via POST /v1/agent/jobs/{id}/cancel.\n")
 	b.WriteString("# TYPE shoal_jobs_cancel_total counter\n")
 	fmt.Fprintf(&b, "shoal_jobs_cancel_total %d\n", metricJobsCancel.Load())
+
+	drainingVal := 0
+	activeJobs := 0
+	var cacheBytes int64
+	if s.primitives != nil {
+		if s.primitives.IsDraining() {
+			drainingVal = 1
+		}
+		activeJobs = s.primitives.ActiveJobCount()
+		if bs := s.primitives.Blobs(); bs != nil {
+			cacheBytes = bs.CacheBytes()
+		}
+	}
+	b.WriteString("# HELP shoal_draining Whether the server is in graceful drain mode (1=draining, 0=normal).\n")
+	b.WriteString("# TYPE shoal_draining gauge\n")
+	fmt.Fprintf(&b, "shoal_draining %d\n", drainingVal)
+	b.WriteString("# HELP shoal_agent_jobs_active Currently active or paused agent jobs holding a device lease.\n")
+	b.WriteString("# TYPE shoal_agent_jobs_active gauge\n")
+	fmt.Fprintf(&b, "shoal_agent_jobs_active %d\n", activeJobs)
+	b.WriteString("# HELP shoal_blob_cache_bytes Total bytes occupied by cached disk blobs.\n")
+	b.WriteString("# TYPE shoal_blob_cache_bytes gauge\n")
+	fmt.Fprintf(&b, "shoal_blob_cache_bytes %d\n", cacheBytes)
+	b.WriteString("# HELP go_goroutines Number of goroutines that currently exist.\n")
+	b.WriteString("# TYPE go_goroutines gauge\n")
+	fmt.Fprintf(&b, "go_goroutines %d\n", runtime.NumGoroutine())
 	_, _ = w.Write([]byte(b.String()))
 }
 

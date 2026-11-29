@@ -98,8 +98,14 @@ func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 		dir = defaultDataSubdir("blobs")
 	}
 	return blobstore.New(blobstore.Options{
-		Dir:    dir,
-		ISODir: cfg.ISODir,
+		Dir:           dir,
+		ISODir:        cfg.ISODir,
+		MaxCacheBytes: cfg.ArtifactCacheMaxGB * (1 << 30),
+		AllowedHosts:  cfg.ArtifactAllowedHosts,
+		Username:      cfg.ArtifactUser,
+		Password:      cfg.ArtifactPass,
+		BearerToken:   cfg.ArtifactBearerToken,
+		CAFile:        cfg.ArtifactCAFile,
 	})
 }
 

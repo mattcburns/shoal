@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,8 @@ import (
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/observability"
+	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/seediso"
@@ -66,6 +69,7 @@ type KernelOptions struct {
 	CAFile             string
 	DefaultBMCUsername string
 	DefaultBMCPassword string
+	Tracer             *observability.Tracer
 }
 
 // OverlaySpec describes one overlay item passed to ComposeISO.
@@ -125,8 +129,10 @@ type Kernel struct {
 	caFile          string
 	defBMCUser      string
 	defBMCPass      string
+	tracer          *observability.Tracer
 
 	mu           sync.Mutex
+	draining     bool
 	jobs         map[string]*AgentJob // jobID -> AgentJob
 	deviceLeases map[string]string    // deviceID -> active jobID
 	solSessions  map[string]*jobSOLSession
@@ -174,12 +180,17 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		}
 	}
 
+	tracer := opts.Tracer
+	if tracer == nil {
+		tracer = observability.NewTracer("", observability.DefaultRingSize, "", log)
+	}
+
 	k := &Kernel{
-		log:          log,
-		jobsDir:      jobsDir,
-		events:       ev,
-		blobs:        blobs,
-		guidance:     guid,
+		log:             log,
+		jobsDir:         jobsDir,
+		events:          ev,
+		blobs:           blobs,
+		guidance:        guid,
 		secrets:         sec,
 		dir:             opts.Directory,
 		newBMC:          newBMC,
@@ -197,6 +208,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		caFile:          opts.CAFile,
 		defBMCUser:      opts.DefaultBMCUsername,
 		defBMCPass:      opts.DefaultBMCPassword,
+		tracer:          tracer,
 		jobs:            make(map[string]*AgentJob),
 		deviceLeases:    make(map[string]string),
 		solSessions:     make(map[string]*jobSOLSession),
@@ -229,6 +241,39 @@ func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
 // Guidance returns the Kernel's guidance store.
 func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
 
+// Tracer returns the Kernel's W3C trace ring & optional OTLP exporter.
+func (k *Kernel) Tracer() *observability.Tracer { return k.tracer }
+
+// JobTrace returns the job's TraceID and all recorded spans from the in-memory ring.
+func (k *Kernel) JobTrace(jobID string) (string, []observability.Span, error) {
+	j, err := k.GetJob(jobID)
+	if err != nil {
+		return "", nil, err
+	}
+	if k.tracer == nil {
+		return j.TraceID, []observability.Span{}, nil
+	}
+	return j.TraceID, k.tracer.JobTrace(j.ID), nil
+}
+
+func (k *Kernel) startSpan(jobID, name, kind string, attrs map[string]string) *observability.ActiveSpan {
+	if k.tracer == nil || strings.TrimSpace(jobID) == "" {
+		return nil
+	}
+	var traceID, parentID, devID string
+	k.mu.Lock()
+	if j, ok := k.jobs[strings.TrimSpace(jobID)]; ok {
+		traceID = j.TraceID
+		parentID = j.RootSpanID
+		devID = j.DeviceID
+	}
+	k.mu.Unlock()
+	if traceID == "" {
+		return nil
+	}
+	return k.tracer.StartSpan(traceID, parentID, jobID, devID, name, kind, attrs)
+}
+
 // HasWatch reports whether deviceID currently holds an active job lease (used by
 // background SEL/sensor polling to elevate watch cadence during active jobs).
 func (k *Kernel) HasWatch(deviceID string) bool {
@@ -239,6 +284,187 @@ func (k *Kernel) HasWatch(deviceID string) bool {
 	defer k.mu.Unlock()
 	_, ok := k.deviceLeases[deviceID]
 	return ok
+}
+
+// SetDraining toggles graceful drain mode (rejecting new job leases while allowing
+// in-flight leases and /iso/mounts/* HTTP streams to finish).
+func (k *Kernel) SetDraining(v bool) {
+	k.mu.Lock()
+	k.draining = v
+	k.mu.Unlock()
+}
+
+// IsDraining reports whether the Kernel is currently draining.
+func (k *Kernel) IsDraining() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.draining
+}
+
+// ActiveJobCount returns the number of currently leased jobs.
+func (k *Kernel) ActiveJobCount() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.deviceLeases)
+}
+
+// ReconcileOrphans recovers active/paused jobs left over from an unclean daemon crash.
+// Jobs with flash_lock=true are marked failed without issuing any power reset/eject;
+// rescue-held jobs are preserved; all other orphaned leases run best-effort BMC
+// CleanupMediaAndBoot (marking cleanup_pending if the BMC is unreachable) and release.
+func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
+	k.mu.Lock()
+	var orphans []AgentJob
+	for _, j := range k.jobs {
+		if isLeaseHoldingState(j.State) && j.HoldState != "rescue" {
+			orphans = append(orphans, cloneJob(j))
+		}
+	}
+	k.mu.Unlock()
+
+	recovered := 0
+	for _, orig := range orphans {
+		recovered++
+		now := time.Now().UTC()
+		k.mu.Lock()
+		j := k.jobs[orig.ID]
+		if j != nil {
+			j.State = JobStateFailed
+			j.CompletedAt = &now
+			j.UpdatedAt = now
+			delete(k.deviceLeases, j.DeviceID)
+			_ = k.persistJobLocked(j)
+		}
+		k.mu.Unlock()
+
+		if orig.FlashLock {
+			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "lease.orphan_recovered",
+				Severity: eventlog.SeverityCritical,
+				Summary:  "shoal service restarted during firmware flash; host power left untouched",
+				Data:     map[string]any{"flash_lock": true, "flash_task_uri": orig.FlashTaskURI},
+			})
+			k.events.UnpinJob(orig.ID)
+			continue
+		}
+
+		cleanErr := k.cleanupJobBMC(ctx, orig)
+		if cleanErr != nil {
+			k.markCleanupPending(ctx, orig.DeviceID, cleanErr.Error())
+		} else {
+			k.clearCleanupPending(ctx, orig.DeviceID)
+		}
+		k.teardownJobEphemeral(orig.ID, orig.Mounts)
+		k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: orig.DeviceID,
+			JobID:    orig.ID,
+			Source:   "lease",
+			Type:     "lease.orphan_recovered",
+			Severity: eventlog.SeverityWarn,
+			Summary:  "recovered orphaned job lease after daemon restart",
+			Data:     map[string]any{"cleanup_pending": cleanErr != nil},
+		})
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: orig.DeviceID,
+			JobID:    orig.ID,
+			Source:   "lease",
+			Type:     "job.failed",
+			Severity: eventlog.SeverityError,
+			Summary:  "job interrupted by daemon restart",
+		})
+		k.events.UnpinJob(orig.ID)
+	}
+	return recovered
+}
+
+func (k *Kernel) cleanupJobBMC(ctx context.Context, j AgentJob) error {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	bmc, err := k.openJobBMC(cctx, j)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+	sys, err := bmc.GetSystem(cctx, j.SystemID)
+	if err != nil {
+		return err
+	}
+	return bmc.CleanupMediaAndBoot(cctx, sys.ID)
+}
+
+// SweepPendingCleanups retries BMC VirtualMedia/BootOverride cleanup for any
+// non-leased device flagged with cleanup_pending=true.
+func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
+	if k.dir == nil {
+		return 0
+	}
+	devs, err := k.dir.ListDevices(ctx)
+	if err != nil {
+		return 0
+	}
+	cleared := 0
+	for _, dev := range devs {
+		if !dev.CleanupPending || k.HasWatch(dev.ID) {
+			continue
+		}
+		bmcURL := strings.TrimSpace(dev.BMCIP)
+		if bmcURL == "" {
+			continue
+		}
+		if !strings.HasPrefix(bmcURL, "http://") && !strings.HasPrefix(bmcURL, "https://") {
+			if k.tlsMode == "off" {
+				bmcURL = "http://" + bmcURL
+			} else {
+				bmcURL = "https://" + bmcURL
+			}
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		bmc, berr := k.openBMCWith(cctx, bmcURL, dev.CredentialRef)
+		if berr != nil {
+			cancel()
+			continue
+		}
+		sys, serr := bmc.GetSystem(cctx, "")
+		if serr == nil {
+			serr = bmc.CleanupMediaAndBoot(cctx, sys.ID)
+		}
+		_ = bmc.Close(context.Background())
+		cancel()
+		if serr == nil {
+			k.clearCleanupPending(ctx, dev.ID)
+			cleared++
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: dev.ID,
+				Source:   "lease",
+				Type:     "bmc.cleanup_recovered",
+				Severity: eventlog.SeverityInfo,
+				Summary:  fmt.Sprintf("background sweeper cleared pending BMC virtual media on %s", dev.ID),
+			})
+		}
+	}
+	return cleared
+}
+
+// RunCleanupSweeper periodically retries cleanup_pending devices until ctx is canceled.
+func (k *Kernel) RunCleanupSweeper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 60 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			k.SweepPendingCleanups(ctx)
+		}
+	}
 }
 
 func (k *Kernel) loadJobs() {
@@ -294,10 +520,15 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	sysID := strings.TrimSpace(in.SystemID)
 	credRef := ""
 
-	// Resolve device directory record if registered.
+	// Resolve device directory record if registered and enforce active-host maintenance gate.
 	if k.dir != nil {
 		if dev, ok, err := k.lookupDevice(ctx, devID); err == nil && ok {
 			devID = dev.ID
+			if (dev.LifecycleState == models.StateActive || dev.LifecycleState == models.StateProvisioned) &&
+				!dev.MaintenanceMode && !in.MaintenanceOverride &&
+				(in.AllowDisruptive || in.AllowDestructive) {
+				return StartJobResult{}, fmt.Errorf("%w: device %q is %s without maintenance_mode; enable maintenance_mode or pass maintenance_override before disruptive/destructive jobs", ErrPolicyBlocked, devID, dev.LifecycleState)
+			}
 			if bmcURL == "" && dev.BMCIP != "" {
 				if strings.HasPrefix(dev.BMCIP, "http://") || strings.HasPrefix(dev.BMCIP, "https://") {
 					bmcURL = dev.BMCIP
@@ -345,12 +576,33 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		})
 	}
 
+	idemKey := strings.TrimSpace(in.IdempotencyKey)
 	k.mu.Lock()
+	if idemKey != "" {
+		for _, existing := range k.jobs {
+			if existing.IdempotencyKey == idemKey && existing.DeviceID == devID {
+				snap := cloneJob(existing)
+				k.mu.Unlock()
+				matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
+				return StartJobResult{
+					Job:             snap,
+					MatchedGuidance: matched,
+					LatestSeq:       k.events.LatestSeq(),
+				}, nil
+			}
+		}
+	}
+	if k.draining {
+		k.mu.Unlock()
+		return StartJobResult{}, fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
+	}
 	if activeID, busy := k.deviceLeases[devID]; busy {
 		k.mu.Unlock()
 		return StartJobResult{}, fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
 	}
 	now := time.Now().UTC()
+	traceID := observability.NewTraceID()
+	rootSpanID := observability.NewSpanID()
 	j := &AgentJob{
 		ID:                      jobID,
 		DeviceID:                devID,
@@ -364,6 +616,10 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		AllowDisruptive:         in.AllowDisruptive,
 		AllowDestructive:        in.AllowDestructive,
 		AllowCredentialMutation: in.AllowCredentialMutation,
+		MaintenanceOverride:     in.MaintenanceOverride,
+		IdempotencyKey:          idemKey,
+		TraceID:                 traceID,
+		RootSpanID:              rootSpanID,
 		Plan:                    PlanLedger{Revision: 0, Tasks: []PlanTask{}},
 		CreatedAt:               now,
 		UpdatedAt:               now,
@@ -372,6 +628,11 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	k.deviceLeases[devID] = jobID
 	k.events.PinJob(jobID)
 	k.mu.Unlock()
+
+	sp := k.tracer.StartSpan(traceID, rootSpanID, jobID, devID, "job.start", "SERVER", map[string]string{
+		"shoal.intent": intent,
+	})
+	defer func() { sp.End(nil) }()
 
 	// Best-effort Redfish hardware fingerprint so guidance matches vendor/model immediately.
 	fpTags, detectedSysID := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
@@ -934,7 +1195,9 @@ func extractSecretPlaceholders(s string) []string {
 }
 
 // BlobFetch resolves a local ISO or pulls a remote artifact into CAS.
-func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, filename string) (blobstore.Meta, error) {
+func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, filename string) (_ blobstore.Meta, retErr error) {
+	sp := k.startSpan(jobID, "blob.fetch", "CLIENT", map[string]string{"shoal.blob_source": source})
+	defer func() { sp.End(retErr) }()
 	var devID string
 	if jobID != "" {
 		j, err := k.getActiveOrPausedJob(jobID)
@@ -965,8 +1228,11 @@ func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, f
 	return m, nil
 }
 
-// BlobPullOCI pulls an OCI container image to local cache and registers it as a blob.
-func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (blobstore.Meta, error) {
+// BlobPullOCI pulls an OCI container image to local cache, registers it as a blob,
+// and surfaces any org.shoal.action.* image config labels in Meta.Labels.
+func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (_ blobstore.Meta, retErr error) {
+	sp := k.startSpan(jobID, "blob.pull_oci", "CLIENT", map[string]string{"shoal.image_ref": imageRef})
+	defer func() { sp.End(retErr) }()
 	if k.imagePuller == nil {
 		return blobstore.Meta{}, fmt.Errorf("%w: OCI image puller not configured", ErrValidation)
 	}
@@ -974,7 +1240,31 @@ func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (blobs
 	if err != nil {
 		return blobstore.Meta{}, fmt.Errorf("%w: oci pull %q: %v", ErrHardware, imageRef, err)
 	}
-	return k.blobs.RegisterDiskFile(tarPath, filepath.Base(tarPath), "oci")
+	m, err := k.blobs.RegisterDiskFile(tarPath, filepath.Base(tarPath), "oci")
+	if err != nil {
+		return blobstore.Meta{}, err
+	}
+	if labels := ocipull.InspectActionLabels(tarPath); len(labels) > 0 {
+		m = k.blobs.SetLabels(m.ID, labels)
+	}
+	if jobID != "" {
+		k.blobs.Pin(jobID, m.ID)
+	}
+	return m, nil
+}
+
+// BlobEvict removes an unpinned CAS blob from disk.
+func (k *Kernel) BlobEvict(blobID string) error {
+	if err := k.blobs.Evict(blobID); err != nil {
+		if errors.Is(err, blobstore.ErrBlobPinned) {
+			return fmt.Errorf("%w: %v", ErrLeaseConflict, err)
+		}
+		if errors.Is(err, blobstore.ErrNotEvictable) {
+			return fmt.Errorf("%w: %v", ErrPolicyBlocked, err)
+		}
+		return fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	return nil
 }
 
 // BlobInspectISO indexes an ISO blob and optionally reads a text config file from inside it.
@@ -1018,7 +1308,9 @@ func (k *Kernel) BlobExpose(jobID, blobID, filename string) (string, blobstore.E
 }
 
 // ComposeISO synthesizes a zero-copy VirtualISO in RAM and mounts it on /iso/mounts/<id>.iso.
-func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (ComposeISOResult, error) {
+func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ ComposeISOResult, retErr error) {
+	sp := k.startSpan(req.JobID, "media.compose_iso", "INTERNAL", map[string]string{"shoal.base": req.Base})
+	defer func() { sp.End(retErr) }()
 	if k.virtualISOs == nil {
 		return ComposeISOResult{}, fmt.Errorf("%w: VirtualISO HTTP registry is not configured", ErrValidation)
 	}
@@ -1044,7 +1336,11 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (Compose
 		if k.liveImgDir == "" {
 			return ComposeISOResult{}, fmt.Errorf("%w: base 'shoal-live' requires SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
-		compOpts.LiveImage = &seediso.LiveImageConfig{Dir: k.liveImgDir}
+		liveDir := k.liveImgDir
+		if resolved, rerr := filepath.EvalSymlinks(liveDir); rerr == nil && resolved != "" {
+			liveDir = resolved
+		}
+		compOpts.LiveImage = &seediso.LiveImageConfig{Dir: liveDir}
 	default:
 		res, err := k.blobs.Resolve(base)
 		if err != nil {
@@ -1193,7 +1489,9 @@ func (k *Kernel) onMountBytesRead(tr *mountTracker, offset int64, n int) {
 }
 
 // MediaInsert mounts imageURL onto the leased BMC's VirtualMedia CD slot(s) and optionally sets one-time CD boot.
-func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOnce bool) (uint64, error) {
+func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOnce bool) (_ uint64, retErr error) {
+	sp := k.startSpan(jobID, "media.insert", "CLIENT", map[string]string{"shoal.boot_once": fmt.Sprintf("%v", bootOnce)})
+	defer func() { sp.End(retErr) }()
 	imageURL = strings.TrimSpace(imageURL)
 	if imageURL == "" {
 		return 0, fmt.Errorf("%w: url is required", ErrValidation)
@@ -1267,7 +1565,9 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 }
 
 // MediaEject ejects all Virtual Media and clears boot overrides on the leased BMC.
-func (k *Kernel) MediaEject(ctx context.Context, jobID string) (uint64, error) {
+func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr error) {
+	sp := k.startSpan(jobID, "media.eject", "CLIENT", nil)
+	defer func() { sp.End(retErr) }()
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
 		return 0, err
@@ -1298,7 +1598,9 @@ func (k *Kernel) MediaEject(ctx context.Context, jobID string) (uint64, error) {
 
 // VerifyBMCHygiene checks live Redfish state to prove VirtualMedia is ejected,
 // boot overrides are cleared, and no new Critical SEL entries appeared during the job.
-func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (VerificationAssertion, error) {
+func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ VerificationAssertion, retErr error) {
+	sp := k.startSpan(jobID, "verify.bmc_hygiene", "CLIENT", nil)
+	defer func() { sp.End(retErr) }()
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
 		return VerificationAssertion{}, err
@@ -1496,7 +1798,9 @@ func (k *Kernel) recordAssertion(ctx context.Context, jobID, devID, scheme strin
 
 // CompleteJob validates the VerificationReceipt gate, tears down ephemeral mounts/secrets,
 // releases the exclusive device lease, and marks the job completed.
-func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRescue bool) (AgentJob, error) {
+func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRescue bool) (_ AgentJob, retErr error) {
+	sp := k.startSpan(jobID, "job.complete", "SERVER", map[string]string{"shoal.hold_rescue": fmt.Sprintf("%v", holdRescue)})
+	defer func() { sp.End(retErr) }()
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -1559,6 +1863,7 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 		Data:     map[string]any{"hygiene_assertion_id": hygieneID, "hold_rescue": holdRescue},
 	})
 	if !holdRescue {
+		k.setDeviceRestingState(ctx, devID, models.StateActive)
 		_, _ = k.events.Append(ctx, eventlog.Event{
 			DeviceID: devID,
 			JobID:    jobID,
@@ -1567,13 +1872,50 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 			Summary:  fmt.Sprintf("released device lease on %s", devID),
 		})
 		k.events.UnpinJob(jobID)
+	} else {
+		k.setDeviceRestingState(ctx, devID, models.StateRescue)
 	}
 	return k.GetJob(jobID)
 }
 
+func (k *Kernel) setDeviceRestingState(ctx context.Context, deviceID string, state models.LifecycleState) {
+	if k.dir == nil || strings.TrimSpace(deviceID) == "" || state == "" {
+		return
+	}
+	_ = k.dir.SetLifecycle(ctx, deviceID, state)
+}
+
+func (k *Kernel) markCleanupPending(ctx context.Context, deviceID, reason string) {
+	if k.dir == nil || strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	dev, ok, err := k.lookupDevice(ctx, deviceID)
+	if err != nil || !ok {
+		return
+	}
+	dev.CleanupPending = true
+	dev.CleanupReason = strings.TrimSpace(reason)
+	_, _ = k.dir.UpsertDevice(ctx, dev)
+}
+
+func (k *Kernel) clearCleanupPending(ctx context.Context, deviceID string) {
+	if k.dir == nil || strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	dev, ok, err := k.lookupDevice(ctx, deviceID)
+	if err != nil || !ok || !dev.CleanupPending {
+		return
+	}
+	dev.CleanupPending = false
+	dev.CleanupReason = ""
+	_, _ = k.dir.UpsertDevice(ctx, dev)
+}
+
 // CancelJob aborts an active or paused job, performs best-effort BMC media cleanup
 // (respecting flash_lock), and releases the device lease.
-func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (AgentJob, error) {
+func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJob, retErr error) {
+	sp := k.startSpan(jobID, "job.cancel", "SERVER", map[string]string{"shoal.reason": reason})
+	defer func() { sp.End(retErr) }()
 	k.mu.Lock()
 	j, ok := k.jobs[strings.TrimSpace(jobID)]
 	if !ok {
@@ -1597,11 +1939,10 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (AgentJob,
 	k.mu.Unlock()
 
 	if !flashLocked {
-		if bmc, err := k.openJobBMC(ctx, jobCopy); err == nil {
-			if sys, serr := bmc.GetSystem(ctx, jobCopy.SystemID); serr == nil {
-				_ = bmc.CleanupMediaAndBoot(ctx, sys.ID)
-			}
-			_ = bmc.Close(context.Background())
+		if cerr := k.cleanupJobBMC(ctx, jobCopy); cerr != nil {
+			k.markCleanupPending(ctx, jobCopy.DeviceID, cerr.Error())
+		} else {
+			k.clearCleanupPending(ctx, jobCopy.DeviceID)
 		}
 		k.teardownJobEphemeral(jobID, mounts)
 	} else {

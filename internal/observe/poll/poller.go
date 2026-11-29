@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
@@ -41,6 +42,7 @@ type Poller struct {
 	NewBMC redfish.Factory
 	// Events is optional Core reconciler; when nil, deterministic normalizeSELEntry is used.
 	Events   reconcile.Reconciler
+	EventLog eventlog.Store
 	Watching WatchChecker
 
 	IdleInterval  time.Duration
@@ -48,10 +50,11 @@ type Poller struct {
 	MaxConcurrent int
 	SELMaxEntries int
 
-	mu      sync.Mutex
-	targets map[string]Target
-	seenSEL map[string]map[string]struct{}
-	sem     chan struct{}
+	mu        sync.Mutex
+	targets   map[string]Target
+	seenSEL   map[string]map[string]struct{}
+	lastPower map[string]string
+	sem       chan struct{}
 }
 
 // New constructs a Poller with defaults. newBMC nil → redfish.NewBMC.
@@ -72,6 +75,7 @@ func New(log *slog.Logger, store telemetry.Store, newBMC redfish.Factory) *Polle
 		SELMaxEntries: DefaultSELMaxEntries,
 		targets:       make(map[string]Target),
 		seenSEL:       make(map[string]map[string]struct{}),
+		lastPower:     make(map[string]string),
 	}
 	p.sem = make(chan struct{}, p.MaxConcurrent)
 	return p
@@ -214,6 +218,28 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			p.Log.Warn("poll write event", "device_id", t.DeviceID, "err", err.Error())
 			continue
 		}
+		if p.EventLog != nil {
+			sev := eventlog.SeverityInfo
+			switch strings.ToLower(ev.Severity) {
+			case "critical":
+				sev = eventlog.SeverityCritical
+			case "error":
+				sev = eventlog.SeverityError
+			case "warning", "warn":
+				sev = eventlog.SeverityWarn
+			}
+			_, _ = p.EventLog.Append(ctx, eventlog.Event{
+				DeviceID: t.DeviceID,
+				Source:   "bmc",
+				Type:     "bmc.sel_entry",
+				Severity: sev,
+				Summary:  ev.Message,
+				Data: map[string]any{
+					"component": ev.Component,
+					"severity":  ev.Severity,
+				},
+			})
+		}
 		out.SELNew++
 	}
 
@@ -287,6 +313,23 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 
 	if sysErr == nil && strings.TrimSpace(sys.PowerState) != "" {
 		out.PowerState = sys.PowerState
+		p.mu.Lock()
+		if p.lastPower == nil {
+			p.lastPower = make(map[string]string)
+		}
+		prevPower := p.lastPower[t.DeviceID]
+		p.lastPower[t.DeviceID] = sys.PowerState
+		p.mu.Unlock()
+		if p.EventLog != nil && prevPower != "" && !strings.EqualFold(prevPower, sys.PowerState) {
+			_, _ = p.EventLog.Append(ctx, eventlog.Event{
+				DeviceID: t.DeviceID,
+				Source:   "bmc",
+				Type:     "bmc.power_changed",
+				Severity: eventlog.SeverityInfo,
+				Summary:  fmt.Sprintf("BMC power state changed %s -> %s", prevPower, sys.PowerState),
+				Data:     map[string]any{"from": prevPower, "to": sys.PowerState},
+			})
+		}
 		if err := p.Store.WritePower(ctx, telemetry.PowerReading{
 			DeviceID: t.DeviceID, TS: now, PowerState: sys.PowerState,
 		}); err != nil {

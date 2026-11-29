@@ -34,6 +34,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("GET /v1/agent/jobs", s.handleAgentJobList)
 	s.mux.HandleFunc("POST /v1/agent/jobs", s.handleAgentJobStart)
 	s.mux.HandleFunc("GET /v1/agent/jobs/{id}", s.handleAgentJobGet)
+	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/trace", s.handleAgentJobTrace)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/complete", s.handleAgentJobComplete)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/cancel", s.handleAgentJobCancel)
 
@@ -50,6 +51,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/agent/blobs/fetch", s.handleAgentBlobFetch)
 	s.mux.HandleFunc("POST /v1/agent/blobs/pull-oci", s.handleAgentBlobPullOCI)
 	s.mux.HandleFunc("GET /v1/agent/blobs/{id}/inspect-iso", s.handleAgentBlobInspectISO)
+	s.mux.HandleFunc("DELETE /v1/agent/blobs/{id}", s.handleAgentBlobEvict)
 	s.mux.HandleFunc("POST /v1/agent/blobs/expose", s.handleAgentBlobExpose)
 
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/compose-iso", s.handleAgentMediaCompose)
@@ -101,6 +103,9 @@ func writePrimitiveErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": err.Error(), "code": "timeout"})
 	case errors.Is(err, primitives.ErrHardware):
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "hardware_error"})
+	case errors.Is(err, primitives.ErrDraining):
+		w.Header().Set("Retry-After", "30")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "draining"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
 	}
@@ -252,6 +257,9 @@ func (s *Server) handleAgentJobStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
+	if strings.TrimSpace(in.IdempotencyKey) == "" {
+		in.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
 	res, err := k.StartJob(r.Context(), in)
 	if err != nil {
 		writePrimitiveErr(w, err)
@@ -272,6 +280,24 @@ func (s *Server) handleAgentJobGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, j)
+}
+
+func (s *Server) handleAgentJobTrace(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	jobID := r.PathValue("id")
+	traceID, spans, err := k.JobTrace(jobID)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job_id":   jobID,
+		"trace_id": traceID,
+		"spans":    spans,
+	})
 }
 
 func (s *Server) handleAgentJobComplete(w http.ResponseWriter, r *http.Request) {
@@ -564,6 +590,18 @@ func (s *Server) handleAgentBlobInspectISO(w http.ResponseWriter, r *http.Reques
 		resp["file_content"] = content
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAgentBlobEvict(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	if err := k.BlobEvict(r.PathValue("id")); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"evicted": r.PathValue("id")})
 }
 
 func (s *Server) handleAgentBlobExpose(w http.ResponseWriter, r *http.Request) {

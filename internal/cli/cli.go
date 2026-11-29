@@ -16,6 +16,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
@@ -135,10 +136,14 @@ func cmdServe(args []string) int {
 	cfg.HTTPAddr = *addr
 	cfg.ISODir = *isoDir
 
-	log := newLogger(cfg.LogLevel)
+	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 
 	srvAPI := api.New(cfg, log)
+	if cfg.PprofEnabled {
+		srvAPI.WithPprof()
+		log.Warn("pprof debug endpoints enabled at /debug/pprof/")
+	}
 	secretBackend := openSecrets(cfg)
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
@@ -201,6 +206,15 @@ func cmdServe(args []string) int {
 	if gErr != nil {
 		log.Warn("guidance store unavailable", "err", gErr.Error())
 	}
+	tracer := observability.NewTracer(cfg.OTLPEndpoint, cfg.TraceRingSize, Version, log)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		tracer.Close(flushCtx)
+	}()
+	if cfg.OTLPEndpoint != "" {
+		log.Info("OTLP trace exporter enabled", "endpoint", cfg.OTLPEndpoint, "ring_size", cfg.TraceRingSize)
+	}
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                log,
 		JobsDir:            jobsDir(cfg),
@@ -223,11 +237,20 @@ func cmdServe(args []string) int {
 		CAFile:             cfg.RedfishCAFile,
 		DefaultBMCUsername: cfg.BMCUsername,
 		DefaultBMCPassword: cfg.BMCPassword,
+		Tracer:             tracer,
 	})
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
+		reconciled := primKernel.ReconcileOrphans(ctx)
+		if reconciled > 0 {
+			log.Info("reconciled orphaned agent leases on startup", "count", reconciled)
+		}
+		go primKernel.RunCleanupSweeper(ctx, 60*time.Second)
 		srvAPI.WithPrimitives(primKernel)
+		srvAPI.WithDrainHook(func() {
+			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
+		})
 		log.Info("primitives kernel enabled")
 	}
 
@@ -262,6 +285,7 @@ func cmdServe(args []string) int {
 		if primKernel != nil {
 			poller.Watching = primKernel
 		}
+		poller.EventLog = evStore
 		if rec != nil {
 			poller.Events = rec
 		}
@@ -310,6 +334,21 @@ func cmdServe(args []string) int {
 
 	select {
 	case <-ctx.Done():
+		if primKernel != nil {
+			primKernel.SetDraining(true)
+			if active := primKernel.ActiveJobCount(); active > 0 && cfg.DrainTimeout > 0 {
+				log.Info("draining active jobs before shutdown", "active_jobs", active, "timeout", cfg.DrainTimeout.String())
+				deadline := time.Now().Add(cfg.DrainTimeout)
+				ticker := time.NewTicker(500 * time.Millisecond)
+				for primKernel.ActiveJobCount() > 0 && time.Now().Before(deadline) {
+					<-ticker.C
+				}
+				ticker.Stop()
+				if rem := primKernel.ActiveJobCount(); rem > 0 {
+					log.Warn("drain timeout reached with active jobs still running", "active_jobs", rem)
+				}
+			}
+		}
 		log.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -408,6 +447,10 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 }
 
 func newLogger(level string) *slog.Logger {
+	return newLoggerWithFormat(level, os.Getenv("SHOAL_LOG_FORMAT"))
+}
+
+func newLoggerWithFormat(level, format string) *slog.Logger {
 	var lv slog.Level
 	switch level {
 	case "debug":
@@ -419,9 +462,15 @@ func newLogger(level string) *slog.Logger {
 	default:
 		lv = slog.LevelInfo
 	}
-	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
+	opts := &slog.HandlerOptions{
 		Level:       lv,
 		ReplaceAttr: redact.ReplaceAttr,
-	})
+	}
+	var h slog.Handler
+	if strings.EqualFold(strings.TrimSpace(format), "text") {
+		h = slog.NewTextHandler(os.Stderr, opts)
+	} else {
+		h = slog.NewJSONHandler(os.Stderr, opts)
+	}
 	return slog.New(h)
 }

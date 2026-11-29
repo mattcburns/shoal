@@ -20,6 +20,7 @@ var (
 	ErrNotFound      = errors.New("not_found")        // HTTP 404, CLI exit 2
 	ErrTimeout       = errors.New("timeout")          // HTTP 504, CLI exit 5
 	ErrHardware      = errors.New("hardware_error")   // HTTP 502, CLI exit 6
+	ErrDraining      = errors.New("draining")         // HTTP 503, CLI exit 6
 )
 
 // ControlTransport identifies how Shoal reaches a target machine.
@@ -146,6 +147,10 @@ type AgentJob struct {
 	AllowDisruptive         bool                    `json:"allow_disruptive"`
 	AllowDestructive        bool                    `json:"allow_destructive"`
 	AllowCredentialMutation bool                    `json:"allow_credential_mutation"`
+	MaintenanceOverride     bool                    `json:"maintenance_override,omitempty"`
+	IdempotencyKey          string                  `json:"idempotency_key,omitempty"`
+	TraceID                 string                  `json:"trace_id,omitempty"`
+	RootSpanID              string                  `json:"root_span_id,omitempty"`
 	FlashLock               bool                    `json:"flash_lock"`
 	FlashTaskURI            string                  `json:"flash_task_uri,omitempty"`
 	FingerprintTags         []string                `json:"fingerprint_tags,omitempty"`
@@ -175,6 +180,8 @@ type StartJobInput struct {
 	AllowDisruptive         bool             `json:"allow_disruptive"`
 	AllowDestructive        bool             `json:"allow_destructive"`
 	AllowCredentialMutation bool             `json:"allow_credential_mutation"`
+	MaintenanceOverride     bool             `json:"maintenance_override,omitempty"`
+	IdempotencyKey          string           `json:"idempotency_key,omitempty"`
 }
 
 // StartJobResult returns the newly leased AgentJob plus matched in-context guidance.

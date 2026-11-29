@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/pprof"
 
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
@@ -29,6 +30,23 @@ type Server struct {
 	poll       DevicePoll
 	directory  directory.Store
 	primitives *primitives.Kernel
+	onDrain    func()
+}
+
+// WithDrainHook registers a callback invoked when POST /v1/admin/drain is called.
+func (s *Server) WithDrainHook(fn func()) *Server {
+	s.onDrain = fn
+	return s
+}
+
+// WithPprof mounts Go net/http/pprof endpoints under /debug/pprof/ behind API auth.
+func (s *Server) WithPprof() *Server {
+	s.mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+	s.mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+	s.mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+	s.mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+	s.mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
+	return s
 }
 
 // New constructs a Server with routes registered.
@@ -58,6 +76,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/discover/confirm", s.handleDiscoverConfirm)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)
 	s.mux.HandleFunc("POST /v1/devices", s.handleCreateDevice)
+	s.mux.HandleFunc("PATCH /v1/devices/{id}/state", s.handlePatchDeviceState)
 	s.mux.HandleFunc("GET /v1/devices/{id}/status", s.handleDeviceStatus)
 	s.mux.HandleFunc("GET /v1/devices/{id}/events", s.handleDeviceEvents)
 	s.mux.HandleFunc("GET /v1/devices/{id}/jobs", s.handleDeviceJobs)
@@ -67,6 +86,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/devices/{id}/poll", s.handleDevicePoll)
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
+	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.registerPrimitiveRoutes()
 }
 
@@ -77,9 +97,31 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
+	if s.primitives != nil && s.primitives.IsDraining() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status":      "draining",
+			"active_jobs": s.primitives.ActiveJobCount(),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
 		"store":  "local",
+	})
+}
+
+func (s *Server) handleAdminDrain(w http.ResponseWriter, _ *http.Request) {
+	active := 0
+	if s.primitives != nil {
+		s.primitives.SetDraining(true)
+		active = s.primitives.ActiveJobCount()
+	}
+	if s.onDrain != nil {
+		s.onDrain()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      "draining",
+		"active_jobs": active,
 	})
 }
 

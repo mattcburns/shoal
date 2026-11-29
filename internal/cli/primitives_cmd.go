@@ -219,6 +219,8 @@ func cmdAgentJob(args []string) int {
 		disrupt := fs.Bool("allow-disruptive", false, "allow host resets, boot overrides, and BIOS/storage changes")
 		destruct := fs.Bool("allow-destructive", false, "allow disk wipes and volume deletes")
 		credMut := fs.Bool("allow-credential-mutation", false, "allow BMC AccountService password updates")
+		maintOverride := fs.Bool("maintenance-override", false, "override active-host maintenance_mode gate")
+		idemKey := fs.String("idempotency-key", "", "optional idempotency key for safe retries")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -234,6 +236,8 @@ func cmdAgentJob(args []string) int {
 			AllowDisruptive:         *disrupt,
 			AllowDestructive:        *destruct,
 			AllowCredentialMutation: *credMut,
+			MaintenanceOverride:     *maintOverride,
+			IdempotencyKey:          *idemKey,
 		})
 
 	case "status":
@@ -674,8 +678,22 @@ func cmdBlob(args []string) int {
 			"filename": *name,
 		})
 
+	case "evict":
+		fs := flag.NewFlagSet("blob evict", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		blobID := fs.String("blob", "", "blob ID to evict from CAS cache")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *blobID == "" && fs.NArg() > 0 {
+			*blobID = fs.Arg(0)
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Second)
+		return c.doJSON(http.MethodDelete, "/v1/agent/blobs/"+url.PathEscape(*blobID), nil)
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 }
