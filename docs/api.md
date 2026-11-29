@@ -62,9 +62,13 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`POST /v1/agent/jobs/{id}/guest/boot-live`** — Compose `shoal-live` VirtualISO (with overlays + `shoal/guestd.json`), attach Virtual Media, power on / restart host, and wait for `GUEST_READY` over SOL.
 - **`POST /v1/agent/jobs/{id}/guest/rpc`** — Framed full-duplex SOL JSON-RPC to `shoal-guestd` (`ping`, `exec` with optional air-gapped `container_tar`, `stream_image` for `.raw`/`.gz`/`.bz2`/`.zst`, `put_file`, `get_file`).
 
-### OOB Verification & Guidance Store (`/v1/agent/*`)
+### OOB Verification, Guidance & Operator Scripts (`/v1/agent/*`)
 - **`POST /v1/agent/jobs/{id}/verify/bmc-hygiene`** (`oob.bmc_hygiene`), **`POST /v1/agent/jobs/{id}/verify/redfish`** (`oob.redfish`), **`POST /v1/agent/jobs/{id}/verify/inband`** (`oob.inband_guest`: `file_exists`, `file_sha256`, `file_contains`, `json_valid`, `gpt_or_mbr`, `partlabel_exists`, `cmd_zero`), **`POST /v1/agent/jobs/{id}/verify/boot-evidence`** (`oob.sol` / `oob.kvm`).
 - **`GET /v1/agent/jobs/{id}/guidance`**, **`GET /v1/agent/guidance[?q=...&tags=...]`**, **`GET /v1/agent/guidance/{id}`**, **`POST /v1/agent/guidance`** (saves Markdown `quirk` or verified `runbook` under `SHOAL_DATA_DIR/knowledge/`), **`POST /v1/agent/guidance/{id}/feedback`** (`helped` | `outdated`).
+- **`GET /v1/agent/scripts/schema`** — Embedded Draft 2020-12 JSON Schema (`script.v1.json`) for operator scripts.
+- **`GET /v1/agent/scripts[?tag=...]`**, **`GET /v1/agent/scripts/{id}`** — List or inspect built-in Layer 0 seed packs (`inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`) and local Layer 2 overrides (`$SHOAL_DATA_DIR/scripts/`).
+- **`POST /v1/agent/scripts/validate`**, **`POST /v1/agent/scripts`**, **`DELETE /v1/agent/scripts/{id}`** — Validate, save, or delete Layer 2 operator scripts + companion `files/`.
+- **`POST /v1/agent/scripts/{id}/run`** — Execute a validated script directly on the Primitives Kernel with automatic `PlanLedger` checkpointing, `{{param.*}}`/`{{var.*}}`/`{{secret.*}}` interpolation, and optional `"on_error": "pause"` agent handoff.
 
 ---
 

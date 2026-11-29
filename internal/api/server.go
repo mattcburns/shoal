@@ -12,6 +12,7 @@ import (
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 // maxListLimit bounds the ?limit= query param on list endpoints (device jobs,
@@ -28,9 +29,11 @@ type Server struct {
 	power      DevicePower
 	creds      DeviceCredentials
 	poll       DevicePoll
-	directory  directory.Store
-	primitives *primitives.Kernel
-	onDrain    func()
+	directory    directory.Store
+	primitives   *primitives.Kernel
+	scriptStore  *script.Store
+	scriptRunner *script.Runner
+	onDrain      func()
 }
 
 // WithDrainHook registers a callback invoked when POST /v1/admin/drain is called.
@@ -88,6 +91,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.registerPrimitiveRoutes()
+	s.registerScriptRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 // Version is the application version string (overridable via -ldflags).
@@ -71,6 +73,8 @@ func Run(args []string) int {
 		return cmdVerify(args[1:])
 	case "guidance":
 		return cmdGuidance(args[1:])
+	case "script":
+		return cmdScript(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -105,6 +109,7 @@ Primitives Kernel (CLI -> shoal serve):
   guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
   guidance   In-context memory: match | search | get | save | feedback
+  script     Portable operator scripts: schema | list | show | validate | save | run | delete
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -251,6 +256,17 @@ func cmdServe(args []string) int {
 		srvAPI.WithDrainHook(func() {
 			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
 		})
+		if scStore, scErr := script.NewStore(filepath.Join(cfg.DataDir, "scripts")); scErr != nil {
+			log.Warn("script store unavailable", "err", scErr.Error())
+		} else {
+			scRunner := &script.Runner{
+				Store:   scStore,
+				Kernel:  primKernel,
+				Secrets: secretBackend,
+			}
+			srvAPI.WithScripts(scStore, scRunner)
+			log.Info("operator script store enabled", "count", len(scStore.List("")))
+		}
 		log.Info("primitives kernel enabled")
 	}
 

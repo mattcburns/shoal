@@ -1,0 +1,142 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "deploy-ubuntu-cloud",
+  "version": "1.0.0",
+  "title": "Provision Ubuntu 24.04 Cloud Image via Zero-Copy VirtualISO + SOL",
+  "description": "Streams an Ubuntu 24.04 cloud image directly from zero-copy VirtualMedia to local disk, writes a NoCloud CIDATA seed partition, verifies disk state in-band, ejects media, reboots, and confirms login prompt over SOL.",
+  "tags": ["os:ubuntu-24.04", "os:ubuntu", "transport:oob_bmc"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "hostname": {
+      "type": "string",
+      "required": true,
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "Target Linux hostname."
+    },
+    "image_src": {
+      "type": "string",
+      "default": "ubuntu-24.04-cloudimg-amd64.raw.gz",
+      "description": "Local ISO dir filename or HTTP(S) URL of Ubuntu cloud raw.gz image."
+    },
+    "ssh_pubkey": {
+      "type": "string",
+      "default": "",
+      "description": "Optional SSH authorized_key for the ubuntu user."
+    }
+  },
+  "steps": [
+    {
+      "id": "fetch-os",
+      "title": "Resolve Ubuntu cloud image artifact",
+      "primitive": "blob.fetch",
+      "with": { "source": "{{param.image_src}}" },
+      "register": { "os_blob": "$.blob.blob_id" }
+    },
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-guestd with zero-copy OS overlay",
+      "primitive": "guest.boot-live",
+      "with": {
+        "overlays": [
+          { "iso_path": "images/os.raw.gz", "blob_id": "{{var.os_blob}}" },
+          { "iso_path": "shoal/seed-cidata.sh", "file": "files/seed-cidata.sh" }
+        ],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "select-disk",
+      "title": "Select target boot disk inside live Linux",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["-ceu", "lsblk -dnbo PATH,SIZE,TYPE | awk '$3==\"disk\"{print $1}' | head -n1"]
+      },
+      "register": { "target_disk": "$.response.stdout_trimmed" }
+    },
+    {
+      "id": "stream-os",
+      "title": "Stream Ubuntu cloud image to target disk",
+      "primitive": "guest.stream-image",
+      "with": { "source": "/cdrom/images/os.raw.gz", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "seed-cidata",
+      "title": "Create 32 MiB CIDATA NoCloud partition and mount",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["/cdrom/shoal/seed-cidata.sh", "{{var.target_disk}}"]
+      }
+    },
+    {
+      "id": "write-metadata",
+      "title": "Write NoCloud meta-data",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cidata/meta-data", "file": "files/meta-data.tmpl" }
+    },
+    {
+      "id": "write-userdata",
+      "title": "Write cloud-config user-data",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cidata/user-data", "file": "files/user-data.yaml.tmpl" }
+    },
+    {
+      "id": "write-netcfg",
+      "title": "Write optional:true network-config",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cidata/network-config", "file": "files/network-config.yaml" }
+    },
+    {
+      "id": "verify-disk",
+      "title": "Verify GPT and CIDATA seed before reboot",
+      "primitive": "verify.inband",
+      "with": {
+        "checks": [
+          { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
+          { "kind": "partlabel_exists", "path": "cidata" },
+          { "kind": "file_exists", "path": "/mnt/cidata/user-data" }
+        ]
+      }
+    },
+    {
+      "id": "unmount-sync",
+      "title": "Sync and unmount CIDATA",
+      "primitive": "guest.exec",
+      "with": { "command": "sh", "args": ["-ceu", "sync && umount /mnt/cidata && sync"] }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "host-restart",
+      "title": "Restart host to boot Ubuntu from local disk",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceRestart" }
+    },
+    {
+      "id": "wait-login",
+      "title": "Wait for Ubuntu login prompt over SOL",
+      "primitive": "console.expect",
+      "with": {
+        "patterns": ["{{param.hostname}} login:"],
+        "error_patterns": ["Kernel panic"],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "verify-final",
+      "title": "Record OOB boot evidence and BMC hygiene receipt",
+      "primitive": "verify.all-oob",
+      "with": { "sol_pattern": "{{param.hostname}} login:" }
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}
