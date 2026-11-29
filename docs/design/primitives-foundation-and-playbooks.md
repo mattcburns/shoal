@@ -13,7 +13,7 @@ Live KVM bare-metal validation ([primitives-kernel.md](../primitives-kernel.md#9
 1. **Composable primitives + an AI agent shine on the "0 → 1" problem:** When facing a brand-new server model, unfamiliar BMC firmware, heterogeneous disk/RAID layouts (`DELLBOSS` vs. `LOGICAL VOLUME` vs. `NVMe` vs. `VirtIO`), or new OS installers, inspecting live hardware in `7ms` over SOL (`shoal guest exec -- lsblk -J`) and iterating in RAM beats pre-boot Go workflow DSLs every time.
 2. **Deterministic replay shines on the "1 → 1,000" problem:** Once a sequence is proven and verified on a hardware/OS combination, re-running LLM reasoning across 200 identical nodes wastes tokens, adds turn latency, and introduces unnecessary variance — yet encoding that sequence in Go would defeat the agility we just gained.
 
-The natural architecture is **not** two competing engines (`internal/deploy/job` vs. `internal/primitives`), but **one Primitives Kernel** with a clean graduation lifecycle:
+The natural architecture is **one Primitives Kernel** (`internal/primitives`) with a clean graduation lifecycle:
 
 ```mermaid
 flowchart LR
@@ -28,17 +28,15 @@ flowchart LR
 
 ---
 
-## 2. Pillar 1: Make the Primitives Kernel the Single Foundation
+## 2. Pillar 1: Fleet Lifecycle & Resilience on the Single Primitives Kernel
 
-Today, `shoal serve` runs two provisioning paths side-by-side:
-- **Legacy Prescriptive Engine (`internal/deploy/job` + `/v1/jobs` + `shoal deploy`):** Fixed stage orchestrator (`simulate`, `wipe`, `image_write`, `scripted_iso`, `operator_iso`) backed by `internal/deploy/jobstore` and `internal/common/telemetry`.
-- **Primitives Capability Kernel (`internal/primitives` + `/v1/agent/*` + `/v1/events/*`):** Lease/safety kernel, segmented `eventlog`, CAS/RAM `blobstore`, zero-copy `ComposeVirtualISO` overlays, full-duplex `shoal-guestd` SOL RPC, and `VerificationReceipt` verifiers.
+`shoal serve` runs on a **single execution foundation** (`internal/primitives.Kernel` + `/v1/agent/*` + `/v1/events/*`): lease/safety kernel, segmented `eventlog`, CAS/RAM `blobstore`, zero-copy `ComposeVirtualISO` overlays, full-duplex `shoal-guestd` SOL RPC, and `VerificationReceipt` verifiers.
 
-### Consolidation Plan
-Everything in the legacy engine is strictly a subset of a 5–8 call primitive sequence. Retiring the parallel orchestrator simplifies the codebase and gives every job identical safety, observability, and UI visibility:
+### Next-Milestone Kernel Hardening
+Every agentic and scripted job shares identical safety, resilience, and observability guarantees:
 
-1. **Unify Job, Event & Fleet Pool State on `Kernel`:**
-   - Promote `AgentJob` (with `PlanLedger`, `StartSeq`/`LatestSeq`, and `VerificationReceipt`) to the single canonical job model in `shoal serve`.
+1. **Fleet Resting States & Maintenance Gate on `Kernel`:**
+   - `AgentJob` (with `PlanLedger`, `StartSeq`/`LatestSeq`, and `VerificationReceipt`) is the single canonical job model in `shoal serve`.
    - Maintain **Fleet Resting States** on `DeviceIdentity` (`enroll` → `manageable` → `available` → `active`, plus `rescue` and `failed`) alongside an orthogonal **`maintenance_mode: bool`** (`maintenance_reason: string`) flag:
      - While an active job holds the Kernel lease (`deviceLeases`), the job owns transitional progress via `PlanLedger` (no rigid stage-engine enum needed).
      - If `device.state == "active"` and `maintenance_mode == false`, `Kernel.StartJob` automatically blocks `-allow-destructive` / `-allow-disruptive` unless an explicit deprovision/maintenance override is passed — preventing an AI agent or script from accidentally wiping a live production workload.
@@ -47,11 +45,8 @@ Everything in the legacy engine is strictly a subset of a 5–8 call primitive s
 2. **Startup Orphan Reconciliation, `cleanup_pending` & Graceful Drain on `Kernel`:**
    - Extend `shoal serve` startup reconciliation ([resilience-and-failure-modes.md](./resilience-and-failure-modes.md)) to scan active `AgentJob` leases interrupted by an unclean crash: re-attach persisted `redfish_task_uri` for in-flight OOB flashes; hold power untouched if `flash_lock == true`; otherwise run `CleanupMediaAndBoot`, append `lease.orphan_recovered` + `job.failed`, and release the lease.
    - Persist `cleanup_pending: true` + background retry sweeper if a BMC is temporarily unreachable at job exit, and integrate `VirtualISO` HTTP `Range` stream refcounts with `/readyz` graceful `SIGTERM` drain.
-3. **Web UI (`/ui/*`) & Pure-Go OTLP Tracing Powered by `PlanLedger` + `eventlog`:**
-   - Update `/ui/` Device & Job views to render fleet resting states, the live `PlanLedger` checklist, real-time `eventlog` timeline (`media.first_byte_read`, `media.progress`, `guest.rpc_completed`, `verify.assertion_recorded`), live sanitized SOL console tail, and final `VerificationReceipt` badge — regardless of whether the job is driven by Gemini CLI, a human operator, or a deterministic Script.
+3. **Pure-Go OTLP Tracing Powered by `PlanLedger` + `eventlog`:**
    - Emit pure-Go W3C OTLP/HTTP spans + local 200-trace ring buffer (`GET /v1/agent/jobs/{id}/trace`) per `Kernel` primitive call and `shoal-guestd` RPC ([app-observability.md](./app-observability.md)).
-4. **Re-express `shoal deploy` / `deprovision` as Built-in `Layer 0` Scripts:**
-   - Keep ergonomic top-level shortcuts (`shoal deploy`, `shoal deprovision`) as thin aliases invoking standard `Layer 0` entries in the Script Store ([os-provisioning-recipes.md](./os-provisioning-recipes.md)), deleting ~2,000 lines of duplicate stage/media/SOL orchestration in `internal/deploy/job`.
 
 ---
 
@@ -85,7 +80,7 @@ Agentic mode does not need to compete with static automation on homogeneous bulk
 Scripts should **not** be host-side `bash` or `python` files. If scripts were raw host shell scripts:
 1. They would break Shoal's cross-platform guarantee (**Windows PowerShell, macOS, and Linux**).
 2. Distributing executable host scripts across `shoal serve` instances would create a remote-code-execution (RCE) surface on the control plane.
-3. Host-side scripts running outside `shoal serve` cannot survive client disconnects, render structured step progress in `/ui/`, or hand off cleanly to an agent mid-run.
+3. Host-side scripts running outside `shoal serve` cannot survive client disconnects, record structured `PlanLedger` checkpoints in `eventlog`, or hand off cleanly to an agent mid-run.
 
 Instead, a **Shoal Script** uses a **directory-per-script `script.json` + `files/` layout (`~/.shoal/scripts/<id>/`)** whose steps invoke the exact `Primitives Kernel` operations already compiled into `shoal serve`:
 
@@ -335,7 +330,7 @@ Every `.tar.gz` bundle carries a root `manifest.json` tracking **three distinct 
 ### Milestone A — Kernel Consolidation, Resilience & Observability (Single Foundation)
 1. Add `DeviceIdentity` fleet resting states (`enroll`, `manageable`, `available`, `active`, `rescue`, `failed`) + `maintenance_mode` safety gate in `Kernel.StartJob`, wire `observe/poll` edge events into `eventlog`, and add `blobstore` LRU/free-space/SSRF guards + `org.shoal.action.*` OCI label surfacing on `blob.pull-oci`.
 2. Add startup orphan `AgentJob` lease recovery (`redfish_task_uri` re-attach + `flash_lock` guard), `cleanup_pending` background sweeper, `Idempotency-Key`, and graceful `SIGTERM` HTTP `Range` stream drain.
-3. Point `/ui/*` Web UI and pure-Go OTLP/HTTP tracing + local trace ring (`GET /v1/agent/jobs/{id}/trace`) at `Kernel`, and retire `internal/deploy/job`'s duplicate stage runner.
+3. Add pure-Go OTLP/HTTP tracing + local trace ring (`GET /v1/agent/jobs/{id}/trace`) across `Kernel` primitive calls and `shoal-guestd` RPCs.
 
 ### Milestone B — Portable Script Store (`shoal script`) & Target-OS Seed Packs
 1. Add embedded `prompts/schemas/script.v1.json` + `internal/primitives/script` (`script.json` + `files/` loader, two-layer schema + semantic DAG/capability validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, and `-on-error pause` agent handoff).

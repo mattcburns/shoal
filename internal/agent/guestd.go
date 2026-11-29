@@ -447,17 +447,23 @@ func (d *GuestDaemon) execCmd(ctx context.Context, req GuestRPCRequest) GuestRPC
 	errBuf.max = maxExecCaptureBytes
 
 	if strings.TrimSpace(req.ContainerTar) != "" {
-		runner := &PodmanRunner{Stdout: &outBuf, Stderr: &errBuf}
-		if pr, ok := d.Runner.(*PodmanRunner); ok && pr != nil && pr.Binary != "" {
-			runner.Binary = pr.Binary
-		}
-		vars := loadVars(d.WorkDir)
-		err := runner.Run(ctx, Step{
+		spec := ContainerSpec{
 			Name:  req.ID,
 			Image: req.ContainerTar,
 			Args:  append([]string{req.Command}, req.Args...),
 			Env:   req.Env,
-		}, d.WorkDir, vars)
+		}
+		vars := loadVars(d.WorkDir)
+		var err error
+		if d.Runner != nil && func() bool { _, isPodman := d.Runner.(*PodmanRunner); return !isPodman }() {
+			err = d.Runner.Run(ctx, spec, d.WorkDir, vars)
+		} else {
+			runner := &PodmanRunner{Stdout: &outBuf, Stderr: &errBuf}
+			if pr, ok := d.Runner.(*PodmanRunner); ok && pr != nil && pr.Binary != "" {
+				runner.Binary = pr.Binary
+			}
+			err = runner.Run(ctx, spec, d.WorkDir, vars)
+		}
 		code := exitCodeFromErr(err)
 		return GuestRPCResponse{
 			OK:        err == nil,

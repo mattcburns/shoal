@@ -9,13 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
-	"github.com/mattcburns/shoal/internal/common/jobport"
-	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
@@ -23,16 +23,11 @@ import (
 	"github.com/mattcburns/shoal/internal/core/ai"
 	"github.com/mattcburns/shoal/internal/core/fewshot"
 	"github.com/mattcburns/shoal/internal/core/ocr"
-	"github.com/mattcburns/shoal/internal/core/profile"
 	"github.com/mattcburns/shoal/internal/core/reconcile"
-	"github.com/mattcburns/shoal/internal/deploy/job"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
-	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/ui"
 )
 
 // Version is the application version string (overridable via -ldflags).
@@ -49,14 +44,10 @@ func Run(args []string) int {
 		return cmdVersion(os.Stdout)
 	case "serve":
 		return cmdServe(args[1:])
-	case "deploy":
-		return cmdDeploy(args[1:])
 	case "discover":
 		return cmdDiscover(args[1:])
 	case "observe":
 		return cmdObserve(args[1:])
-	case "profile":
-		return cmdProfile(args[1:])
 	case "primitives":
 		return cmdPrimitives(args[1:])
 	case "job":
@@ -97,13 +88,11 @@ Usage:
 
 Commands:
   version    Print version and exit
-  serve      Run the HTTP API and built-in Web UI (/ui/)
-  deploy     Provisioning: run | status | cancel | deprovision
+  serve      Run the HTTP API (/v1/*) and built-in ISO/VirtualISO server (/iso/)
   discover   Assets: probe | ingest | confirm
   observe    Monitoring: status | poll | ocr | power
-  profile    Profiles: generate | save | show | list | approve
 
-Agentic Primitives (CLI -> shoal serve):
+Primitives Kernel (CLI -> shoal serve):
   primitives Self-discovery: list | describe <name>
   job        Device lease & receipt: start | status | list | complete | cancel
   events     Causal event stream: since | wait | history
@@ -117,11 +106,10 @@ Agentic Primitives (CLI -> shoal serve):
   guidance   In-context memory: match | search | get | save | feedback
 
 Examples:
-  shoal serve -addr :8088
+  shoal serve -addr :8088 -iso-dir ./isos
   shoal discover probe -bmc-url https://192.168.1.100 -bmc-user root -bmc-pass …
-  shoal discover ingest -kind redfish_json -file dump.json -bmc-ip 192.168.1.100
   shoal observe poll -device-id node-1 -bmc-url https://192.168.1.100
-  shoal deploy run -device-id node-1 -bmc-url https://192.168.1.100 -iso-url http://192.168.1.10:8080/os.iso
+  shoal job start -device node-1 -intent "Provision Ubuntu 24.04" -allow-disruptive -allow-destructive
 `)
 }
 
@@ -154,11 +142,6 @@ func cmdServe(args []string) int {
 	secretBackend := openSecrets(cfg)
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
-		// Non-fatal: the device directory backs optional lifecycle/identity
-		// sync (NetBox field, discover upsert); a directory that failed to
-		// open (e.g. an unwritable SHOAL_DEVICE_STORE_DIR) shouldn't take
-		// down the whole server, matching every other optional store below
-		// (fewshot/profile/telemetry all log.Warn and continue).
 		log.Warn("device directory unavailable", "err", err.Error())
 		dirStore = nil
 	}
@@ -198,13 +181,6 @@ func cmdServe(args []string) int {
 	srvAPI.WithDiscover(disc)
 	log.Info("discover API enabled", "ai", rec != nil)
 
-	// Hoisted so the ui.Server wiring below (after this if/else) can reuse
-	// whichever of these the job-store branch actually built, without the UI
-	// package reaching into api.Server's unexported fields.
-	var profStore profile.Store
-	var orch *job.Orchestrator
-	var obsSvc *observe.Service
-	var pollSvc api.DevicePoll
 	virtISOs := api.NewVirtualISORegistry()
 	imgPuller := openImagePuller(cfg)
 
@@ -227,7 +203,7 @@ func cmdServe(args []string) int {
 	}
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                log,
-		JobsDir:            agentJobsDir(cfg),
+		JobsDir:            jobsDir(cfg),
 		Events:             evStore,
 		Blobs:              blobStore,
 		Guidance:           guidStore,
@@ -252,162 +228,66 @@ func cmdServe(args []string) int {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
 		srvAPI.WithPrimitives(primKernel)
-		log.Info("agentic primitives kernel enabled")
+		log.Info("primitives kernel enabled")
 	}
 
-	store, closer, err := openJobStore(cfg)
-	if err != nil {
-		log.Warn("job store unavailable for API", "err", err.Error())
+	var telemStore telemetry.Store
+	if ts, tCloser, err := openTelemetryStore(cfg); err != nil {
+		log.Error("telemetry store open failed; observe events/poll disabled", "err", err.Error())
 	} else {
-		if closer != nil {
-			defer closer()
+		if tCloser != nil {
+			defer tCloser()
 		}
-		srvAPI.WithJobStore(store)
-		// Wire Orchestrator so cancel works and orphans are reconciled on boot.
-		watchSvc := sol.NewWatchService(log, nil)
-		watchSvc.NewTransport = sol.NewTransportFactory(
-			sol.RedfishSOLConfig{
-				NewBMC:   redfish.NewBMC,
-				Secrets:  secretBackend,
-				AuthMode: cfg.RedfishAuthMode,
-				TLSMode:  cfg.RedfishTLSMode,
-				CAFile:   cfg.RedfishCAFile,
-			},
-		)
-		if cfg.ProfileDir != "" {
-			if st, err := profile.NewFileStore(cfg.ProfileDir); err != nil {
-				log.Warn("profile store unavailable", "err", err.Error())
-			} else {
-				profStore = st
-				log.Info("profile store enabled", "dir", cfg.ProfileDir)
-			}
-		}
-		srvAPI.WithProfiles(profStore)
-		var telemStore telemetry.Store
-		if ts, tCloser, err := openTelemetryStore(cfg); err != nil {
-			log.Error("telemetry store open failed; observe events/poll and job_log disabled", "err", err.Error())
-		} else {
-			if tCloser != nil {
-				defer tCloser()
-			}
-			telemStore = ts
-		}
-		orchOpts := job.Options{
-			Log:                    log,
-			Store:                  store,
-			Secrets:                secretBackend,
-			NewBMC:                 redfish.NewBMC,
-			Watches:                watchSvc,
-			Directory:              dirStore,
-			Telemetry:              telemStore,
-			Profiles:               profStore,
-			ISOBaseURL:             cfg.ISOBaseURL,
-			ISODir:                 cfg.ISODir,
-			LiveImageDir:           cfg.LiveImageDir,
-			ISODebugDir:            cfg.ISODebugDir,
-			VirtualISOs:            virtISOs,
-			ImagePuller:            openImagePuller(cfg),
-			AuthMode:               cfg.RedfishAuthMode,
-			TLSMode:                cfg.RedfishTLSMode,
-			CAFile:                 cfg.RedfishCAFile,
-			ReconcileFailOrphan:    cfg.ReconcileFailOrphans,
-			DefaultSerialTransport: cfg.SerialTransport,
-			DefaultBMCUsername:     cfg.BMCUsername,
-			DefaultBMCPassword:     cfg.BMCPassword,
-		}
-		orch = job.NewOrchestrator(orchOpts)
-		defer orch.Stop()
-		watchSvc.SetProgress(eventProgressTee{inner: orch.ProgressPort(), events: evStore})
-		srvAPI.WithJobCanceler(orch)
-		srvAPI.WithJobStarter(orch)
-		if err := orch.ReconcileOrphans(ctx); err != nil {
-			log.Warn("orphan reconcile", "err", err.Error())
-		}
+		telemStore = ts
+	}
 
-		obsSvc = observe.New(log, store, telemStore, watchSvc)
-		srvAPI.WithObserve(obsSvc)
-		log.Info("observe device status API enabled", "telemetry", telemStore != nil)
+	var jobSource observe.JobSource
+	var watchState observe.WatchState
+	if primKernel != nil {
+		jobSource = primKernel
+		watchState = primKernel
+	}
+	obsSvc := observe.New(log, jobSource, telemStore, watchState)
+	srvAPI.WithObserve(obsSvc)
+	log.Info("observe device status API enabled", "telemetry", telemStore != nil)
 
-		// Background SEL/sensor poll only with durable telemetry.
-		if telemStore != nil {
-			poller := poll.New(log, telemStore, redfish.NewBMC)
-			if cfg.PollIdleInterval > 0 {
-				poller.IdleInterval = cfg.PollIdleInterval
-			}
-			if cfg.PollWatchInterval > 0 {
-				poller.WatchInterval = cfg.PollWatchInterval
-			}
-			poller.Watching = watchSvc
-			// Use real Core reconciler when AI is configured; else deterministic poll path.
-			if rec != nil {
-				poller.Events = rec
-			}
-			seedPollTargets(ctx, poller, store, cfg, secretBackend)
-			go func() {
-				ticker := time.NewTicker(30 * time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-ticker.C:
-						seedPollTargets(ctx, poller, store, cfg, secretBackend)
-					}
+	if telemStore != nil {
+		poller := poll.New(log, telemStore, redfish.NewBMC)
+		if cfg.PollIdleInterval > 0 {
+			poller.IdleInterval = cfg.PollIdleInterval
+		}
+		if cfg.PollWatchInterval > 0 {
+			poller.WatchInterval = cfg.PollWatchInterval
+		}
+		if primKernel != nil {
+			poller.Watching = primKernel
+		}
+		if rec != nil {
+			poller.Events = rec
+		}
+		seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend)
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend)
 				}
-			}()
-			go poller.Run(ctx)
-			pollSvc = devicePoll{p: poller, cfg: cfg}
-			srvAPI.WithDevicePoll(pollSvc)
-			log.Info("observe SEL/sensor poller started",
-				"idle", poller.IdleInterval.String(),
-				"watch", poller.WatchInterval.String(),
-			)
-		}
+			}
+		}()
+		go poller.Run(ctx)
+		srvAPI.WithDevicePoll(devicePoll{p: poller, cfg: cfg})
+		log.Info("observe SEL/sensor poller started",
+			"idle", poller.IdleInterval.String(),
+			"watch", poller.WatchInterval.String(),
+		)
 	}
 
-	// Built-in web UI (internal/ui): its own mux/Handler(), mounted as a
-	// sibling of the JSON API under one http.Server. "/ui/" is more specific
-	// than "/" so net/http.ServeMux routes every /ui/* request to uiSrv and
-	// everything else (/v1/*, /healthz, /readyz, /metrics) falls through to
-	// srvAPI, regardless of registration order.
-	//
-	// Reuses the same dirStore buildDirectory (above, near the top of
-	// cmdServe) already constructed for the API/discover/orchestrator wiring
-	// -- NetBox-backed when configured, the local FileStore otherwise --
-	// rather than opening a second, independent store that would always be
-	// the local FileStore regardless of NetBox configuration.
-	uiCfg := ui.Config{
-		Directory: dirStore,
-		Observe:   obsSvc,
-		Jobs:      store,
-		Profiles:  profStore,
-		// Same deviceCreds value passed to srvAPI.WithDeviceCredentials above,
-		// so the UI's credentials-edit action and the JSON API resolve BMC
-		// credentials identically (NetBox/directory-aware, never a raw
-		// secrets backend directly).
-		Credentials:        credsSvc,
-		Power:              devicePower{cfg: cfg, newBMC: redfish.NewBMC},
-		Poll:               pollSvc,
-		DefaultBMCUsername: cfg.BMCUsername,
-		DefaultBMCPassword: cfg.BMCPassword,
-		APIToken:           cfg.APIToken,
-		Log:                log,
-	}
-	if orch != nil {
-		// Only assign when non-nil: orch is a *job.Orchestrator, and a nil one
-		// assigned directly into these interface-typed fields would produce a
-		// non-nil api.JobStarter/JobCanceler wrapping a nil pointer -- the
-		// classic typed-nil-in-interface trap. A future page handler doing
-		// `if s.JobStarter != nil { s.JobStarter.StartAsync(...) }` would see a
-		// non-nil interface and call into it, panicking inside
-		// job.Orchestrator's methods instead of skipping the disabled path.
-		uiCfg.JobStarter = orch
-		uiCfg.JobCanceler = orch
-	}
-	uiSrv := ui.New(uiCfg)
 	topMux := http.NewServeMux()
 	topMux.Handle("/", srvAPI.Handler())
-	topMux.Handle("/ui/", uiSrv.Handler())
 	if cfg.ISODir != "" {
 		if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
 			log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
@@ -447,47 +327,73 @@ func cmdServe(args []string) int {
 	}
 }
 
-// seedPollTargets registers BMC endpoints from durable jobs for SEL/sensor poll.
-//
-// Each job's own CredentialRef is resolved via the secrets backend when
-// present -- the same credential the job itself used to reach the BMC.
-// Falling back unconditionally to the global SHOAL_BMC_* lab defaults (as
-// this did previously) means the background poller authenticates every real
-// device with the lab's shared admin/password instead of that device's own
-// stored credential. Real iDRACs rate-limit and temporarily block the source
-// IP after repeated failed logins ("Login attempt alert ... IP will be
-// blocked for 60 seconds") -- so a poller re-seeded every 30s (cli.go above)
-// against a real BMC with the wrong password is a self-inflicted, periodic
-// denial of service against the exact BMC a live job needs to reach --
-// producing the "iDRAC session/rate hiccup" and mid-boot virtual-media
-// failures chased as external flakiness for most of 2026-08-25/26
-// (PROVISIONING_PROGRESS.md) before this was found.
-func seedPollTargets(ctx context.Context, p *poll.Poller, store jobstore.Store, cfg config.Config, sec secrets.Backend) {
-	if p == nil || store == nil {
+// seedPollTargets registers BMC endpoints from the device directory and durable
+// Primitives Kernel jobs for background SEL/sensor polling, always preferring
+// each device's/job's stored CredentialRef over global SHOAL_BMC_* defaults so
+// real iDRAC/iLO BMCs are never locked out by wrong fallback credentials.
+func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs observe.JobSource, cfg config.Config, sec secrets.Backend) {
+	if p == nil {
 		return
 	}
-	states := []models.LifecycleState{
-		models.StateProvisioning,
-		models.StateProvisioned,
-		models.StateFailed,
-	}
-	for _, st := range states {
-		list, err := store.ListByState(ctx, st)
-		if err != nil {
-			continue
+	endpointFor := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return ""
 		}
-		for _, j := range list {
+		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+			return raw
+		}
+		if cfg.RedfishTLSMode == "off" {
+			return "http://" + raw
+		}
+		return "https://" + raw
+	}
+	resolveCreds := func(credRef string) (string, string) {
+		user, pass := cfg.BMCUsername, cfg.BMCPassword
+		if credRef != "" && sec != nil {
+			if cred, err := sec.Get(ctx, credRef); err == nil {
+				user, pass = cred.Username, cred.Password
+			}
+		}
+		return user, pass
+	}
+
+	if dir != nil {
+		if devs, err := dir.ListDevices(ctx); err == nil {
+			for _, d := range devs {
+				id := strings.TrimSpace(d.ID)
+				if id == "" {
+					id = strings.TrimSpace(d.Serial)
+				}
+				bmcURL := endpointFor(d.BMCIP)
+				if id == "" || bmcURL == "" {
+					continue
+				}
+				user, pass := resolveCreds(d.CredentialRef)
+				_ = p.SetTarget(poll.Target{
+					DeviceID: id,
+					BMC: redfish.Config{
+						BaseURL:  bmcURL,
+						Username: user,
+						Password: pass,
+						AuthMode: cfg.RedfishAuthMode,
+						TLSMode:  cfg.RedfishTLSMode,
+						CAFile:   cfg.RedfishCAFile,
+					},
+				})
+			}
+		}
+	}
+
+	if jobs != nil {
+		for _, j := range jobs.ListJobs("") {
 			if j.BMCEndpoint == "" || j.DeviceID == "" {
 				continue
 			}
-			user, pass := cfg.BMCUsername, cfg.BMCPassword
-			if j.CredentialRef != "" && sec != nil {
-				if cred, err := sec.Get(ctx, j.CredentialRef); err == nil {
-					user, pass = cred.Username, cred.Password
-				}
-			}
+			user, pass := resolveCreds(j.CredentialRef)
 			_ = p.SetTarget(poll.Target{
 				DeviceID: j.DeviceID,
+				SystemID: j.SystemID,
 				BMC: redfish.Config{
 					BaseURL:  j.BMCEndpoint,
 					Username: user,
@@ -518,69 +424,4 @@ func newLogger(level string) *slog.Logger {
 		ReplaceAttr: redact.ReplaceAttr,
 	})
 	return slog.New(h)
-}
-
-type eventProgressTee struct {
-	inner  jobport.JobProgress
-	events eventlog.Store
-}
-
-func (t eventProgressTee) ApplyMarker(ctx context.Context, jobID string, m models.SOLMarker) error {
-	if t.events != nil {
-		sev := eventlog.SeverityInfo
-		if m.State == "ERROR" {
-			sev = eventlog.SeverityError
-		} else if m.State == "WARN" {
-			sev = eventlog.SeverityWarn
-		}
-		_, _ = t.events.Append(ctx, eventlog.Event{
-			JobID:    jobID,
-			Source:   "console",
-			Type:     "sol.marker",
-			Severity: sev,
-			Summary:  fmt.Sprintf("SOL %s (%s) %s", m.Phase, m.State, m.Detail),
-			Data: map[string]any{
-				"phase":   m.Phase,
-				"state":   m.State,
-				"percent": m.Percent,
-				"detail":  m.Detail,
-			},
-		})
-	}
-	if t.inner != nil {
-		return t.inner.ApplyMarker(ctx, jobID, m)
-	}
-	return nil
-}
-
-func (t eventProgressTee) ReportStall(ctx context.Context, jobID, reason string) error {
-	if t.events != nil {
-		_, _ = t.events.Append(ctx, eventlog.Event{
-			JobID:    jobID,
-			Source:   "console",
-			Type:     "sol.stalled",
-			Severity: eventlog.SeverityWarn,
-			Summary:  "SOL stall detected: " + reason,
-		})
-	}
-	if t.inner != nil {
-		return t.inner.ReportStall(ctx, jobID, reason)
-	}
-	return nil
-}
-
-func (t eventProgressTee) ReportTransportError(ctx context.Context, jobID string, err error) error {
-	if t.events != nil && err != nil {
-		_, _ = t.events.Append(ctx, eventlog.Event{
-			JobID:    jobID,
-			Source:   "console",
-			Type:     "sol.disconnected",
-			Severity: eventlog.SeverityWarn,
-			Summary:  "SOL transport disconnected: " + err.Error(),
-		})
-	}
-	if t.inner != nil {
-		return t.inner.ReportTransportError(ctx, jobID, err)
-	}
-	return nil
 }

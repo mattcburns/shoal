@@ -3,11 +3,8 @@
 // Only genuinely cross-domain validators live here: NormalizedAsset/FieldConfidence/
 // NormalizationResult/NormalizedEvent are consumed by internal/discover, internal/core/reconcile,
 // and internal/common/telemetry alike, so no single domain package owns them without
-// creating a dependency in the wrong direction (in particular, internal/common/telemetry
-// must not import internal/core or internal/discover). Domain-specific validators
-// (raw asset input, provisioning profiles, job requests, device ops) have moved to
-// their owning packages: internal/discover, internal/core/profile, internal/deploy/job,
-// and internal/api respectively.
+// creating a dependency in the wrong direction. Domain-specific validators live in
+// internal/discover, internal/primitives, and internal/api.
 package validate
 
 import (

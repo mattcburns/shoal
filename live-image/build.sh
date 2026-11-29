@@ -12,7 +12,6 @@ export PATH="/usr/sbin:/sbin:/usr/local/sbin:$PATH"
 OUT_DIR="${1:-/out}"
 AGENT_BIN="${SHOAL_AGENT_BIN:-/build/shoal-agent}"
 ROOTFS_DIR="${SHOAL_ROOTFS_DIR:-/build/rootfs}"
-DEFAULT_MODE="${SHOAL_INSTALL_MODE:-simulate}"
 FLAVOR="${SHOAL_LIVE_FLAVOR:-containers}"
 
 mkdir -p "$OUT_DIR"
@@ -27,7 +26,7 @@ fi
 KERNEL="$(ls -1 /boot/vmlinuz-* | sort -V | tail -n 1)"
 KVER="$(basename "$KERNEL" | sed 's/^vmlinuz-//')"
 MOD_DIR="/lib/modules/${KVER}"
-echo "Building Shoal live image (flavor=$FLAVOR, mode=$DEFAULT_MODE, kver=$KVER)"
+echo "Building Shoal live image (flavor=$FLAVOR, kver=$KVER)"
 
 # 1. Assemble initramfs (shared by both flavors; containers flavor switches root into squashfs).
 INITRD_ROOT="$WORK/initrd"
@@ -152,7 +151,7 @@ fi
 SOL_OUT="-"
 [ -n "\$SOL_TTY" ] && SOL_OUT="\$SOL_TTY"
 
-# Interactive shoal-guestd mode (triggered by /cdrom/shoal/guestd.json or shoal.mode=guestd).
+# Launch interactive shoal-guestd responder over SOL (honoring optional guestd.json read-only guard).
 GUESTD_CFG=""
 for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON /mnt/seed/shoal/guestd.json; do
   if [ -f "\$gcand" ]; then
@@ -160,34 +159,15 @@ for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON /mnt/seed
     break
   fi
 done
-if [ -n "\$GUESTD_CFG" ] || grep -q "shoal.mode=guestd" /proc/cmdline 2>/dev/null; then
-  RO_ARG=""
-  if [ -n "\$GUESTD_CFG" ] && grep -qi '"read_only_disks":true' "\$GUESTD_CFG" 2>/dev/null; then
-    RO_ARG="-ro-disks"
-  fi
-  if [ -n "\$SOL_TTY" ]; then
-    stty -F "\$SOL_TTY" 115200 -echo -icanon min 1 time 0 2>/dev/null || stty -F "\$SOL_TTY" -echo 2>/dev/null || true
-    /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
-  else
-    /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in - -sol-out -
-  fi
-  while true; do sleep 60; done
+RO_ARG=""
+if [ -n "\$GUESTD_CFG" ] && grep -qi '"read_only_disks":true' "\$GUESTD_CFG" 2>/dev/null; then
+  RO_ARG="-ro-disks"
 fi
-
-PLAN_ARG=""
-for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/shoal/plan.json /mnt/cdrom/SHOAL/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
-  if [ -f "\$candidate" ]; then
-    PLAN_ARG="-plan \$candidate"
-    break
-  fi
-done
-
-/usr/local/bin/shoal-agent -mode "${DEFAULT_MODE}" \$PLAN_ARG -work-dir /shoal/work -sol-out "\$SOL_OUT"
-RC=\$?
-sync
-sleep 2
-if [ "\$RC" -eq 0 ]; then
-  poweroff -f 2>/dev/null || reboot -f 2>/dev/null || true
+if [ -n "\$SOL_TTY" ]; then
+  stty -F "\$SOL_TTY" 115200 -echo -icanon min 1 time 0 2>/dev/null || stty -F "\$SOL_TTY" -echo 2>/dev/null || true
+  /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
+else
+  /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in - -sol-out -
 fi
 while true; do sleep 60; done
 EOF
@@ -284,30 +264,15 @@ elif [ -c /dev/ttyS1 ]; then
   SOL_OUT="/dev/ttyS1"
 fi
 
+RO_ARG=""
 for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON; do
   if [ -f "\$gcand" ]; then
-    RO_ARG=""
     grep -qi '"read_only_disks":true' "\$gcand" 2>/dev/null && RO_ARG="-ro-disks"
-    [ -n "\$SOL_TTY" ] && stty -F "\$SOL_TTY" -echo 2>/dev/null || true
-    /bin/shoal-agent -mode guestd \$RO_ARG -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
-    while true; do sleep 60; done
-  fi
-done
-
-PLAN_ARG=""
-for candidate in /mnt/seed/plan.json /mnt/seed/PLAN.JSON /mnt/cdrom/shoal/plan.json /mnt/cdrom/SHOAL/PLAN.JSON /mnt/cdrom/plan.json /mnt/cdrom/PLAN.JSON; do
-  if [ -f "\$candidate" ]; then
-    PLAN_ARG="-plan \$candidate"
     break
   fi
 done
-
-/bin/shoal-agent -mode "${DEFAULT_MODE}" \$PLAN_ARG -sol-out "\$SOL_OUT"
-RC=\$?
-sleep 2
-if [ "\$RC" -eq 0 ]; then
-  poweroff -f 2>/dev/null || reboot -f 2>/dev/null || true
-fi
+[ -n "\$SOL_TTY" ] && stty -F "\$SOL_TTY" -echo 2>/dev/null || true
+/bin/shoal-agent -mode guestd \$RO_ARG -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
 while true; do sleep 60; done
 EOF
   chmod 0755 "$INITRD_ROOT/init"

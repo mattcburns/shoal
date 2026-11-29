@@ -8,31 +8,25 @@ import (
 
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
-	"github.com/mattcburns/shoal/internal/core/profile"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
-// maxListLimit bounds the ?limit= query param on list endpoints (jobs-by-device,
-// sensors, job log) so a caller can't force an unbounded scan/response.
+// maxListLimit bounds the ?limit= query param on list endpoints (device jobs,
+// events, sensors, firmware) so a caller cannot force an unbounded scan.
 const maxListLimit = 200
 
-// Server is the HTTP API surface (health + jobs + discover + observe).
+// Server is the HTTP API surface (health + primitives + discover + observe).
 type Server struct {
-	cfg       config.Config
-	log       *slog.Logger
-	mux       *http.ServeMux
-	jobs      jobstore.Store
-	cancel    JobCanceler
-	start     JobStarter
-	discover  *discover.Service
-	observe   *observe.Service
-	power     DevicePower
-	creds     DeviceCredentials
-	poll      DevicePoll
-	profiles   profile.Store
+	cfg        config.Config
+	log        *slog.Logger
+	mux        *http.ServeMux
+	discover   *discover.Service
+	observe    *observe.Service
+	power      DevicePower
+	creds      DeviceCredentials
+	poll       DevicePoll
 	directory  directory.Store
 	primitives *primitives.Kernel
 }
@@ -60,10 +54,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
-	s.mux.HandleFunc("POST /v1/jobs", s.handleStartJob)
-	s.mux.HandleFunc("GET /v1/jobs/{id}", s.handleGetJob)
-	s.mux.HandleFunc("GET /v1/jobs/{id}/log", s.handleJobLog)
-	s.mux.HandleFunc("POST /v1/jobs/{id}/cancel", s.handleCancelJob)
 	s.mux.HandleFunc("POST /v1/discover/ingest", s.handleDiscoverIngest)
 	s.mux.HandleFunc("POST /v1/discover/confirm", s.handleDiscoverConfirm)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)
@@ -77,7 +67,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/devices/{id}/poll", s.handleDevicePoll)
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
-	s.mux.HandleFunc("GET /v1/profiles", s.handleListProfiles)
 	s.registerPrimitiveRoutes()
 }
 

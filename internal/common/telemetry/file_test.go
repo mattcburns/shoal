@@ -37,9 +37,6 @@ func TestFileStoreRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteSensor: %v", err)
 	}
-	if err := s.WriteJobLog(ctx, "job-1", now, "SHOAL|1|1|...|BOOT|0|OK|started"); err != nil {
-		t.Fatalf("WriteJobLog: %v", err)
-	}
 	if err := s.WritePower(ctx, PowerReading{
 		DeviceID:   "dev-1",
 		TS:         now,
@@ -57,7 +54,6 @@ func TestFileStoreRoundTrip(t *testing.T) {
 		t.Fatalf("WriteFirmware: %v", err)
 	}
 
-	// Reopen from disk and verify every stream persisted.
 	s2, err := NewFileStore(dir)
 	if err != nil {
 		t.Fatalf("reopen NewFileStore: %v", err)
@@ -69,10 +65,6 @@ func TestFileStoreRoundTrip(t *testing.T) {
 	sens, err := s2.ListSensors(ctx, "dev-1", time.Time{}, 10)
 	if err != nil || len(sens) != 1 || sens[0].Value == nil || *sens[0].Value != 27.5 {
 		t.Fatalf("ListSensors after reopen: %v %+v", err, sens)
-	}
-	logs, err := s2.ListJobLog(ctx, "job-1", time.Time{}, 10)
-	if err != nil || len(logs) != 1 {
-		t.Fatalf("ListJobLog after reopen: %v %+v", err, logs)
 	}
 	pw, err := s2.LatestPower(ctx, "dev-1")
 	if err != nil || pw.PowerState != "On" {

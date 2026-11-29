@@ -11,15 +11,6 @@ on:
         options:
           - containers
           - slim
-      install_mode:
-        description: "Default shoal-agent mode baked into the ISO (simulate|prep|write)"
-        required: false
-        default: "simulate"
-        type: choice
-        options:
-          - simulate
-          - prep
-          - write
   push:
     tags:
       - "v*"
@@ -44,7 +35,6 @@ jobs:
             --file live-image/Dockerfile \
             --target artifacts \
             --build-arg "SHOAL_LIVE_FLAVOR=${{ github.event.inputs.flavor || 'containers' }}" \
-            --build-arg "SHOAL_INSTALL_MODE=${{ github.event.inputs.install_mode || 'simulate' }}" \
             --output type=local,dest=dist \
             .
           ls -lh dist/

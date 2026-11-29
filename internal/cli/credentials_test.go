@@ -10,8 +10,8 @@ import (
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/secrets"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 	"github.com/mattcburns/shoal/internal/observe/poll"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 func TestDeviceCredsPutGetNoPasswordLeak(t *testing.T) {
@@ -131,29 +131,32 @@ func TestDeviceCredsPutRequiresPasswordForNew(t *testing.T) {
 	}
 }
 
+type fakeJobLister struct {
+	jobs []primitives.AgentJob
+}
+
+func (f fakeJobLister) ListJobs(_ string) []primitives.AgentJob { return f.jobs }
+
 func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 	ctx := context.Background()
 	sec := secrets.NewMemory()
 	if err := sec.Put(ctx, "bmc-real", secrets.Credential{Username: "root", Password: "realpass"}); err != nil {
 		t.Fatal(err)
 	}
-	store := jobstore.NewMemory()
-	if err := store.Insert(ctx, models.Job{
-		ID: "job-real", DeviceID: "6", State: models.StateProvisioning,
-		BMCEndpoint: "https://172.16.21.202", CredentialRef: "bmc-real",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Insert(ctx, models.Job{
-		ID: "job-lab", DeviceID: "1", State: models.StateProvisioning,
-		BMCEndpoint: "http://127.0.0.1:8001",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	jobs := fakeJobLister{jobs: []primitives.AgentJob{
+		{
+			ID: "agjob_real", DeviceID: "6", State: primitives.JobStateActive,
+			BMCEndpoint: "https://172.16.21.202", CredentialRef: "bmc-real",
+		},
+		{
+			ID: "agjob_lab", DeviceID: "1", State: primitives.JobStateActive,
+			BMCEndpoint: "http://127.0.0.1:8001",
+		},
+	}}
 
 	p := poll.New(nil, nil, nil)
 	cfg := config.Config{BMCUsername: "admin", BMCPassword: "password"}
-	seedPollTargets(ctx, p, store, cfg, sec)
+	seedPollTargets(ctx, p, nil, jobs, cfg, sec)
 
 	byDevice := map[string]poll.Target{}
 	for _, tgt := range p.Targets() {

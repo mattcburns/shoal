@@ -43,7 +43,7 @@
   - Because agents and scripts **never** see plaintext BMC passwords (`secrets.Backend` zero-trust rule), rotating a BMC password requires `-allow-credential-mutation` and runs through a dedicated brokered Kernel call (`shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`) that updates `AccountService/Accounts/{id}` on the BMC **and** atomically persists the new credential into `secrets.Backend` so `shoal serve` never loses access.
 
 ### 2.4 Optional Read-Only Redfish Inventory Cache (`/v1/devices/{id}/*`)
-Alongside live `shoal redfish request` queries during a job, `observe/poll` can cache read-only snapshots (`/v1/devices/{id}/{firmware,bios,storage,network,bmc}`) so external dashboards and `/ui/` can browse fleet firmware/BIOS versions without opening a device lease.
+Alongside live `shoal redfish request` queries during a job, `observe/poll` can cache read-only snapshots (`/v1/devices/{id}/{firmware,bios,storage,network,bmc}`) so external dashboards and CLI callers can browse fleet firmware/BIOS versions without opening a device lease.
 
 ---
 

@@ -6,8 +6,8 @@ This guide walks through developing, testing, and running Shoal on **Windows (Po
 
 - **Go 1.24+** (`go version`)
 - No Postgres, NetBox, nginx, Docker, or Linux host tools are required to develop, test, or run `shoal` and `shoal-agent`.
-- *(Optional)* Docker or GitHub Actions to build the bootable `shoal-live-amd64.iso`.
-- *(Optional)* Ollama or an OpenAI-compatible API key for AI reconciliation, OCR, and profile generation.
+- *(Optional)* Docker Buildx or GitHub Actions to build the bootable `shoal-live-image-amd64.tar.gz` bundle.
+- *(Optional)* Ollama or an OpenAI-compatible API key for AI asset reconciliation and KVM failure-screen OCR.
 
 ---
 
@@ -22,9 +22,9 @@ Every test runs purely in-process using local temp directories and in-memory fak
 
 ---
 
-## 2. Start Shoal (API + Built-in Web UI + ISO Server)
+## 2. Start `shoal serve` (API + VirtualISO Server)
 
-Create a directory for bootable ISOs and start `shoal serve`:
+Create a directory for OS images/ISOs and start `shoal serve`:
 
 **PowerShell (Windows):**
 ```powershell
@@ -41,12 +41,11 @@ go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
 
 Endpoints now live:
-- **Web UI:** `http://localhost:8088/ui/`
-- **Health / Readiness:** `http://localhost:8088/healthz`, `http://localhost:8088/readyz`
-- **JSON API:** `http://localhost:8088/v1/devices`, `http://localhost:8088/v1/jobs`, etc.
-- **Built-in HTTP ISO Server:** `http://localhost:8088/iso/` (returns JSON listing; individual files at `/iso/<filename>.iso` support `HEAD` and `Range` `206 Partial Content` for Redfish Virtual Media)
+- **Health / Readiness / Metrics:** `http://localhost:8088/healthz`, `http://localhost:8088/readyz`, `http://localhost:8088/metrics`
+- **Primitives & JSON API:** `http://localhost:8088/v1/primitives`, `http://localhost:8088/v1/agent/jobs`, `http://localhost:8088/v1/devices`, etc.
+- **Built-in HTTP ISO & VirtualISO Server:** `http://localhost:8088/iso/` (returns JSON listing; individual files and composed VirtualISOs support `HEAD` and `Range` `206 Partial Content` for Redfish Virtual Media)
 
-> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*` and login on `/ui/*`. `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly.
+> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*`. `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly.
 
 ---
 
@@ -70,8 +69,6 @@ go run ./cmd/shoal discover ingest \
   -file ./testdata/redfish/sushy_system_clean.json \
   -bmc-ip 192.168.1.100
 ```
-
-You can also add and manage devices directly in the Web UI at `http://localhost:8088/ui/devices`.
 
 ---
 
@@ -104,49 +101,24 @@ go run ./cmd/shoal observe power \
   -reset-type ForceRestart
 ```
 
-When `shoal serve` is running, the background poller automatically polls devices with jobs and populates the **Status**, **Events**, **Sensors**, and **Firmware** tabs in `/ui/`.
+When `shoal serve` is running, the background poller automatically polls registered devices and devices with active job leases (elevating poll frequency during active jobs).
 
 ---
 
-## 5. Test `shoal-agent` Locally (No VM or BMC Needed)
+## 5. Build or Download the Live Image & Provision a Node
 
-You can exercise the in-guest step runner right on Windows or Linux:
-
-```bash
-# Built-in simulate mode — prints live SHOAL|1|... markers to stdout
-go run ./cmd/shoal-agent -mode simulate -sol-out -
-```
-
-Example output:
-```text
-SHOAL|1|1|2026-11-24T20:00:00Z|BOOT|0|OK|shoal-agent started
-SHOAL|1|2|2026-11-24T20:00:00Z|IMAGE_WRITE|10|OK|simulate start
-SHOAL|1|3|2026-11-24T20:00:00Z|IMAGE_WRITE|50|OK|simulate progress
-SHOAL|1|4|2026-11-24T20:00:00Z|IMAGE_WRITE|100|OK|simulate complete
-SHOAL|1|5|2026-11-24T20:00:00Z|DONE|100|OK|provisioning complete
-```
-
-You can also run a custom `plan.json` against a scratch file:
-```bash
-go run ./cmd/shoal-agent -plan ./plan.json -work-dir ./tmp-work -sol-out -
-```
-
----
-
-## 6. Get the Bootable Live ISO & Provision a Node
-
-### Get `shoal-live-image-amd64.tar.gz` (and `shoal-live-amd64.iso`)
-1. **GitHub Actions (recommended, works from Windows with zero Docker setup):**
-   - Go to **Actions → Live Image → Run workflow** (choose `containers` flavor).
-   - Download `shoal-live-image-amd64.tar.gz` (and `shoal-live-amd64.iso` + `SHA256SUMS`) from the workflow artifacts.
-   - Extract `shoal-live-image-amd64.tar.gz` into `./live-image` (for zero-copy single-ISO mode) and/or drop `shoal-live-amd64.iso` into `./isos`.
-2. **Local Docker (if Docker is installed):**
+### Get `shoal-live-image-amd64.tar.gz`
+1. **GitHub Actions (works from Windows/macOS with zero Docker setup):**
+   - Go to **Actions → Live Image → Run workflow** (`containers` flavor).
+   - Download and extract `shoal-live-image-amd64.tar.gz` into `./live-image`.
+2. **Local Docker Buildx:**
    ```bash
-   docker buildx build --file live-image/Dockerfile --target artifacts --output type=local,dest=./isos .
+   docker buildx build --file live-image/Dockerfile --target artifacts --output type=local,dest=./dist .
+   mkdir -p ./live-image && tar -xzf ./dist/shoal-live-image-amd64.tar.gz -C ./live-image
    ```
 
-### Start a Provisioning Job (Zero-Copy Single-ISO Mode — Works on Every BMC)
-Make sure your `shoal serve` host IP is reachable from the BMC (e.g. `192.168.1.10`; see [BMC Compatibility & Networking](bmc-compatibility.md) for firewall and SSH reverse-tunnel tips), then start `shoal serve`:
+### Start `shoal serve` with Zero-Copy `VirtualISO` Support
+Make sure your `shoal serve` host IP is reachable from the BMC (e.g. `192.168.1.10`; see [BMC Compatibility & Networking](bmc-compatibility.md)), then run:
 
 ```bash
 export SHOAL_LIVE_IMAGE_DIR=./live-image
@@ -155,78 +127,8 @@ export SHOAL_ISO_BASE_URL=http://192.168.1.10:8088/iso
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
 
-Trigger a job via `POST /v1/jobs` (or the Web UI at `/ui/`, or `shoal deploy run`):
-
-```bash
-curl -X POST http://192.168.1.10:8088/v1/jobs \
-  -H "Content-Type: application/json" \
-  -d '{
-    "device_id": "node-1",
-    "bmc_endpoint": "https://192.168.1.100",
-    "bmc_username": "root",
-    "bmc_password": "your-bmc-password",
-    "agent_plan": {
-      "steps": [
-        { "name": "sim", "phase": "IMAGE_WRITE", "builtin": "simulate" }
-      ]
-    },
-    "debug_save_iso": false
-  }'
-```
-
-When `SHOAL_LIVE_IMAGE_DIR` is set, Shoal automatically:
-1. Pulls any non-`preloaded` OCI container images referenced in `agent_plan` via its pure-Go OCI v2 client (cached under `~/.shoal/oci-cache/`, no Docker required on your workstation).
-2. Registers a **zero-copy El Torito (UEFI + BIOS) `VirtualISO`** at `/iso/jobs/<job-id>.iso` backed by your single shared `./live-image` + `oci-cache` files (**0 bytes of duplicated disk storage**, works on single-CD BMCs like HPE iLO, Supermicro, and `sushy-tools`).
-3. Mounts that single ISO over Redfish Virtual Media, sets one-time CD boot, attaches SOL (`redfish_sol` or `tcp_sol`), streams `SHOAL|1|...` markers until `DONE`, ejects media, and unregisters the virtual ISO.
-
-> **Debugging a generated ISO:** Set `SHOAL_ISO_DEBUG_DIR=./iso-debug` globally or pass `-debug-save-iso` / `"debug_save_iso": true` per deploy (off by default) to write `<job-id>.iso` + `<job-id>.layout.txt` to disk.
-
-### Testing Without Physical Hardware (`lab/`)
-If you have a dedicated Ubuntu 24.04 KVM server, see **[lab/README.md](../lab/README.md)** to converge a full multi-archetype UEFI/Secure Boot KVM + `sushy-tools` + local OCI/S3/OTel bare-metal testbed via Ansible (`-serial-transport tcp_sol -serial-target 127.0.0.1:4401`), including **Windows PowerShell SSH port-forwarding** (`ssh.exe -N -L 8088:192.168.124.1:8088 ...`) and `Invoke-RestMethod` / native `shoal.exe` examples.
-
-### Deprovision (Wipe Disk & Return to `ready`)
-```bash
-go run ./cmd/shoal deploy deprovision \
-  -device-id <device-id> \
-  -bmc-url https://192.168.1.100 \
-  -prep-iso-url http://192.168.1.10:8088/iso/shoal-prep.iso \
-  -wipe-level discard \
-  -approve-destruct
-```
-
----
-
-## 7. Optional: Enable AI Features
-
-All AI features use pure-Go `net/http` clients (no external SDKs):
-
-**Local Ollama:**
-```bash
-export SHOAL_AI_PROVIDER=ollama
-export SHOAL_OLLAMA_URL=http://localhost:11434
-export SHOAL_AI_MODEL=llama3.2:3b
-export SHOAL_AI_VISION_MODEL=llama3.2-vision:11b
-```
-
-**Cloud OpenAI-compatible:**
-```bash
-export SHOAL_AI_PROVIDER=cloud
-export SHOAL_CLOUD_AI_BASE_URL=https://api.openai.com/v1
-export SHOAL_CLOUD_AI_API_KEY=sk-...
-export SHOAL_AI_MODEL=gpt-4o-mini
-export SHOAL_AI_VISION_MODEL=gpt-4o
-```
-
-Once configured, you can run:
-- `shoal discover ingest -kind photo -file rack-label.jpg` (vision asset ingest)
-- `shoal observe ocr -device-id <id> -bmc-url https://...` (Redfish screenshot capture + failure-screen OCR)
-- `shoal profile generate -os-family ubuntu -hostname node-1 -save` (AI profile generation)
-
----
-
-## 8. Agent-Composable CLI Primitives (Gemini CLI / Interactive)
-
-With `shoal serve` running (`SHOAL_LIVE_IMAGE_DIR` + `SHOAL_ISO_DIR` + `SHOAL_ISO_BASE_URL`), any CLI-capable AI agent (such as Gemini CLI) or operator can dynamically onboard new hardware and compose bare-metal provisioning from self-describing primitives (see **[docs/primitives-kernel.md](primitives-kernel.md)**):
+### Provision a Node with Self-Describing Primitives
+Any CLI-capable AI agent (such as Gemini CLI) or operator can drive full bare-metal onboarding and OS provisioning over Redfish Virtual Media + SOL (see **[docs/primitives-kernel.md](primitives-kernel.md)**):
 
 ```bash
 # 1. Inspect available primitives & schemas offline or against shoal serve
@@ -255,3 +157,33 @@ shoal media eject -job <job_id>
 shoal verify bmc-hygiene -job <job_id>
 shoal job complete -job <job_id> -summary "Provisioned edge-01"
 ```
+
+### Testing Without Physical Hardware (`lab/`)
+If you have an Ubuntu 24.04 KVM server, see **[lab/README.md](../lab/README.md)** to converge a 5-node UEFI/Secure Boot/NVMe/SCSI KVM + `sushy-tools` + local OCI/S3/OTel bare-metal testbed via Ansible (`-serial-target 127.0.0.1:4401`), including **Windows PowerShell SSH port-forwarding** and native `shoal.exe` examples.
+
+---
+
+## 6. Optional: Enable AI Asset Reconciliation & Failure-Screen OCR
+
+All AI features use pure-Go `net/http` clients (no external SDKs):
+
+**Local Ollama:**
+```bash
+export SHOAL_AI_PROVIDER=ollama
+export SHOAL_OLLAMA_URL=http://localhost:11434
+export SHOAL_AI_MODEL=llama3.2:3b
+export SHOAL_AI_VISION_MODEL=llama3.2-vision:11b
+```
+
+**Cloud OpenAI-compatible:**
+```bash
+export SHOAL_AI_PROVIDER=cloud
+export SHOAL_CLOUD_AI_BASE_URL=https://api.openai.com/v1
+export SHOAL_CLOUD_AI_API_KEY=sk-...
+export SHOAL_AI_MODEL=gpt-4o-mini
+export SHOAL_AI_VISION_MODEL=gpt-4o
+```
+
+Once configured, you can run:
+- `shoal discover ingest -kind photo -file rack-label.jpg` (vision asset ingest)
+- `shoal observe ocr -device-id <id> -bmc-url https://...` or `shoal console screenshot -job <job_id> -ocr` (Redfish screenshot capture + failure-screen OCR)

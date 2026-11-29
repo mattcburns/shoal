@@ -18,6 +18,7 @@ import (
 	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 func cmdObserve(args []string) int {
@@ -49,7 +50,7 @@ func cmdObserveStatus(args []string) int {
 	fs := flag.NewFlagSet("observe status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	deviceID := fs.String("device-id", "", "device id (required)")
-	events := fs.Int("events", 0, "include last N telemetry events (requires SHOAL_TELEMETRY_DATABASE_URL)")
+	events := fs.Int("events", 0, "include last N telemetry events (from SHOAL_TELEMETRY_DIR)")
 	bmcURL := fs.String("bmc-url", "", "optional Redfish base URL for power state")
 	bmcUser := fs.String("bmc-user", cfg.BMCUsername, "BMC username")
 	bmcPass := fs.String("bmc-pass", cfg.BMCPassword, "BMC password")
@@ -66,13 +67,14 @@ func cmdObserveStatus(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	store, closer, err := openJobStore(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "job store: %v\n", err)
-		return 1
-	}
-	if closer != nil {
-		defer closer()
+	var jobSrc observe.JobSource
+	var watchSrc observe.WatchState
+	if k, kerr := primitives.NewKernel(primitives.KernelOptions{
+		Log:     log,
+		JobsDir: jobsDir(cfg),
+	}); kerr == nil {
+		jobSrc = k
+		watchSrc = k
 	}
 
 	telem, telemCloser, err := openTelemetryStore(cfg)
@@ -84,7 +86,7 @@ func cmdObserveStatus(args []string) int {
 		defer telemCloser()
 	}
 
-	svc := observe.New(log, store, telem, nil)
+	svc := observe.New(log, jobSrc, telem, watchSrc)
 	st, err := svc.Status(ctx, *deviceID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "status: %v\n", err)

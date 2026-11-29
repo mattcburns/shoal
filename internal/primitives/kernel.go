@@ -229,6 +229,18 @@ func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
 // Guidance returns the Kernel's guidance store.
 func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
 
+// HasWatch reports whether deviceID currently holds an active job lease (used by
+// background SEL/sensor polling to elevate watch cadence during active jobs).
+func (k *Kernel) HasWatch(deviceID string) bool {
+	if strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	_, ok := k.deviceLeases[deviceID]
+	return ok
+}
+
 func (k *Kernel) loadJobs() {
 	ents, err := os.ReadDir(k.jobsDir)
 	if err != nil {

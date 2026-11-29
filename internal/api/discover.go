@@ -17,7 +17,7 @@ func (s *Server) WithDiscover(svc *discover.Service) *Server {
 func (s *Server) handleDiscoverIngest(w http.ResponseWriter, r *http.Request) {
 	if s.discover == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "discover not configured (set SHOAL_AI_* and optionally NetBox)",
+			"error": "discover not configured",
 		})
 		return
 	}

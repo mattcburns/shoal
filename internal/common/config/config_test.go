@@ -15,8 +15,8 @@ func TestLoadDefaults(t *testing.T) {
 		"SHOAL_OLLAMA_URL", "SHOAL_CLOUD_AI_BASE_URL", "SHOAL_CLOUD_AI_API_KEY",
 		"SHOAL_REDFISH_AUTH_MODE", "SHOAL_REDFISH_TLS_MODE", "SHOAL_REDFISH_CA_FILE",
 		"SHOAL_BMC_USERNAME", "SHOAL_BMC_PASSWORD", "SHOAL_ISO_BASE_URL",
-		"SHOAL_RECONCILE_FAIL_ORPHANS", "SHOAL_SECRETS_DIR", "SHOAL_JOBS_DIR",
-		"SHOAL_TELEMETRY_DIR", "SHOAL_DEVICE_STORE_DIR", "SHOAL_PROFILE_DIR",
+		"SHOAL_SECRETS_DIR", "SHOAL_JOBS_DIR",
+		"SHOAL_TELEMETRY_DIR", "SHOAL_DEVICE_STORE_DIR",
 		"SHOAL_FEWSHOT_DIR", "SHOAL_SERIAL_TRANSPORT",
 		"SHOAL_POLL_IDLE_INTERVAL", "SHOAL_POLL_WATCH_INTERVAL",
 	} {
@@ -39,9 +39,6 @@ func TestLoadDefaults(t *testing.T) {
 	if c.SerialTransport != "redfish_sol" {
 		t.Fatalf("SerialTransport=%q", c.SerialTransport)
 	}
-	if !c.ReconcileFailOrphans {
-		t.Fatal("ReconcileFailOrphans default true")
-	}
 	if c.PollIdleInterval != 5*time.Minute {
 		t.Fatalf("PollIdleInterval=%s", c.PollIdleInterval)
 	}
@@ -56,7 +53,6 @@ func TestLoadCustom(t *testing.T) {
 	t.Setenv("SHOAL_LOG_LEVEL", "debug")
 	t.Setenv("SHOAL_DATA_DIR", dataDir)
 	t.Setenv("SHOAL_AI_PROVIDER", "ollama")
-	t.Setenv("SHOAL_RECONCILE_FAIL_ORPHANS", "false")
 	t.Setenv("SHOAL_POLL_IDLE_INTERVAL", "2m")
 	t.Setenv("SHOAL_POLL_WATCH_INTERVAL", "10s")
 	c, err := config.Load()
@@ -71,9 +67,6 @@ func TestLoadCustom(t *testing.T) {
 	}
 	if c.JobsDir != filepath.Join(dataDir, "jobs") || c.TelemetryDir != filepath.Join(dataDir, "telemetry") {
 		t.Fatalf("derived dirs: jobs=%q telemetry=%q", c.JobsDir, c.TelemetryDir)
-	}
-	if c.ReconcileFailOrphans {
-		t.Fatal("expected false")
 	}
 	if c.PollIdleInterval != 2*time.Minute || c.PollWatchInterval != 10*time.Second {
 		t.Fatalf("poll intervals idle=%s watch=%s", c.PollIdleInterval, c.PollWatchInterval)

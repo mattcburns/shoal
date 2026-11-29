@@ -7,24 +7,40 @@ import (
 
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 	"github.com/mattcburns/shoal/internal/observe"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 type fakeWatch struct{ ids map[string]bool }
 
 func (f fakeWatch) HasWatch(id string) bool { return f.ids[id] }
 
+type fakeJobs struct{ list []primitives.AgentJob }
+
+func (f fakeJobs) ListJobs(deviceID string) []primitives.AgentJob {
+	var out []primitives.AgentJob
+	for _, j := range f.list {
+		if deviceID == "" || j.DeviceID == deviceID {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
 func TestStatusAggregatesJobAndEvents(t *testing.T) {
-	jobs := jobstore.NewMemory()
 	store := telemetry.NewMemory()
 	ctx := context.Background()
 	now := time.Now().UTC()
-	pct := 40
-	_ = jobs.Insert(ctx, models.Job{
-		ID: "j1", DeviceID: "node-1", State: models.StateProvisioning,
-		Phase: "IMAGE_WRITE", Percent: &pct, UpdatedAt: &now,
-	})
+	jobs := fakeJobs{list: []primitives.AgentJob{{
+		ID:        "agjob_1",
+		DeviceID:  "node-1",
+		State:     primitives.JobStateActive,
+		Intent:    "Deploy Ubuntu 24.04",
+		UpdatedAt: now,
+		Plan: primitives.PlanLedger{
+			Tasks: []primitives.PlanTask{{ID: "t1", Title: "IMAGE_WRITE", Status: "in_progress"}},
+		},
+	}}}
 	_ = store.WriteEvent(ctx, models.NormalizedEvent{
 		DeviceID: "node-1", Message: "fan degraded", Severity: "warning", Timestamp: now,
 	})
@@ -34,29 +50,27 @@ func TestStatusAggregatesJobAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.ActiveJobID != "j1" || st.Phase != "IMAGE_WRITE" {
+	if st.ActiveJobID != "agjob_1" || st.Phase != "IMAGE_WRITE" {
 		t.Fatalf("%+v", st)
 	}
 	if st.LifecycleState != models.StateProvisioning {
 		t.Fatalf("state=%s", st.LifecycleState)
 	}
-	if st.LastEvent == "" || st.Percent == nil || *st.Percent != 40 {
+	if st.LastEvent == "" {
 		t.Fatalf("%+v", st)
-	}
-	// Must not invent WATCHING phase
-	if st.Phase == "WATCHING" {
-		t.Fatal("must not invent WATCHING phase")
 	}
 }
 
 func TestStatusFailedJobNoActiveID(t *testing.T) {
-	jobs := jobstore.NewMemory()
 	ctx := context.Background()
 	now := time.Now().UTC()
-	_ = jobs.Insert(ctx, models.Job{
-		ID: "j-fail", DeviceID: "n2", State: models.StateFailed,
-		Phase: "IMAGE_WRITE", Error: "bmc error", UpdatedAt: &now,
-	})
+	jobs := fakeJobs{list: []primitives.AgentJob{{
+		ID:        "agjob_fail",
+		DeviceID:  "n2",
+		State:     primitives.JobStateFailed,
+		Intent:    "Flash NIC",
+		UpdatedAt: now,
+	}}}
 	svc := observe.New(nil, jobs, nil, nil)
 	st, err := svc.Status(ctx, "n2")
 	if err != nil {
@@ -65,13 +79,13 @@ func TestStatusFailedJobNoActiveID(t *testing.T) {
 	if st.ActiveJobID != "" {
 		t.Fatalf("failed job must not set ActiveJobID: %+v", st)
 	}
-	if st.LifecycleState != models.StateFailed || st.LastEvent != "bmc error" {
+	if st.LifecycleState != models.StateFailed {
 		t.Fatalf("%+v", st)
 	}
 }
 
 func TestStatusEmptyDevice(t *testing.T) {
-	svc := observe.New(nil, jobstore.NewMemory(), telemetry.NewMemory(), nil)
+	svc := observe.New(nil, fakeJobs{}, telemetry.NewMemory(), nil)
 	_, err := svc.Status(context.Background(), "")
 	if err == nil {
 		t.Fatal("expected error")

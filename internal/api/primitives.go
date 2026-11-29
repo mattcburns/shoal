@@ -18,8 +18,9 @@ import (
 )
 
 // WithPrimitives attaches the agentic capability Kernel to the API server.
-func (s *Server) WithPrimitives(k *primitives.Kernel) {
+func (s *Server) WithPrimitives(k *primitives.Kernel) *Server {
 	s.primitives = k
+	return s
 }
 
 func (s *Server) registerPrimitiveRoutes() {
@@ -256,6 +257,7 @@ func (s *Server) handleAgentJobStart(w http.ResponseWriter, r *http.Request) {
 		writePrimitiveErr(w, err)
 		return
 	}
+	metricJobsStarted.Add(1)
 	writeJSON(w, http.StatusCreated, res)
 }
 
@@ -304,6 +306,7 @@ func (s *Server) handleAgentJobCancel(w http.ResponseWriter, r *http.Request) {
 		writePrimitiveErr(w, err)
 		return
 	}
+	metricJobsCancel.Add(1)
 	writeJSON(w, http.StatusOK, j)
 }
 

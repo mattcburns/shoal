@@ -3,11 +3,13 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/observe"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 // WithObserve attaches the Observe service for device status/events.
@@ -16,9 +18,6 @@ func (s *Server) WithObserve(obs *observe.Service) *Server {
 	return s
 }
 
-// parseLimit parses the ?limit= query param, falling back to def when absent
-// or non-positive, and clamping to max so a caller can't force an unbounded
-// scan/response.
 func parseLimit(r *http.Request, def, max int) int {
 	limit := def
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -90,9 +89,9 @@ func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
-	if s.jobs == nil {
+	if s.primitives == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "job store not configured",
+			"error": "primitives kernel not configured",
 		})
 		return
 	}
@@ -102,17 +101,18 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := parseLimit(r, 50, maxListLimit)
-	// state is not validated against the LifecycleState enum: an unrecognized
-	// value simply matches no rows, mirroring how an unparseable `since`
-	// elsewhere falls back to "no filter" rather than 400.
-	state := models.LifecycleState(r.URL.Query().Get("state"))
-	jobs, err := s.jobs.ListByDevice(r.Context(), id, state, limit)
-	if err != nil {
-		writeUpstreamError(w, s.log, "list device jobs", err, "device_id", id)
-		return
-	}
-	if jobs == nil {
-		jobs = []models.Job{}
+	wantState := strings.TrimSpace(r.URL.Query().Get("state"))
+
+	all := s.primitives.ListJobs(id)
+	jobs := make([]primitives.AgentJob, 0, len(all))
+	for _, j := range all {
+		if wantState != "" && !strings.EqualFold(j.State, wantState) {
+			continue
+		}
+		jobs = append(jobs, j)
+		if len(jobs) >= limit {
+			break
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_id": id,

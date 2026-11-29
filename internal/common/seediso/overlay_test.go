@@ -24,11 +24,15 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 	mustWrite("isolinux.bin", make([]byte, 2048))
 	mustWrite("ldlinux.c32", []byte("LDLINUX"))
 
-	baseVirt, err := BuildBootableVirtualISO("VENDOR_ESX", LiveImageConfig{Dir: liveDir}, []FileSource{
-		{Name: "boot.cfg", Data: []byte("kernelopt=runweasel\n")},
+	baseVirt, err := ComposeVirtualISO(ComposeOptions{
+		VolumeID:  "VENDOR_ESX",
+		LiveImage: &LiveImageConfig{Dir: liveDir},
+		Overlays: []OverlayFile{
+			{ISOPath: "boot.cfg", Data: []byte("kernelopt=runweasel\n")},
+		},
 	})
 	if err != nil {
-		t.Fatalf("BuildBootableVirtualISO: %v", err)
+		t.Fatalf("ComposeVirtualISO: %v", err)
 	}
 	baseISOPath := filepath.Join(dir, "vendor.iso")
 	if err := baseVirt.WriteToFile(baseISOPath); err != nil {

@@ -45,7 +45,7 @@ Trace 4bf92f3577b34da6a3ce929d0e0e4736 (device=shoal-hw-1, job=agjob_3226ea4d1c1
 
 ### Dual Export: Optional OTLP/HTTP Collector + Built-In Local Ring Buffer
 - **External OTLP/HTTP (`SHOAL_OTLP_ENDPOINT`):** Background non-blocking batcher flushing every `5s` / `256` spans to `<endpoint>/v1/traces` (never blocks bare-metal operations if the collector is down).
-- **Always-On In-Memory Ring (`SHOAL_TRACE_RING_SIZE=200`, ~2 MB RAM):** Exposes `GET /v1/agent/jobs/{id}/trace` and renders a horizontal timing waterfall directly in `/ui/` even on standalone air-gapped `shoal serve` deployments with no external Grafana/Tempo stack.
+- **Always-On In-Memory Ring (`SHOAL_TRACE_RING_SIZE=200`, ~2 MB RAM):** Exposes `GET /v1/agent/jobs/{id}/trace` directly over HTTP/CLI even on standalone air-gapped `shoal serve` deployments with no external Grafana/Tempo stack.
 
 ---
 

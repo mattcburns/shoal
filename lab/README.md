@@ -32,7 +32,7 @@ Dedicated bare-metal cloud/colocation servers typically carry a public IP on `bo
 ```mermaid
 flowchart TB
     subgraph Dev["Developer Workstation (Windows / macOS / Linux)"]
-        Browser["Browser (/ui/, Grafana, MinIO)"]
+        Browser["Browser (Grafana, SeaweedFS Filer)"]
         LocalCLI["Optional local `shoal` CLI / Ansible"]
     end
 
@@ -45,7 +45,7 @@ flowchart TB
         end
 
         subgraph Airgap["virbr-shoal0 (192.168.124.1/24 — Isolated Bridge, No DHCP/NAT)"]
-            Shoal["shoal-lab.service<br/>192.168.124.1:8088 (/v1, /ui, /iso)"]
+            Shoal["shoal-lab.service<br/>192.168.124.1:8088 (/v1, /iso)"]
             Sushy["sushy-tools Redfish BMC<br/>127.0.0.1:8001 & 192.168.124.1:8001"]
             VMs["KVM Bare-Metal Fleet<br/>shoal-uefi-1/2 · shoal-secboot-1 · shoal-hw-1 · shoal-bios-1"]
         end
@@ -108,13 +108,13 @@ lab/
 sudo ./lab/bootstrap.sh
 
 # 2. Converge firewall, /srv/shoal-lab storage, toolchain, VMs, services, live-image, and OS media
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml
 ```
 
-Verify everything end-to-end (unit tests + Redfish integration + real UEFI KVM boot over `tcp_sol`):
+Verify everything end-to-end (unit tests + Redfish integration + live Primitives Kernel + `shoal-guestd` SOL RPC E2E over `tcp_sol`):
 
 ```bash
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 ```
 
 ### Option B: Converge Remotely Over SSH from Your Workstation
@@ -125,16 +125,16 @@ From macOS, Linux, or Windows WSL2 with `ansible-core` installed locally:
 ansible-galaxy collection install -r lab/ansible/requirements.yml -p lab/ansible/collections
 cp lab/ansible/inventory/remote.example.yml lab/ansible/inventory/hosts.yml
 # Edit lab/ansible/inventory/hosts.yml with your server hostname/user, then run:
-ansible-playbook -i lab/ansible/inventory/hosts.yml lab/ansible/site.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/hosts.yml lab/ansible/site.yml
 ```
 
-### Accessing Web UIs & Driving the Lab Remotely (Windows PowerShell, macOS & Linux)
+### Driving the Lab Remotely Over SSH (Windows PowerShell, macOS & Linux)
 
 Because no lab ports are exposed on the public NIC, open an SSH port-forward from your workstation.
 
 #### Windows (PowerShell — built-in `ssh.exe`)
 
-**1. Tunnel the Web UIs (`Shoal`, `Grafana`, `SeaweedFS S3 Filer`):**
+**1. Tunnel the Shoal API, Grafana, & SeaweedFS S3 Filer:**
 ```powershell
 ssh.exe -N -o ServerAliveInterval=30 `
   -L 8088:192.168.124.1:8088 `
@@ -144,36 +144,30 @@ ssh.exe -N -o ServerAliveInterval=30 `
 ```
 *(Leave that PowerShell tab open; press `Ctrl+C` to disconnect.)*
 
-Open the UIs from a second PowerShell tab (or directly in your browser):
+Open Grafana or the SeaweedFS Filer UI from a second PowerShell tab:
 ```powershell
-Start-Process "http://localhost:8088/ui/"   # Shoal Web UI & /v1/* API
 Start-Process "http://localhost:3000"       # Grafana / Tempo / Prometheus / Loki (login: admin / admin)
 Start-Process "http://localhost:9001"       # SeaweedFS S3 Filer
 ```
 
-**2. Submit & inspect jobs from PowerShell (`Invoke-RestMethod`):**
+**2. Lease & inspect jobs on the Primitives Kernel from PowerShell (`Invoke-RestMethod`):**
 ```powershell
 Invoke-RestMethod "http://localhost:8088/healthz"
+Invoke-RestMethod "http://localhost:8088/v1/primitives"
 
 $body = @{
-  device_id        = "shoal-uefi-1"
-  system_id        = "shoal-uefi-1"
-  bmc_endpoint     = "http://127.0.0.1:8001"
-  bmc_username     = "admin"
-  bmc_password     = "shoal-lab-password"
-  serial_transport = "tcp_sol"
-  serial_target    = "127.0.0.1:4401"
-  approve_destruct = $true
-  agent_plan       = @{
-    steps = @(
-      @{ name = "probe"; phase = "HW_CHECK";    image   = "127.0.0.1:5000/shoal/mock-hw-tool:1.0" }
-      @{ name = "wipe";  phase = "DISK_PREP";   builtin = "wipe"; target = '${DETECTED_DISK}'; wipe_level = "discard" }
-      @{ name = "sim";   phase = "IMAGE_WRITE"; builtin = "simulate" }
-    )
-  }
-} | ConvertTo-Json -Depth 6
+  device_id         = "shoal-uefi-1"
+  system_id         = "shoal-uefi-1"
+  bmc_endpoint      = "http://127.0.0.1:8001"
+  serial_target     = "127.0.0.1:4401"
+  intent            = "Inspect hardware over shoal-guestd"
+  allow_disruptive  = $true
+  allow_destructive = $false
+} | ConvertTo-Json
 
-Invoke-RestMethod -Method Post -Uri "http://localhost:8088/v1/jobs" -ContentType "application/json" -Body $body
+$res = Invoke-RestMethod -Method Post -Uri "http://localhost:8088/v1/agent/jobs" -ContentType "application/json" -Body $body
+$jobId = $res.job.job_id
+Invoke-RestMethod "http://localhost:8088/v1/agent/jobs/$jobId"
 ```
 
 **3. Optional — Run native Windows `shoal.exe` locally against the remote lab VMs:**
@@ -204,7 +198,7 @@ ssh -N -o ServerAliveInterval=30 \
   -L 9001:127.0.0.1:9001 \
   root@<your-server-hostname>
 ```
-- **Shoal Web UI:** `http://localhost:8088/ui/` (and API at `http://localhost:8088/v1/...`)
+- **Shoal HTTP API:** `http://localhost:8088/v1/...`
 - **Grafana (Traces / Metrics / Logs):** `http://localhost:3000` (default login: `admin` / `admin`)
 - **SeaweedFS S3 Filer:** `http://localhost:9001`
 
@@ -226,9 +220,9 @@ ssh -N -o ServerAliveInterval=30 \
 │   ├── shoal-live-amd64.iso      # Built dual-boot (UEFI + BIOS) Shoal live ISO
 │   ├── sparse-64m-test.raw.gz    # Fast 64 MiB compressed raw image for quick image_write tests
 │   ├── sparse-5gib-multiextent.raw # >4 GiB sparse file (~0 physical bytes) for ISO9660 Level 3 tests
-│   ├── ubuntu-24.04-cloudimg-amd64.raw.gz     # Converted Ubuntu 24.04 Cloud raw.gz (Engine 2)
-│   ├── ubuntu-24.04-live-server-amd64.iso     # Official Ubuntu 24.04 Subiquity ISO (Engine 1)
-│   ├── flatcar_production_image.bin.bz2       # Official Flatcar image (Engine 2 + Ignition)
+│   ├── ubuntu-24.04-cloudimg-amd64.raw.gz     # Converted Ubuntu 24.04 Cloud raw.gz (stream-image + CIDATA)
+│   ├── ubuntu-24.04-live-server-amd64.iso     # Official Ubuntu 24.04 Subiquity ISO (media.compose-iso)
+│   ├── flatcar_production_image.bin.bz2       # Official Flatcar image (stream-image + Ignition)
 │   └── firmware/mock-nic-fw-1.0.bin           # Sample 64 KiB payload for SimpleUpdate & /cdrom/payloads/
 ├── libvirt/
 │   ├── images/                   # Per-node .qcow2 disks (shoal-pool; shared with sushy-tools)
@@ -237,15 +231,14 @@ ssh -N -o ServerAliveInterval=30 \
 │   └── containers-<hash>/        # Content-addressed extracted shoal-live-image-amd64.tar.gz
 ├── live-image-current -> ...     # Atomic symlink backing SHOAL_LIVE_IMAGE_DIR
 ├── services/                     # Ansible-rendered docker-compose.yml, sushy-conf.py, auth.htpasswd
-├── shoal-data/                   # SHOAL_DATA_DIR (devices, jobs, telemetry, secrets, oci-cache, artifact-cache)
-└── workflows/                    # SHOAL_WORKFLOW_DIR (customer workflow & action wrapper overrides)
+└── shoal-data/                   # SHOAL_DATA_DIR (devices, jobs, events, knowledge/, scripts/, bundles/, caches)
 ```
 
 ### Companion Services & Default Endpoints
 
 | Service | Host Bind Address | Default Credentials | Role in Lab |
 |---|---|---|---|
-| **`shoal-lab.service`** (`systemd`) | `192.168.124.1:8088` | Open *(or set `SHOAL_API_TOKEN`)* | Runs `shoal serve` (`/v1/*`, `/ui/*`, `/iso/*`, `VirtualISO`) |
+| **`shoal-lab.service`** (`systemd`) | `192.168.124.1:8088` | Open *(or set `SHOAL_API_TOKEN`)* | Runs `shoal serve` (`/v1/*`, `/iso/*`, `VirtualISO`) |
 | **`shoal-sol-mux.service`** (`systemd`) | `127.0.0.1:4401..4405`, `:4414` | Loopback only | Always-on BMC SOL multiplexer bridging TCP `tcp_sol` to QEMU UNIX UART sockets across `PowerState=Off`, `ForceRestart`, and `PowerCycle` |
 | **`sushy-tools`** (Docker) | `127.0.0.1:8001`<br>`192.168.124.1:8001` | `admin` / `shoal-lab-password` | DMTF Redfish BMC emulator driving `libvirtd` Virtual Media, Boot Override & Power |
 | **`oci-registry`** (`registry:2` TLS) | `127.0.0.1:5000` | None *(TLS trusted via `/etc/docker/certs.d` + `SHOAL_OCI_INSECURE=true`)* | Hosts Tier-1 hardware action containers (seeded with `127.0.0.1:5000/shoal/mock-hw-tool:1.0`) |
@@ -261,7 +254,7 @@ ssh -N -o ServerAliveInterval=30 \
 | Node Name | Archetype | Firmware | vCPU / RAM | Storage & Optical Topology | NIC | TCP SOL (`127.0.0.1`) | Target Scenarios |
 |---|---|---|---|---|---|---|---|
 | **`shoal-uefi-1`** | `uefi` | OVMF UEFI | 4 / 4 GiB | 40G SATA (`ahci`) + SATA CD | `e1000e` | `:4401` (`ttyS0`) | Default smoke node; Ubuntu 24.04, Flatcar, Cloudbase Windows (inbox AHCI + Intel `e1000e` drivers) |
-| **`shoal-uefi-2`** | `uefi` | OVMF UEFI | 4 / 4 GiB | 40G VirtIO (`vda`) + SATA CD | `virtio` | `:4402` (`ttyS0`) | Concurrent multi-node workflow testing; Linux VirtIO path |
+| **`shoal-uefi-2`** | `uefi` | OVMF UEFI | 4 / 4 GiB | 40G VirtIO (`vda`) + SATA CD | `virtio` | `:4402` (`ttyS0`) | Concurrent multi-node & adaptive guidance/script replay testing; Linux VirtIO path |
 | **`shoal-secboot-1`** | `uefi-secboot` | OVMF **Secure Boot** (`.ms.fd` + SMM) | 4 / 8 GiB | 64G SATA (`ahci`) + SATA CD | `e1000e` | `:4403` (`ttyS0`) | **VMware ESXi 8 & ESX 9** (UEFI-only + Secure Boot + inbox `vmw_ahci`/`e1000e` — ESXi lacks VirtIO!) |
 | **`shoal-hw-1`** | `hw-realism` | OVMF UEFI | 4 / 6 GiB | • 32G SCSI (`DELL` / `DELLBOSS VD`)<br>• 120G SCSI (`HPE` / `LOGICAL VOLUME`)<br>• 200G PCIe **NVMe** (`/dev/nvme0n1`)<br>• Empty SATA DVD (`/dev/sr0`) + SCSI Virtual Media CD (`/dev/sr1`) | `e1000e` | `:4404` (`ttyS0`)<br>`:4414` (`ttyS1` / `COM2`) | `select_disk` (`model_glob`, `smallest`, `transport: nvme\|sas`), `/dev/sr1` optical polling, Dell iDRAC `COM2` (`ttyS1`) SOL, deep `inspect` |
 | **`shoal-bios-1`** | `bios` | Legacy SeaBIOS | 2 / 2 GiB | 20G VirtIO (`vda`) + SATA CD | `virtio` | `:4405` (`ttyS0`) | Legacy BIOS (`isolinux` Boot Info Table) El Torito regression testing |
@@ -272,17 +265,17 @@ ssh -N -o ServerAliveInterval=30 \
 
 ## 6. Day-2 Operational Playbooks & Ansible Tags
 
-All commands below assume `-i lab/ansible/inventory/local.yml` (substitute `hosts.yml` when running remotely):
+All commands below assume `ANSIBLE_CONFIG=lab/ansible/ansible.cfg -i lab/ansible/inventory/local.yml` when run from the repository root (substitute `hosts.yml` when running remotely):
 
 ### Factory-Reset Nodes (`reset-nodes.yml`, ~2 seconds)
 Destroys running VMs, recreates blank `.qcow2` disks, **and overwrites UEFI/SecureBoot `_VARS.fd` NVRAM from clean OVMF templates** so stale `Boot0001` OS boot entries never carry over between runs:
 
 ```bash
 # Reset all 5 nodes:
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml
 
 # Reset specific node(s) only:
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml \
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml \
   -e target_nodes=shoal-uefi-1,shoal-hw-1
 ```
 
@@ -290,22 +283,22 @@ ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-
 Recompiles `/usr/local/bin/shoal` and `/usr/local/bin/shoal-agent`. Rebuilds `live-image/` via Docker Buildx **only** if files under `live-image/`, `cmd/shoal-agent/`, or `internal/agent/` changed (or pass `-e force_live_image=true`), extracts into a new `/srv/shoal-lab/live-images/<flavor>-<hash>/` directory, atomically flips `/srv/shoal-lab/live-image-current`, and restarts `shoal-lab.service`:
 
 ```bash
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml
 ```
 
 ### Run Full Automated Verification (`smoke-test.yml`, ~60s)
 Runs 3 layers sequentially:
 1. `go vet ./...` + `go test ./...`
 2. `go test ./internal/common/redfish -tags=integration -count=1 -v` against live `sushy-tools`
-3. Full `POST /v1/jobs` zero-copy `VirtualISO` deploy on `shoal-uefi-1` that pulls `127.0.0.1:5000/shoal/mock-hw-tool:1.0` via `ocipull`, boots UEFI over Redfish Virtual Media, executes the container under Podman's `hardware` profile (`vars.json` handoff), runs `BLKDISCARD` `wipe` on `${DETECTED_DISK}`, streams `SHOAL|1|...` markers over `tcp_sol` until `DONE`, and verifies media cleanup:
+3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E job on `shoal-uefi-1`: leases an `AgentJob`, pulls `127.0.0.1:5000/shoal/mock-hw-tool:1.0` (`blob pull-oci`), stages `sparse-64m-test.raw.gz` (`blob fetch`), boots the zero-copy `VirtualISO` (`guest boot-live`), runs the air-gapped Podman container (`guest exec`), reads `/shoal/work/vars.json` (`guest get-file`), streams the `.raw.gz` image to the detected disk (`guest stream-image`), runs `verify inband` + `media eject` + `verify bmc-hygiene`, and completes with a `VerificationReceipt`:
 
 ```bash
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 ```
 
 ### Selective `site.yml` Tags
 ```bash
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml --tags services
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml --tags services
 # Available tags: security, storage, toolchain, libvirt, vms, services, shoal, live_image, media
 ```
 
@@ -332,28 +325,34 @@ shoal observe poll -device-id shoal-uefi-1 -bmc-url http://127.0.0.1:8001
 shoal observe status -device-id shoal-uefi-1 -events 10
 ```
 
-### 2. Zero-Copy `VirtualISO` + Offline OCI Container Action + Disk Write
-With `shoal-lab.service` running (`SHOAL_LIVE_IMAGE_DIR=/srv/shoal-lab/live-image-current`), submit a job via `POST /v1/jobs`:
+### 2. Interactive `shoal-guestd` Boot + Air-Gapped OCI Container + Disk Stream
+With `shoal-lab.service` running (`SHOAL_LIVE_IMAGE_DIR=/srv/shoal-lab/live-image-current`), drive a live provisioning flow over the Primitives Kernel CLI:
 
 ```bash
-curl -sS -X POST http://192.168.124.1:8088/v1/jobs \
-  -H "Content-Type: application/json" \
-  -d '{
-    "device_id": "shoal-uefi-1",
-    "system_id": "shoal-uefi-1",
-    "bmc_endpoint": "http://127.0.0.1:8001",
-    "serial_transport": "tcp_sol",
-    "serial_target": "127.0.0.1:4401",
-    "approve_destruct": true,
-    "agent_plan": {
-      "steps": [
-        { "name": "probe-disks", "phase": "HW_CHECK", "image": "127.0.0.1:5000/shoal/mock-hw-tool:1.0" },
-        { "name": "wipe-boot",   "phase": "DISK_PREP", "builtin": "wipe", "target": "${DETECTED_DISK}", "wipe_level": "discard" },
-        { "name": "sim-install", "phase": "IMAGE_WRITE", "builtin": "simulate" }
-      ]
-    },
-    "debug_save_iso": false
-  }' | jq .
+JOB_ID="$(shoal job start \
+  -device shoal-uefi-1 \
+  -system-id shoal-uefi-1 \
+  -bmc-url http://127.0.0.1:8001 \
+  -serial-target 127.0.0.1:4401 \
+  -intent "Interactive lab test on shoal-uefi-1" \
+  -allow-disruptive \
+  -allow-destructive | jq -r '.job.job_id')"
+
+OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image 127.0.0.1:5000/shoal/mock-hw-tool:1.0 | jq -r '.blob.blob_id')"
+IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source sparse-64m-test.raw.gz | jq -r '.blob.blob_id')"
+
+shoal guest boot-live -job "$JOB_ID" \
+  -overlay "oci/mock_hw_tool.tar=${OCI_BLOB}" \
+  -overlay "images/smoke.raw.gz=${IMG_BLOB}"
+
+shoal guest exec -job "$JOB_ID" -container /cdrom/oci/mock_hw_tool.tar -- /usr/local/bin/mock-hw-tool
+DISK="$(shoal guest get-file -job "$JOB_ID" -path /shoal/work/vars.json | jq -r '.response.content_base64' | base64 -d | jq -r '.DETECTED_DISK')"
+shoal guest stream-image -job "$JOB_ID" -src /cdrom/images/smoke.raw.gz -dst "$DISK"
+
+shoal verify inband -job "$JOB_ID" -check "file_exists:/shoal/work/vars.json" -check "json_valid:/shoal/work/vars.json"
+shoal media eject -job "$JOB_ID"
+shoal verify bmc-hygiene -job "$JOB_ID"
+shoal job complete -job "$JOB_ID" -summary "Verified live-image + OCI container + disk stream"
 ```
 
 ### 3. Running `shoal serve` Interactively During Development
@@ -434,8 +433,8 @@ docker compose -f /srv/shoal-lab/services/docker-compose.yml ps
 ### Teardown
 ```bash
 # Stop shoal-lab + companion containers and undefine all VMs (keeps cached OS images):
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/teardown.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/teardown.yml
 
 # Also wipe /srv/shoal-lab/shoal-data state stores:
-ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/teardown.yml -e purge_lab_data=true
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/teardown.yml -e purge_lab_data=true
 ```

@@ -35,13 +35,12 @@ SHOAL|<schema_ver>|<seq>|<timestamp_utc>|<phase>|<percent>|<state>|<detail>
 
 ## 2. Reserved Control Phases & Terminal Semantics
 
-### Implemented Today (`internal/observe/sol/parse.go`)
+### Standard Control Phases (`internal/observe/sol/parse.go`)
 | Phase | State | Percent | Meaning |
 |---|---|---|---|
-| `DONE` | `OK` | `100` | Stage / job succeeded (`done_ok`). On final stage, `Orchestrator` ejects Virtual Media, clears boot override, and marks the host complete. |
-| `PREP_DONE` | `OK` | `100` | Current multi-stage prep step succeeded; `Orchestrator` swaps media and advances to next stage *(unified onto `DONE` in the workflow architecture; see below)*. |
-| `ERROR` *(or any phase)* | `ERROR` | `-` or `-1` | Immediate terminal failure (`marker_error`); `<detail>` is recorded as the job failure reason and BMC cleanup runs immediately. |
-| *(current phase)* | `HEARTBEAT` | `-` | Periodic liveness ping emitted every 15s by `shoal-agent` during silent steps. |
+| `DONE` | `OK` | `100` | Unattended installer or post-install hook succeeded (`done_ok`, matched via `shoal console expect` or `shoal verify boot-evidence`). |
+| `ERROR` *(or any phase)* | `ERROR` | `-` or `-1` | Terminal failure (`marker_error`); `<detail>` carries the failure reason. |
+| *(current phase)* | `HEARTBEAT` | `-` | Periodic liveness ping emitted every 15s by `shoal-guestd` while idle or executing a long command. |
 
 ### Implemented Interactive `shoal-guestd` Protocol (`internal/agent/guestd.go`)
 When `shoal-agent -mode guestd` runs inside the live image, it multiplexes framed JSON-RPC over full-duplex SOL (`redfish_sol` SSH/WebSocket or `tcp_sol`) while keeping every line strictly **<80 columns** (`MaxGuestChunkBase64Len = 36`, ~76 chars max) so `80x24` BMC SSH PTYs never line-wrap frames:
@@ -66,7 +65,7 @@ SHOAL_NACK|<req_id>|<comma_separated_missing_indices>
 
 ## 3. Copy-Pasteable Snippets for OS Installers
 
-When using Engine 1 (`iso_overlay`) or custom scripts outside `shoal-agent`, emit a single `DONE` line at the end of unattended installation:
+When booting unattended vendor installers via `shoal media compose-iso`, you can optionally emit a `DONE` marker at the end of installation for deterministic `shoal verify boot-evidence -sol-pattern`:
 
 ### VMware ESXi 8 / ESX 9 (`KS.CFG` `%post`)
 ```sh

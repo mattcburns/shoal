@@ -13,8 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/deploy/job"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
+	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
@@ -45,18 +44,6 @@ func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error
 	return st, nil
 }
 
-func openJobStore(cfg config.Config) (jobstore.Store, func(), error) {
-	dir := cfg.JobsDir
-	if dir == "" {
-		dir = defaultDataSubdir("jobs")
-	}
-	st, err := jobstore.NewFileStore(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	return st, nil, nil
-}
-
 func openTelemetryStore(cfg config.Config) (telemetry.Store, func(), error) {
 	dir := cfg.TelemetryDir
 	if dir == "" {
@@ -80,7 +67,7 @@ func openSecrets(cfg config.Config) secrets.Backend {
 	return secrets.NewMemory()
 }
 
-func openImagePuller(cfg config.Config) job.ImagePuller {
+func openImagePuller(cfg config.Config) primitives.ImagePuller {
 	dir := cfg.OCICacheDir
 	if dir == "" {
 		dir = defaultDataSubdir("oci-cache")
@@ -124,9 +111,9 @@ func openGuidanceStore(cfg config.Config) (*guidance.Store, error) {
 	return guidance.New(dir)
 }
 
-func agentJobsDir(cfg config.Config) string {
-	if cfg.AgentJobsDir != "" {
-		return cfg.AgentJobsDir
+func jobsDir(cfg config.Config) string {
+	if cfg.JobsDir != "" {
+		return cfg.JobsDir
 	}
-	return defaultDataSubdir("agent-jobs")
+	return defaultDataSubdir("jobs")
 }
