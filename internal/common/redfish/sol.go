@@ -294,11 +294,12 @@ func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []stri
 
 type wsSOLCloser struct {
 	r io.Reader
-	c io.Closer
+	c *wsConn
 }
 
-func (w *wsSOLCloser) Read(p []byte) (int, error) { return w.r.Read(p) }
-func (w *wsSOLCloser) Close() error               { return w.c.Close() }
+func (w *wsSOLCloser) Read(p []byte) (int, error)  { return w.r.Read(p) }
+func (w *wsSOLCloser) Write(p []byte) (int, error) { return w.c.WriteText(p) }
+func (w *wsSOLCloser) Close() error                { return w.c.Close() }
 
 func looksLikeSOLText(b []byte) bool {
 	if len(b) == 0 {

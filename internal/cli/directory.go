@@ -6,13 +6,15 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/deploy/job"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
+	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func defaultDataSubdir(name string) string {
@@ -42,18 +44,6 @@ func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error
 	return st, nil
 }
 
-func openJobStore(cfg config.Config) (jobstore.Store, func(), error) {
-	dir := cfg.JobsDir
-	if dir == "" {
-		dir = defaultDataSubdir("jobs")
-	}
-	st, err := jobstore.NewFileStore(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	return st, nil, nil
-}
-
 func openTelemetryStore(cfg config.Config) (telemetry.Store, func(), error) {
 	dir := cfg.TelemetryDir
 	if dir == "" {
@@ -77,7 +67,7 @@ func openSecrets(cfg config.Config) secrets.Backend {
 	return secrets.NewMemory()
 }
 
-func openImagePuller(cfg config.Config) job.ImagePuller {
+func openImagePuller(cfg config.Config) primitives.ImagePuller {
 	dir := cfg.OCICacheDir
 	if dir == "" {
 		dir = defaultDataSubdir("oci-cache")
@@ -92,4 +82,38 @@ func openImagePuller(cfg config.Config) job.ImagePuller {
 		return nil
 	}
 	return c
+}
+
+func openEventStore(cfg config.Config) (eventlog.Store, error) {
+	dir := cfg.EventsDir
+	if dir == "" {
+		dir = defaultDataSubdir("events")
+	}
+	return eventlog.NewFileStore(eventlog.FileOptions{Dir: dir})
+}
+
+func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
+	dir := cfg.BlobsDir
+	if dir == "" {
+		dir = defaultDataSubdir("blobs")
+	}
+	return blobstore.New(blobstore.Options{
+		Dir:    dir,
+		ISODir: cfg.ISODir,
+	})
+}
+
+func openGuidanceStore(cfg config.Config) (*guidance.Store, error) {
+	dir := cfg.KnowledgeDir
+	if dir == "" {
+		dir = defaultDataSubdir("knowledge")
+	}
+	return guidance.New(dir)
+}
+
+func jobsDir(cfg config.Config) string {
+	if cfg.JobsDir != "" {
+		return cfg.JobsDir
+	}
+	return defaultDataSubdir("jobs")
 }

@@ -17,8 +17,8 @@ import (
 
 // FileStore is a cross-platform, file-backed durable telemetry Store.
 // Time-series streams are appended as JSONL under dir (events.jsonl,
-// sensors.jsonl, job_logs.jsonl, firmware.jsonl), and latest power readings
-// are persisted atomically in power.json.
+// sensors.jsonl, firmware.jsonl), and latest power readings are persisted
+// atomically in power.json.
 type FileStore struct {
 	dir string
 	mu  sync.Mutex
@@ -63,16 +63,6 @@ func (f *FileStore) load() error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("telemetry: load sensors: %w", err)
-	}
-	if err := readJSONL(filepath.Join(f.dir, "job_logs.jsonl"), func(b []byte) error {
-		var l JobLogLine
-		if err := json.Unmarshal(b, &l); err != nil {
-			return err
-		}
-		f.mem.jobLogs = append(f.mem.jobLogs, jobLogLine(l))
-		return nil
-	}); err != nil {
-		return fmt.Errorf("telemetry: load job_logs: %w", err)
 	}
 	if err := readJSONL(filepath.Join(f.dir, "firmware.jsonl"), func(b []byte) error {
 		var c FirmwareComponent
@@ -209,27 +199,6 @@ func (f *FileStore) WriteSensor(ctx context.Context, r SensorReading) error {
 	return f.mem.WriteSensor(ctx, r)
 }
 
-// WriteJobLog persists and caches a job log line.
-func (f *FileStore) WriteJobLog(ctx context.Context, jobID string, ts time.Time, line string) error {
-	if jobID == "" {
-		return fmt.Errorf("telemetry: job_id required")
-	}
-	if line == "" {
-		return fmt.Errorf("telemetry: log line required")
-	}
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	} else {
-		ts = ts.UTC()
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.appendJSONL("job_logs.jsonl", JobLogLine{JobID: jobID, TS: ts, Line: line}); err != nil {
-		return fmt.Errorf("telemetry: write job_log: %w", err)
-	}
-	return f.mem.WriteJobLog(ctx, jobID, ts, line)
-}
-
 // WritePower persists and caches the latest power state for a device.
 func (f *FileStore) WritePower(ctx context.Context, r PowerReading) error {
 	if r.DeviceID == "" {
@@ -290,11 +259,6 @@ func (f *FileStore) ListEvents(ctx context.Context, deviceID string, since time.
 // ListSensors returns sensor readings for a device.
 func (f *FileStore) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error) {
 	return f.mem.ListSensors(ctx, deviceID, since, limit)
-}
-
-// ListJobLog returns job log lines oldest-first.
-func (f *FileStore) ListJobLog(ctx context.Context, jobID string, since time.Time, limit int) ([]JobLogLine, error) {
-	return f.mem.ListJobLog(ctx, jobID, since, limit)
 }
 
 var _ Store = (*FileStore)(nil)

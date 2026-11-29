@@ -33,6 +33,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       isc-dhcp-client \
       nvme-cli \
       pciutils \
+      gdisk \
+      dosfstools \
+      e2fsprogs \
+      btrfs-progs \
+      zstd \
+      efibootmgr \
+      smartmontools \
+      ethtool \
+      ipmitool \
       busybox-static \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 
@@ -67,9 +76,7 @@ COPY --from=rootfs-build / /build/rootfs/
 COPY live-image/build.sh /build/build.sh
 RUN chmod +x /build/build.sh
 
-ARG SHOAL_INSTALL_MODE=simulate
 ARG SHOAL_LIVE_FLAVOR=containers
-ENV SHOAL_INSTALL_MODE=${SHOAL_INSTALL_MODE}
 ENV SHOAL_LIVE_FLAVOR=${SHOAL_LIVE_FLAVOR}
 
 RUN /build/build.sh /out

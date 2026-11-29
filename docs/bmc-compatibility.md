@@ -37,7 +37,7 @@ If your laptop can reach the BMC over VPN/jumpbox, but the BMC cannot reach your
   ssh -R 0.0.0.0:8088:127.0.0.1:8088 user@jumpbox
   ```
   Then set `SHOAL_ISO_BASE_URL=http://<jumpbox-ip>:8088/iso`.
-- Or run `shoal serve` directly on a small Linux host on the BMC network and access `/ui/` from your laptop browser.
+- Or run `shoal serve` directly on a small Linux host on the BMC network and target it from your laptop via `SHOAL_API_URL` (or an SSH `-L 8088:127.0.0.1:8088` tunnel).
 
 ---
 
@@ -52,7 +52,7 @@ If your laptop can reach the BMC over VPN/jumpbox, but the BMC cannot reach your
 
 - **Raw SOL Byte Capture (`SHOAL_SOL_DEBUG_DIR`):**
   Set `SHOAL_SOL_DEBUG_DIR=./sol-debug` to tee every raw byte from active SOL sessions (`redfish_sol` or `tcp_sol`) into per-session files — invaluable for diagnosing BIOS POST hangs, unexpected boot fall-through, or silent consoles.
-- **Generated VirtualISO Dump (`SHOAL_ISO_DEBUG_DIR` / `-debug-save-iso`):**
-  Set `SHOAL_ISO_DEBUG_DIR=./iso-debug` globally (or pass `-debug-save-iso` / `"debug_save_iso": true` per deploy) to materialize `<job-id>.iso` and `<job-id>.layout.txt` (full El Torito + LBA sector map) so you can inspect it with `xorriso -indev <job-id>.iso -report_el_torito plain` or boot it directly in QEMU/OVMF.
+- **Generated VirtualISO Dump (`SHOAL_ISO_DEBUG_DIR`):**
+  Set `SHOAL_ISO_DEBUG_DIR=./iso-debug` to materialize composed `<id>.iso` images and `.layout.txt` El Torito + LBA sector maps so you can inspect them with `xorriso -indev <id>.iso -report_el_torito plain` or boot them directly in QEMU/OVMF.
 - **Stall Timeout Tuning (`-stall-timeout`):**
   Shoal's SOL stall watcher resets on **any raw SOL byte activity** (not just `SHOAL|` markers), so active BIOS POST / memory training screens won't falsely stall. For cold boots on large physical servers (e.g. Dell R750 / HPE DL380), pass `-stall-timeout 15m` or `30m`.

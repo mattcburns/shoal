@@ -76,7 +76,6 @@
         --file live-image/Dockerfile \
         --target artifacts \
         --build-arg "SHOAL_LIVE_FLAVOR={{ lab_live_image_flavor }}" \
-        --build-arg "SHOAL_INSTALL_MODE={{ lab_live_image_mode }}" \
         --output "type=local,dest=${DIST_TMP}" \
         .
 
@@ -93,6 +92,7 @@
     dest: "{{ lab_live_image_current }}"
     state: link
     force: true
+  notify: Restart shoal-lab
 
 # --- Systemd Service & Environment File ---------------------------------------
 - name: Ensure /etc/shoal directory exists

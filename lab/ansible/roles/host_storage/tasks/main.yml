@@ -85,8 +85,9 @@
     - { path: "{{ lab_shoal_data_dir }}", mode: "0750" }
     - { path: "{{ lab_shoal_data_dir }}/oci-cache" }
     - { path: "{{ lab_shoal_data_dir }}/artifact-cache" }
-    - { path: "{{ lab_workflows_dir }}" }
-    - { path: "{{ lab_workflows_dir }}/actions" }
+    - { path: "{{ lab_shoal_data_dir }}/knowledge" }
+    - { path: "{{ lab_shoal_data_dir }}/scripts" }
+    - { path: "{{ lab_shoal_data_dir }}/bundles" }
     - { path: "{{ lab_services_dir }}" }
     - { path: "{{ lab_certs_dir }}", mode: "0750" }
     - { path: "{{ lab_debug_iso_dir }}" }

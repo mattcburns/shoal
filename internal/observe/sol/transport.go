@@ -20,6 +20,15 @@ type Transport interface {
 	Close() error
 }
 
+// WritableTransport is an optional capability implemented by full-duplex SOL
+// transports (RedfishTransport, TCPTransport, DuplexTransport) enabling Shoal
+// to send keystrokes, SHOAL_ACK/SHOAL_NACK frames, and shoal-guestd JSON-RPC
+// requests over Serial-over-LAN.
+type WritableTransport interface {
+	Transport
+	Write(p []byte) (int, error)
+}
+
 // ActivityReporter is an optional capability a Transport may implement to
 // report raw connection activity independent of whether a complete line has
 // been scanned yet. WatchService.run type-asserts for it so its stall timer
@@ -125,12 +134,29 @@ type ReaderTransport struct {
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	r        io.ReadCloser
+	w        io.Writer
 	activity chan struct{}
 }
 
 // NewReaderTransport wraps r as a Transport. Target is ignored on Open.
 func NewReaderTransport(r io.ReadCloser) *ReaderTransport {
 	return &ReaderTransport{r: r}
+}
+
+// NewDuplexTransport wraps r and w as a full-duplex WritableTransport for tests/pipes.
+func NewDuplexTransport(r io.ReadCloser, w io.Writer) *ReaderTransport {
+	return &ReaderTransport{r: r, w: w}
+}
+
+// Write sends outbound bytes when constructed via NewDuplexTransport.
+func (t *ReaderTransport) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	w := t.w
+	t.mu.Unlock()
+	if w == nil {
+		return 0, fmt.Errorf("sol: reader transport has no writer")
+	}
+	return w.Write(p)
 }
 
 // Activity implements ActivityReporter.

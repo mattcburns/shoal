@@ -18,15 +18,8 @@ type Memory struct {
 	mu       sync.RWMutex
 	events   []models.NormalizedEvent
 	sensors  []SensorReading
-	jobLogs  []jobLogLine
 	power    map[string]PowerReading
 	firmware []FirmwareComponent
-}
-
-type jobLogLine struct {
-	JobID string
-	TS    time.Time
-	Line  string
 }
 
 // NewMemory returns an empty memory telemetry store.
@@ -47,7 +40,6 @@ func (m *Memory) WriteEvent(_ context.Context, e models.NormalizedEvent) error {
 	if e.ID == "" {
 		e.ID = newID()
 	}
-	// Do not retain Raw in durable form for MVP.
 	e.Raw = nil
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -162,25 +154,6 @@ func (m *Memory) ListFirmware(_ context.Context, deviceID string, limit int) ([]
 	return out, nil
 }
 
-// WriteJobLog appends a job log line.
-func (m *Memory) WriteJobLog(_ context.Context, jobID string, ts time.Time, line string) error {
-	if jobID == "" {
-		return fmt.Errorf("telemetry: job_id required")
-	}
-	if line == "" {
-		return fmt.Errorf("telemetry: log line required")
-	}
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	} else {
-		ts = ts.UTC()
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.jobLogs = append(m.jobLogs, jobLogLine{JobID: jobID, TS: ts, Line: line})
-	return nil
-}
-
 // ListEvents returns events for deviceID at or after since, newest first, capped at limit.
 func (m *Memory) ListEvents(_ context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	if deviceID == "" {
@@ -254,49 +227,6 @@ func (m *Memory) ListSensors(_ context.Context, deviceID string, since time.Time
 		out = out[:limit]
 	}
 	return out, nil
-}
-
-// ListJobLog returns job_log lines for jobID at or after since, oldest first,
-// capped at limit.
-func (m *Memory) ListJobLog(_ context.Context, jobID string, since time.Time, limit int) ([]JobLogLine, error) {
-	if jobID == "" {
-		return nil, fmt.Errorf("telemetry: job_id required")
-	}
-	if limit <= 0 {
-		limit = 100
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	var out []JobLogLine
-	for _, l := range m.jobLogs {
-		if l.JobID != jobID {
-			continue
-		}
-		if !since.IsZero() && l.TS.Before(since) {
-			continue
-		}
-		out = append(out, JobLogLine(l))
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].TS.Before(out[j].TS)
-	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
-}
-
-// JobLogCount returns lines for a job (test helper).
-func (m *Memory) JobLogCount(jobID string) int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	n := 0
-	for _, l := range m.jobLogs {
-		if l.JobID == jobID {
-			n++
-		}
-	}
-	return n
 }
 
 func newID() string {

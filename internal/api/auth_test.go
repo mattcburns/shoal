@@ -14,9 +14,8 @@ import (
 func TestAPIAuthOpenWhenTokenEmpty(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
 	s.Handler().ServeHTTP(rr, req)
-	// No store → 503, but not 401
 	if rr.Code == http.StatusUnauthorized {
 		t.Fatalf("unexpected 401 when token empty")
 	}
@@ -26,7 +25,7 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("want 401 without bearer, got %d", rr.Code)
@@ -47,7 +46,7 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req = httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
 	req.Header.Set("Authorization", "Bearer secret-token")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {
@@ -57,16 +56,13 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &body)
 }
 
-// TestAPIAuthProtectsNewTelemetryRoutes covers the N1-N3 routes explicitly —
-// the auth gate is a blanket /v1/ prefix match (TestAPIAuthProtectsV1 already
-// proves the mechanism), but each new route is checked individually so a
-// future refactor that accidentally registers one outside /v1/ is caught.
-func TestAPIAuthProtectsNewTelemetryRoutes(t *testing.T) {
+func TestAPIAuthProtectsV1Routes(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 	for _, path := range []string{
+		"/v1/primitives",
 		"/v1/devices/x/jobs",
 		"/v1/devices/x/sensors",
-		"/v1/jobs/x/log",
+		"/v1/events/since",
 	} {
 		rr := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -106,7 +102,7 @@ func TestAPIAuthProtectsDevicePower(t *testing.T) {
 func TestAPIAuthRejectsWrongToken(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/jobs/x", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
 	req.Header.Set("Authorization", "Bearer wrong")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {

@@ -84,8 +84,12 @@ func TestVirtualISORegistryServesRangeWithoutDiskDuplication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	viso, err := seediso.BuildBootableVirtualISO("SHOAL_LIVE", seediso.LiveImageConfig{Dir: bkDir}, []seediso.FileSource{
-		{Name: "plan.json", Data: []byte(`{"steps":[{"phase":"IMAGE_WRITE","builtin":"simulate"}]}`)},
+	viso, err := seediso.ComposeVirtualISO(seediso.ComposeOptions{
+		VolumeID:  "SHOAL_LIVE",
+		LiveImage: &seediso.LiveImageConfig{Dir: bkDir},
+		Overlays: []seediso.OverlayFile{
+			{ISOPath: "shoal/guestd.json", Data: []byte(`{"read_only_disks":false}`)},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -92,9 +92,7 @@ type Store interface {
 // FileStore keeps the full index in memory behind a sync.RWMutex and
 // persists it after every mutating call via write-to-temp-then-rename, so
 // a crash mid-write never leaves devices.json truncated or corrupt. It is
-// safe for concurrent use from multiple goroutines within one process; it
-// does not coordinate across processes (no file locking), matching
-// internal/core/profile.FileStore's documented scope.
+// safe for concurrent use from multiple goroutines within one process.
 type FileStore struct {
 	path string
 	mu   sync.RWMutex

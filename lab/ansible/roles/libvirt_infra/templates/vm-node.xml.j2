@@ -110,7 +110,7 @@
     <qemu:arg value='-drive'/>
     <qemu:arg value='file={{ lab_libvirt_images_dir }}/{{ node.name }}-{{ disk.name }}.qcow2,if=none,id=nvme{{ loop.index0 }},format=qcow2,discard=unmap'/>
     <qemu:arg value='-device'/>
-    <qemu:arg value='nvme,drive=nvme{{ loop.index0 }},serial={{ disk.serial | default("SHOALNVME" ~ loop.index0) }}'/>
+    <qemu:arg value='nvme,drive=nvme{{ loop.index0 }},serial={{ disk.serial | default("SHOALNVME" ~ loop.index0) }},bus=pcie.0,addr=0x{{ "%x" % (16 + loop.index0) }}'/>
 {% endfor %}
   </qemu:commandline>
 {% endif %}

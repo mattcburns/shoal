@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -343,6 +344,8 @@ func sshHost(base string) (string, error) {
 // sshSOLReadCloser adapts an ssh.Session's stdout + owning session/client into
 // a single io.ReadCloser so Close() detaches Dell SOL then releases SSH.
 type sshSOLReadCloser struct {
+	mu      sync.Mutex
+	closed  bool
 	stdout  io.Reader
 	stdin   io.WriteCloser
 	session *ssh.Session
@@ -352,18 +355,37 @@ type sshSOLReadCloser struct {
 
 func (r *sshSOLReadCloser) Read(p []byte) (int, error) { return r.stdout.Read(p) }
 
+func (r *sshSOLReadCloser) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.stdin == nil {
+		return 0, fmt.Errorf("redfish: ssh sol stdin closed")
+	}
+	return r.stdin.Write(p)
+}
+
 func (r *sshSOLReadCloser) Close() error {
-	if r.stdin != nil {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil
+	}
+	r.closed = true
+	stdin := r.stdin
+	r.stdin = nil
+	r.mu.Unlock()
+
+	if stdin != nil {
 		if r.vendor == VendorHPE {
 			// HPE iLO VSP escape sequence: ESC (
-			_, _ = r.stdin.Write([]byte("\x1b("))
+			_, _ = stdin.Write([]byte("\x1b("))
 			time.Sleep(50 * time.Millisecond)
 		} else {
-			_, _ = r.stdin.Write([]byte("\r\x1c."))
+			_, _ = stdin.Write([]byte("\r\x1c."))
 			time.Sleep(50 * time.Millisecond)
-			_, _ = r.stdin.Write([]byte("\x1d."))
+			_, _ = stdin.Write([]byte("\x1d."))
 		}
-		_ = r.stdin.Close()
+		_ = stdin.Close()
 	}
 	_ = r.session.Close()
 	return r.client.Close()

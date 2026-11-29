@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -70,9 +71,10 @@ func headerContainsToken(header, token string) bool {
 // unmasked based on their own mask bit, regardless of role, so the same
 // type can be used to read frames sent by either side.
 type wsFramer struct {
-	w    io.Writer
-	br   *bufio.Reader
-	mask bool
+	writeMu sync.Mutex
+	w       io.Writer
+	br      *bufio.Reader
+	mask    bool
 }
 
 // readFrame reads exactly one physical frame.
@@ -170,6 +172,8 @@ func (f *wsFramer) ReadMessage() (opcode byte, payload []byte, err error) {
 // and payload, masking it if f.mask is set (required for client->server
 // frames, forbidden for server->client frames per RFC 6455 §5.1).
 func (f *wsFramer) writeFrame(opcode byte, payload []byte) error {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
 	n := len(payload)
 	b0 := byte(0x80) | (opcode & 0x0f)
 	var hdr []byte
@@ -346,6 +350,17 @@ func (c *wsConn) Close() error {
 	binary.BigEndian.PutUint16(payload, wsStatusNormalClosure)
 	_ = c.fr.writeFrame(wsOpClose, payload)
 	return c.conn.Close()
+}
+
+// WriteText sends outbound console bytes as a masked RFC 6455 text frame.
+func (c *wsConn) WriteText(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := c.fr.writeFrame(wsOpText, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // Reader returns an io.Reader that transparently reassembles subsequent

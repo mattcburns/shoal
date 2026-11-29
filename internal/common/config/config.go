@@ -12,45 +12,41 @@ import (
 
 // Config is the app configuration contract (env-backed).
 type Config struct {
-	HTTPAddr             string
-	LogLevel             string
-	DataDir              string // optional root directory for local file stores (devices, jobs, telemetry, secrets, profiles, fewshot)
-	AIProvider           string
-	AIModel              string
-	AIVisionModel        string // optional; CompleteVision
-	OllamaURL            string
-	CloudAIBaseURL       string
-	CloudAIAPIKey        string
-	RedfishAuthMode      string
-	RedfishTLSMode       string
-	RedfishCAFile        string
-	BMCUsername          string
-	BMCPassword          string
-	ISOBaseURL           string // public HTTP prefix for Virtual Media (e.g. http://192.168.1.10:8088/iso)
-	ISODir               string // optional local directory served at /iso/ by shoal serve (SHOAL_ISO_DIR)
-	LiveImageDir         string // optional extracted shoal-live-image-amd64 dir for zero-copy single-ISO VirtualISOs (SHOAL_LIVE_IMAGE_DIR)
-	ISODebugDir          string // optional debug dump directory for generated VirtualISOs + layout maps (SHOAL_ISO_DEBUG_DIR; off by default)
-	OCICacheDir          string // local cache for pulled OCI container tarballs (SHOAL_OCI_CACHE_DIR)
-	OCIUsername          string // optional registry username (SHOAL_OCI_USERNAME)
-	OCIPassword          string // optional registry password/token (SHOAL_OCI_PASSWORD)
-	OCIInsecure          bool   // allow insecure TLS for lab OCI registries (SHOAL_OCI_INSECURE)
-	ReconcileFailOrphans bool
-	SecretsDir           string
-	JobsDir              string
-	TelemetryDir         string
-	// SerialTransport is the orchestrator-wide default serial transport ("redfish_sol").
-	SerialTransport string
-	// FewShotDir is append-only learned few-shot JSONL storage (empty = learning disabled unless DataDir set).
-	FewShotDir string
-	// ProfileDir is JSON profile store (empty disables profile load/approve unless DataDir set).
-	ProfileDir string
-	// DeviceStoreDir is the local file-backed device directory store.
-	DeviceStoreDir string
-	// APIToken protects /v1/* and /ui/* when non-empty (Bearer). Empty = open.
-	APIToken string
-	// PollIdleInterval is the background SEL/sensor poll period when no SOL watch is active.
+	HTTPAddr        string
+	LogLevel        string
+	DataDir         string // optional root directory for local file stores (devices, jobs, events, blobs, knowledge, telemetry, secrets, fewshot, oci-cache)
+	AIProvider      string
+	AIModel         string
+	AIVisionModel   string // optional; CompleteVision
+	OllamaURL       string
+	CloudAIBaseURL  string
+	CloudAIAPIKey   string
+	RedfishAuthMode string
+	RedfishTLSMode  string
+	RedfishCAFile   string
+	BMCUsername     string
+	BMCPassword     string
+	ISOBaseURL      string // public HTTP prefix for Virtual Media (e.g. http://192.168.1.10:8088/iso)
+	ISODir          string // optional local directory served at /iso/ by shoal serve (SHOAL_ISO_DIR)
+	LiveImageDir    string // extracted shoal-live-image-amd64 dir for zero-copy single-ISO VirtualISOs (SHOAL_LIVE_IMAGE_DIR)
+	ISODebugDir     string // optional debug dump directory for generated VirtualISOs + layout maps (SHOAL_ISO_DEBUG_DIR; off by default)
+	OCICacheDir     string // local cache for pulled OCI container tarballs (SHOAL_OCI_CACHE_DIR)
+	OCIUsername     string // optional registry username (SHOAL_OCI_USERNAME)
+	OCIPassword     string // optional registry password/token (SHOAL_OCI_PASSWORD)
+	OCIInsecure     bool   // allow insecure TLS for lab OCI registries (SHOAL_OCI_INSECURE)
+	SecretsDir      string
+	JobsDir         string
+	TelemetryDir    string
+	SerialTransport string // default serial transport ("redfish_sol" | "tcp_sol")
+	FewShotDir      string // append-only learned few-shot JSONL storage
+	DeviceStoreDir  string // local file-backed device directory store
+	EventsDir       string // segmented causal event log store
+	BlobsDir        string // content-addressed blob & artifact store
+	KnowledgeDir    string // Markdown guidance store (quirks & runbooks)
+	APIToken        string // optional Bearer token protecting /v1/*
+	// PollIdleInterval is the background SEL/sensor poll period when no job lease is active.
 	PollIdleInterval time.Duration
-	// PollWatchInterval is the elevated poll period while a SOL watch is active.
+	// PollWatchInterval is the elevated poll period while a job lease is active on the device.
 	PollWatchInterval time.Duration
 }
 
@@ -68,36 +64,37 @@ func Load() (Config, error) {
 	}
 
 	c := Config{
-		HTTPAddr:             envOr("SHOAL_HTTP_ADDR", ":8088"),
-		LogLevel:             strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
-		DataDir:              dataDir,
-		AIProvider:           strings.ToLower(envOr("SHOAL_AI_PROVIDER", "")),
-		AIModel:              os.Getenv("SHOAL_AI_MODEL"),
-		AIVisionModel:        os.Getenv("SHOAL_AI_VISION_MODEL"),
-		OllamaURL:            os.Getenv("SHOAL_OLLAMA_URL"),
-		CloudAIBaseURL:       os.Getenv("SHOAL_CLOUD_AI_BASE_URL"),
-		CloudAIAPIKey:        os.Getenv("SHOAL_CLOUD_AI_API_KEY"),
-		RedfishAuthMode:      strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
-		RedfishTLSMode:       strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
-		RedfishCAFile:        os.Getenv("SHOAL_REDFISH_CA_FILE"),
-		BMCUsername:          os.Getenv("SHOAL_BMC_USERNAME"),
-		BMCPassword:          os.Getenv("SHOAL_BMC_PASSWORD"),
-		ISOBaseURL:           os.Getenv("SHOAL_ISO_BASE_URL"),
-		ISODir:               strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
-		LiveImageDir:         strings.TrimSpace(os.Getenv("SHOAL_LIVE_IMAGE_DIR")),
-		ISODebugDir:          strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
-		OCICacheDir:          sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
-		OCIUsername:          os.Getenv("SHOAL_OCI_USERNAME"),
-		OCIPassword:          os.Getenv("SHOAL_OCI_PASSWORD"),
-		ReconcileFailOrphans: true,
-		SecretsDir:           sub("SHOAL_SECRETS_DIR", "secrets"),
-		JobsDir:              sub("SHOAL_JOBS_DIR", "jobs"),
-		TelemetryDir:         sub("SHOAL_TELEMETRY_DIR", "telemetry"),
-		SerialTransport:      strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
-		FewShotDir:           sub("SHOAL_FEWSHOT_DIR", "fewshot"),
-		ProfileDir:           sub("SHOAL_PROFILE_DIR", "profiles"),
-		DeviceStoreDir:       sub("SHOAL_DEVICE_STORE_DIR", "devices"),
-		APIToken:             os.Getenv("SHOAL_API_TOKEN"),
+		HTTPAddr:        envOr("SHOAL_HTTP_ADDR", ":8088"),
+		LogLevel:        strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
+		DataDir:         dataDir,
+		AIProvider:      strings.ToLower(envOr("SHOAL_AI_PROVIDER", "")),
+		AIModel:         os.Getenv("SHOAL_AI_MODEL"),
+		AIVisionModel:   os.Getenv("SHOAL_AI_VISION_MODEL"),
+		OllamaURL:       os.Getenv("SHOAL_OLLAMA_URL"),
+		CloudAIBaseURL:  os.Getenv("SHOAL_CLOUD_AI_BASE_URL"),
+		CloudAIAPIKey:   os.Getenv("SHOAL_CLOUD_AI_API_KEY"),
+		RedfishAuthMode: strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
+		RedfishTLSMode:  strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
+		RedfishCAFile:   os.Getenv("SHOAL_REDFISH_CA_FILE"),
+		BMCUsername:     os.Getenv("SHOAL_BMC_USERNAME"),
+		BMCPassword:     os.Getenv("SHOAL_BMC_PASSWORD"),
+		ISOBaseURL:      os.Getenv("SHOAL_ISO_BASE_URL"),
+		ISODir:          strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
+		LiveImageDir:    strings.TrimSpace(os.Getenv("SHOAL_LIVE_IMAGE_DIR")),
+		ISODebugDir:     strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
+		OCICacheDir:     sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
+		OCIUsername:     os.Getenv("SHOAL_OCI_USERNAME"),
+		OCIPassword:     os.Getenv("SHOAL_OCI_PASSWORD"),
+		SecretsDir:      sub("SHOAL_SECRETS_DIR", "secrets"),
+		JobsDir:         sub("SHOAL_JOBS_DIR", "jobs"),
+		TelemetryDir:    sub("SHOAL_TELEMETRY_DIR", "telemetry"),
+		SerialTransport: strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
+		FewShotDir:      sub("SHOAL_FEWSHOT_DIR", "fewshot"),
+		DeviceStoreDir:  sub("SHOAL_DEVICE_STORE_DIR", "devices"),
+		EventsDir:       sub("SHOAL_EVENTS_DIR", "events"),
+		BlobsDir:        sub("SHOAL_BLOBS_DIR", "blobs"),
+		KnowledgeDir:    sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
+		APIToken:        os.Getenv("SHOAL_API_TOKEN"),
 	}
 	idle, err := envDuration("SHOAL_POLL_IDLE_INTERVAL", 5*time.Minute)
 	if err != nil {
@@ -110,13 +107,6 @@ func Load() (Config, error) {
 	}
 	c.PollWatchInterval = watch
 
-	if v := os.Getenv("SHOAL_RECONCILE_FAIL_ORPHANS"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("config: SHOAL_RECONCILE_FAIL_ORPHANS: %w", err)
-		}
-		c.ReconcileFailOrphans = b
-	}
 	if v := os.Getenv("SHOAL_OCI_INSECURE"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {

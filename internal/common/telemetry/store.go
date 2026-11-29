@@ -1,4 +1,4 @@
-// Package telemetry is the durable events/sensors/job_log/power/firmware store.
+// Package telemetry is the durable events/sensors/power/firmware store.
 package telemetry
 
 import (
@@ -22,13 +22,6 @@ type SensorReading struct {
 // SensorValue is a helper for tests and call sites with a known numeric reading.
 func SensorValue(v float64) *float64 { return &v }
 
-// JobLogLine is one durable job_log row.
-type JobLogLine struct {
-	JobID string    `json:"job_id"`
-	TS    time.Time `json:"ts"`
-	Line  string    `json:"line"`
-}
-
 // PowerReading is the latest polled host power state for a device.
 type PowerReading struct {
 	DeviceID   string    `json:"device_id"`
@@ -50,23 +43,17 @@ type FirmwareComponent struct {
 	ReleaseDate  string    `json:"release_date,omitempty"`
 }
 
-// Store is the durable telemetry surface (events, sensors, job log lines).
-// Job rows live in deploy/jobstore on the same DB.
+// Store is the durable telemetry surface (SEL events, sensors, power, firmware).
 type Store interface {
 	WriteEvent(ctx context.Context, e models.NormalizedEvent) error
 	WriteSensor(ctx context.Context, r SensorReading) error
-	WriteJobLog(ctx context.Context, jobID string, ts time.Time, line string) error
 	WritePower(ctx context.Context, r PowerReading) error
 	WriteFirmware(ctx context.Context, c FirmwareComponent) error
 	LatestPower(ctx context.Context, deviceID string) (PowerReading, error)
 	ListFirmware(ctx context.Context, deviceID string, limit int) ([]FirmwareComponent, error)
 	ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error)
-	// ListSensors returns sensor rows for a device. When since is zero it is the
-	// latest poll snapshot (all readings that share the device's max ts), so a
-	// UI tab does not mix in older rails from previous polls. When since is set,
-	// it is a newest-first time series at or after that instant.
+	// ListSensors returns sensor rows for a device. When since is zero it returns
+	// the latest poll snapshot (all readings sharing the device's max ts). When
+	// since is set, it returns a newest-first time series at or after that instant.
 	ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error)
-	// ListJobLog returns job_log lines oldest-first (a log reads chronologically,
-	// unlike events/sensors which are newest-first "recent activity" feeds).
-	ListJobLog(ctx context.Context, jobID string, since time.Time, limit int) ([]JobLogLine, error)
 }

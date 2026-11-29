@@ -12,26 +12,22 @@ import (
 
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/deploy/jobstore"
 	"github.com/mattcburns/shoal/internal/observe"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
-// errBackendDetail is a stand-in for a raw upstream error that must never
-// reach an API client verbatim (it stands in for things like a DSN, a BMC
-// hostname, or a secrets-backend path).
-var errBackendDetail = errors.New("dial tcp 10.9.8.7:5432: connection refused")
+var errBackendDetail = errors.New("dial tcp 10.9.8.7:8001: connection refused")
 
-// erroringTelemetry wraps a telemetry.Store and forces specific List* calls
-// to fail, so handlers can be tested against a "configured backend
-// dependency failed" error rather than a "not configured" one.
 type erroringTelemetry struct {
 	telemetry.Store
 	events   error
 	sensors  error
 	firmware error
-	jobLog   error
 }
 
 func (e erroringTelemetry) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
@@ -55,36 +51,41 @@ func (e erroringTelemetry) ListFirmware(ctx context.Context, deviceID string, li
 	return e.Store.ListFirmware(ctx, deviceID, limit)
 }
 
-func (e erroringTelemetry) ListJobLog(ctx context.Context, jobID string, since time.Time, limit int) ([]telemetry.JobLogLine, error) {
-	if e.jobLog != nil {
-		return nil, e.jobLog
+func newTestKernel(t *testing.T) *primitives.Kernel {
+	t.Helper()
+	k, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir: t.TempDir(),
+		Events:  eventlog.NewMemoryStore(256),
+		Secrets: secrets.NewMemory(),
+		NewBMC: func(_ redfish.Config) (redfish.BMC, error) {
+			return redfish.NewFake(), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return e.Store.ListJobLog(ctx, jobID, since, limit)
-}
-
-// erroringJobStore wraps a jobstore.Store and forces ListByDevice to fail.
-type erroringJobStore struct {
-	jobstore.Store
-	err error
-}
-
-func (e erroringJobStore) ListByDevice(ctx context.Context, deviceID string, state models.LifecycleState, limit int) ([]models.Job, error) {
-	return nil, e.err
+	return k
 }
 
 func TestDeviceStatusAndEvents(t *testing.T) {
-	jobs := jobstore.NewMemory()
+	k := newTestKernel(t)
 	store := telemetry.NewMemory()
 	ctx := context.Background()
 	now := time.Now().UTC()
-	_ = jobs.Insert(ctx, models.Job{
-		ID: "j1", DeviceID: "n1", State: models.StateProvisioning, Phase: "BOOT", UpdatedAt: &now,
+
+	started, err := k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:    "n1",
+		BMCEndpoint: "http://fake-bmc",
+		Intent:      "Provision node",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = store.WriteEvent(ctx, models.NormalizedEvent{
 		DeviceID: "n1", Message: "hello", Severity: "info", Timestamp: now,
 	})
-	obs := observe.New(nil, jobs, store, nil)
-	s := api.New(config.Config{}, nil).WithObserve(obs)
+	obs := observe.New(nil, k, store, k)
+	s := api.New(config.Config{}, nil).WithObserve(obs).WithPrimitives(k)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n1/status", nil)
@@ -96,7 +97,7 @@ func TestDeviceStatusAndEvents(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.ActiveJobID != "j1" {
+	if st.ActiveJobID != started.Job.ID {
 		t.Fatalf("%+v", st)
 	}
 
@@ -118,9 +119,6 @@ func TestDeviceStatusAndEvents(t *testing.T) {
 func TestDeviceEventsLimitClamped(t *testing.T) {
 	store := telemetry.NewMemory()
 	ctx := context.Background()
-	// maxListLimit in internal/api/server.go is 200; write more than that and
-	// request an oversized ?limit= to confirm the handler clamps it rather
-	// than passing the caller-supplied value straight through.
 	const maxListLimit = 200
 	for i := 0; i < maxListLimit+10; i++ {
 		_ = store.WriteEvent(ctx, models.NormalizedEvent{
@@ -128,7 +126,7 @@ func TestDeviceEventsLimitClamped(t *testing.T) {
 			Timestamp: time.Now().UTC().Add(time.Duration(i) * time.Millisecond),
 		})
 	}
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
@@ -149,7 +147,7 @@ func TestDeviceEventsLimitClamped(t *testing.T) {
 }
 
 func TestDeviceEventsWithoutTelemetry(t *testing.T) {
-	obs := observe.New(nil, jobstore.NewMemory(), nil, nil)
+	obs := observe.New(nil, nil, nil, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/x/events", nil)
@@ -160,20 +158,37 @@ func TestDeviceEventsWithoutTelemetry(t *testing.T) {
 }
 
 func TestDeviceJobs(t *testing.T) {
-	jobs := jobstore.NewMemory()
+	k := newTestKernel(t)
 	ctx := context.Background()
-	older := time.Now().UTC().Add(-time.Hour)
-	newer := time.Now().UTC()
-	_ = jobs.Insert(ctx, models.Job{
-		ID: "j-old", DeviceID: "n2", State: models.StateProvisioned, UpdatedAt: &older,
+
+	res1, err := k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:    "n2",
+		BMCEndpoint: "http://fake-bmc",
+		Intent:      "first run",
 	})
-	_ = jobs.Insert(ctx, models.Job{
-		ID: "j-new", DeviceID: "n2", State: models.StateFailed, UpdatedAt: &newer,
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.CancelJob(ctx, res1.Job.ID, "abort"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	res2, err := k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:    "n2",
+		BMCEndpoint: "http://fake-bmc",
+		Intent:      "second run",
 	})
-	_ = jobs.Insert(ctx, models.Job{
-		ID: "j-other", DeviceID: "other", State: models.StateProvisioned, UpdatedAt: &newer,
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:    "other",
+		BMCEndpoint: "http://fake-bmc",
+		Intent:      "other node",
 	})
-	s := api.New(config.Config{}, nil).WithJobStore(jobs)
+
+	s := api.New(config.Config{}, nil).WithPrimitives(k)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n2/jobs", nil)
@@ -182,24 +197,24 @@ func TestDeviceJobs(t *testing.T) {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
 	}
 	var body struct {
-		DeviceID string       `json:"device_id"`
-		Jobs     []models.Job `json:"jobs"`
+		DeviceID string                `json:"device_id"`
+		Jobs     []primitives.AgentJob `json:"jobs"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Jobs) != 2 || body.Jobs[0].ID != "j-new" {
-		t.Fatalf("want [j-new j-old] newest-first, got %+v", body.Jobs)
+	if len(body.Jobs) != 2 || body.Jobs[0].ID != res2.Job.ID {
+		t.Fatalf("want newest-first [%s %s], got %+v", res2.Job.ID, res1.Job.ID, body.Jobs)
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices/n2/jobs?state=failed", nil)
+	req = httptest.NewRequest(http.MethodGet, "/v1/devices/n2/jobs?state=canceled", nil)
 	s.Handler().ServeHTTP(rr, req)
 	body.Jobs = nil
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Jobs) != 1 || body.Jobs[0].ID != "j-new" {
+	if len(body.Jobs) != 1 || body.Jobs[0].ID != res1.Job.ID {
 		t.Fatalf("state filter: %+v", body.Jobs)
 	}
 
@@ -215,7 +230,7 @@ func TestDeviceJobs(t *testing.T) {
 	}
 }
 
-func TestDeviceJobsWithoutJobStore(t *testing.T) {
+func TestDeviceJobsWithoutKernel(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/x/jobs", nil)
@@ -232,7 +247,7 @@ func TestDeviceSensors(t *testing.T) {
 	_ = store.WriteSensor(ctx, telemetry.SensorReading{
 		DeviceID: "n3", TS: ts, Sensor: "Inlet Temp", Value: telemetry.SensorValue(24.5), Unit: "Cel",
 	})
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
@@ -263,7 +278,7 @@ func TestDeviceSensors(t *testing.T) {
 }
 
 func TestDeviceSensorsWithoutTelemetry(t *testing.T) {
-	obs := observe.New(nil, jobstore.NewMemory(), nil, nil)
+	obs := observe.New(nil, nil, nil, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/x/sensors", nil)
@@ -281,7 +296,7 @@ func TestDeviceFirmwareAndPolledPower(t *testing.T) {
 		DeviceID: "n4", TS: ts, ID: "Installed-0-BIOS", Name: "BIOS", Version: "1.8.0",
 	})
 	_ = store.WritePower(ctx, telemetry.PowerReading{DeviceID: "n4", TS: ts, PowerState: "Off"})
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
@@ -311,9 +326,6 @@ func TestDeviceFirmwareAndPolledPower(t *testing.T) {
 	}
 }
 
-// assertUpstreamError checks the consistent 502 response used for "a
-// configured backend dependency failed": a fixed status code and a body
-// that never contains the raw underlying error text.
 func assertUpstreamError(t *testing.T, rr *httptest.ResponseRecorder) {
 	t.Helper()
 	if rr.Code != http.StatusBadGateway {
@@ -333,7 +345,7 @@ func assertUpstreamError(t *testing.T, rr *httptest.ResponseRecorder) {
 
 func TestDeviceStatusUpstreamError(t *testing.T) {
 	store := erroringTelemetry{Store: telemetry.NewMemory(), events: errBackendDetail}
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/status", nil)
@@ -343,7 +355,7 @@ func TestDeviceStatusUpstreamError(t *testing.T) {
 
 func TestDeviceEventsUpstreamError(t *testing.T) {
 	store := erroringTelemetry{Store: telemetry.NewMemory(), events: errBackendDetail}
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/events", nil)
@@ -351,18 +363,9 @@ func TestDeviceEventsUpstreamError(t *testing.T) {
 	assertUpstreamError(t, rr)
 }
 
-func TestDeviceJobsUpstreamError(t *testing.T) {
-	jobs := erroringJobStore{Store: jobstore.NewMemory(), err: errBackendDetail}
-	s := api.New(config.Config{}, nil).WithJobStore(jobs)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/jobs", nil)
-	s.Handler().ServeHTTP(rr, req)
-	assertUpstreamError(t, rr)
-}
-
 func TestDeviceSensorsUpstreamError(t *testing.T) {
 	store := erroringTelemetry{Store: telemetry.NewMemory(), sensors: errBackendDetail}
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/sensors", nil)
@@ -372,7 +375,7 @@ func TestDeviceSensorsUpstreamError(t *testing.T) {
 
 func TestDeviceFirmwareUpstreamError(t *testing.T) {
 	store := erroringTelemetry{Store: telemetry.NewMemory(), firmware: errBackendDetail}
-	obs := observe.New(nil, jobstore.NewMemory(), store, nil)
+	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/firmware", nil)

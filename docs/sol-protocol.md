@@ -2,7 +2,7 @@
 
 Shoal coordinates bare-metal provisioning, multi-boot workflows, and completion detection over **Serial-over-LAN (SOL)** without requiring any guest data network, DHCP, or HTTP callbacks.
 
-This document specifies the exact wire syntax parsed by [`internal/observe/sol/parse.go`](../internal/observe/sol/parse.go) (plus the planned extensions in [`docs/design/lifecycle-workflows.md`](./design/lifecycle-workflows.md)).
+This document specifies the exact wire syntax parsed by [`internal/observe/sol/parse.go`](../internal/observe/sol/parse.go) and [`internal/agent/guestd.go`](../internal/agent/guestd.go).
 
 ---
 
@@ -35,44 +35,37 @@ SHOAL|<schema_ver>|<seq>|<timestamp_utc>|<phase>|<percent>|<state>|<detail>
 
 ## 2. Reserved Control Phases & Terminal Semantics
 
-### Implemented Today (`internal/observe/sol/parse.go`)
+### Standard Control Phases (`internal/observe/sol/parse.go`)
 | Phase | State | Percent | Meaning |
 |---|---|---|---|
-| `DONE` | `OK` | `100` | Stage / job succeeded (`done_ok`). On final stage, `Orchestrator` ejects Virtual Media, clears boot override, and marks the host complete. |
-| `PREP_DONE` | `OK` | `100` | Current multi-stage prep step succeeded; `Orchestrator` swaps media and advances to next stage *(unified onto `DONE` in the workflow architecture; see below)*. |
-| `ERROR` *(or any phase)* | `ERROR` | `-` or `-1` | Immediate terminal failure (`marker_error`); `<detail>` is recorded as the job failure reason and BMC cleanup runs immediately. |
-| *(current phase)* | `HEARTBEAT` | `-` | Periodic liveness ping emitted every 15s by `shoal-agent` during silent steps. |
+| `DONE` | `OK` | `100` | Unattended installer or post-install hook succeeded (`done_ok`, matched via `shoal console expect` or `shoal verify boot-evidence`). |
+| `ERROR` *(or any phase)* | `ERROR` | `-` or `-1` | Terminal failure (`marker_error`); `<detail>` carries the failure reason. |
+| *(current phase)* | `HEARTBEAT` | `-` | Periodic liveness ping emitted every 15s by `shoal-guestd` while idle or executing a long command. |
 
-### Planned Workflow & Inspection Extensions ([`docs/design/lifecycle-workflows.md`](./design/lifecycle-workflows.md))
-All planned extensions preserve `<percent> = -` (or `100`) and `<state> = OK` so `sol.ParseLine` parses them without grammar changes:
+### Implemented Interactive `shoal-guestd` Protocol (`internal/agent/guestd.go`)
+When `shoal-agent -mode guestd` runs inside the live image, it multiplexes framed JSON-RPC over full-duplex SOL (`redfish_sol` SSH/WebSocket or `tcp_sol`) while keeping every line strictly **<80 columns** (`MaxGuestChunkBase64Len = 36`, ~76 chars max) so `80x24` BMC SSH PTYs never line-wrap frames:
 
 ```text
-# Unified stage/workflow completion (Orchestrator checks stageIdx < len(stages)-1):
-SHOAL|1|<seq>|<ts>|DONE|100|OK|<detail>
+# Uplink (Guest → Shoal): valid SHOAL|1|... markers
+SHOAL|1|<seq>|<ts>|GUEST_READY|100|OK|<GuestHello JSON>
+SHOAL|1|<seq>|<ts>|DATA|-|OK|<req_id>|<idx>/<total>|<crc32hex>|<b64_chunk>
+SHOAL|1|<seq>|<ts>|RPC_DONE|100|OK|<req_id>|<total>|<sha256hex>
+SHOAL|1|<seq>|<ts>|RPC_NACK|-|WARN|<req_id>|<comma_separated_missing_indices>
 
-# Intra-stage multi-boot request (step with "reboot_after": true):
-SHOAL|1|<seq>|<ts>|REBOOT_REQUIRED|-|OK|<next_step_idx>|<reset_type>
-
-# Interactive rescue shell ready on /dev/ttyS0:
-SHOAL|1|<seq>|<ts>|RESCUE_READY|100|OK|rescue shell ready
-
-# Reliable gzip+base64 chunked uplink (<=64-char base64, ~15ms pacing, CRC32 + SHA-256):
-SHOAL|1|<seq>|<ts>|DATA|-|OK|<xfer_id>|<idx>/<total>|<crc32hex>|<base64-chunk>
-SHOAL|1|<seq>|<ts>|DATA_END|-|OK|<xfer_id>|<total>|<sha256hex>
+# Downlink (Shoal → Guest over Full-Duplex SOL Write):
+SHOAL_RPC_PART|1|<req_id>|<idx>/<total>|<crc32hex>|<b64_chunk>
+SHOAL_NACK|<req_id>|<comma_separated_missing_indices>
 ```
 
-### Planned Downlink Control Frames (`Shoal → Host` over Full-Duplex SOL)
-Used only during `DATA` transfers when `sol.Transport` supports `Write`:
-```text
-SHOAL_ACK|<xfer_id>|OK
-SHOAL_NACK|<xfer_id>|<comma_separated_missing_indices>
-```
+- Every RPC request and response is `gzip`ped, `base64`-encoded, split into 36-byte chunks with per-chunk IEEE `CRC32`, and verified end-to-end by `SHA-256` on reassembly (`RPC_DONE`).
+- If any uplink or downlink chunk is dropped or corrupted by UART noise, the receiver emits `SHOAL_NACK` / `RPC_NACK` requesting selective retransmission of only the missing chunk indices.
+- `shoal console read` automatically filters internal `DATA`, `RPC_DONE`, and `HEARTBEAT` frames from the human/LLM console view while preserving 100% of raw bytes in `<job_id>.sol.raw`.
 
 ---
 
 ## 3. Copy-Pasteable Snippets for OS Installers
 
-When using Engine 1 (`iso_overlay`) or custom scripts outside `shoal-agent`, emit a single `DONE` line at the end of unattended installation:
+When booting unattended vendor installers via `shoal media compose-iso`, you can optionally emit a `DONE` marker at the end of installation for deterministic `shoal verify boot-evidence -sol-pattern`:
 
 ### VMware ESXi 8 / ESX 9 (`KS.CFG` `%post`)
 ```sh
