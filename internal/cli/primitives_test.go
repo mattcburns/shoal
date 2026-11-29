@@ -324,6 +324,10 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 	var startResp primitives.StartJobResult
 	_ = json.Unmarshal([]byte(out), &startResp)
 	jobID := startResp.Job.ID
+	t.Cleanup(func() {
+		// Ensure SOL sessions and debug tee files are closed before TempDir RemoveAll (Windows).
+		_, _, _ = runCLI(t, "job", "cancel", "-job", jobID)
+	})
 
 	// 1. shoal guest boot-live
 	code, out, errOut = runCLI(t, "guest", "boot-live", "-job", jobID, "-timeout", "5s")

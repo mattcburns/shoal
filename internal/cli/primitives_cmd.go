@@ -1171,16 +1171,30 @@ func cmdVerify(args []string) int {
 }
 
 func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
-	parts := strings.SplitN(raw, ":", 3)
-	if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+	kind, rest, ok := strings.Cut(raw, ":")
+	kind = strings.TrimSpace(kind)
+	rest = strings.TrimSpace(rest)
+	if !ok || kind == "" || rest == "" {
 		return agent.InbandCheckSpec{}, fmt.Errorf("invalid -check %q (want kind:path or kind:path:expect)", raw)
 	}
 	spec := agent.InbandCheckSpec{
-		Kind: strings.TrimSpace(parts[0]),
-		Path: strings.TrimSpace(parts[1]),
+		Kind: kind,
+		Path: rest,
 	}
-	if len(parts) == 3 {
-		spec.Expect = parts[2]
+	// Only split path:expect for check kinds that take an expect argument,
+	// preserving Windows drive-letter colons (e.g. C:\path\file.json).
+	switch strings.ToLower(kind) {
+	case "file_contains", "file_sha256":
+		// Skip drive-letter colon at index 1 (e.g. "C:\..." or "C:/...").
+		searchFrom := 0
+		if len(rest) >= 3 && rest[1] == ':' && (rest[2] == '\\' || rest[2] == '/') {
+			searchFrom = 3
+		}
+		if idx := strings.IndexByte(rest[searchFrom:], ':'); idx >= 0 {
+			splitAt := searchFrom + idx
+			spec.Path = strings.TrimSpace(rest[:splitAt])
+			spec.Expect = rest[splitAt+1:]
+		}
 	}
 	if strings.EqualFold(spec.Kind, "cmd_zero") {
 		fields := strings.Fields(spec.Path)
