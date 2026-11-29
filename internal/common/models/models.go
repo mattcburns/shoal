@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package models holds shared data structs only (no business logic).
 package models
 

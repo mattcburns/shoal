@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package guidance manages agent- and operator-editable Markdown knowledge
 // files (hardware quirks and proven runbooks) for in-context agent guidance.
 package guidance

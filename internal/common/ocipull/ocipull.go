@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package ocipull implements a minimal, pure-Go (stdlib-only) OCI Registry v2
 // image puller and local tarball cache. It downloads linux/amd64 container
 // manifests and blobs over HTTP(S), packs them into a docker-archive tarball

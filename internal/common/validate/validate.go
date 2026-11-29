@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package validate implements hand-rolled domain validation (no third-party schema lib).
 //
 // Only genuinely cross-domain validators live here: NormalizedAsset/FieldConfidence/

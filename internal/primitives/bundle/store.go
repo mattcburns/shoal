@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package bundle implements Shoal's canonical unextracted .tar.gz content
 // bundles (scripts + guidance), SemVer-ordered Layer 1 in-memory overlay index,
 // strict SHA-256 + secret-leak validation, and peer HTTP / URL import & export.

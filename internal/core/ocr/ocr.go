@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package ocr implements graphics failure-screen OCR via Core AI CompleteVision.
 // Distinct from Discover asset-label Free OCR (SERIAL/VENDOR/MODEL).
 package ocr

@@ -1,5 +1,7 @@
 //go:build integration
 
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package redfish_test
 
 import (

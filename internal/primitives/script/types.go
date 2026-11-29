@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package script implements Shoal's portable, OS-neutral declarative operator
 // scripts (script.json + companion files/), two-layer validation, Layer 0/2
 // storage, and pure-Go execution on the Primitives Kernel.

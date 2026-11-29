@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package cli implements flag-based subcommands for the shoal binary.
 package cli
 

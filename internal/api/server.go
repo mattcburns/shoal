@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package api implements net/http ServeMux handlers for the Shoal HTTP API.
 package api
 

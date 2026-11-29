@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package fewshot stores operator-confirmed reconciliation examples for Core AI prompts.
 // Discover confirms; Core appends/loads. No secrets allowed in stored input.
 package fewshot

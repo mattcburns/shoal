@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package blobstore manages content-addressed artifacts on disk, ephemeral
 // RAM-only secret blobs, singleflight remote URL pulls, ISO directory indexing,
 // and capability-scoped HTTP exposures for BMC Virtual Media / SimpleUpdate.

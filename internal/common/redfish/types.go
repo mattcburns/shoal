@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package redfish implements a minimal, hand-written Redfish HTTP client
 // behind Shoal BMC interfaces. Internal Redfish JSON-decoding types must not
 // leak outside this package.

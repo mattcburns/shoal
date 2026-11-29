@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package decode implements the AI structured-output pipeline helpers
 // (fence strip → extract JSON → unmarshal).
 package decode

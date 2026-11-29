@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package observability implements pure-Go (stdlib-only) W3C distributed tracing
 // with an always-on in-memory job trace ring and an optional non-blocking
 // OTLP/HTTP JSON exporter (/v1/traces) compatible with OpenTelemetry Collector

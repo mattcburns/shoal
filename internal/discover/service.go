@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package discover owns hybrid asset ingestion (deterministic + AI + directory).
 package discover
 

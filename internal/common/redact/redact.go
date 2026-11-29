@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package redact strips secret-like fields from maps and slog attributes
 // before they reach an LLM or a log sink.
 package redact

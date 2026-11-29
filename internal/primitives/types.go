@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package primitives implements the experimental agentic bare-metal capability
 // kernel: exclusive device leases, safety interceptors, dynamic plan ledgers,
 // composable media/blob/Redfish actions, OOB verification receipts (with an

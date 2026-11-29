@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package prompts embeds versioned prompt and schema assets for Core AI.
 package prompts
 

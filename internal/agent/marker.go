@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package agent implements the in-guest bare-metal step runner (cmd/shoal-agent)
 // that executes built-in disk/image steps and OCI container vendor steps while
 // emitting SHOAL|1|... status markers over Serial-over-LAN.

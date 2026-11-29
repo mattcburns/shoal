@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package sol implements SOL transports and SHOAL| marker parsing.
 package sol
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package eventlog provides a monotonic, causal event ledger with bounded
 // in-memory hot caching, pub/sub reactive waits, and segmented JSONL persistence.
 package eventlog
