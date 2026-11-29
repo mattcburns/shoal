@@ -1,0 +1,120 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "deploy-windows-cloudbase",
+  "version": "1.0.0",
+  "title": "Provision Windows Server via Zero-Copy Image Stream + Cloudbase-Init",
+  "description": "Streams a sysprepped Windows Server raw.gz image to local disk from zero-copy VirtualMedia, seeds unattend/Cloudbase-Init metadata on a FAT32 config drive, verifies disk state, ejects media, and reboots.",
+  "tags": ["os:windows", "transport:oob_bmc"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "hostname": {
+      "type": "string",
+      "required": true,
+      "pattern": "^[a-zA-Z0-9-]{1,15}$"
+    },
+    "image_src": {
+      "type": "string",
+      "required": true,
+      "description": "Local ISO dir filename or HTTP(S) URL of sysprepped Windows .raw.gz image."
+    },
+    "admin_password": {
+      "type": "string",
+      "required": true,
+      "secret": true
+    }
+  },
+  "steps": [
+    {
+      "id": "fetch-os",
+      "title": "Resolve Windows Server raw.gz image",
+      "primitive": "blob.fetch",
+      "with": { "source": "{{param.image_src}}" },
+      "register": { "os_blob": "$.blob.blob_id" }
+    },
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-guestd with Windows image overlay",
+      "primitive": "guest.boot-live",
+      "with": {
+        "overlays": [
+          { "iso_path": "images/windows.raw.gz", "blob_id": "{{var.os_blob}}" }
+        ],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "select-disk",
+      "title": "Select target boot disk inside live Linux",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["-ceu", "lsblk -dnbo PATH,SIZE,TYPE | awk '$3==\"disk\"{print $1}' | head -n1"]
+      },
+      "register": { "target_disk": "$.response.stdout_trimmed" }
+    },
+    {
+      "id": "stream-os",
+      "title": "Stream Windows Server image to target disk",
+      "primitive": "guest.stream-image",
+      "with": { "source": "/cdrom/images/windows.raw.gz", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "seed-config",
+      "title": "Create 32 MiB CONFIG2 partition and mount",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": [
+          "-ceu",
+          "sgdisk -e '{{var.target_disk}}'; N=$(sgdisk -p '{{var.target_disk}}' | awk '/^ *[0-9]+ /{n=$1} END{print n+1}'); sgdisk -n \"${N}:-32M:0\" -t \"${N}:0700\" -c \"${N}:config-2\" '{{var.target_disk}}'; partprobe '{{var.target_disk}}' || true; sleep 1; P='{{var.target_disk}}'${N}; case '{{var.target_disk}}' in *nvme*|*mmcblk*) P='{{var.target_disk}}'p${N};; esac; mkfs.vfat -n config-2 \"$P\"; mkdir -p /mnt/cfg; mount \"$P\" /mnt/cfg"
+        ]
+      }
+    },
+    {
+      "id": "write-unattend",
+      "title": "Write Windows unattend.xml onto config drive",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cfg/unattend.xml", "file": "files/unattend.xml.tmpl" }
+    },
+    {
+      "id": "verify-disk",
+      "title": "Verify GPT and unattend.xml before reboot",
+      "primitive": "verify.inband",
+      "with": {
+        "checks": [
+          { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
+          { "kind": "file_exists", "path": "/mnt/cfg/unattend.xml" }
+        ]
+      }
+    },
+    {
+      "id": "unmount-sync",
+      "title": "Sync and unmount config drive",
+      "primitive": "guest.exec",
+      "with": { "command": "sh", "args": ["-ceu", "sync && umount /mnt/cfg && sync"] }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "host-restart",
+      "title": "Restart host to boot Windows Server from local disk",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceRestart" }
+    },
+    {
+      "id": "verify-hygiene",
+      "title": "Verify BMC hygiene receipt",
+      "primitive": "verify.bmc-hygiene",
+      "with": {}
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}

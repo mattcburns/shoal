@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package primitives
 
 import (
@@ -775,7 +777,9 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 
 // GuestBootLive composes a shoal-live VirtualISO (with optional extra overlays), mounts it,
 // boots the host into shoal-guestd, and waits for GUEST_READY over SOL.
-func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (GuestBootLiveResult, error) {
+func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_ GuestBootLiveResult, retErr error) {
+	sp := k.startSpan(req.JobID, "guest.boot_live", "CLIENT", nil)
+	defer func() { sp.End(retErr) }()
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(req.JobID)
 	if err != nil {
@@ -847,6 +851,29 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (G
 	if err != nil {
 		return GuestBootLiveResult{}, err
 	}
+	if len(hello.HardwareTags) > 0 {
+		k.mu.Lock()
+		if live, ok := k.jobs[req.JobID]; ok {
+			existing := make(map[string]bool, len(live.FingerprintTags))
+			for _, t := range live.FingerprintTags {
+				existing[strings.ToLower(t)] = true
+			}
+			added := false
+			for _, t := range hello.HardwareTags {
+				lt := strings.ToLower(strings.TrimSpace(t))
+				if lt != "" && !existing[lt] {
+					live.FingerprintTags = append(live.FingerprintTags, lt)
+					existing[lt] = true
+					added = true
+				}
+			}
+			if added {
+				live.UpdatedAt = time.Now().UTC()
+				_ = k.persistJobLocked(live)
+			}
+		}
+		k.mu.Unlock()
+	}
 	return GuestBootLiveResult{
 		Mount:     comp.Mount,
 		Hello:     hello,
@@ -897,8 +924,13 @@ func (k *Kernel) waitForGuestReady(ctx context.Context, sess *jobSOLSession, j A
 }
 
 // CallGuestRPC sends a framed JSON-RPC command over SOL to shoal-guestd and returns the verified response.
-func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.GuestRPCRequest, firmwareFlash bool, serialTarget string) (agent.GuestRPCResponse, uint64, error) {
+func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.GuestRPCRequest, firmwareFlash bool, serialTarget string) (_ agent.GuestRPCResponse, _ uint64, retErr error) {
 	method := strings.ToLower(strings.TrimSpace(req.Method))
+	sp := k.startSpan(jobID, "guest.rpc."+method, "CLIENT", map[string]string{
+		"shoal.rpc_method":     method,
+		"shoal.firmware_flash": fmt.Sprintf("%v", firmwareFlash),
+	})
+	defer func() { sp.End(retErr) }()
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {

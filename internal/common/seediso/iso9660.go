@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package seediso composes zero-copy ISO9660 (+ El Torito UEFI/BIOS) VirtualISOs
 // and indexes existing vendor ISOs in pure Go (stdlib only, zero external tools).
 package seediso

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package directory defines Shoal's local device-directory abstraction and its
 // file-backed and in-memory implementations.
 //

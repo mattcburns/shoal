@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package ocipull implements a minimal, pure-Go (stdlib-only) OCI Registry v2
 // image puller and local tarball cache. It downloads linux/amd64 container
 // manifests and blobs over HTTP(S), packs them into a docker-archive tarball
@@ -104,6 +106,68 @@ func (c *Client) PullToCache(ctx context.Context, imageRef string) (string, erro
 		return "", err
 	}
 	return dst, nil
+}
+
+// InspectActionLabels reads org.shoal.action.* labels from a cached docker-archive
+// tarball without making any network requests. Returns nil when none are present.
+func InspectActionLabels(tarPath string) map[string]string {
+	f, err := os.Open(tarPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	entries := map[string][]byte{}
+	tr := tar.NewReader(f)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			break
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if name == "manifest.json" || strings.HasSuffix(name, ".json") {
+			if hdr.Size > 0 && hdr.Size <= 2<<20 {
+				if b, rerr := io.ReadAll(tr); rerr == nil {
+					entries[name] = b
+				}
+			}
+		}
+	}
+	manRaw, ok := entries["manifest.json"]
+	if !ok {
+		return nil
+	}
+	var manifest []struct {
+		Config string `json:"Config"`
+	}
+	if json.Unmarshal(manRaw, &manifest) != nil || len(manifest) == 0 {
+		return nil
+	}
+	cfgRaw, ok := entries[strings.TrimPrefix(manifest[0].Config, "./")]
+	if !ok {
+		return nil
+	}
+	var cfg struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(cfgRaw, &cfg) != nil || len(cfg.Config.Labels) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for k, v := range cfg.Config.Labels {
+		if strings.HasPrefix(k, "org.shoal.action.") {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Ref is a parsed OCI image reference.

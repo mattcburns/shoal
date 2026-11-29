@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Command shoal-agent runs the interactive shoal-guestd Serial-over-LAN (SOL)
 // JSON-RPC responder inside Shoal's air-gapped Linux live image.
 package main

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package secrets stores BMC (and similar) credentials behind opaque refs.
 // Passwords never appear on NormalizedAsset or in logs.
 package secrets

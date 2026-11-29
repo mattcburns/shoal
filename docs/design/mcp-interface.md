@@ -1,0 +1,87 @@
+# Design: Streamable HTTP MCP Interface (`/mcp`) for Remote AI Agents
+
+**Status:** Proposed  
+**Related:** [../primitives-kernel.md](../primitives-kernel.md), [../api.md](../api.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
+**Scope:** Exposing a pure-Go, zero-dependency **Model Context Protocol (MCP) Streamable HTTP** endpoint (`POST /mcp`) directly on `shoal serve` so remote, hosted, or sandboxed AI agents can operate bare-metal servers without installing the `shoal` CLI or writing custom REST glue.
+
+---
+
+## 1. Three Interfaces, One Kernel
+
+Shoal keeps the **Primitives Kernel** (`internal/primitives`) as the single source of truth behind three thin surfaces:
+
+| Surface | Best Audience | Why |
+|---|---|---|
+| **HTTP JSON API (`/v1/*`)** | CI/CD, Ansible, CMDBs, Go/Python services | Canonical REST/JSON contract |
+| **CLI (`shoal <group> <verb>`)** | Humans & local coding agents with bash (Claude Code, Gemini CLI, Codex) | Zero upfront context token cost; pipes/files; deterministic exit codes |
+| **Streamable HTTP MCP (`/mcp`)** | **Remote / hosted / sandboxed AI agents** (IDE agents, web agents, ADK / LangGraph / Bedrock / enterprise MCP clients) | Standard network tool protocol; zero client binary install; native tool/resource discovery over HTTPS + Bearer token |
+
+---
+
+## 2. Transport & Protocol (Pure-Go Stdlib, Zero New `go.mod` Deps)
+
+MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only transport) is plain **JSON-RPC 2.0 over HTTP `POST /mcp`**:
+
+- **Mounted directly on `shoal serve`** behind existing `withAPIAuth` (`Authorization: Bearer $SHOAL_API_TOKEN`) — no separate sidecar or proxy daemon.
+- **Stateless-friendly by default:** Every `POST /mcp` carries a JSON-RPC 2.0 request and returns `application/json` (or `202 Accepted` for notifications). Optional `Mcp-Session-Id` header supported for clients that track sessions.
+- **Supported JSON-RPC methods:**
+  - `initialize` / `notifications/initialized` / `ping`
+  - `tools/list` / `tools/call`
+  - `resources/list` / `resources/templates/list` / `resources/read`
+- **Optional local stdio bridge (`shoal mcp -api http://...`):** A ~50 LOC stdin/stdout line reader that forwards JSON-RPC frames to `POST /mcp` for desktop MCP clients that only speak stdio.
+
+---
+
+## 3. Curated Tool Surface (Avoiding Schema Bloat)
+
+Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage ~16-tool surface** backed directly by the Kernel and Script Runner:
+
+### Fleet & Scripts (Fast Path)
+1. `device_list` — List known servers (`id`, `vendor`, `model`, `lifecycle_state`, `maintenance_mode`, `cleanup_pending`).
+2. `device_set_state` — Update resting state (`enroll|manageable|available|active|rescue`) or toggle `maintenance_mode`.
+3. `script_list` — List available Layer 0/1/2 operator scripts (supports `tag` or `match_job`).
+4. `script_run` — Execute a validated operator script (supports `params`, `on_error: "pause"|"cleanup_and_fail"`, `dry_run`).
+
+### Safety Lease & Reactive Events
+5. `job_start` — Acquire an exclusive device lease, probe Redfish fingerprint, and return Turn-0 `matched_guidance`.
+6. `job_status` — Inspect job state, `PlanLedger`, assertions, `receipt`, and `latest_seq`.
+7. `job_complete` — Enforce `oob.bmc_hygiene`, emit `VerificationReceipt`, tear down ephemeral mounts/secrets, release lease.
+8. `job_cancel` — Abort job, run best-effort BMC cleanup (respecting `flash_lock`), release lease.
+9. `events_wait` — Block until matching causal events arrive (`media.first_byte_read`, `guest.ready`, `bmc.sel_entry`, etc.) or return incremental events since `after_seq`.
+
+### Out-of-Band BMC, Media & Interactive Guest
+10. `redfish_map` — Fast Redfish topology discovery (`Systems`, `Managers`, `VirtualMedia`, `AllowableValues`).
+11. `redfish_request` — Brokered `GET`/`POST`/`PATCH`/`DELETE` on the leased BMC (auto-`ETag`, `flash_lock`, secret redaction).
+12. `blob_stage` — Fetch a local/remote artifact (`blob.fetch`), pull an OCI container (`blob.pull-oci`), or expose a blob (`blob.expose`).
+13. `media_manage` — Compose a zero-copy VirtualISO (`compose-iso`), insert VirtualMedia (`insert`), or eject (`eject`).
+14. `guest_boot_live` — Boot `shoal-live` with zero-copy overlays and wait for `GUEST_READY` over SOL.
+15. `guest_rpc` — Run `exec` (with optional air-gapped `container_tar` & `firmware_flash`), `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
+16. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
+
+### On-Demand MCP Resources (Zero Upfront Token Cost)
+Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
+- `shoal://scripts/{id}` — Full `script.json` + companion templates.
+- `shoal://guidance/{id}` — Markdown hardware quirk or verified runbook.
+- `shoal://jobs/{id}/trace` — W3C distributed trace waterfall from the in-memory trace ring.
+- `shoal://primitives/{name}` — Full primitive catalog spec from `primitives.Catalog()`.
+
+---
+
+## 4. Safety, Long-Running Calls & Error Semantics
+
+- **Zero-trust credentials:** MCP callers only pass `device_id`. Plaintext BMC passwords never cross `/mcp` in either direction.
+- **All Kernel gates enforced identically:** Exclusive `deviceLeases`, active-host `maintenance_mode`, `allow_disruptive` / `allow_destructive` / `allow_credential_mutation`, `flash_lock`, and `SHOAL_ARTIFACT_ALLOWED_HOSTS` apply uniformly because `/mcp` calls `primitives.Kernel` and `script.Runner` directly.
+- **Long-running operations:** Tool calls that block (`guest_boot_live`, `events_wait`, `script_run`) honor the HTTP request context timeout and return structured JSON results. For multi-minute waits, agents can poll with `events_wait` (e.g., 30–60s slices) to stay well under reverse-proxy timeouts.
+- **Structured errors:** Kernel errors return MCP `CallToolResult{IsError: true}` with `{"code":"policy_blocked|lease_conflict|timeout|hardware_error|draining","error":"..."}` so agents can branch cleanly (e.g., pausing or requesting `maintenance_mode`).
+
+---
+
+## 5. Implementation Outline
+
+- **`internal/api/mcp.go` (~350–400 LOC pure Go stdlib):**
+  - JSON-RPC 2.0 dispatcher + Streamable HTTP handler registered at `POST /mcp` (opt-out via `SHOAL_MCP_ENABLED=false`, enabled by default whenever `Primitives` is enabled).
+  - Reuses existing `Server.primitives`, `Server.scriptStore`, `Server.scriptRunner`, `Server.directory`, and `withAPIAuth`.
+- **`internal/cli/mcp_cmd.go` (~60 LOC):**
+  - `shoal mcp -api <url> [-token <tok>]` stdio-to-HTTP bridge for local stdio-only MCP clients.
+- **Tests (`internal/api/mcp_test.go`):**
+  - Verify `initialize`, `tools/list`, `tools/call` (`device_list`, `script_run` of `inspect-hardware`, `job_start`/`job_cancel`), `resources/read`, auth enforcement, and `isError` policy-blocked mapping.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package cli_test
 
 import (
@@ -322,6 +324,10 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 	var startResp primitives.StartJobResult
 	_ = json.Unmarshal([]byte(out), &startResp)
 	jobID := startResp.Job.ID
+	defer func() {
+		// Run before defer ts.Close() (LIFO) so the HTTP cancel closes SOL + .sol.raw before TempDir RemoveAll (Windows).
+		_, _, _ = runCLI(t, "job", "cancel", "-job", jobID)
+	}()
 
 	// 1. shoal guest boot-live
 	code, out, errOut = runCLI(t, "guest", "boot-live", "-job", jobID, "-timeout", "5s")

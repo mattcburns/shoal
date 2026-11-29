@@ -1,0 +1,125 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "deploy-flatcar",
+  "version": "1.0.0",
+  "title": "Provision Flatcar Container Linux via Zero-Copy VirtualISO + Ignition",
+  "description": "Streams flatcar_production_image.bin.bz2 to local disk, writes Ignition config.ign onto the OEM partition, verifies disk state in-band, ejects media, reboots, and confirms login over SOL.",
+  "tags": ["os:flatcar", "transport:oob_bmc"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "hostname": {
+      "type": "string",
+      "required": true,
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "image_src": {
+      "type": "string",
+      "default": "flatcar_production_image.bin.bz2"
+    },
+    "ssh_pubkey": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "steps": [
+    {
+      "id": "fetch-os",
+      "title": "Resolve Flatcar image artifact",
+      "primitive": "blob.fetch",
+      "with": { "source": "{{param.image_src}}" },
+      "register": { "os_blob": "$.blob.blob_id" }
+    },
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-guestd with Flatcar image overlay",
+      "primitive": "guest.boot-live",
+      "with": {
+        "overlays": [
+          { "iso_path": "images/flatcar.bin.bz2", "blob_id": "{{var.os_blob}}" }
+        ],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "select-disk",
+      "title": "Select target boot disk inside live Linux",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["-ceu", "lsblk -dnbo PATH,SIZE,TYPE | awk '$3==\"disk\"{print $1}' | head -n1"]
+      },
+      "register": { "target_disk": "$.response.stdout_trimmed" }
+    },
+    {
+      "id": "stream-os",
+      "title": "Stream Flatcar image to target disk",
+      "primitive": "guest.stream-image",
+      "with": { "source": "/cdrom/images/flatcar.bin.bz2", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "mount-oem",
+      "title": "Mount Flatcar OEM partition",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["-ceu", "partprobe '{{var.target_disk}}' || true; sleep 1; mkdir -p /mnt/oem; mount LABEL=OEM /mnt/oem"]
+      }
+    },
+    {
+      "id": "write-ignition",
+      "title": "Write Ignition config.ign to OEM partition",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/oem/config.ign", "file": "files/ignition.json.tmpl" }
+    },
+    {
+      "id": "verify-disk",
+      "title": "Verify GPT and Ignition JSON validity before reboot",
+      "primitive": "verify.inband",
+      "with": {
+        "checks": [
+          { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
+          { "kind": "json_valid", "path": "/mnt/oem/config.ign" }
+        ]
+      }
+    },
+    {
+      "id": "unmount-sync",
+      "title": "Sync and unmount OEM partition",
+      "primitive": "guest.exec",
+      "with": { "command": "sh", "args": ["-ceu", "sync && umount /mnt/oem && sync"] }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "host-restart",
+      "title": "Restart host to boot Flatcar from local disk",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceRestart" }
+    },
+    {
+      "id": "wait-login",
+      "title": "Wait for Flatcar login prompt over SOL",
+      "primitive": "console.expect",
+      "with": {
+        "patterns": ["{{param.hostname}} login:", "localhost login:"],
+        "error_patterns": ["Kernel panic"],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "verify-final",
+      "title": "Record OOB boot evidence and BMC hygiene receipt",
+      "primitive": "verify.all-oob",
+      "with": { "sol_pattern": "login:" }
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}

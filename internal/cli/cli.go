@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package cli implements flag-based subcommands for the shoal binary.
 package cli
 
@@ -9,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
@@ -28,6 +32,8 @@ import (
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/bundle"
+	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 // Version is the application version string (overridable via -ldflags).
@@ -70,6 +76,10 @@ func Run(args []string) int {
 		return cmdVerify(args[1:])
 	case "guidance":
 		return cmdGuidance(args[1:])
+	case "script":
+		return cmdScript(args[1:])
+	case "bundle":
+		return cmdBundle(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -104,6 +114,8 @@ Primitives Kernel (CLI -> shoal serve):
   guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
   guidance   In-context memory: match | search | get | save | feedback
+  script     Portable operator scripts: schema | list | show | validate | save | run | delete
+  bundle     Unextracted content bundles: list | export | import | sync | remove
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -135,10 +147,14 @@ func cmdServe(args []string) int {
 	cfg.HTTPAddr = *addr
 	cfg.ISODir = *isoDir
 
-	log := newLogger(cfg.LogLevel)
+	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 
 	srvAPI := api.New(cfg, log)
+	if cfg.PprofEnabled {
+		srvAPI.WithPprof()
+		log.Warn("pprof debug endpoints enabled at /debug/pprof/")
+	}
 	secretBackend := openSecrets(cfg)
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
@@ -201,6 +217,15 @@ func cmdServe(args []string) int {
 	if gErr != nil {
 		log.Warn("guidance store unavailable", "err", gErr.Error())
 	}
+	tracer := observability.NewTracer(cfg.OTLPEndpoint, cfg.TraceRingSize, Version, log)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		tracer.Close(flushCtx)
+	}()
+	if cfg.OTLPEndpoint != "" {
+		log.Info("OTLP trace exporter enabled", "endpoint", cfg.OTLPEndpoint, "ring_size", cfg.TraceRingSize)
+	}
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                log,
 		JobsDir:            jobsDir(cfg),
@@ -223,11 +248,37 @@ func cmdServe(args []string) int {
 		CAFile:             cfg.RedfishCAFile,
 		DefaultBMCUsername: cfg.BMCUsername,
 		DefaultBMCPassword: cfg.BMCPassword,
+		Tracer:             tracer,
 	})
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
+		reconciled := primKernel.ReconcileOrphans(ctx)
+		if reconciled > 0 {
+			log.Info("reconciled orphaned agent leases on startup", "count", reconciled)
+		}
+		go primKernel.RunCleanupSweeper(ctx, 60*time.Second)
 		srvAPI.WithPrimitives(primKernel)
+		srvAPI.WithDrainHook(func() {
+			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
+		})
+		if scStore, scErr := script.NewStore(filepath.Join(cfg.DataDir, "scripts")); scErr != nil {
+			log.Warn("script store unavailable", "err", scErr.Error())
+		} else {
+			scRunner := &script.Runner{
+				Store:   scStore,
+				Kernel:  primKernel,
+				Secrets: secretBackend,
+			}
+			srvAPI.WithScripts(scStore, scRunner)
+			if bStore, bErr := bundle.NewStore(filepath.Join(cfg.DataDir, "bundles"), Version, scStore, guidStore); bErr != nil {
+				log.Warn("bundle store unavailable", "err", bErr.Error())
+			} else {
+				srvAPI.WithBundles(bStore)
+				log.Info("bundle overlay store enabled", "bundles", len(bStore.List()))
+			}
+			log.Info("operator script store enabled", "count", len(scStore.List("")))
+		}
 		log.Info("primitives kernel enabled")
 	}
 
@@ -262,6 +313,7 @@ func cmdServe(args []string) int {
 		if primKernel != nil {
 			poller.Watching = primKernel
 		}
+		poller.EventLog = evStore
 		if rec != nil {
 			poller.Events = rec
 		}
@@ -310,6 +362,21 @@ func cmdServe(args []string) int {
 
 	select {
 	case <-ctx.Done():
+		if primKernel != nil {
+			primKernel.SetDraining(true)
+			if active := primKernel.ActiveJobCount(); active > 0 && cfg.DrainTimeout > 0 {
+				log.Info("draining active jobs before shutdown", "active_jobs", active, "timeout", cfg.DrainTimeout.String())
+				deadline := time.Now().Add(cfg.DrainTimeout)
+				ticker := time.NewTicker(500 * time.Millisecond)
+				for primKernel.ActiveJobCount() > 0 && time.Now().Before(deadline) {
+					<-ticker.C
+				}
+				ticker.Stop()
+				if rem := primKernel.ActiveJobCount(); rem > 0 {
+					log.Warn("drain timeout reached with active jobs still running", "active_jobs", rem)
+				}
+			}
+		}
 		log.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -408,6 +475,10 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 }
 
 func newLogger(level string) *slog.Logger {
+	return newLoggerWithFormat(level, os.Getenv("SHOAL_LOG_FORMAT"))
+}
+
+func newLoggerWithFormat(level, format string) *slog.Logger {
 	var lv slog.Level
 	switch level {
 	case "debug":
@@ -419,9 +490,15 @@ func newLogger(level string) *slog.Logger {
 	default:
 		lv = slog.LevelInfo
 	}
-	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
+	opts := &slog.HandlerOptions{
 		Level:       lv,
 		ReplaceAttr: redact.ReplaceAttr,
-	})
+	}
+	var h slog.Handler
+	if strings.EqualFold(strings.TrimSpace(format), "text") {
+		h = slog.NewTextHandler(os.Stderr, opts)
+	} else {
+		h = slog.NewJSONHandler(os.Stderr, opts)
+	}
 	return slog.New(h)
 }

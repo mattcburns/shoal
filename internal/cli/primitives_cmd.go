@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package cli
 
 import (
@@ -219,6 +221,8 @@ func cmdAgentJob(args []string) int {
 		disrupt := fs.Bool("allow-disruptive", false, "allow host resets, boot overrides, and BIOS/storage changes")
 		destruct := fs.Bool("allow-destructive", false, "allow disk wipes and volume deletes")
 		credMut := fs.Bool("allow-credential-mutation", false, "allow BMC AccountService password updates")
+		maintOverride := fs.Bool("maintenance-override", false, "override active-host maintenance_mode gate")
+		idemKey := fs.String("idempotency-key", "", "optional idempotency key for safe retries")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -234,6 +238,8 @@ func cmdAgentJob(args []string) int {
 			AllowDisruptive:         *disrupt,
 			AllowDestructive:        *destruct,
 			AllowCredentialMutation: *credMut,
+			MaintenanceOverride:     *maintOverride,
+			IdempotencyKey:          *idemKey,
 		})
 
 	case "status":
@@ -674,8 +680,22 @@ func cmdBlob(args []string) int {
 			"filename": *name,
 		})
 
+	case "evict":
+		fs := flag.NewFlagSet("blob evict", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		blobID := fs.String("blob", "", "blob ID to evict from CAS cache")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *blobID == "" && fs.NArg() > 0 {
+			*blobID = fs.Arg(0)
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Second)
+		return c.doJSON(http.MethodDelete, "/v1/agent/blobs/"+url.PathEscape(*blobID), nil)
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 }
@@ -1151,16 +1171,30 @@ func cmdVerify(args []string) int {
 }
 
 func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
-	parts := strings.SplitN(raw, ":", 3)
-	if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+	kind, rest, ok := strings.Cut(raw, ":")
+	kind = strings.TrimSpace(kind)
+	rest = strings.TrimSpace(rest)
+	if !ok || kind == "" || rest == "" {
 		return agent.InbandCheckSpec{}, fmt.Errorf("invalid -check %q (want kind:path or kind:path:expect)", raw)
 	}
 	spec := agent.InbandCheckSpec{
-		Kind: strings.TrimSpace(parts[0]),
-		Path: strings.TrimSpace(parts[1]),
+		Kind: kind,
+		Path: rest,
 	}
-	if len(parts) == 3 {
-		spec.Expect = parts[2]
+	// Only split path:expect for check kinds that take an expect argument,
+	// preserving Windows drive-letter colons (e.g. C:\path\file.json).
+	switch strings.ToLower(kind) {
+	case "file_contains", "file_sha256":
+		// Skip drive-letter colon at index 1 (e.g. "C:\..." or "C:/...").
+		searchFrom := 0
+		if len(rest) >= 3 && rest[1] == ':' && (rest[2] == '\\' || rest[2] == '/') {
+			searchFrom = 3
+		}
+		if idx := strings.IndexByte(rest[searchFrom:], ':'); idx >= 0 {
+			splitAt := searchFrom + idx
+			spec.Path = strings.TrimSpace(rest[:splitAt])
+			spec.Expect = rest[splitAt+1:]
+		}
 	}
 	if strings.EqualFold(spec.Kind, "cmd_zero") {
 		fields := strings.Fields(spec.Path)

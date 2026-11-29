@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package blobstore manages content-addressed artifacts on disk, ephemeral
 // RAM-only secret blobs, singleflight remote URL pulls, ISO directory indexing,
 // and capability-scoped HTTP exposures for BMC Virtual Media / SimpleUpdate.
@@ -8,8 +10,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,16 +28,27 @@ import (
 	"time"
 )
 
+var (
+	// ErrBlobPinned is returned when attempting to evict a blob pinned by an active job.
+	ErrBlobPinned = errors.New("blobstore: blob is pinned by an active job")
+	// ErrNotEvictable is returned when attempting to evict an operator-managed local ISO.
+	ErrNotEvictable = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
+	// ErrHostNotAllowed is returned when a remote URL violates SHOAL_ARTIFACT_ALLOWED_HOSTS.
+	ErrHostNotAllowed = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
+)
+
 // Meta describes a stored or referenced blob (safe to serialize in JSON/events).
 type Meta struct {
-	ID           string    `json:"blob_id"`
-	Filename     string    `json:"filename"`
-	SHA256       string    `json:"sha256,omitempty"`
-	SizeBytes    int64     `json:"size_bytes"`
-	EphemeralRAM bool      `json:"ephemeral_ram,omitempty"`
-	Source       string    `json:"source"` // "inline", "local_iso", "http", "oci"
-	CreatedAt    time.Time `json:"created_at"`
-	JobID        string    `json:"job_id,omitempty"`
+	ID           string            `json:"blob_id"`
+	Filename     string            `json:"filename"`
+	SHA256       string            `json:"sha256,omitempty"`
+	SizeBytes    int64             `json:"size_bytes"`
+	EphemeralRAM bool              `json:"ephemeral_ram,omitempty"`
+	Source       string            `json:"source"` // "inline", "local_iso", "http", "oci"
+	Labels       map[string]string `json:"labels,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+	LastUsedAt   time.Time         `json:"last_used_at,omitempty"`
+	JobID        string            `json:"job_id,omitempty"`
 }
 
 // PutRequest stores inline text/binary content in CAS or ephemeral RAM.
@@ -87,23 +103,35 @@ type inflightPull struct {
 
 // Store manages durable CAS blobs, local ISO references, and ephemeral RAM secret blobs.
 type Store struct {
-	dir        string
-	isoDir     string
-	httpClient *http.Client
+	dir           string
+	isoDir        string
+	httpClient    *http.Client
+	maxCacheBytes int64
+	allowedHosts  []string
+	authUser      string
+	authPass      string
+	bearerToken   string
 
 	mu        sync.RWMutex
-	casMeta   map[string]Meta      // "sha256:<hex>" -> Meta
-	localRefs map[string]localRef  // "local:<name>" -> localRef
-	ramBlobs  map[string]ramEntry  // "ram:<id>" -> ramEntry
-	exposures map[string]Exposure  // token -> Exposure
+	casMeta   map[string]Meta                // "sha256:<hex>" -> Meta
+	localRefs map[string]localRef            // "local:<name>" -> localRef
+	ramBlobs  map[string]ramEntry            // "ram:<id>" -> ramEntry
+	exposures map[string]Exposure            // token -> Exposure
+	pins      map[string]map[string]struct{} // blobID -> set[jobID]
 	inflight  map[string]*inflightPull
 }
 
 // Options configures Store.
 type Options struct {
-	Dir        string
-	ISODir     string
-	HTTPClient *http.Client
+	Dir           string
+	ISODir        string
+	HTTPClient    *http.Client
+	MaxCacheBytes int64
+	AllowedHosts  []string
+	Username      string
+	Password      string
+	BearerToken   string
+	CAFile        string
 }
 
 // New opens or initializes a blob Store. When opts.Dir is empty, only RAM and local_iso work.
@@ -116,22 +144,63 @@ func New(opts Options) (*Store, error) {
 	}
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Minute}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
+			pemBytes, err := os.ReadFile(caFile)
+			if err != nil {
+				return nil, fmt.Errorf("blobstore: read ca file: %w", err)
+			}
+			pool, _ := x509.SystemCertPool()
+			if pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				return nil, fmt.Errorf("blobstore: invalid PEM in %s", caFile)
+			}
+			tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		}
+		hc = &http.Client{Transport: tr, Timeout: 30 * time.Minute}
+	}
+	var hosts []string
+	for _, h := range opts.AllowedHosts {
+		if sh := strings.ToLower(strings.TrimSpace(h)); sh != "" {
+			hosts = append(hosts, sh)
+		}
 	}
 	s := &Store{
-		dir:        dir,
-		isoDir:     strings.TrimSpace(opts.ISODir),
-		httpClient: hc,
-		casMeta:    make(map[string]Meta),
-		localRefs:  make(map[string]localRef),
-		ramBlobs:   make(map[string]ramEntry),
-		exposures:  make(map[string]Exposure),
-		inflight:   make(map[string]*inflightPull),
+		dir:           dir,
+		isoDir:        strings.TrimSpace(opts.ISODir),
+		httpClient:    hc,
+		maxCacheBytes: opts.MaxCacheBytes,
+		allowedHosts:  hosts,
+		authUser:      opts.Username,
+		authPass:      opts.Password,
+		bearerToken:   opts.BearerToken,
+		casMeta:       make(map[string]Meta),
+		localRefs:     make(map[string]localRef),
+		ramBlobs:      make(map[string]ramEntry),
+		exposures:     make(map[string]Exposure),
+		pins:          make(map[string]map[string]struct{}),
+		inflight:      make(map[string]*inflightPull),
 	}
 	if dir != "" {
+		s.sweepTempFiles()
 		_ = s.loadCASMeta()
 	}
 	return s, nil
+}
+
+func (s *Store) sweepTempFiles() {
+	shaDir := filepath.Join(s.dir, "sha256")
+	entries, err := os.ReadDir(shaDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() && strings.HasPrefix(ent.Name(), ".pull-") && strings.HasSuffix(ent.Name(), ".tmp") {
+			_ = os.Remove(filepath.Join(shaDir, ent.Name()))
+		}
+	}
 }
 
 func (s *Store) loadCASMeta() error {
@@ -266,7 +335,11 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 	wantSHA := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		return s.fetchHTTP(ctx, src, wantSHA, req.Filename)
+		m, err := s.fetchHTTP(ctx, src, wantSHA, req.Filename)
+		if err == nil && req.JobID != "" {
+			s.Pin(req.JobID, m.ID)
+		}
+		return m, err
 	}
 
 	// Local file inside ISODir (zero-copy reference, strict traversal containment).
@@ -331,6 +404,20 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 	return meta, nil
 }
 
+func (s *Store) checkAllowedHost(u *url.URL) error {
+	if len(s.allowedHosts) == 0 {
+		return nil
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	for _, pat := range s.allowedHosts {
+		if host == pat || (strings.HasPrefix(pat, ".") && strings.HasSuffix(host, pat)) ||
+			strings.HasSuffix(host, "."+pat) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %q", ErrHostNotAllowed, host)
+}
+
 func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string) (Meta, error) {
 	if s.dir == "" {
 		return Meta{}, fmt.Errorf("blobstore: HTTP fetch requires durable blob directory")
@@ -338,6 +425,9 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return Meta{}, fmt.Errorf("blobstore: invalid URL: %w", err)
+	}
+	if err := s.checkAllowedHost(u); err != nil {
+		return Meta{}, err
 	}
 	name := cleanFilename(filename)
 	if name == "" {
@@ -349,12 +439,14 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 
 	// Fast hit when content-addressed SHA256 is already cached.
 	if wantSHA != "" {
-		s.mu.RLock()
-		existing, ok := s.casMeta["sha256:"+wantSHA]
-		s.mu.RUnlock()
-		if ok {
+		s.mu.Lock()
+		if existing, ok := s.casMeta["sha256:"+wantSHA]; ok {
+			existing.LastUsedAt = time.Now().UTC()
+			s.casMeta["sha256:"+wantSHA] = existing
+			s.mu.Unlock()
 			return existing, nil
 		}
+		s.mu.Unlock()
 	}
 
 	sfKey := wantSHA
@@ -392,6 +484,11 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 		flight.err = err
 		return Meta{}, err
 	}
+	if s.bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+s.bearerToken)
+	} else if s.authUser != "" || s.authPass != "" {
+		req.SetBasicAuth(s.authUser, s.authPass)
+	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		flight.err = fmt.Errorf("blobstore: download: %w", err)
@@ -401,6 +498,13 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		flight.err = fmt.Errorf("blobstore: download HTTP %d", resp.StatusCode)
 		return Meta{}, flight.err
+	}
+	if s.maxCacheBytes > 0 {
+		need := resp.ContentLength
+		if need < 0 {
+			need = 0
+		}
+		s.evictLRUFor(need)
 	}
 
 	shaDir := filepath.Join(s.dir, "sha256")
@@ -446,17 +550,132 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 		flight.err = err
 		return Meta{}, err
 	}
+	now := time.Now().UTC()
 	meta := Meta{
-		ID:        "sha256:" + hexSum,
-		Filename:  name,
-		SHA256:    hexSum,
-		SizeBytes: written,
-		Source:    "http",
-		CreatedAt: time.Now().UTC(),
+		ID:         "sha256:" + hexSum,
+		Filename:   name,
+		SHA256:     hexSum,
+		SizeBytes:  written,
+		Source:     "http",
+		CreatedAt:  now,
+		LastUsedAt: now,
 	}
 	s.saveCASMeta(hexSum, meta)
+	if s.maxCacheBytes > 0 {
+		s.evictLRUFor(0)
+	}
 	flight.meta = meta
 	return meta, nil
+}
+
+// Pin associates blobID with an active jobID so LRU and manual eviction will not delete it.
+func (s *Store) Pin(jobID, blobID string) {
+	jobID = strings.TrimSpace(jobID)
+	blobID = strings.TrimSpace(blobID)
+	if jobID == "" || blobID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pins[blobID] == nil {
+		s.pins[blobID] = make(map[string]struct{})
+	}
+	s.pins[blobID][jobID] = struct{}{}
+	if m, ok := s.casMeta[blobID]; ok {
+		m.LastUsedAt = time.Now().UTC()
+		s.casMeta[blobID] = m
+	}
+}
+
+// SetLabels attaches metadata labels (e.g. org.shoal.action.*) to a registered blob.
+func (s *Store) SetLabels(blobID string, labels map[string]string) Meta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if loc, ok := s.localRefs[blobID]; ok {
+		loc.meta.Labels = labels
+		s.localRefs[blobID] = loc
+		return loc.meta
+	}
+	if cas, ok := s.casMeta[blobID]; ok {
+		cas.Labels = labels
+		s.casMeta[blobID] = cas
+		return cas
+	}
+	return Meta{}
+}
+
+// Evict removes a cached CAS blob from disk if it is not pinned by an active job.
+// Operator-managed local SHOAL_ISO_DIR files are never deleted.
+func (s *Store) Evict(blobID string) error {
+	id := strings.TrimSpace(blobID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.localRefs[id]; ok {
+		return fmt.Errorf("%w: %s", ErrNotEvictable, id)
+	}
+	if _, ok := s.casMeta[id]; !ok {
+		return fmt.Errorf("blobstore: unknown blob %q", id)
+	}
+	if len(s.pins[id]) > 0 {
+		return fmt.Errorf("%w: %s", ErrBlobPinned, id)
+	}
+	hexSum := strings.TrimPrefix(id, "sha256:")
+	_ = os.Remove(s.casFilePath(hexSum))
+	_ = os.Remove(s.casMetaPath(hexSum))
+	delete(s.casMeta, id)
+	delete(s.pins, id)
+	return nil
+}
+
+// CacheBytes returns the total size of cached CAS blobs on disk.
+func (s *Store) CacheBytes() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var total int64
+	for _, m := range s.casMeta {
+		total += m.SizeBytes
+	}
+	return total
+}
+
+func (s *Store) evictLRUFor(incomingBytes int64) {
+	if s.maxCacheBytes <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var total int64
+	type cand struct {
+		id   string
+		used time.Time
+		size int64
+	}
+	var unpinned []cand
+	for id, m := range s.casMeta {
+		total += m.SizeBytes
+		if len(s.pins[id]) == 0 {
+			u := m.LastUsedAt
+			if u.IsZero() {
+				u = m.CreatedAt
+			}
+			unpinned = append(unpinned, cand{id: id, used: u, size: m.SizeBytes})
+		}
+	}
+	if total+incomingBytes <= s.maxCacheBytes {
+		return
+	}
+	sort.Slice(unpinned, func(i, j int) bool { return unpinned[i].used.Before(unpinned[j].used) })
+	for _, c := range unpinned {
+		if total+incomingBytes <= s.maxCacheBytes {
+			break
+		}
+		hexSum := strings.TrimPrefix(c.id, "sha256:")
+		_ = os.Remove(s.casFilePath(hexSum))
+		_ = os.Remove(s.casMetaPath(hexSum))
+		delete(s.casMeta, c.id)
+		delete(s.pins, c.id)
+		total -= c.size
+	}
 }
 
 // Resolve returns the backing disk path or RAM slice for a blob ID.
@@ -559,10 +778,20 @@ func (s *Store) ReleaseJob(jobID string) {
 			delete(s.exposures, tok)
 		}
 	}
+	for blobID, jobs := range s.pins {
+		delete(jobs, jobID)
+		if len(jobs) == 0 {
+			delete(s.pins, blobID)
+		}
+	}
 }
 
 func (s *Store) casFilePath(hexSum string) string {
 	return filepath.Join(s.dir, "sha256", hexSum)
+}
+
+func (s *Store) casMetaPath(hexSum string) string {
+	return filepath.Join(s.dir, "sha256", hexSum+".meta.json")
 }
 
 func (s *Store) saveCASMeta(hexSum string, m Meta) {

@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package guidance manages agent- and operator-editable Markdown knowledge
 // files (hardware quirks and proven runbooks) for in-context agent guidance.
 package guidance
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,11 +41,23 @@ var (
 	secretLeakRe = regexp.MustCompile(`(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----|authorization:\s*bearer\s+\S+|bmc_password\s*[:=]\s*\S+|password\s*[:=]\s*["']?[^\s"'{}]{4,})`)
 )
 
-// Store manages Markdown guidance documents on disk (or in memory when dir is empty).
+// feedbackOverride is persisted in knowledge/.feedback.json for Layer 1 read-only entries.
+type feedbackOverride struct {
+	VerifiedCount   int       `json:"verified_count"`
+	LastVerifiedJob string    `json:"last_verified_job,omitempty"`
+	Outdated        bool      `json:"outdated,omitempty"`
+	OutdatedNote    string    `json:"outdated_note,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// Store manages Markdown guidance documents on disk (Layer 2) merged over an
+// optional read-only Layer 1 bundle overlay with a local .feedback.json sidecar.
 type Store struct {
-	dir     string
-	mu      sync.RWMutex
-	entries map[string]Entry // id -> Entry
+	dir      string
+	mu       sync.RWMutex
+	entries  map[string]Entry            // Layer 2 local entries
+	feedback map[string]feedbackOverride // .feedback.json sidecar over Layer 1
+	overlay  func() map[string]Entry     // Layer 1 read-only bundle entries
 }
 
 // New opens or initializes a Guidance Store under dir.
@@ -56,15 +71,108 @@ func New(dir string) (*Store, error) {
 		}
 	}
 	s := &Store{
-		dir:     dir,
-		entries: make(map[string]Entry),
+		dir:      dir,
+		entries:  make(map[string]Entry),
+		feedback: make(map[string]feedbackOverride),
 	}
 	if dir != "" {
 		if err := s.load(); err != nil {
 			return nil, err
 		}
+		s.loadFeedback()
 	}
 	return s, nil
+}
+
+// SetOverlay attaches a Layer 1 read-only provider (e.g. unextracted bundle store).
+func (s *Store) SetOverlay(fn func() map[string]Entry) {
+	s.mu.Lock()
+	s.overlay = fn
+	s.mu.Unlock()
+}
+
+// ParseMarkdown parses a Markdown guidance document with YAML-like frontmatter.
+func ParseMarkdown(raw string) (Entry, error) { return parseMarkdown(raw) }
+
+// FormatMarkdown renders an Entry into canonical Markdown with frontmatter.
+func FormatMarkdown(e Entry) string { return formatMarkdown(e) }
+
+// ContainsSecretLeak reports whether text appears to contain unredacted credentials.
+func ContainsSecretLeak(text string) bool {
+	checkText := strings.ReplaceAll(text, "{{secret:", "{{placeholder:")
+	return secretLeakRe.MatchString(checkText)
+}
+
+func (s *Store) loadFeedback() {
+	if s.dir == "" {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dir, ".feedback.json"))
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(raw, &s.feedback)
+}
+
+func (s *Store) saveFeedbackLocked() error {
+	if s.dir == "" {
+		return nil
+	}
+	raw, err := json.MarshalIndent(s.feedback, "", "  ")
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(s.dir, ".feedback.json")
+	tmp, err := os.CreateTemp(s.dir, ".feedback-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, dst)
+}
+
+func (s *Store) mergedLocked() map[string]Entry {
+	out := make(map[string]Entry, len(s.entries))
+	if s.overlay != nil {
+		for id, e := range s.overlay() {
+			if fb, ok := s.feedback[id]; ok {
+				e.VerifiedCount = fb.VerifiedCount
+				e.LastVerifiedJob = fb.LastVerifiedJob
+				e.Outdated = fb.Outdated
+				e.OutdatedNote = fb.OutdatedNote
+				if !fb.UpdatedAt.IsZero() {
+					e.UpdatedAt = fb.UpdatedAt
+				}
+			}
+			out[id] = e
+		}
+	}
+	for id, e := range s.entries {
+		out[id] = e
+	}
+	return out
+}
+
+// ListAll returns all guidance entries across Layer 2 (local) and Layer 1 (bundles).
+func (s *Store) ListAll() []Entry {
+	s.mu.RLock()
+	merged := s.mergedLocked()
+	s.mu.RUnlock()
+	out := make([]Entry, 0, len(merged))
+	for _, e := range merged {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (s *Store) load() error {
@@ -145,15 +253,18 @@ func (s *Store) Save(e Entry) (Entry, error) {
 	return e, nil
 }
 
-// Get retrieves one guidance entry by ID.
+// Get retrieves one guidance entry by ID (Layer 2 local overrides Layer 1 bundle).
 func (s *Store) Get(id string) (Entry, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	e, ok := s.entries[strings.ToLower(strings.TrimSpace(id))]
+	merged := s.mergedLocked()
+	e, ok := merged[strings.ToLower(strings.TrimSpace(id))]
 	return e, ok
 }
 
 // Feedback updates verification confidence or flags outdated guidance.
+// For Layer 1 read-only bundle entries, feedback is persisted to .feedback.json
+// without mutating the immutable bundle archive.
 func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	outcome = strings.ToLower(strings.TrimSpace(outcome))
@@ -163,9 +274,14 @@ func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.entries[id]
-	if !ok {
-		return Entry{}, fmt.Errorf("guidance: entry %q not found", id)
+	e, isLocal := s.entries[id]
+	if !isLocal {
+		merged := s.mergedLocked()
+		var ok bool
+		e, ok = merged[id]
+		if !ok {
+			return Entry{}, fmt.Errorf("guidance: entry %q not found", id)
+		}
 	}
 	if outcome == "helped" {
 		e.VerifiedCount++
@@ -179,8 +295,21 @@ func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 		e.OutdatedNote = strings.TrimSpace(note)
 	}
 	e.UpdatedAt = time.Now().UTC()
-	s.entries[id] = e
-	if err := s.persistLocked(e); err != nil {
+	if isLocal {
+		s.entries[id] = e
+		if err := s.persistLocked(e); err != nil {
+			return Entry{}, err
+		}
+		return e, nil
+	}
+	s.feedback[id] = feedbackOverride{
+		VerifiedCount:   e.VerifiedCount,
+		LastVerifiedJob: e.LastVerifiedJob,
+		Outdated:        e.Outdated,
+		OutdatedNote:    e.OutdatedNote,
+		UpdatedAt:       e.UpdatedAt,
+	}
+	if err := s.saveFeedbackLocked(); err != nil {
 		return Entry{}, err
 	}
 	return e, nil
@@ -200,7 +329,7 @@ func (s *Store) Search(query string, tags []string, includeOutdated bool, limit 
 		score int
 	}
 	var hits []scored
-	for _, e := range s.entries {
+	for _, e := range s.mergedLocked() {
 		if e.Outdated && !includeOutdated {
 			continue
 		}
@@ -275,7 +404,7 @@ func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Entr
 		score int
 	}
 	var hits []scored
-	for _, e := range s.entries {
+	for _, e := range s.mergedLocked() {
 		if e.Outdated {
 			continue
 		}

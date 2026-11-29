@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package ai is the sole LLM transport boundary, with net/http clients for
 // Ollama and OpenAI-compatible endpoints plus a Fake for tests.
 // Discover/Observe/Deploy never call an LLM directly — they go through Core.

@@ -1,0 +1,93 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "deploy-esx",
+  "version": "1.0.0",
+  "title": "Provision VMware ESXi via Zero-Copy Kickstart VirtualISO Overlay",
+  "description": "Composes an in-RAM VirtualISO over a stock ESXi installer ISO with an overlaid ks.cfg and kernelopt=ks=cdrom:/KS.CFG, mounts VirtualMedia, boots the installer, waits for completion, ejects media, and verifies BMC hygiene.",
+  "tags": ["os:esxi", "os:vmware", "transport:oob_bmc"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "esx_iso": {
+      "type": "string",
+      "required": true,
+      "description": "Local ISO filename or HTTP(S) URL of the ESXi installer ISO."
+    },
+    "hostname": {
+      "type": "string",
+      "required": true,
+      "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+    },
+    "root_password_hash": {
+      "type": "string",
+      "required": true,
+      "secret": true,
+      "description": "SHA-512 crypt hash for ESXi rootpw --iscrypted."
+    },
+    "boot_cfg_text": {
+      "type": "string",
+      "default": "",
+      "description": "Optional patched BOOT.CFG content with kernelopt=ks=cdrom:/KS.CFG."
+    }
+  },
+  "steps": [
+    {
+      "id": "fetch-iso",
+      "title": "Resolve ESXi installer ISO",
+      "primitive": "blob.fetch",
+      "with": { "source": "{{param.esx_iso}}" },
+      "register": { "iso_blob": "$.blob.blob_id" }
+    },
+    {
+      "id": "compose-iso",
+      "title": "Compose zero-copy ESXi Kickstart VirtualISO",
+      "primitive": "media.compose-iso",
+      "with": {
+        "base": "{{var.iso_blob}}",
+        "volume_label": "ESXI_KS",
+        "overlays": [
+          { "iso_path": "KS.CFG", "file": "files/ks.cfg.tmpl" }
+        ]
+      },
+      "register": { "bmc_url": "$.mount.bmc_url" }
+    },
+    {
+      "id": "insert-media",
+      "title": "Mount ESXi Kickstart VirtualISO and set one-time CD boot",
+      "primitive": "media.insert",
+      "with": { "url": "{{var.bmc_url}}", "boot_once": true }
+    },
+    {
+      "id": "host-restart",
+      "title": "Restart host to boot ESXi installer",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceRestart" }
+    },
+    {
+      "id": "wait-install",
+      "title": "Wait for ESXi Kickstart install completion on SOL",
+      "primitive": "console.expect",
+      "with": {
+        "patterns": ["Installation Complete", "Shutting down", "Press <F2>"],
+        "error_patterns": ["Purple Diagnostic Screen", "PSOD", "SyntaxError"],
+        "timeout": "15m"
+      }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "verify-hygiene",
+      "title": "Verify BMC hygiene receipt",
+      "primitive": "verify.bmc-hygiene",
+      "with": {}
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}

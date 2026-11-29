@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package models holds shared data structs only (no business logic).
 package models
 
@@ -55,12 +57,28 @@ type SOLMarker struct {
 type LifecycleState string
 
 const (
+	StateEnroll       LifecycleState = "enroll"
+	StateManageable   LifecycleState = "manageable"
+	StateAvailable    LifecycleState = "available"
+	StateActive       LifecycleState = "active"
+	StateRescue       LifecycleState = "rescue"
+	StateFailed       LifecycleState = "failed"
 	StateDiscovered   LifecycleState = "discovered"
 	StateReady        LifecycleState = "ready"
 	StateProvisioning LifecycleState = "provisioning"
 	StateProvisioned  LifecycleState = "provisioned"
-	StateFailed       LifecycleState = "failed"
 )
+
+// IsValidRestingState reports whether s is a recognized fleet resting state.
+func IsValidRestingState(s LifecycleState) bool {
+	switch s {
+	case StateEnroll, StateManageable, StateAvailable, StateActive, StateRescue, StateFailed,
+		StateDiscovered, StateReady, StateProvisioned:
+		return true
+	default:
+		return false
+	}
+}
 
 // RawAssetInput is Discover ingest (API/CLI).
 type RawAssetInput struct {
@@ -112,12 +130,16 @@ type WatchSession struct {
 
 // DeviceIdentity holds local directory identity fields for a managed server.
 type DeviceIdentity struct {
-	ID             string         `json:"id,omitempty"`
-	Name           string         `json:"name,omitempty"`
-	Serial         string         `json:"serial"`
-	Vendor         string         `json:"vendor,omitempty"`
-	Model          string         `json:"model,omitempty"`
-	LifecycleState LifecycleState `json:"lifecycle_state"`
-	CredentialRef  string         `json:"credential_ref"`
-	BMCIP          string         `json:"bmc_ip"`
+	ID                string         `json:"id,omitempty"`
+	Name              string         `json:"name,omitempty"`
+	Serial            string         `json:"serial"`
+	Vendor            string         `json:"vendor,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	LifecycleState    LifecycleState `json:"lifecycle_state"`
+	MaintenanceMode   bool           `json:"maintenance_mode,omitempty"`
+	MaintenanceReason string         `json:"maintenance_reason,omitempty"`
+	CleanupPending    bool           `json:"cleanup_pending,omitempty"`
+	CleanupReason     string         `json:"cleanup_reason,omitempty"`
+	CredentialRef     string         `json:"credential_ref"`
+	BMCIP             string         `json:"bmc_ip"`
 }
