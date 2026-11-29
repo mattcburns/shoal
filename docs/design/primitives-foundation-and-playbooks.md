@@ -1,7 +1,7 @@
 # Design: Unifying on the Primitives Kernel, New-Hardware Agentic Onboarding & Distributed Script Store
 
 **Status:** Proposed Next Phase (Building on [primitives-kernel.md](../primitives-kernel.md))  
-**Related:** [primitives-kernel.md](../primitives-kernel.md), [lifecycle-workflows.md](./lifecycle-workflows.md), [virtual-iso-overlay.md](./virtual-iso-overlay.md), [app-observability.md](./app-observability.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
+**Related:** [../primitives-kernel.md](../primitives-kernel.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [firmware-and-config.md](./firmware-and-config.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [app-observability.md](./app-observability.md)  
 **Scope:** Consolidating Shoal onto a single execution foundation (`internal/primitives.Kernel`), positioning **Agentic Mode + Guidance Store** as the primary workflow for onboarding unfamiliar hardware/BMCs/OSes, and introducing a **Portable Script / Playbook Store (`scripts.*` + Bundle Sync)** so proven agent runs can graduate into zero-LLM deterministic automation and sync across `shoal serve` instances without rebuilding the Go binary.
 
 ---
@@ -37,17 +37,21 @@ Today, `shoal serve` runs two provisioning paths side-by-side:
 ### Consolidation Plan
 Everything in the legacy engine is strictly a subset of a 5–8 call primitive sequence. Retiring the parallel orchestrator simplifies the codebase and gives every job identical safety, observability, and UI visibility:
 
-1. **Unify Job & Device State on `Kernel` + `eventlog`:**
+1. **Unify Job, Event & Fleet Pool State on `Kernel`:**
    - Promote `AgentJob` (with `PlanLedger`, `StartSeq`/`LatestSeq`, and `VerificationReceipt`) to the single canonical job model in `shoal serve`.
+   - Maintain **Fleet Resting States** on `DeviceIdentity` (`enroll` → `manageable` → `available` → `active`, plus `rescue` and `failed`) alongside an orthogonal **`maintenance_mode: bool`** (`maintenance_reason: string`) flag:
+     - While an active job holds the Kernel lease (`deviceLeases`), the job owns transitional progress via `PlanLedger` (no rigid stage-engine enum needed).
+     - If `device.state == "active"` and `maintenance_mode == false`, `Kernel.StartJob` automatically blocks `-allow-destructive` / `-allow-disruptive` unless an explicit deprovision/maintenance override is passed — preventing an AI agent or script from accidentally wiping a live production workload.
+     - Failed jobs transition the device to `failed` (never silently back into `available`) until acknowledged.
    - Route background `observe/poll` edge transitions (`bmc.power_changed`, new `bmc.sel_entry`, critical thermal/PSU crossings) directly into `internal/common/eventlog` (keeping high-frequency numeric sensor time-series in `sensors.jsonl`).
-2. **Startup Orphan Reconciliation & Graceful Drain on `Kernel`:**
-   - Extend `shoal serve` startup reconciliation to scan active `AgentJob` leases interrupted by an unclean host crash: if `flash_lock == false`, run `CleanupMediaAndBoot` on the BMC, append `lease.orphan_recovered` + `job.failed` to `eventlog`, and release the device lease; if `flash_lock == true`, hold power untouched and mark for operator inspection.
-   - Integrate `VirtualISO` active HTTP `Range` stream refcounts with `/readyz` graceful drain ([resilience-and-failure-modes.md](./resilience-and-failure-modes.md)).
-3. **Web UI (`/ui/*`) & OTLP Tracing Powered by `PlanLedger` + `eventlog`:**
-   - Update `/ui/` Device & Job views to render the live `PlanLedger` checklist, real-time `eventlog` timeline (`media.first_byte_read`, `media.progress`, `guest.rpc_completed`, `verify.assertion_recorded`), live sanitized SOL console tail, and final `VerificationReceipt` badge — regardless of whether the job is being driven by Gemini CLI, a human operator, or a deterministic Script!
-   - Emit W3C OTLP spans (`internal/common/telemetry`) per `PlanTask` transition and `Kernel` primitive call ([app-observability.md](./app-observability.md)).
-4. **Re-express `shoal deploy` / `deprovision` as Built-in Scripts:**
-   - Keep ergonomic top-level shortcuts (`shoal deploy`, `shoal deprovision`) as thin aliases that invoke standard entries in the Script Store on top of `Kernel`, deleting ~2,000 lines of duplicate stage/media/SOL orchestration in `internal/deploy/job`.
+2. **Startup Orphan Reconciliation, `cleanup_pending` & Graceful Drain on `Kernel`:**
+   - Extend `shoal serve` startup reconciliation ([resilience-and-failure-modes.md](./resilience-and-failure-modes.md)) to scan active `AgentJob` leases interrupted by an unclean crash: re-attach persisted `redfish_task_uri` for in-flight OOB flashes; hold power untouched if `flash_lock == true`; otherwise run `CleanupMediaAndBoot`, append `lease.orphan_recovered` + `job.failed`, and release the lease.
+   - Persist `cleanup_pending: true` + background retry sweeper if a BMC is temporarily unreachable at job exit, and integrate `VirtualISO` HTTP `Range` stream refcounts with `/readyz` graceful `SIGTERM` drain.
+3. **Web UI (`/ui/*`) & Pure-Go OTLP Tracing Powered by `PlanLedger` + `eventlog`:**
+   - Update `/ui/` Device & Job views to render fleet resting states, the live `PlanLedger` checklist, real-time `eventlog` timeline (`media.first_byte_read`, `media.progress`, `guest.rpc_completed`, `verify.assertion_recorded`), live sanitized SOL console tail, and final `VerificationReceipt` badge — regardless of whether the job is driven by Gemini CLI, a human operator, or a deterministic Script.
+   - Emit pure-Go W3C OTLP/HTTP spans + local 200-trace ring buffer (`GET /v1/agent/jobs/{id}/trace`) per `Kernel` primitive call and `shoal-guestd` RPC ([app-observability.md](./app-observability.md)).
+4. **Re-express `shoal deploy` / `deprovision` as Built-in `Layer 0` Scripts:**
+   - Keep ergonomic top-level shortcuts (`shoal deploy`, `shoal deprovision`) as thin aliases invoking standard `Layer 0` entries in the Script Store ([os-provisioning-recipes.md](./os-provisioning-recipes.md)), deleting ~2,000 lines of duplicate stage/media/SOL orchestration in `internal/deploy/job`.
 
 ---
 
@@ -328,15 +332,15 @@ Every `.tar.gz` bundle carries a root `manifest.json` tracking **three distinct 
 
 ## 5. Proposed Implementation Milestones
 
-### Milestone A — Kernel Consolidation (Single Foundation)
-1. Wire `observe/poll` edge events into `internal/common/eventlog` and add startup orphan `AgentJob` lease recovery (`flash_lock`-aware) + graceful HTTP `Range` stream drain.
-2. Point `/ui/*` Web UI and OTLP tracing at `Kernel` (`AgentJob`, `PlanLedger`, `eventlog`, live SOL tail, `VerificationReceipt`).
-3. Retire `internal/deploy/job`'s duplicate stage runner once `shoal deploy` / `deprovision` delegate to `Kernel`.
+### Milestone A — Kernel Consolidation, Resilience & Observability (Single Foundation)
+1. Add `DeviceIdentity` fleet resting states (`enroll`, `manageable`, `available`, `active`, `rescue`, `failed`) + `maintenance_mode` safety gate in `Kernel.StartJob`, wire `observe/poll` edge events into `eventlog`, and add `blobstore` LRU/free-space/SSRF guards + `org.shoal.action.*` OCI label surfacing on `blob.pull-oci`.
+2. Add startup orphan `AgentJob` lease recovery (`redfish_task_uri` re-attach + `flash_lock` guard), `cleanup_pending` background sweeper, `Idempotency-Key`, and graceful `SIGTERM` HTTP `Range` stream drain.
+3. Point `/ui/*` Web UI and pure-Go OTLP/HTTP tracing + local trace ring (`GET /v1/agent/jobs/{id}/trace`) at `Kernel`, and retire `internal/deploy/job`'s duplicate stage runner.
 
-### Milestone B — Portable Script Store (`shoal script`)
+### Milestone B — Portable Script Store (`shoal script`) & Target-OS Seed Packs
 1. Add embedded `prompts/schemas/script.v1.json` + `internal/primitives/script` (`script.json` + `files/` loader, two-layer schema + semantic DAG/capability validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, and `-on-error pause` agent handoff).
 2. Expose `shoal script {schema,list,show,validate,save,run,delete}` and `/v1/agent/scripts*`.
-3. Ship `Layer 0` (`//go:embed`) baseline scripts (`inspect-hardware`, `deprovision-wipe`, `ubuntu-2404-virtualmedia-sol`) overridden cleanly by local `Layer 2` (`$SHOAL_DATA_DIR/scripts/`).
+3. Ship `Layer 0` (`//go:embed`) baseline scripts ([os-provisioning-recipes.md](./os-provisioning-recipes.md): `inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`) overridden cleanly by local `Layer 2` (`$SHOAL_DATA_DIR/scripts/`).
 
 ### Milestone C — Unextracted Bundle Overlay (`shoal bundle`) + Enriched Onboarding *(OCI Deferred)*
 1. Add embedded `prompts/schemas/bundle_manifest.v1.json`, canonical `.tar.gz` bundle packager, SemVer-ordered in-memory `Layer 1` (`$SHOAL_DATA_DIR/bundles/<id>@<version>.tar.gz`) overlay index, `.feedback.json` sidecar, and `shoal bundle {list,export,import,sync,remove}` (`GET/POST/DELETE /v1/agent/bundles*`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.

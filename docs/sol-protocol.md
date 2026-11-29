@@ -2,7 +2,7 @@
 
 Shoal coordinates bare-metal provisioning, multi-boot workflows, and completion detection over **Serial-over-LAN (SOL)** without requiring any guest data network, DHCP, or HTTP callbacks.
 
-This document specifies the exact wire syntax parsed by [`internal/observe/sol/parse.go`](../internal/observe/sol/parse.go) (plus the planned extensions in [`docs/design/lifecycle-workflows.md`](./design/lifecycle-workflows.md)).
+This document specifies the exact wire syntax parsed by [`internal/observe/sol/parse.go`](../internal/observe/sol/parse.go) and [`internal/agent/guestd.go`](../internal/agent/guestd.go).
 
 ---
 
@@ -61,20 +61,6 @@ SHOAL_NACK|<req_id>|<comma_separated_missing_indices>
 - Every RPC request and response is `gzip`ped, `base64`-encoded, split into 36-byte chunks with per-chunk IEEE `CRC32`, and verified end-to-end by `SHA-256` on reassembly (`RPC_DONE`).
 - If any uplink or downlink chunk is dropped or corrupted by UART noise, the receiver emits `SHOAL_NACK` / `RPC_NACK` requesting selective retransmission of only the missing chunk indices.
 - `shoal console read` automatically filters internal `DATA`, `RPC_DONE`, and `HEARTBEAT` frames from the human/LLM console view while preserving 100% of raw bytes in `<job_id>.sol.raw`.
-
-### Planned Workflow Extensions ([`docs/design/lifecycle-workflows.md`](./design/lifecycle-workflows.md))
-Additional workflow extensions also preserve `<percent> = -` (or `100`) and `<state> = OK`:
-
-```text
-# Unified stage/workflow completion (Orchestrator checks stageIdx < len(stages)-1):
-SHOAL|1|<seq>|<ts>|DONE|100|OK|<detail>
-
-# Intra-stage multi-boot request (step with "reboot_after": true):
-SHOAL|1|<seq>|<ts>|REBOOT_REQUIRED|-|OK|<next_step_idx>|<reset_type>
-
-# Interactive rescue shell ready on /dev/ttyS0:
-SHOAL|1|<seq>|<ts>|RESCUE_READY|100|OK|rescue shell ready
-```
 
 ---
 

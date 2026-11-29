@@ -3,7 +3,7 @@
 **Status:** Implemented & Live-Validated  
 **Packages:** `internal/primitives`, `internal/primitives/guidance`, `internal/common/eventlog`, `internal/common/blobstore`, `internal/common/seediso`, `internal/agent` (`guestd.go`)  
 **Next Phase Roadmap:** [docs/design/primitives-foundation-and-playbooks.md](./design/primitives-foundation-and-playbooks.md) *(Single-Foundation Consolidation, Script Store & Cross-Instance Bundle Sync)*  
-**Related:** [api.md](./api.md), [live-image.md](./live-image.md), [sol-protocol.md](./sol-protocol.md), [design/virtual-iso-overlay.md](./design/virtual-iso-overlay.md)
+**Related:** [api.md](./api.md), [live-image.md](./live-image.md), [sol-protocol.md](./sol-protocol.md), [design/os-provisioning-recipes.md](./design/os-provisioning-recipes.md)
 
 ---
 

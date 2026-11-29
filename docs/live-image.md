@@ -1,6 +1,15 @@
-# Live Image & `shoal-agent` Guide
+# Live Image, `shoal-guestd` & `shoal-agent` Guide
 
-Shoal's live provisioning environment combines a reproducible dual-boot (UEFI + BIOS) Linux ISO with a static Go step runner (`cmd/shoal-agent`).
+Shoal's bootable Linux live environment (`live-image/` + `cmd/shoal-agent`) is the **100% air-gapped in-band execution engine** for bare-metal operations over Redfish Virtual Media + Serial-over-LAN (`SOL`).
+
+### Core Design Principles
+1. **Real `glibc` Userspace (`debian:bookworm-slim` Squashfs):** Proprietary bare-metal vendor binaries (`perccli`, `storcli`, `ssacli`, `mstflint`/`mlxconfig`, Dell DUPs) dynamically link against `glibc` and expect standard `/dev` + `/run/udev` paths.
+2. **100% Air-Gapped by Default (Virtual Media In, SOL Out):** Zero PXE, DHCP, DNS, or guest HTTP callbacks required. Everything (`shoal/guestd.json` or `plan.json`, OS disk images, OCI `.tar` containers, firmware payloads) mounts read-only at `/cdrom` (`/mnt/cdrom`) from a single zero-copy `VirtualISO`.
+3. **Real-Hardware Boot Resilience Built In (`live-image/build.sh`):**
+   - Bundles USB optical (`xhci_hcd`, `ehci_hcd`, `uhci_hcd`, `usb_storage`, `uas`, `sr_mod`, `isofs`), PCI/VirtIO (`virtio_pci`, `virtio_scsi`, `virtio_blk`), NVMe, SATA (`ahci`), and enterprise RAID (`megaraid_sas`, `mpt3sas`, HPE `smartpqi` & `hpsa`) kernel modules in `initrd.gz`.
+   - Polls `/dev/sr0..sr3` for up to **30 seconds** so slow BMC emulated USB CD-ROMs and servers with an empty physical DVD drive at `/dev/sr0` (placing Virtual Media at `/dev/sr1`) always mount cleanly.
+   - Configures Podman (`live-image/storage.conf`) with `driver = "vfs"` on `/run/containers/storage` (`tmpfs`), avoiding nested-`overlayfs` failures inside the live RAM-disk.
+4. **Unprivileged, Loop-Free Builds:** Built via `docker buildx` (`grub-mkstandalone` + `mtools` + `mksquashfs` + `xorriso`) with zero `--privileged` containers, zero `sudo`, and zero `mount -o loop`.
 
 ---
 

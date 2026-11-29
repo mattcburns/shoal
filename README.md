@@ -12,7 +12,7 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu 24.04 KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, MinIO, and OTel/Grafana)
 - **[Primitives Kernel, Agentic Onboarding & Guidance Store](docs/primitives-kernel.md)** — Implemented capability kernel (`job`, `events`, `plan`, `redfish`, `blob`, `media`, `guest`, `console`, `verify`, `guidance`) for CLI-driven AI hardware onboarding and OOB verification
-- **[Architecture & Design Docs](docs/design/)** — [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), VirtualISO overlay/streaming, lifecycle workflows, firmware/config, artifact delivery, and resilience specs
+- **[Architecture & Design Docs](docs/design/)** — [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), and [Service Self-Observability](docs/design/app-observability.md)
 
 ---
 
