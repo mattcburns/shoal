@@ -69,16 +69,44 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 
 ---
 
-## Quick Start
+## Install & Quick Start
+
+### 1. Install CLI (Linux / macOS)
 
 ```bash
-# 1. Run tests
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sh
+shoal version
+```
+
+*(Windows amd64 `.zip` and Linux/macOS `.tar.gz` archives are also available on the [Releases](https://github.com/mattcburns/shoal/releases) page.)*
+
+### 2. Run as a Linux Service (`systemd` + `shoal-live`)
+
+Installs `shoal`, downloads and extracts `shoal-live-image-amd64.tar.gz` into `/var/lib/shoal/live-image`, and installs `shoal.service` + `/etc/shoal/shoal.env`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sudo sh -s -- --server
+sudo $EDITOR /etc/shoal/shoal.env   # set SHOAL_ISO_BASE_URL and SHOAL_API_TOKEN
+sudo systemctl enable --now shoal
+curl -fsS http://127.0.0.1:8088/readyz
+```
+
+### 3. Run via Docker (GHCR)
+
+```bash
+docker run -d --name shoal --restart unless-stopped \
+  --network host \
+  -v shoal-data:/var/lib/shoal \
+  -e SHOAL_ISO_BASE_URL=http://<host-oob-ip>:8088/iso \
+  -e SHOAL_API_TOKEN=<secret-token> \
+  ghcr.io/mattcburns/shoal:latest
+```
+
+### 4. Build & Run from Source
+
+```bash
 go test ./...
-
-# 2. Start Shoal (HTTP API at http://localhost:8088/v1/* + ISO server at /iso/*)
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
-
-# 3. Inspect self-describing primitives
 go run ./cmd/shoal primitives list
 ```
 

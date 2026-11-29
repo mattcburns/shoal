@@ -37,8 +37,9 @@ jobs:
             --build-arg "SHOAL_LIVE_FLAVOR=${{ github.event.inputs.flavor || 'containers' }}" \
             --output type=local,dest=dist \
             .
+          mv dist/SHA256SUMS dist/shoal-live-SHA256SUMS
           ls -lh dist/
-          cat dist/SHA256SUMS
+          cat dist/shoal-live-SHA256SUMS
 
       - name: Verify dual-boot (BIOS + UEFI) El Torito catalog
         run: |
@@ -52,7 +53,7 @@ jobs:
           path: |
             dist/shoal-live-amd64.iso
             dist/shoal-live-image-amd64.tar.gz
-            dist/SHA256SUMS
+            dist/shoal-live-SHA256SUMS
 
       - name: Attach artifacts to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -61,4 +62,4 @@ jobs:
           files: |
             dist/shoal-live-amd64.iso
             dist/shoal-live-image-amd64.tar.gz
-            dist/SHA256SUMS
+            dist/shoal-live-SHA256SUMS
