@@ -30,6 +30,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/bundle"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
@@ -75,6 +76,8 @@ func Run(args []string) int {
 		return cmdGuidance(args[1:])
 	case "script":
 		return cmdScript(args[1:])
+	case "bundle":
+		return cmdBundle(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -110,6 +113,7 @@ Primitives Kernel (CLI -> shoal serve):
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
   guidance   In-context memory: match | search | get | save | feedback
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
+  bundle     Unextracted content bundles: list | export | import | sync | remove
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -265,6 +269,12 @@ func cmdServe(args []string) int {
 				Secrets: secretBackend,
 			}
 			srvAPI.WithScripts(scStore, scRunner)
+			if bStore, bErr := bundle.NewStore(filepath.Join(cfg.DataDir, "bundles"), Version, scStore, guidStore); bErr != nil {
+				log.Warn("bundle store unavailable", "err", bErr.Error())
+			} else {
+				srvAPI.WithBundles(bStore)
+				log.Info("bundle overlay store enabled", "bundles", len(bStore.List()))
+			}
 			log.Info("operator script store enabled", "count", len(scStore.List("")))
 		}
 		log.Info("primitives kernel enabled")

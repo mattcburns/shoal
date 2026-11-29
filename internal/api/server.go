@@ -12,6 +12,7 @@ import (
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/bundle"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
@@ -33,6 +34,7 @@ type Server struct {
 	primitives   *primitives.Kernel
 	scriptStore  *script.Store
 	scriptRunner *script.Runner
+	bundleStore  *bundle.Store
 	onDrain      func()
 }
 
@@ -92,6 +94,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.registerPrimitiveRoutes()
 	s.registerScriptRoutes()
+	s.registerBundleRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

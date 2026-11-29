@@ -12,6 +12,7 @@ const (
 	SchemaVersion = 1
 
 	LayerBuiltin = "builtin"
+	LayerBundle  = "bundle"
 	LayerLocal   = "local"
 )
 

@@ -46,11 +46,14 @@ func cmdScript(args []string) int {
 		fs := flag.NewFlagSet("script list", flag.ContinueOnError)
 		apiURL, token, _ := addCommonPrimFlags(fs)
 		tag := fs.String("tag", "", "optional tag filter")
+		matchJob := fs.String("match-job", "", "rank scripts matching an active/completed job's fingerprint tags & intent")
 		if fs.Parse(rest) != nil {
 			return 2
 		}
 		p := "/v1/agent/scripts"
-		if strings.TrimSpace(*tag) != "" {
+		if strings.TrimSpace(*matchJob) != "" {
+			p += "?match_job=" + url.QueryEscape(*matchJob)
+		} else if strings.TrimSpace(*tag) != "" {
 			p += "?tag=" + url.QueryEscape(*tag)
 		}
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, p, nil)

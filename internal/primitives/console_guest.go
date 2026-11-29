@@ -849,6 +849,29 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 	if err != nil {
 		return GuestBootLiveResult{}, err
 	}
+	if len(hello.HardwareTags) > 0 {
+		k.mu.Lock()
+		if live, ok := k.jobs[req.JobID]; ok {
+			existing := make(map[string]bool, len(live.FingerprintTags))
+			for _, t := range live.FingerprintTags {
+				existing[strings.ToLower(t)] = true
+			}
+			added := false
+			for _, t := range hello.HardwareTags {
+				lt := strings.ToLower(strings.TrimSpace(t))
+				if lt != "" && !existing[lt] {
+					live.FingerprintTags = append(live.FingerprintTags, lt)
+					existing[lt] = true
+					added = true
+				}
+			}
+			if added {
+				live.UpdatedAt = time.Now().UTC()
+				_ = k.persistJobLocked(live)
+			}
+		}
+		k.mu.Unlock()
+	}
 	return GuestBootLiveResult{
 		Mount:     comp.Mount,
 		Hello:     hello,

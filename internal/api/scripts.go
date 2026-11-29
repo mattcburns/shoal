@@ -52,6 +52,23 @@ func (s *Server) handleScriptList(w http.ResponseWriter, r *http.Request) {
 	if st == nil {
 		return
 	}
+	if matchJob := strings.TrimSpace(r.URL.Query().Get("match_job")); matchJob != "" {
+		k := s.requireKernel(w)
+		if k == nil {
+			return
+		}
+		j, err := k.GetJob(matchJob)
+		if err != nil {
+			writePrimitiveErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job_id":           j.ID,
+			"fingerprint_tags": j.FingerprintTags,
+			"scripts":          st.Match(j.FingerprintTags, j.Intent, 10),
+		})
+		return
+	}
 	tag := r.URL.Query().Get("tag")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"scripts": st.List(tag),

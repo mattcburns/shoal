@@ -39,6 +39,7 @@ type GuestHello struct {
 	CDROMMount    string   `json:"cdrom_mount,omitempty"`
 	CDROMFiles    []string `json:"cdrom_files,omitempty"`
 	ReadOnlyDisks bool     `json:"read_only_disks"`
+	HardwareTags  []string `json:"hardware_tags,omitempty"`
 }
 
 // InbandCheckSpec describes one deterministic read-only assertion evaluated inside shoal-guestd.
@@ -834,7 +835,70 @@ func (d *GuestDaemon) collectHello() GuestHello {
 		CDROMMount:    cdMount,
 		CDROMFiles:    files,
 		ReadOnlyDisks: d.ReadOnlyDisks,
+		HardwareTags:  discoverHardwareTags("/sys"),
 	}
+}
+
+// discoverHardwareTags scans sysfs PCI storage/network/display classes and block
+// devices to produce compact, vendor-neutral discovery tags (e.g. "pci:1af4:1000",
+// "storage:nvme", "nic:1af4") for guidance & script matching.
+func discoverHardwareTags(sysRoot string) []string {
+	seen := make(map[string]bool)
+	var tags []string
+	add := func(t string) {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t == "" || seen[t] || len(tags) >= 16 {
+			return
+		}
+		seen[t] = true
+		tags = append(tags, t)
+	}
+
+	if ents, err := os.ReadDir(filepath.Join(sysRoot, "bus", "pci", "devices")); err == nil {
+		for _, ent := range ents {
+			devDir := filepath.Join(sysRoot, "bus", "pci", "devices", ent.Name())
+			clsRaw, err := os.ReadFile(filepath.Join(devDir, "class"))
+			if err != nil {
+				continue
+			}
+			cls := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(string(clsRaw))), "0x")
+			// 01xxxx = Mass storage, 02xxxx = Network controller, 03xxxx = Display/GPU
+			var kind string
+			switch {
+			case strings.HasPrefix(cls, "01"):
+				kind = "storage"
+			case strings.HasPrefix(cls, "02"):
+				kind = "nic"
+			case strings.HasPrefix(cls, "03"):
+				kind = "gpu"
+			default:
+				continue
+			}
+			vRaw, _ := os.ReadFile(filepath.Join(devDir, "vendor"))
+			dRaw, _ := os.ReadFile(filepath.Join(devDir, "device"))
+			vendor := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(string(vRaw))), "0x")
+			device := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(string(dRaw))), "0x")
+			if vendor != "" && device != "" {
+				add(fmt.Sprintf("pci:%s:%s", vendor, device))
+				add(fmt.Sprintf("%s:pci:%s", kind, vendor))
+			}
+		}
+	}
+
+	if ents, err := os.ReadDir(filepath.Join(sysRoot, "block")); err == nil {
+		for _, ent := range ents {
+			name := ent.Name()
+			switch {
+			case strings.HasPrefix(name, "nvme"):
+				add("storage:nvme")
+			case strings.HasPrefix(name, "sd"):
+				add("storage:scsi")
+			case strings.HasPrefix(name, "vd"):
+				add("storage:virtio")
+			}
+		}
+	}
+	return tags
 }
 
 func applyLinuxReadOnlyBlockGuard(ctx context.Context) {

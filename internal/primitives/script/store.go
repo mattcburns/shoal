@@ -31,12 +31,20 @@ var (
 	ErrValidation = errors.New("script validation failed")
 )
 
-// Store manages Layer 0 (embedded built-in seed scripts) and Layer 2 (local
-// writable $SHOAL_DATA_DIR/scripts/<id>/{script.json,files/*}).
+// Store manages Layer 0 (embedded built-in seed scripts), Layer 1 (optional
+// read-only unextracted bundles), and Layer 2 (local writable $SHOAL_DATA_DIR/scripts/).
 type Store struct {
 	dir      string
 	mu       sync.RWMutex
 	builtins map[string]Package
+	overlay  func() map[string]Package // Layer 1 read-only bundles
+}
+
+// SetOverlay attaches a Layer 1 read-only provider (e.g. unextracted bundle store).
+func (s *Store) SetOverlay(fn func() map[string]Package) {
+	s.mu.Lock()
+	s.overlay = fn
+	s.mu.Unlock()
 }
 
 // NewStore constructs a script Store. dir may be empty for read-only/in-memory tests.
@@ -109,29 +117,10 @@ func (s *Store) loadBuiltins() error {
 	return nil
 }
 
-// List returns summaries of all scripts across Layer 2 (local) and Layer 0 (builtin),
-// with Layer 2 overriding Layer 0 when both define the same ID.
+// List returns summaries of all scripts across Layer 2 (local), Layer 1 (bundle),
+// and Layer 0 (builtin), with higher layers overriding lower layers for the same ID.
 func (s *Store) List(tagFilter string) []Summary {
-	s.mu.RLock()
-	merged := make(map[string]Package, len(s.builtins))
-	for id, pkg := range s.builtins {
-		merged[id] = pkg
-	}
-	s.mu.RUnlock()
-
-	if s.dir != "" {
-		if ents, err := os.ReadDir(s.dir); err == nil {
-			for _, ent := range ents {
-				if !ent.IsDir() {
-					continue
-				}
-				if pkg, err := s.loadLocal(ent.Name()); err == nil {
-					merged[pkg.Script.ID] = pkg
-				}
-			}
-		}
-	}
-
+	merged := s.mergedPackages()
 	tagFilter = strings.ToLower(strings.TrimSpace(tagFilter))
 	out := make([]Summary, 0, len(merged))
 	for _, pkg := range merged {
@@ -154,7 +143,108 @@ func (s *Store) List(tagFilter string) []Summary {
 	return out
 }
 
-// Get resolves a script package by ID (Layer 2 local overrides Layer 0 builtin).
+// ListPackages returns full merged script packages (used by bundle export).
+func (s *Store) ListPackages() []Package {
+	merged := s.mergedPackages()
+	out := make([]Package, 0, len(merged))
+	for _, pkg := range merged {
+		out = append(out, pkg)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Script.ID < out[j].Script.ID })
+	return out
+}
+
+// Match ranks scripts matching a job's hardware fingerprint tags and intent.
+func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Summary {
+	if limit <= 0 {
+		limit = 10
+	}
+	merged := s.mergedPackages()
+	intentWords := strings.Fields(strings.ToLower(intent))
+	type scored struct {
+		sum   Summary
+		score int
+	}
+	var hits []scored
+	for _, pkg := range merged {
+		score := 0
+		for _, fp := range fingerprintTags {
+			if hasTag(pkg.Script.Tags, fp) {
+				score += 10
+			}
+		}
+		haystack := strings.ToLower(pkg.Script.ID + " " + pkg.Script.Title + " " + pkg.Script.Description + " " + strings.Join(pkg.Script.Tags, " "))
+		for _, w := range intentWords {
+			w = strings.Trim(w, ",.;:()[]\"'")
+			if len(w) >= 3 && strings.Contains(haystack, w) {
+				score += 5
+			}
+		}
+		if score > 0 {
+			hits = append(hits, scored{
+				sum: Summary{
+					ID:           pkg.Script.ID,
+					Version:      pkg.Script.Version,
+					Title:        pkg.Script.Title,
+					Description:  pkg.Script.Description,
+					Tags:         append([]string(nil), pkg.Script.Tags...),
+					Capabilities: pkg.Script.Capabilities,
+					StepCount:    len(pkg.Script.Steps),
+					FileCount:    len(pkg.Files),
+					Layer:        pkg.Layer,
+				},
+				score: score,
+			})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].sum.ID < hits[j].sum.ID
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]Summary, len(hits))
+	for i, h := range hits {
+		out[i] = h.sum
+	}
+	return out
+}
+
+func (s *Store) mergedPackages() map[string]Package {
+	s.mu.RLock()
+	merged := make(map[string]Package, len(s.builtins))
+	for id, pkg := range s.builtins {
+		merged[id] = clonePackage(pkg)
+	}
+	overlayFn := s.overlay
+	s.mu.RUnlock()
+
+	if overlayFn != nil {
+		for id, pkg := range overlayFn() {
+			pkg.Layer = LayerBundle
+			merged[id] = clonePackage(pkg)
+		}
+	}
+
+	if s.dir != "" {
+		if ents, err := os.ReadDir(s.dir); err == nil {
+			for _, ent := range ents {
+				if !ent.IsDir() {
+					continue
+				}
+				if pkg, err := s.loadLocal(ent.Name()); err == nil {
+					merged[pkg.Script.ID] = pkg
+				}
+			}
+		}
+	}
+	return merged
+}
+
+// Get resolves a script package by ID (Layer 2 local > Layer 1 bundle > Layer 0 builtin).
 func (s *Store) Get(id string) (Package, error) {
 	id = strings.TrimSpace(id)
 	if !slugRe.MatchString(id) {
@@ -166,9 +256,18 @@ func (s *Store) Get(id string) (Package, error) {
 		}
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if pkg, ok := s.builtins[id]; ok {
-		return clonePackage(pkg), nil
+	overlayFn := s.overlay
+	builtinPkg, isBuiltin := s.builtins[id]
+	s.mu.RUnlock()
+
+	if overlayFn != nil {
+		if pkg, ok := overlayFn()[id]; ok {
+			pkg.Layer = LayerBundle
+			return clonePackage(pkg), nil
+		}
+	}
+	if isBuiltin {
+		return clonePackage(builtinPkg), nil
 	}
 	return Package{}, fmt.Errorf("%w: %q", ErrNotFound, id)
 }
