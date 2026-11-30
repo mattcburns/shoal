@@ -56,6 +56,7 @@ var _ Backend = (*EncryptedFile)(nil)
 
 // credentialWire is the JSON credential shape: {"username","password"}.
 // EncryptedFile seals it. Exec sends and reads the same object.
+// Vault stores it under the KV v2 "data" field.
 type credentialWire struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
