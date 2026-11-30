@@ -54,8 +54,8 @@ func NewEncryptedFile(dir string, key []byte) (*EncryptedFile, error) {
 
 var _ Backend = (*EncryptedFile)(nil)
 
-// credentialWire is the plaintext JSON sealed into each file.
-// Field names match the secrets design: {"username","password"}.
+// credentialWire is the JSON credential shape: {"username","password"}.
+// EncryptedFile seals it. Exec sends and reads the same object.
 type credentialWire struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
