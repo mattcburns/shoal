@@ -1,6 +1,6 @@
 # Design: Unifying on the Primitives Kernel, New-Hardware Agentic Onboarding & Distributed Script Store
 
-**Status:** Proposed Next Phase (Building on [primitives-kernel.md](../primitives-kernel.md))  
+**Status:** Implemented (Milestones A, B & C — Kernel Hardening, Portable Script Store & Unextracted Bundle Overlay; OCI Registry Push/Pull Optional/Deferred)  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [firmware-and-config.md](./firmware-and-config.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [app-observability.md](./app-observability.md)  
 **Scope:** Consolidating Shoal onto a single execution foundation (`internal/primitives.Kernel`), positioning **Agentic Mode + Guidance Store** as the primary workflow for onboarding unfamiliar hardware/BMCs/OSes, and introducing a **Portable Script / Playbook Store (`scripts.*` + Bundle Sync)** so proven agent runs can graduate into zero-LLM deterministic automation and sync across `shoal serve` instances without rebuilding the Go binary.
 
@@ -325,7 +325,7 @@ Every `.tar.gz` bundle carries a root `manifest.json` tracking **three distinct 
 
 ---
 
-## 5. Proposed Implementation Milestones
+## 5. Implementation Milestones (Completed)
 
 ### Milestone A — Kernel Consolidation, Resilience & Observability (Single Foundation)
 1. Add `DeviceIdentity` fleet resting states (`enroll`, `manageable`, `available`, `active`, `rescue`, `failed`) + `maintenance_mode` safety gate in `Kernel.StartJob`, wire `observe/poll` edge events into `eventlog`, and add `blobstore` LRU/free-space/SSRF guards + `org.shoal.action.*` OCI label surfacing on `blob.pull-oci`.

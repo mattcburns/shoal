@@ -1,6 +1,6 @@
 # Design: Service Self-Observability (Pure-Go OTLP Tracing, Prometheus Metrics & Correlated Logs)
 
-**Status:** Metrics Endpoint Implemented (`internal/api/metrics.go`); Pure-Go OTLP Exporter & Kernel Span Hooks Tracked in [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
+**Status:** Implemented (`internal/common/observability` Pure-Go W3C Tracer + In-Memory Ring + OTLP/HTTP Exporter, `GET /v1/agent/jobs/{id}/trace`, and `internal/api/metrics.go` Prometheus `/metrics`)  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Defining Shoal's **service self-observability** (`internal/common/observability`) — W3C/OTLP distributed tracing across `Kernel` primitives and air-gapped `shoal-guestd` SOL RPCs, low-cardinality Prometheus metrics, trace-correlated `log/slog` logging, and local trace waterfalls — in **100% pure Go stdlib** with zero external `go.mod` dependencies.
 

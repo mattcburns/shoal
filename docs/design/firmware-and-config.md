@@ -1,6 +1,6 @@
 # Design: Imperative Firmware Updates, BIOS/RAID Configuration & BMC Hygiene
 
-**Status:** Core Primitives Implemented (`redfish.*`, `blob.expose`, `guest.exec -firmware-flash`, `flash_lock`); Remaining Helpers Tracked in [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
+**Status:** Implemented (`redfish.*`, `blob.expose`, `blob.pull-oci` `org.shoal.action.*` labels, `guest.exec -firmware-flash`, `flash_lock`); Optional Helper Primitives (`redfish.push-firmware`, `redfish.rotate-password`) Noted Below  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Defining how out-of-band (Redfish) and in-band (`shoal-guestd` + air-gapped OCI containers + zero-copy `/cdrom/payloads/*`) firmware updates, BIOS tuning, RAID configuration, and BMC credential/service hygiene work cleanly on top of the **Primitives Kernel**, **Guidance Store (`quirks/`)**, and **Script Store (`scripts/`)**.
 

@@ -1,8 +1,8 @@
 # Shoal Primitives Kernel, Agentic Hardware Onboarding & Guidance Store
 
 **Status:** Implemented & Live-Validated  
-**Packages:** `internal/primitives`, `internal/primitives/guidance`, `internal/common/eventlog`, `internal/common/blobstore`, `internal/common/seediso`, `internal/agent` (`guestd.go`)  
-**Next Phase Roadmap:** [docs/design/primitives-foundation-and-playbooks.md](./design/primitives-foundation-and-playbooks.md) *(Single-Foundation Consolidation, Script Store & Cross-Instance Bundle Sync)*  
+**Packages:** `internal/primitives`, `internal/primitives/guidance`, `internal/primitives/script`, `internal/primitives/bundle`, `internal/common/eventlog`, `internal/common/blobstore`, `internal/common/seediso`, `internal/common/observability`, `internal/agent` (`guestd.go`)  
+**Companion Design:** [docs/design/primitives-foundation-and-playbooks.md](./design/primitives-foundation-and-playbooks.md) *(Single-Foundation Consolidation, Script Store & Unextracted Bundle Overlay — Implemented)*  
 **Related:** [api.md](./api.md), [live-image.md](./live-image.md), [sol-protocol.md](./sol-protocol.md), [design/os-provisioning-recipes.md](./design/os-provisioning-recipes.md)
 
 ---

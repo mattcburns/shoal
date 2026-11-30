@@ -1,7 +1,7 @@
 # Design: In-Band HTTP Guest Transport & Bring-Your-Own-Netboot (iPXE)
 
 **Status:** Exploratory / Longer-Horizon (Lower Priority)  
-**Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [federation-and-multitenancy.md](./federation-and-multitenancy.md)  
+**Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md)  
 **Scope:** Future optional support for booting `shoal-live` via a user's existing netboot/iPXE infrastructure and communicating with `shoal-guestd` over an in-band HTTPS transit link instead of (or in addition to) BMC Virtual Media and SOL.
 
 > **Priority & Design Guidance:** This is a **longer-horizon, lower-priority** capability. Near-term features and designs should **not** build this yet or add complexity for it—simply keep the **Boot Delivery** (Virtual Media vs. netboot) and **Guest Transport** (SOL vs. HTTP) boundaries clean when convenient so this remains a straightforward drop-in later.
@@ -80,4 +80,4 @@ While this feature remains unscheduled, other designs and implementations can ke
 
 - **No built-in DHCP, TFTP, or PXE/iPXE server** in Shoal.
 - **No replacement of Virtual Media + SOL:** Virtual Media + SOL remains the default, zero-transit-network path.
-- **No near-term implementation commitment:** Deferred until core storage/secrets, `/mcp`, and federation foundations are in place.
+- **No near-term implementation commitment:** Deferred until core storage/secrets and `/mcp` foundations are in place.

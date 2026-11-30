@@ -8,16 +8,20 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 
 - `cmd/shoal/` — Main single binary (`shoal serve`, CLI subcommands).
 - `cmd/shoal-agent/` — In-band guest daemon (`shoal-guestd`) bundled into `shoal-live`.
-- `internal/primitives/` — Core **Primitives Kernel** (device leases, `PlanLedger`, `flash_lock`, Redfish/SOL/guest orchestration, OOB verification).
+- `internal/primitives/` — Core **Primitives Kernel** (device leases, `PlanLedger`, `flash_lock`, `ReconcileOrphans`, `cleanup_pending` sweeper, Redfish/SOL/guest orchestration, OOB verification).
   - `internal/primitives/script/` — Portable Operator Script validator, Layer 0/1/2 store, seeded packs (`seeds/`), and pure-Go runner.
   - `internal/primitives/bundle/` — Immutable unextracted `.tar.gz` bundle overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtin`).
   - `internal/primitives/guidance/` — Vendor/model guidance store + `.feedback.json` sidecars.
 - `internal/agent/` — `shoal-guestd` RPC protocol (`GuestHello`, `GuestRPCRequest`, `GuestRPCResponse`) and sysfs hardware tag discovery.
-- `internal/api/` — HTTP server, auth middleware, REST endpoints, `/metrics`, `/readyz`, `/v1/admin/drain`.
+- `internal/api/` — HTTP server, auth middleware, REST endpoints, `/iso/*` Range & VirtualISO server, `/metrics`, `/readyz`, `/v1/admin/drain`.
 - `internal/cli/` — CLI command handlers mirroring `/v1/*`.
-- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `directory`, `eventlog`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`.
-- `prompts/` — Embedded JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
+- `internal/discover/` — Live Redfish BMC probing, deterministic/AI ingestion, and confirmation pipeline.
+- `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), status aggregator, and KVM screenshot OCR.
+- `internal/core/` — Optional AI provider clients (`ai/`: Ollama / OpenAI-compatible), `fewshot`, `ocr`, and `reconcile`.
+- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `validate`.
+- `prompts/` — Embedded AI prompts, few-shot seeds, and JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
 - `live-image/` — `shoal-live` ISO build assets.
+- `packaging/` & `scripts/install.sh` — `systemd` unit (`shoal.service`), environment template, and release installer script.
 - `lab/ansible/` — Local KVM + `sushy-tools` + `otel-lgtm` test lab.
 
 ---
@@ -26,7 +30,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 
 1. **Cross-Platform `CGO_ENABLED=0` Binary:**
    - Must build cleanly on Linux, macOS, and Windows with `CGO_ENABLED=0`.
-   - Keep `go.mod` minimal—prefer Go stdlib over adding dependencies unless explicitly approved in a design doc (e.g., `modernc.org/sqlite`).
+   - Keep `go.mod` strictly minimal (`golang.org/x/crypto` + `golang.org/x/sys` only)—use Go stdlib instead of adding third-party dependencies.
 2. **Windows CI Hygiene:**
    - Never use `:` or other Windows-illegal characters in test fixture filenames or directories.
    - Always close open file handles and cancel active jobs/SOL sessions **before** `httptest.Server.Close()` and `t.TempDir()` cleanup (prefer LIFO `defer` before `ts.Close()` rather than `t.Cleanup` after it).
@@ -40,8 +44,9 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
    - Never log, persist in plaintext, or return BMC passwords or secret values (use `internal/common/redact` and opaque `secret_ref` handles).
    - Preserve `flash_lock` (never power-cycle or eject media mid-firmware-flash), `hold_state=rescue`, active-host `maintenance_mode` gates, and `oob.bmc_hygiene` checks.
    - Keep `GuestHello` / `GuestRPCRequest` / `GuestRPCResponse` free of SOL-specific framing fields so future HTTP guest transport stays drop-in.
-5. **Clean Cutover Preference:**
-   - When implementing major storage/architecture upgrades (such as the SQLite cutover), prefer clean cutovers over carrying legacy flat-file migration code unless explicitly requested.
+5. **Clean Cutover & Autonomous Single-Site Core:**
+   - Prefer clean cutovers over carrying legacy migration shims unless explicitly requested.
+   - Keep Shoal focused as a self-contained single-site capability kernel; multi-site federation/control-plane concerns belong in external consumers of `/v1/*`, `/v1/events/since`, and `/mcp`.
 
 ---
 
@@ -69,11 +74,13 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
 ## Design Docs (`docs/design/`)
 
 - **Implemented:**
-  - `primitives-foundation-and-playbooks.md` — Milestones A (kernel hardening/observability), B (portable scripts), C (bundle overlay & PCI tags).
-  - `os-provisioning-recipes.md`, `resilience-and-failure-modes.md`, `app-observability.md`, `firmware-and-config.md` (core features implemented; minor follow-ups noted inline).
+  - `primitives-foundation-and-playbooks.md` — Milestones A (kernel hardening, resting states, `maintenance_mode`, `ReconcileOrphans`, `cleanup_pending`, graceful drain, W3C tracing), B (portable scripts & Layer 0 OS seeds), C (unextracted `.tar.gz` bundle overlay & PCI hardware tags).
+  - `os-provisioning-recipes.md` — Zero-copy `seediso` VirtualISO overlays, `shoal-guestd` live-image streaming, and Layer 0 seed scripts (`deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, `deprovision-wipe`).
+  - `resilience-and-failure-modes.md` — Startup orphan recovery (`ReconcileOrphans`), `cleanup_pending` sweeper, `/readyz` & `/v1/admin/drain` graceful drain, `flash_lock`, `blobstore` LRU/free-space/SSRF guards, `eventlog` tail recovery, and SOL `SHOAL_NACK` retransmit.
+  - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
+  - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` and `redfish.rotate-password` helper primitives remain future additions).
 - **Proposed (Next Up):**
-  - `storage-and-secrets.md` — Clean-cutover `modernc.org/sqlite` state store + external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM encrypted `sqlite`).
+  - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file`), `redfish.rotate-password`, and JSONL retention pruning.
   - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (~16 curated tools + resources) and `shoal mcp` stdio bridge.
-  - `federation-and-multitenancy.md` — Autonomous `shoal serve` + outbound `shoal relay` sidecar (WebSocket + mTLS + `yamux`) + regional/global `shoal hub`.
 - **Exploratory / Longer-Horizon (Lower Priority):**
   - `inband-http-transport.md` — Optional BYO-iPXE + in-band HTTPS `shoal-guestd` transport. Do not over-complicate near-term work for this; just respect its lightweight guardrails.

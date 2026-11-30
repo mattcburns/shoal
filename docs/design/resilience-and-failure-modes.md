@@ -1,6 +1,6 @@
 # Design: Failure Modes, Crash Recovery, Artifact Cache Hygiene & Upgrade Resilience
 
-**Status:** Core Safety Gates Implemented (`deviceLeases`, `flash_lock`, `eventlog` Tail Recovery, `SHOAL_NACK`); Startup Drain/Sweeper Tracked in [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
+**Status:** Implemented (`deviceLeases`, `flash_lock`, `ReconcileOrphans`, `cleanup_pending` Sweeper, Graceful Drain `/readyz` & `/v1/admin/drain`, `blobstore` LRU/Free-Space/SSRF Guards, `eventlog` Tail Recovery, `SHOAL_NACK`)  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [firmware-and-config.md](./firmware-and-config.md), [app-observability.md](./app-observability.md)  
 **Scope:** Systematically covering failure modes across Shoal's single-binary `Primitives Kernel` — daemon crashes, zero-disruption binary/live-image upgrades, flaky BMC/SOL links, anti-bricking firmware guards, zombie Virtual Media cleanup, local store crash safety, and `blobstore` disk/SSRF guardrails.
 
