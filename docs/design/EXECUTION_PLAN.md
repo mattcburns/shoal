@@ -1,0 +1,422 @@
+# Shoal Execution Plan — Remaining Designs
+
+Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
+
+## Scope
+
+| Design | Status | Phases |
+|---|---|---|
+| `storage-and-secrets.md` | Proposed | 1 (secrets), 2 (rotate-password), 3 (retention) |
+| `firmware-and-config.md` | Implemented except helper `redfish.push-firmware` | 4 |
+| `mcp-interface.md` | Proposed | 5 (core), 6 (tools) |
+| — | Docs and lab sign-off | 7 |
+| `inband-http-transport.md` | Exploratory | 8 (**frozen**, do not start) |
+
+Execution order: **1 → 2 → 3 → 4 → 5 → 6 → 7**. MCP comes last so its tools wrap finished kernel primitives (`rotate-password`, `push-firmware`). That way MCP docs are never marked done and then reopened.
+
+## Rules for every task
+
+- Follow `/root/shoal/AGENTS.md`:
+  - `CGO_ENABLED=0`, stdlib only, no new `go.mod` dependencies.
+  - SPDX header on every `.go` file.
+  - Windows-safe tests: no `:` in fixture names, and close handles before `ts.Close()`.
+  - Clean cutover, no migration shims.
+- Never log, persist in plaintext, or return passwords. Tests must assert this where secrets are involved.
+- Add tests in the same task. Finish each task with all of these passing:
+
+```bash
+go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+```
+
+- **Docs ownership:** feature tasks document only the env vars and CLI flags they add. Only Phase 7 flips design-doc statuses and edits `AGENTS.md`.
+
+## Facts about the current code (read before starting)
+
+- `secrets.Backend` (`Put`/`Get`/`Delete`, no `List`) is in `internal/common/secrets/secrets.go`. `ValidateRef` forbids `/`, `\`, NUL, `.` and `..`.
+- The plaintext store is built in `internal/cli/directory.go` (`openSecrets`). It silently falls back to `secrets.NewMemory()` on error. The kernel defaults to `NewMemory()` when given nil.
+- `StartJob` (`internal/primitives/kernel.go`, about lines 564–579) writes `agcred-<jobID>` to the backend for two cases: inline `bmc_username`/`bmc_password`, and the `SHOAL_BMC_USERNAME`/`SHOAL_BMC_PASSWORD` defaults. **These refs are never deleted today.**
+- Credential read sites:
+  - kernel `openBMCWith` (kernel.go about line 2091) and kernel.go about line 1166
+  - `internal/observe/sol/redfish_transport.go:65`
+  - `seedPollTargets` in `internal/cli/cli.go`, which resolves credentials **once at startup** and keeps the plaintext in the poll target.
+- `allow_disruptive`, `allow_destructive` and `allow_credential_mutation` are **job-level** flags set at `job.start`, enforced by `evaluateRedfishPolicy`. The `maintenance_mode` gate runs **only in `StartJob`**, and only when the job is disruptive or destructive.
+- `flash_lock` engages automatically in `RedfishRequest` on any 2xx mutation to an `UpdateService` path (kernel.go about lines 934–981). It is released by `clearFlashLockIfMatch` (which matches an empty task URI) via `RedfishWaitTask`. `RedfishRequest` takes a buffered `[]byte` body.
+- `eventlog.segmentMeta` already tracks `minSeq`, `maxSeq`, `minTS` and `maxTS`. Count-based `enforceRetentionLocked` must stay.
+- `telemetry.FileStore` writes **one shared** `events.jsonl`, `sensors.jsonl` and `firmware.jsonl` for all devices (not per device), plus `power.json`. It loads everything into unbounded in-RAM slices (`telemetry.Memory`) at startup.
+- Script step types live in four places: `prompts/schemas/script.v1.json` (enum), `script/validate.go` (`allowedPrimitives`, `disruptivePrimitives`, `destructivePrimitives`) and `script/runner.go` (`execStep` switch).
+- `blob.pull-oci` has a kernel method, API route and CLI command, but **no entry** in `primitives/spec.go`.
+
+---
+
+## Phase 1 — Secrets backends
+
+Design: `storage-and-secrets.md` §2.
+
+> [!NOTE]
+> **This supersedes the design table.** `encrypted_file` stores one file per ref, `<dir>/<ref>.enc`, not the single `secrets/secrets.enc` the design table mentions. One file per ref is what makes `AAD = ref` and atomic per-ref writes work. Do not implement both.
+
+### 1.1 Encrypted file backend
+- **Goal:** `secrets.NewEncryptedFile(dir string, key []byte)`.
+  - AES-256-GCM, a fresh 12-byte `crypto/rand` nonce per write, `AAD = ref`.
+  - File `<dir>/<ref>.enc` = nonce ‖ ciphertext, mode 0600.
+  - Atomic write: `.tmp`, then `fsync`, then `os.Rename`.
+- **Files:** `internal/common/secrets/encrypted_file.go` and `_test.go`.
+- **Done when:** Tests cover:
+  - round-trip
+  - wrong key
+  - tampered ciphertext
+  - a ciphertext copied to another ref's file fails to decrypt
+  - `ErrNotFound`
+  - `ValidateRef` rejection
+  - no plaintext username or password bytes appear in the file
+
+### 1.2 Key loading
+- **Goal:** `secrets.LoadKey(cfg)`. Priority:
+  1. `SHOAL_SECRETS_KEY` (64 hex chars or base64 of 32 bytes).
+  2. `SHOAL_SECRETS_KEY_FILE`.
+  3. Auto-generated `<SecretsDir>/master.key` (0600) with a one-time startup notice.
+  - `SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY=true` disables step 3.
+- **Files:** `key.go` and `key_test.go`.
+- **Done when:** Each source is tested, plus the require-external flag, a bad key length, and malformed hex or base64.
+
+### 1.3 Cached wrapper
+- **Goal:** `secrets.NewCached(inner Backend, ttl time.Duration)`.
+  - Caches `Get` and invalidates on `Put`/`Delete`.
+  - Implements a new optional interface `secrets.Invalidator { Invalidate(ref string) }`.
+  - Takes an injectable clock.
+- **Files:** `cached.go` and `cached_test.go`.
+- **Done when:** Tests cover TTL expiry, invalidation on write, explicit `Invalidate`, and concurrency under `-race`.
+
+### 1.4 Exec backend
+- **Goal:** `secrets.NewExec(cmd string, timeout time.Duration)` with a 10s default timeout.
+  - `get <ref>`: JSON `{"username","password"}` on stdout.
+  - `put <ref>`: JSON on **stdin only**.
+  - `delete <ref>`.
+  - Exit code 78 maps to a new exported `secrets.ErrNotImplemented`.
+- **Files:** `exec.go` and `exec_test.go`. Use the `os.Args[0]` re-exec helper pattern so it works on Windows.
+- **Done when:** Tests cover success, timeout, nonzero exit, exit 78, invalid JSON, and that the password never appears in argv or env.
+
+### 1.5 Vault KV v2 backend (static token)
+- **Goal:** `secrets.NewVault(cfg)` over `net/http`.
+  - Endpoints: `GET`/`POST /v1/<mount>/data/<prefix>/<ref>` and `DELETE /v1/<mount>/metadata/<prefix>/<ref>`.
+  - Config: `SHOAL_VAULT_ADDR`, `SHOAL_VAULT_TOKEN`, `SHOAL_VAULT_MOUNT` (default `secret`), `SHOAL_VAULT_PREFIX` (default `shoal/bmc`), `SHOAL_VAULT_NAMESPACE`, `SHOAL_VAULT_CA_FILE`.
+- **Files:** `vault.go` and `vault_test.go` (`httptest`).
+- **Done when:** Tests cover get, put, delete, 404 → `ErrNotFound`, the `X-Vault-Token` and `X-Vault-Namespace` headers, and the custom CA. Errors never include the token.
+
+### 1.6 Vault token file and AppRole
+- **Goal:**
+  - `SHOAL_VAULT_TOKEN_FILE`: re-read the file on 403.
+  - AppRole login with `SHOAL_VAULT_ROLE_ID` and `SHOAL_VAULT_SECRET_ID`, renewing at 2/3 of the TTL.
+- **Files:** `vault_auth.go` and its test.
+- **Done when:** A mock Vault test covers login, renewal, re-login after a 403, and token-file rotation.
+
+### 1.7 Config, wiring and clean cutover
+- **Goal:**
+  - Add `SHOAL_SECRETS_BACKEND` (`encrypted_file` default, `vault`, `exec`), `SHOAL_SECRETS_CMD`, `SHOAL_SECRETS_CACHE_TTL` (default `60s`, applies to `vault` and `exec` only), and all `SHOAL_SECRETS_KEY*` / `SHOAL_VAULT_*` fields to `internal/common/config`.
+  - Rewrite `openSecrets` in `internal/cli/directory.go` to build the selected backend and wrap `vault`/`exec` in `Cached`.
+  - **Fail startup on misconfiguration** instead of silently falling back to memory.
+  - Delete `secrets/file.go` (the plaintext `secrets.File`) and its tests, and fix the callers.
+  - `PUT /v1/devices/{id}/credentials` returns 501 on `ErrNotImplemented`.
+- **Done when:**
+  - `grep -rn "secrets.NewFile" .` returns nothing.
+  - Config tests cover every variable.
+  - A startup test shows a bad backend config exits nonzero.
+  - The env-var list is added to `packaging/` (env template only).
+
+### 1.8 Per-job credential lifecycle
+- **Goal:** Stop leaking `agcred-<jobID>` refs.
+  - **Inline credentials** (`bmc_username`/`bmc_password` in `job.start`):
+    - Keep writing `agcred-<jobID>` to the backend so crash recovery can still eject media.
+    - Delete the ref when the job reaches a terminal state **and** has no outstanding `cleanup_pending`. The `cleanup_pending` sweeper deletes it once cleanup succeeds.
+    - `ReconcileOrphans` deletes refs for terminal jobs it finds. `ErrNotFound` on delete is fine.
+    - If `Put` returns `ErrNotImplemented` (read-only backend), `job.start` fails with a validation error telling the operator to register the credential externally.
+  - **Default credentials** (`SHOAL_BMC_USERNAME`/`PASSWORD`): stop copying them into a per-job ref. Resolve them directly in `openBMCWith` when the credential ref is empty.
+- **Files:** `internal/primitives/kernel.go` and the kernel tests.
+- **Done when:** Tests cover:
+  - deleted on complete and on cancel
+  - kept while `cleanup_pending`, then deleted by the sweeper
+  - deleted by `ReconcileOrphans`
+  - a read-only backend rejects inline credentials
+  - default credentials never touch the backend
+
+### 1.9 Invalidate the cache on Redfish 401
+- **Goal:**
+  - **Kernel:** in `openBMCWith` and the kernel.go about line 1166 site, on a BMC 401, call `Invalidate(ref)` if the backend implements `secrets.Invalidator`, then retry once.
+  - **SOL** (`observe/sol/redfish_transport.go`): same treatment.
+  - **Poller:**
+    - Change `seedPollTargets` and the poll target type to carry the **credential ref, not the plaintext**, and resolve through the backend on every poll cycle (cached, so cheap).
+    - On a 401, invalidate and let the next cycle re-resolve.
+    - Keep the `SHOAL_BMC_*` default fallback when the ref is empty.
+- **Done when:**
+  - Tests cover the kernel, SOL and poller: after a 401 the new credential is picked up without a restart, and there is exactly one retry.
+  - Poll targets no longer hold a password field.
+
+---
+
+## Phase 2 — `redfish.rotate-password`
+
+Design: `storage-and-secrets.md` §4 Phase 2.
+
+### 2.1 Redfish AccountService helper
+- **Goal:** In `internal/common/redfish`:
+  - `FindAccount(ctx, username)` returns the account URI and ETag.
+  - `SetAccountPassword(ctx, uri, etag, password)` sends `PATCH {"Password": ...}` with `If-Match`.
+  - `ProbeLogin(ctx, endpoint, cred)` does a single authenticated `GET /redfish/v1/AccountService/Accounts/{id}`.
+- **Done when:** A mock-BMC test passes, and the password is absent from all errors and logs (use `internal/common/redact`).
+
+### 2.2 Policy change, spec and raw-PATCH guard
+- **Goal:**
+  - In `evaluateRedfishPolicy`, AccountService mutations require **only** `allow_credential_mutation`. Return nil after rule 1 instead of falling through to the `allow_disruptive` rule.
+    - Consequence: credential-only jobs do not need `allow_disruptive`, so they also skip the `maintenance_mode` gate.
+  - **Block raw password changes:** reject `redfish.request` mutations on `/AccountService/Accounts/*` whose body contains `Password`, with `policy_blocked: use redfish.rotate-password`. A raw PATCH would leave the stored credential stale and lock Shoal out of the BMC.
+  - Register `redfish.rotate-password` in `primitives/spec.go`. Parameters: `-job`, then either `-generate` (default) or `-from-secret <blob_id>`, and optional `-length`.
+- **Done when:** Tests cover:
+  - the flag alone is sufficient
+  - the call is denied without the flag
+  - a raw PATCH containing `Password` is blocked
+  - other AccountService PATCHes still pass
+  - the catalog lists the primitive
+
+### 2.3 Atomic rotate flow (kernel)
+- **Goal:** `Kernel.RotatePassword(ctx, jobID, opts)`.
+- **Password source:**
+  - **`generate`:**
+    - `crypto/rand` with rejection sampling (no modulo bias).
+    - Alphabet `A-Z a-z 0-9` plus `-_.~`.
+    - Length 20 by default (accepted range 12–64).
+    - At least one upper-case letter, one lower-case letter, one digit and one symbol.
+  - **`from_secret`:** a blobstore id created with `blob put -secret` (RAM-only), containing JSON `{"password":"..."}`. The username never changes.
+  - The new password **never** appears in the job result, events, PlanLedger, trace attributes or logs.
+- **Steps:**
+  1. **Pre-check:** caller holds the lease and `allow_credential_mutation`. Resolve the old credential from `job.CredentialRef`. Call `FindAccount`.
+  2. **Write pending:** `Put("<ref>.pending", newCred)`, then persist on the job record `RotationPending{Ref, PendingRef, AccountURI, StartedAt}` with `persistJobLocked`. **Both must succeed before step 3.**
+  3. **PATCH:** call `SetAccountPassword` using the old credential.
+  4. **Verify:** `ProbeLogin` with the new credential.
+  5. **Commit:** `Put(ref, newCred)`, then `Delete(pendingRef)`, clear `RotationPending`, call `Invalidate(ref)`, and emit `credential.rotated` (data: ref and account URI only).
+- **Outcomes:**
+
+| Case | Action | Result |
+|---|---|---|
+| A. Failure in steps 1–2 | Delete the pending ref (ignore `ErrNotFound`) and clear the marker | Old credential untouched. Error. |
+| B. PATCH returns non-2xx, times out or the connection drops | Probe the old credential once. If it works: as case A. If not, probe the new one once. If that works: commit (step 5). If neither works: case E. | — |
+| C. PATCH 2xx but verify fails | Retry the new-credential probe up to 3 times (5s, 10s, 20s), since some BMCs apply asynchronously. Then probe the old credential once. If the old works: as case A. If not: case E. | — |
+| D. Process dies after step 2 | Handled by reconcile (task 2.4) | — |
+| E. Neither credential works | **Delete nothing.** Keep both refs and the marker. Emit a critical `credential.rotation_unknown` event. Fail the job with reason `credential_state_unknown`. | Operator must intervene. |
+
+  - **Invariant:** the pending ref is deleted **only** after the old credential is proven to work or the new one is committed.
+  - **Lockout:** total failed logins per rotation must stay at 5 or fewer, to avoid BMC account lockout. No retry loops beyond the table above.
+- **Done when:** A mock-BMC test exists for each of cases A, B (each sub-branch), C (late success and give-up), E and the happy path. Each test asserts the backend state and that no password leaks.
+
+### 2.4 Startup reconcile of interrupted rotations
+- **Goal:** Extend `ReconcileOrphans`. For any job with `RotationPending`:
+  - probe the pending credential once; if it works, commit
+  - otherwise probe the old credential once; if it works, delete the pending ref and clear the marker
+  - otherwise apply case E
+  - if `ref` already equals the pending value (crash after the commit `Put`), just delete the pending ref
+  - In all cases, mark the job failed with reason `interrupted_rotation` unless it is already terminal.
+- **Done when:** Tests cover a crash after step 2 (BMC unchanged), a crash after step 3 (BMC changed), a crash mid-commit, and neither credential working.
+
+### 2.5 CLI and HTTP surface
+- **Goal:**
+  - `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob_id>] [-length N]`. There is **no** per-call permission flag; the job must be started with `-allow-credential-mutation`.
+  - `POST /v1/agent/jobs/{id}/redfish/rotate-password` returns `{ "rotated": true, "latest_seq": N }`.
+- **Done when:** CLI and API tests pass, the help text is updated, and 501 is returned if the backend is read-only.
+
+---
+
+## Phase 3 — Retention pruning
+
+Design: `storage-and-secrets.md` §3.
+
+### 3.1 `eventlog` PruneOlderThan
+- **Goal:** `(*SegmentedFileStore).PruneOlderThan(cutoff time.Time, minKeepSeq uint64) (removed int, err error)`.
+  - Remove closed segments where `maxTS < cutoff` **and** `maxSeq < minKeepSeq`, using the existing `segmentMeta`. Never remove the active segment.
+  - Keep count-based `enforceRetentionLocked` unchanged.
+  - Keep in-memory ring and `Since`/`History` behaviour consistent: queries below the oldest retained seq return what remains, with no error.
+- **Done when:** Tests cover old and new segments, the active segment, `minKeepSeq` protection, and `Since`/`History` after a prune.
+
+### 3.2 `telemetry` PruneOlderThan
+- **Goal:** `(*FileStore).PruneOlderThan(cutoff time.Time) error`.
+  - Rewrite each of `events.jsonl`, `sensors.jsonl` and **`firmware.jsonl`** atomically (`.tmp`, `fsync`, rename) under `f.mu`, dropping records older than the cutoff.
+  - **Always keep each device's latest firmware snapshot and latest sensor snapshot**, even if they are older than the cutoff.
+  - Trim the in-RAM `telemetry.Memory` slices the same way.
+  - `power.json` is untouched.
+- **Done when:** Tests cover pruning, keeping the latest snapshot, a no-op case, a torn trailing line, RAM and disk matching after reload, and `-race` with concurrent writes.
+
+### 3.3 Pruner loop and config
+- **Goal:**
+  - Add `SHOAL_EVENT_RETENTION_DAYS` (default 30) and `SHOAL_TELEMETRY_RETENTION_DAYS` (default 14). **0 disables** that pruner.
+  - A daily goroutine in `shoal serve` with an injectable ticker. It runs once at startup and stops on shutdown or drain.
+  - `minKeepSeq` = the minimum `StartSeq` over non-terminal jobs and jobs with `cleanup_pending`. **With no such jobs, use `math.MaxUint64`** (age-only pruning).
+- **Done when:** Config tests pass. Tests cover an active job's events surviving, 0 disabling a pruner, and the no-active-jobs path.
+
+---
+
+## Phase 4 — `redfish.push-firmware`
+
+Design: `firmware-and-config.md` §2.1 (Push Mode).
+
+### 4.1 Redfish push client
+- **Goal:** In `internal/common/redfish`:
+  - Read `/redfish/v1/UpdateService` and prefer `MultipartHttpPushUri`, falling back to `HttpPushUri`.
+  - `PushFirmware(ctx, r io.Reader, size int64, targets []string)`:
+    - Multipart: `io.Pipe` with `mime/multipart`. Part `UpdateParameters` is JSON `{"Targets": [...]}`, followed by part `UpdateFile`.
+    - Octet-stream: raw body with `Content-Length`.
+    - Return the task URI from `Location` or the body.
+  - Constant memory, about 1 MiB.
+- **Done when:** `httptest` tests cover:
+  - both modes and targets
+  - task URI extraction
+  - neither URI present (clear error)
+  - 400/403/501, mapped to a "fall back to `guest.boot-live` in-band" hint (the Supermicro licence gate)
+  - a streaming test that never buffers the whole body
+  - no credentials logged
+
+### 4.2 Kernel refactor and primitive
+- **Goal:**
+  - Refactor the policy check and the post-mutation event and `flash_lock` block out of `RedfishRequest` (kernel.go about lines 934–981) into shared helpers. No behaviour change: the existing tests must pass unchanged.
+  - Add `Kernel.PushFirmware(ctx, jobID, blobID, targets)`:
+    - Uses the same policy check. A POST to `UpdateService` requires `allow_disruptive`.
+    - Opens the blob with `os.Open` through the blobstore.
+    - **Engages `flash_lock` with an empty task URI before streaming**, sets the task URI on 2xx, and releases the lock on push failure.
+    - Emits the same events and a PlanLedger note. Returns `{task_uri, latest_seq}`.
+  - Register `redfish.push-firmware` in `spec.go`.
+- **Done when:** Tests cover:
+  - the gate denial
+  - the lock held and the task URI set on success
+  - the lock released on push failure
+  - a missing blob
+  - a reset or cancel refused while the lock is held
+  - `RedfishWaitTask` releasing the lock
+
+### 4.3 CLI and HTTP routing
+- **Goal:** `shoal redfish push-firmware -job $JOB -blob $BLOB [-targets a,b]` and `POST /v1/agent/jobs/{id}/redfish/push-firmware`. No per-call permission flag; the job needs `allow_disruptive`.
+- **Done when:** CLI and API tests pass and the help text is updated.
+
+### 4.4 Script runner support
+- **Goal:** Add `redfish.push-firmware` to the schema enum, `allowedPrimitives`, `disruptivePrimitives` and the runner `execStep` switch. Step fields: `blob` and `targets`. Output: `task_uri`, usable by a following `redfish.wait-task` step.
+- **Done when:** The validator accepts a push-then-wait script and rejects it without `allow_disruptive`. A runner test with a fake kernel runs both steps in order.
+
+---
+
+## Phase 5 — MCP core (`internal/api/mcp.go`)
+
+Design: `mcp-interface.md` §2, §4 and §5. The tool input schemas are fixed in **Appendix A**.
+
+### 5.1 Transport and `initialize`
+- **Goal:** `POST /mcp` behind `withAPIAuth`. Enabled when primitives are enabled, with the opt-out `SHOAL_MCP_ENABLED=false`.
+  - JSON-RPC 2.0: single requests only (no batches). Return parse error -32700, invalid request -32600, unknown method -32601, invalid params -32602.
+  - **`initialize` result:**
+    ```json
+    {"protocolVersion": "<negotiated>",
+     "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}},
+     "serverInfo": {"name": "shoal", "version": "<build version>"}}
+    ```
+    Negotiation: if the client's `protocolVersion` is supported (`2025-06-18`, `2025-03-26`), echo it. Otherwise return the latest supported. Check the current MCP spec version at implementation time and add it if it is newer.
+  - `notifications/initialized` and other notifications return **202** with no body. `ping` returns `{}`.
+  - **Sessions:** stateless. Never issue `Mcp-Session-Id`, and ignore it if a client sends one.
+  - **Headers:**
+    - Accept `MCP-Protocol-Version`; return 400 if it is present but unsupported.
+    - Validate `Origin` when present (allow same host or `SHOAL_MCP_ALLOWED_ORIGINS`, else 403).
+    - `GET /mcp` and `DELETE /mcp` return 405.
+- **Done when:** `mcp_test.go` covers initialize negotiation, ping, a notification returning 202, every JSON-RPC error code, 401 without a token, a bad `Origin`, a bad protocol header, 405 on GET, and the disabled flag.
+
+### 5.2 Tool registry, `tools/list` and result format
+- **Goal:**
+  - Registry `tool{name, description, inputSchema, handler}`, plus `tools/list` and `tools/call`.
+  - Every call returns `CallToolResult`:
+    ```json
+    {"content": [{"type": "text", "text": "<compact JSON of result>"}], "structuredContent": <result object>, "isError": false}
+    ```
+  - Kernel errors map to `isError: true` with structured content `{"code": ..., "error": ...}`:
+
+| Kernel error | `code` |
+|---|---|
+| `ErrPolicyBlocked` | `policy_blocked` |
+| `ErrLeaseConflict` | `lease_conflict` |
+| context deadline | `timeout` |
+| `ErrHardware` | `hardware_error` |
+| draining | `draining` |
+| `ErrValidation` / bad arguments | `invalid_argument` |
+| not found | `not_found` |
+
+  - Unknown tool name returns JSON-RPC -32602. Argument validation is a minimal hand-rolled check of required fields, types and enums.
+  - Output passes through `redact`.
+- **Done when:** Tests with a dummy tool cover every error-code mapping, an unknown tool, bad arguments and enum rejection.
+
+### 5.3 Resources
+- **Goal:**
+  - `resources/list`, `resources/templates/list` and `resources/read` for `shoal://scripts/{id}`, `shoal://guidance/{id}`, `shoal://jobs/{id}/trace` and `shoal://primitives/{name}`.
+  - Add the missing `blob.pull-oci` entry to `primitives/spec.go`.
+- **Done when:** Tests cover each URI, an unknown URI (-32002), that `blob.pull-oci` resolves, and no secrets in the output.
+
+### 5.4 Stdio bridge
+- **Goal:** `shoal mcp -api <url> [-token <tok>]` (the token can also come from `SHOAL_API_TOKEN`). Reads newline-delimited JSON-RPC from stdin, POSTs each line, and writes the response line to stdout. A 202 produces no output. HTTP errors become a JSON-RPC error with the request id.
+- **Files:** `internal/cli/mcp_cmd.go`, a test, and registration in `cli.go`.
+- **Done when:** An `httptest` round-trip test passes, including the notification case and the server-down case.
+
+---
+
+## Phase 6 — MCP tools (one task each)
+
+Implement each tool exactly as specified in **Appendix A**. Every task must:
+- call the kernel, script runner or directory directly
+- use the Appendix A schema as `inputSchema`
+- include a happy-path test and a `policy_blocked` or `invalid_argument` test
+- assert that no password crosses `/mcp`
+
+- **6.1** `device_list` and `device_set_state`. Move the `handlePatchDeviceState` logic into a shared helper used by both REST and MCP.
+- **6.2** `script_list` and `script_run`.
+- **6.3** `job_start`, `job_status`, `job_complete` and `job_cancel`.
+- **6.4** `events_wait`.
+- **6.5** `redfish_map` and `redfish_request` with all four actions: `request`, `wait_task`, `rotate_password` and `push_firmware`.
+- **6.6** `blob_stage` and `media_manage`.
+- **6.7** `guest_boot_live` and `guest_rpc`.
+- **6.8** `verify`.
+- **6.9** End-to-end MCP flow: `job_start` → `script_run inspect-hardware` → `job_complete`, against fakes. Assert that `tools/list` returns **exactly the 16 tools** in Appendix A.
+
+---
+
+## Phase 7 — Docs and sign-off (owns all status and `AGENTS.md` edits)
+- **7.1** Mark `storage-and-secrets.md` and `mcp-interface.md` as **Implemented**, and mark push mode implemented in `firmware-and-config.md`. Move them in the `AGENTS.md` design list. Add the `<ref>.enc` per-ref note to the secrets design table. Document the MCP endpoint and `shoal mcp` in `docs/`.
+- **7.2** Live KVM lab run:
+  - Start with `ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/rebuild-shoal.yml`, then `smoke-test.yml`.
+  - Add rotate-password to the smoke test if `sushy-tools` supports AccountService PATCH, and push-firmware if it supports `UpdateService` push. Otherwise record each as unsupported in the lab README.
+
+## Phase 8 — Deferred: in-band HTTP transport (**frozen**)
+Do not implement without explicit approval. Only respect the guardrails in `inband-http-transport.md` §5. If approved later, split it as:
+1. A `GuestTransport` interface with a `sol` adapter and no behaviour change.
+2. The `/v1/guest/*` endpoints with the token exchange.
+3. The HTTP transport in `shoal-guestd`.
+4. `/v1/boot/ipxe`, kernel and initrd serving, and TLS pinning.
+
+---
+
+## Appendix A — MCP tool contracts (16 tools)
+
+Conventions:
+- **Multi-action tools select the action with a required `action` string enum.**
+- Field names are snake_case. Optional fields are marked `?`.
+- No tool accepts or returns a BMC password. `bmc_username` and `bmc_password` from `StartJobInput` are **deliberately excluded**.
+- Results are the JSON of the listed kernel return value, plus `latest_seq` where the kernel provides it.
+
+| # | Tool | Inputs | Calls |
+|---|---|---|---|
+| 1 | `device_list` | `lifecycle_state?`, `tag?` | `directory.ListDevices` (filter in handler). Returns `id, vendor, model, lifecycle_state, maintenance_mode, cleanup_pending` per device. |
+| 2 | `device_set_state` | `device_id`, `state?` (`enroll\|manageable\|available\|active\|rescue`), `maintenance_mode?` (bool), `maintenance_reason?`. At least one of `state` / `maintenance_mode` is required. | Shared helper from `handlePatchDeviceState` |
+| 3 | `script_list` | `tag?`, `match_job?` (job id: match on the job's fingerprint tags and intent) | `scriptStore.List(tag)` / `scriptStore.Match(tags, intent, limit)` |
+| 4 | `script_run` | `script_id`, `device_id`, `params?` (object), `on_error?` (`pause\|cleanup_and_fail`), `dry_run?`, `maintenance_override?`, `idempotency_key?`, `serial_target?` | `scriptRunner.Run(script.RunRequest)` |
+| 5 | `job_start` | `device_id`, `intent`, `allow_disruptive?`, `allow_destructive?`, `allow_credential_mutation?`, `maintenance_override?`, `idempotency_key?`, `bmc_endpoint?`, `system_id?`, `serial_target?`, `transport?` | `Kernel.StartJob(StartJobInput)`. Returns `job`, `matched_guidance`, `latest_seq`. |
+| 6 | `job_status` | `job_id` | `Kernel.GetJob` |
+| 7 | `job_complete` | `job_id`, `summary?`, `hold_rescue?` | `Kernel.CompleteJob` |
+| 8 | `job_cancel` | `job_id`, `reason?` | `Kernel.CancelJob` |
+| 9 | `events_wait` | `after_seq`, `job_id?`, `device_id?`, `until?` ([]string), `types?` ([]string), `limit?`, `timeout_s?` (default 30, **max 60**; `0` means return immediately) | `timeout_s == 0` calls `Events().Since`. Otherwise `Events().Wait(WaitFilter)` under a context timeout, which also honours the request context. |
+| 10 | `redfish_map` | `job_id` | `Kernel.RedfishMap` |
+| 11 | `redfish_request` | `job_id`, `action` (`request\|wait_task\|rotate_password\|push_firmware`), plus per action: **request:** `method`, `path` (`/redfish/...`), `headers?`, `body?`. **wait_task:** `task_uri`, `bmc_reboot_expected?`, `timeout_s?`. **rotate_password:** `generate?` (default true) or `from_secret?` (blob id), `length?`. **push_firmware:** `blob_id`, `targets?` | `Kernel.RedfishRequest` / `RedfishWaitTask` / `RotatePassword` / `PushFirmware` |
+| 12 | `blob_stage` | `action` (`fetch\|pull_oci\|expose`), `job_id`, plus per action: **fetch:** `source`, `sha256?`, `filename?`. **pull_oci:** `image_ref`. **expose:** `blob_id`, `filename?` | `Kernel.BlobFetch` / `BlobPullOCI` / `BlobExpose` |
+| 13 | `media_manage` | `action` (`compose_iso\|insert\|eject`), `job_id`, plus per action: **compose_iso:** `base` (`shoal-live\|empty\|<blob_id>`), `overlays?` ([{`iso_path`, `blob_id?`, `inline_text?`}]), `volume_label?`. **insert:** `image_url`, `boot_once?`. **eject:** none | `Kernel.ComposeISO` / `MediaInsert` / `MediaEject` |
+| 14 | `guest_boot_live` | `job_id`, `overlays?` (same shape as above), `serial_target?`, `timeout?` (Go duration string) | `Kernel.GuestBootLive(GuestBootLiveRequest)` |
+| 15 | `guest_rpc` | `job_id`, `action` (`exec\|stream_image\|put_file\|get_file`), `serial_target?`, `timeout?`, plus per action: **exec:** `command`, `args?`, `env?`, `container_tar?`, `firmware_flash?` (bool). **stream_image:** `source`, `target`. **put_file:** `path`, `content_base64`, `mode?`. **get_file:** `path`, `max_bytes?` | `Kernel.CallGuestRPC(agent.GuestRPCRequest{Method: action, ID: <server-generated>, ...}, firmwareFlash, serialTarget)`. `ping` and `inband_check` are not exposed; in-band checks go through `verify`. |
+| 16 | `verify` | `job_id`, `action` (`bmc_hygiene\|redfish\|inband\|boot_evidence`), plus per action: **redfish:** `path`, `expect` (object of string → string). **inband:** `checks` ([`InbandCheckSpec`]), `serial_target?`. **boot_evidence:** `scheme?`, `sol_pattern?`, `params?`. **bmc_hygiene:** none | `Kernel.VerifyBMCHygiene` / `VerifyRedfish` / `VerifyInband` / `VerifyBootEvidence` |
+
+Per-action fields that do not belong to the selected action are rejected with `invalid_argument`.
