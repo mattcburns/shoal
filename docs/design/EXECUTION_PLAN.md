@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1, 1.2, 1.3, and 1.4 are done. The next task is 1.5.
+**Progress:** 1.1, 1.2, 1.3, 1.4, and 1.5 are done. The next task is 1.6.
 
 ## Scope
 
@@ -103,7 +103,7 @@ Design: `storage-and-secrets.md` §2.
 - **Files:** `exec.go` and `exec_test.go`. Use the `os.Args[0]` re-exec helper pattern so it works on Windows.
 - **Done when:** Tests cover success, timeout, nonzero exit, exit 78, invalid JSON, and that the password never appears in argv or env.
 
-### 1.5 Vault KV v2 backend (static token)
+### 1.5 Vault KV v2 backend (static token) (done)
 - **Goal:** `secrets.NewVault(cfg)` over `net/http`.
   - Endpoints: `GET`/`POST /v1/<mount>/data/<prefix>/<ref>` and `DELETE /v1/<mount>/metadata/<prefix>/<ref>`.
   - Config: `SHOAL_VAULT_ADDR`, `SHOAL_VAULT_TOKEN`, `SHOAL_VAULT_MOUNT` (default `secret`), `SHOAL_VAULT_PREFIX` (default `shoal/bmc`), `SHOAL_VAULT_NAMESPACE`, `SHOAL_VAULT_CA_FILE`.
