@@ -2,6 +2,8 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
+**Progress:** 1.1 and 1.2 are done. The next task is 1.3.
+
 ## Scope
 
 | Design | Status | Phases |
@@ -60,7 +62,7 @@ Design: `storage-and-secrets.md` §2.
 > [!NOTE]
 > **This supersedes the design table.** `encrypted_file` stores one file per ref, `<dir>/<ref>.enc`, not the single `secrets/secrets.enc` the design table mentions. One file per ref is what makes `AAD = ref` and atomic per-ref writes work. Do not implement both.
 
-### 1.1 Encrypted file backend
+### 1.1 Encrypted file backend (done)
 - **Goal:** `secrets.NewEncryptedFile(dir string, key []byte)`.
   - AES-256-GCM, a fresh 12-byte `crypto/rand` nonce per write, `AAD = ref`.
   - File `<dir>/<ref>.enc` = nonce ‖ ciphertext, mode 0600.
@@ -75,7 +77,7 @@ Design: `storage-and-secrets.md` §2.
   - `ValidateRef` rejection
   - no plaintext username or password bytes appear in the file
 
-### 1.2 Key loading
+### 1.2 Key loading (done)
 - **Goal:** `secrets.LoadKey(cfg)`. Priority:
   1. `SHOAL_SECRETS_KEY` (64 hex chars or base64 of 32 bytes).
   2. `SHOAL_SECRETS_KEY_FILE`.
