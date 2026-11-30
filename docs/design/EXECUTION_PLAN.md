@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1 and 1.2 are done. The next task is 1.3.
+**Progress:** 1.1, 1.2, and 1.3 are done. The next task is 1.4.
 
 ## Scope
 
@@ -86,7 +86,7 @@ Design: `storage-and-secrets.md` §2.
 - **Files:** `key.go` and `key_test.go`.
 - **Done when:** Each source is tested, plus the require-external flag, a bad key length, and malformed hex or base64.
 
-### 1.3 Cached wrapper
+### 1.3 Cached wrapper (done)
 - **Goal:** `secrets.NewCached(inner Backend, ttl time.Duration)`.
   - Caches `Get` and invalidates on `Put`/`Delete`.
   - Implements a new optional interface `secrets.Invalidator { Invalidate(ref string) }`.
