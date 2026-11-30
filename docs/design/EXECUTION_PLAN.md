@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1, 1.2, and 1.3 are done. The next task is 1.4.
+**Progress:** 1.1, 1.2, 1.3, and 1.4 are done. The next task is 1.5.
 
 ## Scope
 
@@ -94,7 +94,7 @@ Design: `storage-and-secrets.md` §2.
 - **Files:** `cached.go` and `cached_test.go`.
 - **Done when:** Tests cover TTL expiry, invalidation on write, explicit `Invalidate`, and concurrency under `-race`.
 
-### 1.4 Exec backend
+### 1.4 Exec backend (done)
 - **Goal:** `secrets.NewExec(cmd string, timeout time.Duration)` with a 10s default timeout.
   - `get <ref>`: JSON `{"username","password"}` on stdout.
   - `put <ref>`: JSON on **stdin only**.
