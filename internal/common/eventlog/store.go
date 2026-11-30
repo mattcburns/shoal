@@ -41,6 +41,9 @@ type Event struct {
 	Severity string         `json:"severity"`
 	Summary  string         `json:"summary"`
 	Data     map[string]any `json:"data,omitempty"`
+	// SiteID and TenantID are stamped by the durable store when empty.
+	SiteID   string `json:"site_id,omitempty"`
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // SinceFilter selects events strictly after AfterSeq.

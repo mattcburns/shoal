@@ -151,6 +151,30 @@ func Catalog() []PrimitiveSpec {
 			},
 		},
 		{
+			Name:         "redfish.push-firmware",
+			Group:        "redfish",
+			CLI:          "shoal redfish push-firmware -job <job_id> -blob <blob_id> [-targets </redfish/...> ] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/jobs/{id}/redfish/push-firmware",
+			Summary:      "Stream a cached blob to MultipartHttpPushUri or HttpPushUri, engage flash_lock, and return the Redfish task URI.",
+			Capabilities: []string{"allow_disruptive", "flash_lock guard"},
+			Examples: []string{
+				`shoal redfish push-firmware -job agjob_123 -blob sha256:abcd -targets /redfish/v1/UpdateService/FirmwareInventory/BMC -json`,
+			},
+		},
+		{
+			Name:         "redfish.rotate-password",
+			Group:        "redfish",
+			CLI:          "shoal redfish rotate-password -job <job_id> [-generate | -from-secret <blob_id>] [-account <id>] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/jobs/{id}/redfish/rotate-password",
+			Summary:      "Write a pending BMC credential, PATCH AccountService, commit the ref on the device, then delete the old secret. Agents never see the password.",
+			Capabilities: []string{"allow_credential_mutation"},
+			Examples: []string{
+				`shoal redfish rotate-password -job agjob_123 -generate -json`,
+			},
+		},
+		{
 			Name:       "redfish.wait-task",
 			Group:      "redfish",
 			CLI:        "shoal redfish wait-task -job <job_id> -task-uri </redfish/v1/TaskService/Tasks/...> [-bmc-reboot-expected] [-timeout 10m] [-json]",

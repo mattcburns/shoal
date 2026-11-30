@@ -30,10 +30,18 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/seediso"
+	"github.com/mattcburns/shoal/internal/common/state"
 	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
+
+// JobStore persists AgentJob snapshots in the shared state database.
+// A nil Jobs option keeps the JSON files under JobsDir for tests.
+type JobStore interface {
+	LoadJobs() ([]AgentJob, error)
+	SaveJob(j AgentJob) error
+}
 
 // ImagePuller pulls an OCI container image to a local .tar archive on disk.
 type ImagePuller interface {
@@ -50,7 +58,8 @@ type ReadObservedVirtualISORegistrar interface {
 // KernelOptions configures the agentic capability Kernel.
 type KernelOptions struct {
 	Log                *slog.Logger
-	JobsDir            string // durable directory for AgentJob JSON snapshots
+	JobsDir            string   // SOL raw logs, and JSON snapshots when Jobs is nil
+	Jobs               JobStore // durable AgentJob snapshots (state database)
 	Events             eventlog.Store
 	Blobs              *blobstore.Store
 	Guidance           *guidance.Store
@@ -72,6 +81,9 @@ type KernelOptions struct {
 	DefaultBMCUsername string
 	DefaultBMCPassword string
 	Tracer             *observability.Tracer
+	// PowerCycleDrain is the wait between ForceOff and On when a BMC rejects
+	// ResetType PowerCycle. Zero uses redfish.PowerCycleDrainDefault.
+	PowerCycleDrain time.Duration
 }
 
 // OverlaySpec describes one overlay item passed to ComposeISO.
@@ -109,11 +121,12 @@ type mountTracker struct {
 // Kernel enforces device leases, safety interceptors, event emission, plan tracking,
 // media composition, OOB verification gates, and guidance persistence.
 type Kernel struct {
-	log         *slog.Logger
-	jobsDir     string
-	events      eventlog.Store
-	blobs       *blobstore.Store
-	guidance    *guidance.Store
+	log             *slog.Logger
+	jobsDir         string
+	jobStore        JobStore
+	events          eventlog.Store
+	blobs           *blobstore.Store
+	guidance        *guidance.Store
 	secrets         secrets.Backend
 	dir             directory.Store
 	newBMC          redfish.Factory
@@ -132,6 +145,7 @@ type Kernel struct {
 	defBMCUser      string
 	defBMCPass      string
 	tracer          *observability.Tracer
+	powerCycleDrain time.Duration
 
 	mu           sync.Mutex
 	draining     bool
@@ -186,10 +200,15 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if tracer == nil {
 		tracer = observability.NewTracer("", observability.DefaultRingSize, "", log)
 	}
+	drain := opts.PowerCycleDrain
+	if drain <= 0 {
+		drain = redfish.PowerCycleDrainDefault
+	}
 
 	k := &Kernel{
 		log:             log,
 		jobsDir:         jobsDir,
+		jobStore:        opts.Jobs,
 		events:          ev,
 		blobs:           blobs,
 		guidance:        guid,
@@ -211,12 +230,13 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		defBMCUser:      opts.DefaultBMCUsername,
 		defBMCPass:      opts.DefaultBMCPassword,
 		tracer:          tracer,
+		powerCycleDrain: drain,
 		jobs:            make(map[string]*AgentJob),
 		deviceLeases:    make(map[string]string),
 		solSessions:     make(map[string]*jobSOLSession),
 		verifiers:       make(map[string]VerifierProvider),
 	}
-	if jobsDir != "" {
+	if opts.Jobs != nil || jobsDir != "" {
 		k.loadJobs()
 	}
 	k.RegisterVerifier(&kvmOCRVerifier{k: k})
@@ -470,6 +490,25 @@ func (k *Kernel) RunCleanupSweeper(ctx context.Context, interval time.Duration) 
 }
 
 func (k *Kernel) loadJobs() {
+	if k.jobStore != nil {
+		jobs, err := k.jobStore.LoadJobs()
+		if err != nil {
+			k.log.Error("load jobs from state", "err", err.Error())
+			return
+		}
+		for i := range jobs {
+			cp := jobs[i]
+			if cp.ID == "" {
+				continue
+			}
+			k.jobs[cp.ID] = &cp
+			if isLeaseHoldingState(cp.State) && cp.DeviceID != "" {
+				k.deviceLeases[cp.DeviceID] = cp.ID
+				k.events.PinJob(cp.ID)
+			}
+		}
+		return
+	}
 	ents, err := os.ReadDir(k.jobsDir)
 	if err != nil {
 		return
@@ -561,7 +600,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		return StartJobResult{}, fmt.Errorf("%w: bmc_endpoint is required (device %q has no registered BMC address)", ErrValidation, devID)
 	}
 
-	jobID := "agjob_" + randToken(8)
+	jobID := state.NewUUIDv7()
 	if strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != "" {
 		credRef = "agcred-" + jobID
 		if err := k.secrets.Put(ctx, credRef, secrets.Credential{
@@ -929,6 +968,9 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	resp, err := rc.RawRequest(ctx, req)
 	if err != nil {
 		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	if err := k.applyPowerCycleFallback(ctx, bmc, jobCopy, method, subPath, req.Body, &resp); err != nil {
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), err
 	}
 
 	// Emit mutation & flash_lock events on state-changing Redfish calls.
@@ -2153,6 +2195,9 @@ func (k *Kernel) getActiveOrPausedJob(jobID string) (AgentJob, error) {
 }
 
 func (k *Kernel) persistJobLocked(j *AgentJob) error {
+	if k.jobStore != nil {
+		return k.jobStore.SaveJob(cloneJob(j))
+	}
 	if k.jobsDir == "" {
 		return nil
 	}

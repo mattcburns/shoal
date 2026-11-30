@@ -1,0 +1,72 @@
+# One image, two containers, one network namespace.
+# shoal relay reaches shoal serve at 127.0.0.1:8088.
+# The relay container does not mount the site data volume and does not
+# receive SHOAL_DATA_DIR or SHOAL_SECRETS_KEY. It does not open state.db.
+# Copy the hub CA (ca.pem from SHOAL_HUB_DATA_DIR) into the shoal-hub-ca secret
+# before the relay can enroll. The hub certificate must include hub.example
+# (SHOAL_HUB_SERVER_NAMES). There is no Dockerfile; build shoal:local yourself.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: shoal-site
+spec:
+  containers:
+    - name: serve
+      image: shoal:local
+      args: ["serve"]
+      env:
+        - name: SHOAL_HTTP_ADDR
+          value: 127.0.0.1:8088
+        - name: SHOAL_DATA_DIR
+          value: /var/lib/shoal
+        - name: SHOAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shoal-site
+              key: api-token
+        - name: SHOAL_SECRETS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shoal-site
+              key: secrets-key
+      volumeMounts:
+        - name: data
+          mountPath: /var/lib/shoal
+    - name: relay
+      image: shoal:local
+      args: ["relay"]
+      env:
+        - name: SHOAL_HUB_URL
+          value: https://hub.example:8443
+        - name: SHOAL_HUB_BOOTSTRAP_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shoal-site
+              key: bootstrap-token
+        - name: SHOAL_HUB_CA_FILE
+          value: /etc/shoal/hub-ca.pem
+        - name: SHOAL_SITE_ID
+          value: iad1
+        - name: SHOAL_REGION_ID
+          value: us-east
+        - name: SHOAL_RELAY_API_URL
+          value: http://127.0.0.1:8088
+        - name: SHOAL_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shoal-site
+              key: api-token
+      volumeMounts:
+        - name: hub-ca
+          mountPath: /etc/shoal
+          readOnly: true
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: shoal-site-data
+    - name: hub-ca
+      secret:
+        secretName: shoal-hub-ca
+        items:
+          - key: ca.pem
+            path: hub-ca.pem

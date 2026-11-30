@@ -672,9 +672,25 @@ func (c *client) Power(ctx context.Context, systemID, resetType string) error {
 	return c.Reset(ctx, systemID, resetType)
 }
 
-// Reset applies the named Redfish reset type with no rewriting.
+// Reset applies the named Redfish reset type with no On→ForceRestart rewrite.
+// PowerCycle that the BMC rejects falls back to ForceOff, a drain, then On.
 func (c *client) Reset(ctx context.Context, systemID, resetType string) error {
-	_ = ctx
+	err := c.resetOnce(systemID, resetType)
+	if err == nil || !strings.EqualFold(resetType, "PowerCycle") || !IsResetUnsupported(err) {
+		return err
+	}
+	return RunPowerCycleFallback(ctx, systemID, func(_ context.Context, id, rt string) error {
+		return c.resetOnce(id, rt)
+	}, func(ctx context.Context, id string) (string, error) {
+		info, gerr := c.GetSystem(ctx, id)
+		if gerr != nil {
+			return "", gerr
+		}
+		return info.PowerState, nil
+	}, c.cfg.PowerCycleDrain)
+}
+
+func (c *client) resetOnce(systemID, resetType string) error {
 	sys, err := c.computerSystem(systemID)
 	if err != nil {
 		return err
@@ -692,7 +708,7 @@ func (c *client) Reset(ctx context.Context, systemID, resetType string) error {
 			}
 		}
 		if !valid {
-			return fmt.Errorf("redfish: reset type %q is not supported by this service", resetType)
+			return fmt.Errorf("%w: %q", ErrResetUnsupported, resetType)
 		}
 	}
 	api, err := c.apiClient()
@@ -701,6 +717,9 @@ func (c *client) Reset(ctx context.Context, systemID, resetType string) error {
 	}
 	resp, err := api.Post(sys.Actions.Reset.Target, map[string]string{"ResetType": resetType})
 	if err != nil {
+		if IsResetUnsupported(err) {
+			return fmt.Errorf("%w: %v", ErrResetUnsupported, err)
+		}
 		return fmt.Errorf("redfish: power %s: %w", resetType, err)
 	}
 	_ = resp.Body.Close()

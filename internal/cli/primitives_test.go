@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/cli"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
@@ -21,7 +22,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"

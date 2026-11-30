@@ -110,7 +110,7 @@ func (s *Service) OCRFailureScreen(ctx context.Context, ocrSvc *ocr.Service, in 
 
 	if in.Persist {
 		if s.Telemetry == nil {
-			return out, fmt.Errorf("observe: persist requires telemetry store (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
+			return out, fmt.Errorf("observe: persist requires a telemetry store (not configured)")
 		}
 		msg := res.Summary
 		if msg == "" {

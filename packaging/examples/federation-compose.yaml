@@ -1,0 +1,61 @@
+# One image. serve and relay share a network namespace so the relay uses
+# http://127.0.0.1:8088. The relay does not mount shoal-data and does not
+# receive SHOAL_DATA_DIR or SHOAL_SECRETS_KEY. Hub uses postgres:16.
+# After the hub starts, copy ca.pem out of hub-data onto the relay CA file.
+# There is no Dockerfile; tag the binary image shoal:local yourself.
+services:
+  serve:
+    image: shoal:local
+    command: ["serve"]
+    environment:
+      SHOAL_HTTP_ADDR: 127.0.0.1:8088
+      SHOAL_DATA_DIR: /var/lib/shoal
+      SHOAL_API_TOKEN: ${SHOAL_API_TOKEN}
+      SHOAL_SECRETS_KEY: ${SHOAL_SECRETS_KEY}
+      SHOAL_SITE_ID: iad1
+    volumes:
+      - shoal-data:/var/lib/shoal
+  relay:
+    image: shoal:local
+    command: ["relay"]
+    network_mode: "service:serve"
+    depends_on:
+      - serve
+    environment:
+      SHOAL_HUB_URL: https://hub:8443
+      SHOAL_HUB_BOOTSTRAP_TOKEN: ${SHOAL_HUB_BOOTSTRAP_TOKEN}
+      SHOAL_HUB_CA_FILE: /etc/shoal/hub-ca.pem
+      SHOAL_SITE_ID: iad1
+      SHOAL_REGION_ID: us-east
+      SHOAL_RELAY_API_URL: http://127.0.0.1:8088
+      SHOAL_API_TOKEN: ${SHOAL_API_TOKEN}
+    volumes:
+      - ./hub-ca.pem:/etc/shoal/hub-ca.pem:ro
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: shoal
+      POSTGRES_PASSWORD: shoal
+      POSTGRES_DB: shoal
+    volumes:
+      - hub-pg:/var/lib/postgresql/data
+  hub:
+    image: shoal:local
+    command: ["hub"]
+    depends_on:
+      - postgres
+    ports:
+      - "8443:8443"
+    environment:
+      SHOAL_HUB_ADDR: ":8443"
+      SHOAL_HUB_SERVER_NAMES: hub
+      SHOAL_HUB_DATABASE_URL: postgres://shoal:shoal@postgres:5432/shoal?sslmode=disable
+      SHOAL_HUB_API_TOKEN: ${SHOAL_HUB_API_TOKEN}
+      SHOAL_HUB_BOOTSTRAP_TOKEN: ${SHOAL_HUB_BOOTSTRAP_TOKEN}
+      SHOAL_HUB_DATA_DIR: /var/lib/shoal-hub
+    volumes:
+      - hub-data:/var/lib/shoal-hub
+volumes:
+  shoal-data: {}
+  hub-data: {}
+  hub-pg: {}

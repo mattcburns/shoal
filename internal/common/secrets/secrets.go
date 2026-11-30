@@ -13,10 +13,18 @@ import (
 // ErrNotFound is returned when a credential_ref cannot be resolved.
 var ErrNotFound = errors.New("secrets: credential not found")
 
+// ErrNotImplemented is returned when a backend refuses a write (exec exit 78).
+// HTTP handlers map it to 501.
+var ErrNotImplemented = errors.New("secrets: backend does not support this operation")
+
+// ErrUnauthorized is returned when Vault answers 401.
+// The RAM cache drops the ref when Get, Put, or Delete returns this error.
+var ErrUnauthorized = errors.New("secrets: unauthorized")
+
 // Credential is a username/password pair held only in the secret backend.
 type Credential struct {
-	Username string
-	Password string
+	Username string `json:"username"`
+	Password string `json:"password"`
 }
 
 // Backend stores and resolves credentials by opaque reference.

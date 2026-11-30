@@ -98,6 +98,8 @@
               "redfish.map",
               "redfish.request",
               "redfish.power",
+              "redfish.push-firmware",
+              "redfish.rotate-password",
               "redfish.wait-task",
               "blob.put",
               "blob.fetch",

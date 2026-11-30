@@ -30,6 +30,7 @@ Create a directory for OS images/ISOs and start `shoal serve`:
 ```powershell
 mkdir isos
 $env:SHOAL_DATA_DIR = "$PWD\.shoal-dev"
+$env:SHOAL_SECRETS_ALLOW_DEV_KEY = "true"
 go run ./cmd/shoal serve -addr :8088 -iso-dir .\isos
 ```
 
@@ -37,8 +38,11 @@ go run ./cmd/shoal serve -addr :8088 -iso-dir .\isos
 ```bash
 mkdir -p isos
 export SHOAL_DATA_DIR="$PWD/.shoal-dev"
+export SHOAL_SECRETS_ALLOW_DEV_KEY=true
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
+
+The default secrets backend is `local`. Without `SHOAL_SECRETS_KEY` or `SHOAL_SECRETS_KEY_FILE`, serve exits unless `SHOAL_SECRETS_ALLOW_DEV_KEY=true`. That built-in key is for labs only. Set a real key before storing BMC passwords you care about.
 
 Endpoints now live:
 - **Health / Readiness / Metrics:** `http://localhost:8088/healthz`, `http://localhost:8088/readyz`, `http://localhost:8088/metrics`
@@ -58,7 +62,7 @@ go run ./cmd/shoal discover probe \
   -bmc-user root \
   -bmc-pass "your-bmc-password"
 ```
-This queries the BMC's Redfish `ComputerSystem`, stashes credentials in the local secrets store (never written to device records or logs), and saves the device in your local directory store (`$SHOAL_DATA_DIR/devices/devices.json`).
+This queries the BMC's Redfish `ComputerSystem`, stores the BMC credential through `secrets.Backend` (never written to device records or logs), and saves the device in `state.db`. Stop `shoal serve` before this one-shot command, because serve holds the database lock.
 
 > For self-signed BMC certificates in a lab, set `SHOAL_REDFISH_TLS_MODE=insecure` (or `custom_ca` with `SHOAL_REDFISH_CA_FILE`).
 
@@ -124,6 +128,7 @@ Make sure your `shoal serve` host IP is reachable from the BMC (e.g. `192.168.1.
 export SHOAL_LIVE_IMAGE_DIR=./live-image
 export SHOAL_ISO_DIR=./isos
 export SHOAL_ISO_BASE_URL=http://192.168.1.10:8088/iso
+export SHOAL_SECRETS_ALLOW_DEV_KEY=true
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
 

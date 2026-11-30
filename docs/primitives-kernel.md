@@ -9,7 +9,7 @@
 
 ## 1. Overview & Architectural Purpose
 
-Rather than forcing every bare-metal server, vendor BMC quirk, and OS installer through a pre-compiled Go workflow DSL, Shoal provides a **Bare-Metal Capability Kernel (`internal/primitives.Kernel`)** exposed 1:1 over self-describing CLI subcommands (`shoal <group> <verb> -json`) and HTTP endpoints (`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`).
+Rather than forcing every bare-metal server, vendor BMC quirk, and OS installer through a pre-compiled Go workflow DSL, Shoal provides a **Bare-Metal Capability Kernel (`internal/primitives.Kernel`)** exposed 1:1 over self-describing CLI subcommands (`shoal <group> <verb> -json`), HTTP endpoints (`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`), and a curated MCP surface (`POST /mcp`, `shoal mcp`).
 
 This architecture separates **deterministic safety & transport mechanics** (enforced in Go by `shoal serve`) from **hardware-adaptive orchestration**:
 
@@ -20,10 +20,10 @@ This architecture separates **deterministic safety & transport mechanics** (enfo
 - **Agentic Onboarding + Guidance Store (`shoal guidance`):** Enables CLI-capable AI agents (e.g. Gemini CLI) to onboard unfamiliar servers, BMCs, storage topologies, and OS installers dynamically, recording proven Markdown `quirks/` and `runbooks/` in `~/.shoal/knowledge/` for future runs.
 
 ### Core Shoal Invariants Preserved
-- **Single CGO-free Go binary (`cmd/shoal`)** for Windows, Linux, and macOS (`golang.org/x/crypto` + `golang.org/x/sys` only).
+- **Single CGO-free Go binary (`cmd/shoal`)** for Windows, Linux, and macOS. Site state is bbolt. The hub links `github.com/jackc/pgx/v5` v5.8.0. The tunnel links `github.com/coder/websocket` and `github.com/hashicorp/yamux`.
 - **100% BMC Management Network (Virtual Media + SOL):** Zero PXE, zero TFTP, zero DHCP, and zero guest-to-Shoal HTTP callbacks required.
 - **Zero-copy `VirtualISO` synthesis in RAM** (`internal/common/seediso` — 0 bytes of duplicated ISO disk storage).
-- **Zero external databases required:** Crash-safe local stores under `$SHOAL_DATA_DIR` (`~/.shoal/`).
+- **Site needs no external database:** Crash-safe local stores under `$SHOAL_DATA_DIR` (`~/.shoal/`). `shoal hub` uses Postgres. `shoal relay` does not open `state.db`. `X-Shoal-Capability` is checked only when `SHOAL_HUB_CAPABILITY_PUB` is set.
 
 ---
 
@@ -204,6 +204,8 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal redfish map -job <id>` | `GET /v1/agent/jobs/{id}/redfish/map` | Discover vendor hint, `Systems`, `Managers`, `Chassis`, `UpdateService`, `VirtualMedia`, and `AllowableValues`. |
 | `shoal redfish request -job <id> -method <M> -path /redfish/v1/... [-body '{...}']` | `POST /v1/agent/jobs/{id}/redfish/request` | Brokered Redfish call with auto `If-Match` `ETag` retry, secret scrubbing, and capability/flash-lock checks. |
 | `shoal redfish wait-task -job <id> -task-uri <uri> [-bmc-reboot-expected] [-timeout 10m]` | `POST /v1/agent/jobs/{id}/redfish/wait-task` | Poll Redfish `Task` to completion, tolerating BMC self-resets when requested. |
+| `shoal redfish push-firmware -job <id> -blob <id> [-targets <csv>]` | `POST /v1/agent/jobs/{id}/redfish/push-firmware` | Stream a cached blob to `MultipartHttpPushUri` or `HttpPushUri` and engage `flash_lock`. |
+| `shoal redfish rotate-password -job <id> [-generate \| -from-secret <blob>] [-account <id>]` | `POST /v1/agent/jobs/{id}/redfish/rotate-password` | Rotate the BMC account password through `secrets.Backend`. The response does not include the password. |
 
 ### 4.5 `blob` & `media` — Artifact Store, OCI Puller & Zero-Copy `VirtualISO`
 | CLI Command | HTTP Endpoint | Summary |

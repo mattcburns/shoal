@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 type fakeCreds struct {
@@ -149,6 +150,33 @@ func TestDeviceCredentialsPutDoesNotLeakWrappedUpstreamError(t *testing.T) {
 	assertUpstreamError(t, rr)
 	if bytes.Contains(rr.Body.Bytes(), []byte("bmc_ip")) || bytes.Contains(rr.Body.Bytes(), []byte("/api/dcim")) {
 		t.Fatalf("leaked wrapped upstream detail: %s", rr.Body.String())
+	}
+}
+
+func TestDeviceCredentialsPutReadOnly(t *testing.T) {
+	const password = "pw-readonly-7f3a"
+	fc := &fakeCreds{err: secrets.ErrNotImplemented}
+	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
+	body, _ := json.Marshal(DeviceCredentialsPut{Username: "root", Password: password})
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
+	}
+	if bytes.Contains(rr.Body.Bytes(), []byte(password)) {
+		t.Fatal("response contains the password")
+	}
+}
+
+func TestDeviceCredentialsGetReadOnly(t *testing.T) {
+	fc := &fakeCreds{err: secrets.ErrNotImplemented}
+	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/devices/6/credentials", nil)
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
 	}
 }
 

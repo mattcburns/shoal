@@ -3,13 +3,19 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
+	"github.com/mattcburns/shoal/internal/federation"
 	"github.com/mattcburns/shoal/internal/primitives/bundle"
 )
 
@@ -97,11 +103,24 @@ func (s *Server) handleBundleImport(w http.ResponseWriter, r *http.Request) {
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "application/json") {
 		var body struct {
-			URL   string `json:"url"`
-			Token string `json:"token,omitempty"`
+			URL       string `json:"url"`
+			Token     string `json:"token,omitempty"`
+			SHA256    string `json:"sha256,omitempty"`
+			Signature string `json:"signature,omitempty"`
+			ID        string `json:"id,omitempty"`
+			Version   string `json:"version,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+			return
+		}
+		if body.SHA256 != "" || body.Signature != "" || body.ID != "" || body.Version != "" {
+			info, err := s.importSignedBundle(r, st, body.URL, body.ID, body.Version, body.SHA256, body.Signature)
+			if err != nil {
+				writeBundleErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, info)
 			return
 		}
 		info, err := st.ImportURL(r.Context(), body.URL, body.Token)
@@ -137,6 +156,71 @@ func (s *Server) handleBundleRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}
+
+func (s *Server) importSignedBundle(r *http.Request, st *bundle.Store, rawURL, id, version, sumHex, sig string) (bundle.Info, error) {
+	id = strings.TrimSpace(id)
+	version = strings.TrimSpace(version)
+	sumHex = strings.TrimSpace(sumHex)
+	sig = strings.TrimSpace(sig)
+	rawURL = strings.TrimSpace(rawURL)
+	if id == "" || version == "" || sumHex == "" || sig == "" || rawURL == "" {
+		return bundle.Info{}, fmt.Errorf("%w: signed bundle fields are incomplete", bundle.ErrValidation)
+	}
+	if s.capPub == nil {
+		return bundle.Info{}, fmt.Errorf("%w: capability public key is not configured", bundle.ErrValidation)
+	}
+	if err := federation.VerifyBundle(s.capPub, id, version, sumHex, rawURL, sig); err != nil {
+		return bundle.Info{}, fmt.Errorf("%w: bundle signature", bundle.ErrValidation)
+	}
+	raw, err := fetchBundleURL(r.Context(), rawURL)
+	if err != nil {
+		return bundle.Info{}, err
+	}
+	got := sha256.Sum256(raw)
+	if !strings.EqualFold(hex.EncodeToString(got[:]), sumHex) {
+		return bundle.Info{}, fmt.Errorf("%w: bundle sha256", bundle.ErrValidation)
+	}
+	return st.Import(raw)
+}
+
+func fetchBundleURL(ctx context.Context, rawURL string) ([]byte, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("%w: bundle url", bundle.ErrValidation)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: bundle url", bundle.ErrValidation)
+	}
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("stopped")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("stopped")
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: bundle fetch", bundle.ErrValidation)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: bundle fetch status %d", bundle.ErrValidation, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: bundle fetch", bundle.ErrValidation)
+	}
+	if len(raw) > 32<<20 {
+		return nil, fmt.Errorf("%w: bundle exceeds 32 MiB", bundle.ErrValidation)
+	}
+	return raw, nil
 }
 
 func writeBundleErr(w http.ResponseWriter, err error) {

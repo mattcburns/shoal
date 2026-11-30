@@ -258,6 +258,33 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		return toMap(map[string]any{"response": resp}), nil
 
+	case "redfish.push-firmware":
+		blobID, err := strField("blob_id")
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.Kernel.PushFirmware(ctx, jobID, blobID, withStringList(st.With["targets"]))
+		if err != nil {
+			return nil, err
+		}
+		return toMap(map[string]any{"task_uri": res.TaskURI, "latest_seq": res.LatestSeq}), nil
+
+	case "redfish.rotate-password":
+		fromSecret, err := strField("from_secret")
+		if err != nil {
+			return nil, err
+		}
+		accountID, _ := strField("account_id")
+		res, err := r.Kernel.RotatePassword(ctx, jobID, primitives.RotatePasswordInput{
+			Generate:   boolField("generate", false),
+			FromSecret: fromSecret,
+			AccountID:  accountID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(map[string]any{"credential_ref": res.CredentialRef, "latest_seq": res.LatestSeq}), nil
+
 	case "redfish.wait-task":
 		uri, err := strField("task_uri")
 		if err != nil {
@@ -806,4 +833,31 @@ func copyStringMap(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+func withStringList(v any) []string {
+	switch t := v.(type) {
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil
+		}
+		parts := strings.Split(t, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if s := strings.TrimSpace(p); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, el := range t {
+			if s, ok := el.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }

@@ -1,6 +1,6 @@
 # Design: Global Federation, Sidecar Relay & Multi-Tenancy
 
-**Status:** Proposed  
+**Status:** Phase 2 implemented. The site store stays bbolt `state.db` (not SQLite). The hub read model is Postgres. `shoal relay` tails the site over loopback HTTP and does not open `state.db`. OIDC is optional. The capability JWT is inactive unless `SHOAL_HUB_CAPABILITY_PUB` is set. The signed bundle catalog, regional router (`shoal route`), and rollout controller are included. Phase 1 behavior stays when the new settings are unset.
 **Related:** [storage-and-secrets.md](./storage-and-secrets.md), [mcp-interface.md](./mcp-interface.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Scaling Shoal across multiple facilities, regions, and (eventually) isolated tenants using an **autonomous site kernel (`shoal serve`)**, a **decoupled outbound sidecar (`shoal relay`)**, and a **regional/global control plane (`shoal hub`)**—all shipped from the same single `CGO_ENABLED=0` binary.
 

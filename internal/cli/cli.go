@@ -80,6 +80,16 @@ func Run(args []string) int {
 		return cmdScript(args[1:])
 	case "bundle":
 		return cmdBundle(args[1:])
+	case "admin":
+		return cmdAdmin(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
+	case "hub":
+		return cmdHub(args[1:])
+	case "relay":
+		return cmdRelay(args[1:])
+	case "route":
+		return cmdRoute(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -98,7 +108,7 @@ Usage:
 
 Commands:
   version    Print version and exit
-  serve      Run the HTTP API (/v1/*) and built-in ISO/VirtualISO server (/iso/)
+  serve      Run the HTTP API (/v1/*, POST /mcp) and built-in ISO/VirtualISO server (/iso/)
   discover   Assets: probe | ingest | confirm
   observe    Monitoring: status | poll | ocr | power
 
@@ -107,7 +117,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task
+  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
@@ -116,6 +126,11 @@ Primitives Kernel (CLI -> shoal serve):
   guidance   In-context memory: match | search | get | save | feedback
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
+  admin      Operational state: backup -out <path> [-db <state.db>]
+  mcp        Stdio-to-HTTP bridge for MCP clients: -api <url> [-token <tok>]
+  hub        Regional control plane (Postgres read model, mTLS tunnel)
+  relay      Outbound sidecar: tail loopback events and splice proxy streams
+  route      Regional front: fan out inventory reads, forward writes to the owning hub
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -155,12 +170,26 @@ func cmdServe(args []string) int {
 		srvAPI.WithPprof()
 		log.Warn("pprof debug endpoints enabled at /debug/pprof/")
 	}
-	secretBackend := openSecrets(cfg)
-	dirStore, err := buildDirectory(cfg, log)
-	if err != nil {
-		log.Warn("device directory unavailable", "err", err.Error())
-		dirStore = nil
+	db, dbErr := openStateDB(cfg)
+	if dbErr != nil {
+		log.Error("state database unavailable", "err", dbErr.Error())
+		fmt.Fprintf(os.Stderr, "state: %v\n", dbErr)
+		return 1
 	}
+	defer func() { _ = db.Close() }()
+	warnIgnoredStateEnv(log)
+	log.Info("state database open", "path", db.Path(), "site_id", cfg.SiteID, "tenant_id", cfg.TenantID)
+
+	secretBackend, secErr := openSecrets(cfg, db)
+	if secErr != nil {
+		log.Error("secrets unavailable", "err", secErr.Error())
+		fmt.Fprintf(os.Stderr, "secrets: %v\n", secErr)
+		return 1
+	}
+	if secretsUsesDevKey(cfg) {
+		log.Warn("local secrets are using the lab dev key; set SHOAL_SECRETS_KEY for any real deployment")
+	}
+	dirStore := directory.NewBolt(db)
 	credsSvc := deviceCreds{secrets: secretBackend, dir: dirStore}
 	srvAPI.WithDeviceCredentials(credsSvc)
 	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC})
@@ -200,12 +229,11 @@ func cmdServe(args []string) int {
 	virtISOs := api.NewVirtualISORegistry()
 	imgPuller := openImagePuller(cfg)
 
-	evStore, evErr := openEventStore(cfg)
+	evStore, evErr := eventlog.NewBolt(db, eventlog.DefaultRingCapacity)
 	if evErr != nil {
-		log.Warn("eventlog file store unavailable; falling back to memory", "err", evErr.Error())
-		evStore = eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
-	} else {
-		defer func() { _ = evStore.Close() }()
+		log.Error("event log unavailable", "err", evErr.Error())
+		fmt.Fprintf(os.Stderr, "event log: %v\n", evErr)
+		return 1
 	}
 	blobStore, bErr := openBlobStore(cfg)
 	if bErr != nil {
@@ -229,6 +257,7 @@ func cmdServe(args []string) int {
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                log,
 		JobsDir:            jobsDir(cfg),
+		Jobs:               &boltJobs{db: db},
 		Events:             evStore,
 		Blobs:              blobStore,
 		Guidance:           guidStore,
@@ -282,15 +311,9 @@ func cmdServe(args []string) int {
 		log.Info("primitives kernel enabled")
 	}
 
-	var telemStore telemetry.Store
-	if ts, tCloser, err := openTelemetryStore(cfg); err != nil {
-		log.Error("telemetry store open failed; observe events/poll disabled", "err", err.Error())
-	} else {
-		if tCloser != nil {
-			defer tCloser()
-		}
-		telemStore = ts
-	}
+	telemStore := telemetry.NewBolt(db)
+	srvAPI.WithState(db)
+	go runStateRetention(ctx, log, cfg, evStore, telemStore, primKernel)
 
 	var jobSource observe.JobSource
 	var watchState observe.WatchState

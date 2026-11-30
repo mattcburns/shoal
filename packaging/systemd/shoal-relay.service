@@ -1,0 +1,30 @@
+[Unit]
+Description=Shoal Federation Relay
+Documentation=https://github.com/mattcburns/shoal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shoal-relay
+Group=shoal-relay
+# Do not use /etc/shoal/shoal.env. That file sets SHOAL_DATA_DIR and
+# SHOAL_SECRETS_KEY for shoal serve. The relay ignores SHOAL_DATA_DIR and
+# does not open state.db. Keep its environment in a separate file.
+EnvironmentFile=-/etc/shoal/relay.env
+ExecStart=/usr/local/bin/shoal relay
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+
+# No StateDirectory, WorkingDirectory, or ReadWritePaths. The relay has no
+# site data directory. An optional client-cert cache (SHOAL_RELAY_CERT_DIR)
+# must be a different path if an operator later adds a write exception.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

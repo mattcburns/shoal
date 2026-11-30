@@ -472,7 +472,7 @@ func cmdPlan(args []string) int {
 
 func cmdRedfish(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|push-firmware|rotate-password> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -542,8 +542,48 @@ func cmdRedfish(args []string) int {
 			"timeout":             timeout.String(),
 		})
 
+	case "push-firmware":
+		fs := flag.NewFlagSet("redfish push-firmware", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		blobID := fs.String("blob", "", "cached blob id")
+		targets := fs.String("targets", "", "comma-separated Redfish target URIs")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		var targetList []string
+		for _, part := range strings.Split(*targets, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				targetList = append(targetList, s)
+			}
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Minute)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/push-firmware", map[string]any{
+			"blob_id": *blobID,
+			"targets": targetList,
+		})
+
+	case "rotate-password":
+		fs := flag.NewFlagSet("redfish rotate-password", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		generate := fs.Bool("generate", false, "generate a new BMC password inside shoal serve")
+		fromSecret := fs.String("from-secret", "", "blob id whose contents are the new password")
+		accountID := fs.String("account", "", "AccountService account id (default: match the current username)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/rotate-password", map[string]any{
+			"generate":    *generate,
+			"from_secret": *fromSecret,
+			"account_id":  *accountID,
+		})
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|push-firmware|rotate-password> [flags]\n")
 		return 2
 	}
 }

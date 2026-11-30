@@ -1,6 +1,6 @@
 # Design: Imperative Firmware Updates, BIOS/RAID Configuration & BMC Hygiene
 
-**Status:** Core Primitives Implemented (`redfish.*`, `blob.expose`, `guest.exec -firmware-flash`, `flash_lock`); Remaining Helpers Tracked in [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
+**Status:** Implemented. `redfish.push-firmware` streams a cached blob to `MultipartHttpPushUri` or `HttpPushUri` and engages `flash_lock`. `redfish.rotate-password` writes a pending secret, PATCHes `AccountService`, commits the ref, then deletes the old secret. A rejected `PowerCycle` falls back to `ForceOff`, a wait for `Off`, a 10s drain, then `On`. `flash_lock` still blocks those resets. The optional BIOS/storage/network/BMC inventory cache is not built.  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Defining how out-of-band (Redfish) and in-band (`shoal-guestd` + air-gapped OCI containers + zero-copy `/cdrom/payloads/*`) firmware updates, BIOS tuning, RAID configuration, and BMC credential/service hygiene work cleanly on top of the **Primitives Kernel**, **Guidance Store (`quirks/`)**, and **Script Store (`scripts/`)**.
 
@@ -26,8 +26,8 @@
    - `shoal blob fetch -job $JOB -source <firmware_file_or_url>` → `shoal blob expose -job $JOB -blob $BLOB -name fw.fwpkg` returns an unguessable HTTP `Range`-capable URL (`/iso/blobs/<token>/fw.fwpkg`).
    - `shoal redfish request -job $JOB -method POST -path /redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate -body '{"ImageURI":"..."}'` triggers the flash (automatically engaging the Kernel's **`flash_lock`**!).
    - `shoal redfish wait-task -job $JOB -task-uri <task> [-bmc-reboot-expected] -timeout 15m` polls the Redfish `Task` (or Dell `JID_*` job) to completion, tolerating 2–5 minute BMC self-reboots when flashing iLO/iDRAC firmware.
-2. **Push Mode (`HttpPushUri` / `MultipartHttpPushUri` — Planned Helper Primitive `redfish.push-firmware`):**
-   - For BMCs where `SimpleUpdate` HTTP pull is disabled or unsupported, `shoal redfish push-firmware -job $JOB -blob $BLOB [-targets ...]` streams the cached blob directly from `shoal serve` disk (`os.Open` multipart stream, constant ~1 MiB RAM) to the BMC's `MultipartHttpPushUri` / `HttpPushUri`, engages `flash_lock`, and returns the resulting `Task` URI.
+2. **Push Mode (`HttpPushUri` / `MultipartHttpPushUri` — `redfish.push-firmware`):**
+   - For BMCs where `SimpleUpdate` HTTP pull is disabled or unsupported, `shoal redfish push-firmware -job $JOB -blob $BLOB [-targets ...]` streams the cached blob directly from `shoal serve` disk (`os.Open` multipart stream, constant ~1 MiB RAM) to the BMC's `MultipartHttpPushUri` (or `HttpPushUri` when multipart is absent), engages `flash_lock`, and returns the resulting `Task` URI. It requires `allow_disruptive`.
 3. **Non-Disruptive BMC-Only Updates on `active` Hosts:**
    - BMC-only updates (`Managers/*` / BMC firmware with immediate apply) do **not** reboot the host OS and only require `-allow-disruptive` when host reset/BIOS apply is needed.
 
@@ -39,8 +39,8 @@
 
 ### 2.3 Brokered BMC Configuration & Zero-Trust Password Rotation
 - **NTP / Syslog / SSH / SOL Enablement:** `PATCH /redfish/v1/Managers/$MGR/NetworkProtocol` via `shoal redfish request`.
-- **Atomic BMC Account Password Rotation (Planned Helper Primitive `redfish.rotate-password`):**
-  - Because agents and scripts **never** see plaintext BMC passwords (`secrets.Backend` zero-trust rule), rotating a BMC password requires `-allow-credential-mutation` and runs through a dedicated brokered Kernel call (`shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`) that updates `AccountService/Accounts/{id}` on the BMC **and** atomically persists the new credential into `secrets.Backend` so `shoal serve` never loses access.
+- **Atomic BMC Account Password Rotation (`redfish.rotate-password`):**
+  - Because agents and scripts **never** see plaintext BMC passwords (`secrets.Backend` zero-trust rule), rotating a BMC password requires `-allow-credential-mutation` and runs through `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>] [-account <id>]`. Order: write the new secret under a pending ref, PATCH `AccountService/Accounts/{id}`, point the device and the live job at that ref, delete the old secret. A BMC failure deletes the pending secret and leaves the old ref in place. The HTTP response names the new ref and does not include the password.
 
 ### 2.4 Optional Read-Only Redfish Inventory Cache (`/v1/devices/{id}/*`)
 Alongside live `shoal redfish request` queries during a job, `observe/poll` can cache read-only snapshots (`/v1/devices/{id}/{firmware,bios,storage,network,bmc}`) so external dashboards and CLI callers can browse fleet firmware/BIOS versions without opening a device lease.
@@ -60,7 +60,7 @@ Alongside live `shoal redfish request` queries during a job, `observe/poll` can 
 - **Cold DC `PowerCycle` & Multi-Boot Verification:** Many NIC/CPLD/FPGA updates only activate after a full DC power cycle (`PowerCycle`), not a warm `ForceRestart`:
   - In an agent session or `script.json`, multi-boot maintenance is a straightforward sequence:
     1. `guest.boot-live` (with `oci/mft.tar` + `payloads/connectx6.bin`) → `guest.exec -firmware-flash` (`flint ... burn`) → `media.eject`
-    2. Cold `PowerCycle` *(with automatic Kernel fallback: if a BMC rejects `ResetType: "PowerCycle"`, execute `ForceOff` → poll `PowerState == "Off"` → 10s capacitor drain → `On`)*
+    2. Cold `PowerCycle`. If the BMC rejects `ResetType: "PowerCycle"` (HTTP 400/405/501, or the reset type is not in `AllowableValues`), the kernel issues `ForceOff`, polls until `PowerState` is `Off`, waits 10s, then issues `On`. `flash_lock` refuses the original reset, so the fallback does not run during a flash. `client.Reset("PowerCycle")` uses the same fallback.
     3. `guest.boot-live` → `guest.exec` (`flint ... query`) or `verify.redfish` → `verify.bmc-hygiene` → `job.complete`.
 
 ---

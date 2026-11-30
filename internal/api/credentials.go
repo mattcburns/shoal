@@ -5,8 +5,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 // DeviceCredentialsView is a non-secret view of stored BMC credentials.
@@ -54,6 +57,10 @@ func (s *Server) handleDeviceCredentialsGet(w http.ResponseWriter, r *http.Reque
 	}
 	view, err := s.creds.Get(r.Context(), id, r.URL.Query().Get("credential_ref"))
 	if err != nil {
+		if errors.Is(err, secrets.ErrNotImplemented) {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "secrets backend does not support this operation"})
+			return
+		}
 		writeUpstreamError(w, s.log, "device credentials get", err, "device_id", id)
 		return
 	}
@@ -81,6 +88,13 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 	}
 	view, err := s.creds.Put(r.Context(), id, req)
 	if err != nil {
+		if errors.Is(err, secrets.ErrNotImplemented) {
+			if s.log != nil {
+				s.log.Warn("device credentials put", "device_id", id, "err", err.Error())
+			}
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "secrets backend does not support writes"})
+			return
+		}
 		msg := err.Error()
 		// Exact-match (not substring) against the handful of client-facing
 		// messages deviceCreds.Put crafts itself (see internal/cli/credentials.go).
@@ -93,7 +107,7 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 			s.log.Warn("device credentials put", "device_id", id, "err", msg)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 			return
-		case "secrets backend not configured (set SHOAL_SECRETS_DIR)":
+		case "secrets backend not configured":
 			s.log.Warn("device credentials put", "device_id", id, "err", msg)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": msg})
 			return

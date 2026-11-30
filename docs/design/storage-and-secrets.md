@@ -1,163 +1,113 @@
-# Design: Embedded SQLite State Store & External-First Secrets Architecture
+# Design: bbolt State Store & External-First Secrets Architecture
 
-**Status:** Proposed  
-**Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md)  
-**Scope:** Replacing mutable flat-file state (`devices.json`, `jobs/*.json`, `events/*.jsonl`, `telemetry/*.jsonl`) with a single `CGO_ENABLED=0` embedded SQLite database (`modernc.org/sqlite`) while moving BMC credentials to an **external-first, zero-passwords-on-disk** `secrets.Backend` with an AES-256-GCM encrypted local fallback.
+**Status:** Implemented. Operational state is `go.etcd.io/bbolt` at `$SHOAL_DATA_DIR/state.db`. BMC credentials use `secrets.Backend`: `vault`, `exec`, or AES-256-GCM `local` (default) in the `secrets_local` bucket. Plaintext `secrets.File` is gone. There is no importer.
+**Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md), [federation-and-multitenancy.md](./federation-and-multitenancy.md)
+**Scope:** Mutable operational state (devices, jobs, causal events, telemetry, export cursors) lives in one `CGO_ENABLED=0` bbolt file. BMC credentials move to an **external-first, zero-passwords-on-disk** `secrets.Backend`, with an AES-256-GCM local fallback in the same file. There is no importer from the old JSON/JSONL files.
 
 ---
 
-## 1. Storage Boundary: What Moves to SQLite vs. What Stays Files
+## 1. Storage Boundary: What Is in `state.db` vs. What Stays Files
 
-Not everything belongs in a database. Large binary artifacts and human/Git-editable content stay on the filesystem; mutable operational state and time-series audit records move into a single WAL-mode SQLite file (`$SHOAL_DATA_DIR/shoal.db`).
+Large binary artifacts and human-editable content stay on the filesystem. Mutable operational records are JSON values in one bbolt database (`$SHOAL_DATA_DIR/state.db`, override `SHOAL_STATE_PATH`).
 
-| Data | Current Storage | Proposed Storage | Why |
+| Data | Previous storage | Storage | Why |
 |---|---|---|---|
-| **Device directory** (`state`, `maintenance_mode`, `cleanup_pending`, `credential_ref`) | `devices/devices.json` | **`shoal.db` (`devices`)** | Atomic updates alongside jobs; fast state/maintenance filtering |
-| **Agent jobs & leases** (`PlanLedger`, assertions, receipt, `flash_lock`) | `jobs/<id>.json` | **`shoal.db` (`agent_jobs`)** | ACID lease + device state transitions in one transaction |
-| **Causal event stream** (`events/since`, `wait`, `history`) | `events/seg-*.jsonl` + RAM ring | **`shoal.db` (`events`) + RAM ring** | Indexed `(device_id, seq)`, `(job_id, seq)`, and TTL retention without scanning segments |
-| **Hardware telemetry** (SEL, sensors, firmware) | `telemetry/*.jsonl` | **`shoal.db` (`telemetry_*`)** | Fast time-range queries & automatic pruning |
-| **Local secrets fallback** *(only when no external secret manager is used)* | `secrets/<ref>.json` (plaintext `0600`) | **`shoal.db` (`secrets_local`, AES-256-GCM encrypted)** | Eliminates plaintext credential files on disk |
-| **Unextracted bundles** (`*.tar.gz`) | `bundles/<id>@<ver>.tar.gz` | **Filesystem (unchanged)** | Immutable archives; atomic `rename` install & 1-file rollback |
-| **Scripts & Guidance** (`scripts/`, `knowledge/`) | Plain JSON / Markdown files | **Filesystem (unchanged)** | Git-friendly, human-editable Layer 2 overrides |
-| **CAS Blobs & Local ISOs** (`blobs/`, `SHOAL_ISO_DIR`) | Raw disk files | **Filesystem (unchanged)** | Multi-GiB `io.ReaderAt` zero-copy VirtualISO backing |
+| **Device directory** (`lifecycle_state`, `maintenance_mode`, `cleanup_pending`, `credential_ref`, `site_id`, `tenant_id`) | `devices/devices.json` | **`state.db` buckets `devices`, `devices_by_serial`, `devices_by_name`** | One writer, atomic upsert, serial and name lookup |
+| **Agent jobs & leases** | `jobs/<id>.json` | **`state.db` bucket `jobs`** (full `AgentJob` JSON) | Restart reloads leases without a second file format. `jobs/` remains only for SOL raw logs |
+| **Causal event stream** | `events/seg-*.jsonl` + RAM ring | **`state.db` buckets `events`, `events_by_job`, `events_by_device` + RAM ring** | Keys are 8-byte big-endian `seq`. `Wait` stays in memory |
+| **Hardware telemetry** (SEL, sensors, power, firmware) | `telemetry/*.jsonl` | **`state.db` buckets `telemetry_events`, `telemetry_sensors`, `telemetry_power`, `telemetry_firmware`** | Time-ordered keys and retention |
+| **Export cursors** | none | **`state.db` bucket `export_cursors`** | Retention must not delete events a future relay has not acked |
+| **Local secrets fallback** | `secrets/<ref>.json` (plaintext `0600`, removed) | **`state.db` bucket `secrets_local`, AES-256-GCM** | Ciphertext only. The key is not in the file |
+| **Unextracted bundles** | `bundles/<id>@<ver>.tar.gz` | **Filesystem** | Immutable archives |
+| **Scripts & guidance** | JSON / Markdown | **Filesystem** | Git-friendly Layer 2 overrides |
+| **CAS blobs & local ISOs** | Raw files | **Filesystem** | Multi-GiB `io.ReaderAt` VirtualISO backing |
+
+`shoal serve` opens `state.db` once. A second process cannot take the lock (1s timeout). One-shot `discover` and `observe` commands open the file only when serve is stopped. While serve is running they return a lock error and the live read path is HTTP (`GET /v1/devices/{id}/status`). They do not fall back to JSON files.
+
+JSON/JSONL store types remain in the tree for unit tests (torn-tail event segments, kernel `JobsDir` fixtures when `JobStore` is nil). Serve does not call them. There is no file-to-database importer. An existing `~/.shoal/` of devices, jobs, events, and telemetry is not loaded.
+
+New device ids (when the caller does not supply one) and new job ids are UUIDv7. Existing string ids, including test fixtures such as `agjob_…`, are stored as given. The same serial still resolves to the same device id.
 
 ---
 
-## 2. Pure-Go Embedded SQLite (`modernc.org/sqlite`)
+## 2. `go.etcd.io/bbolt`
 
-### 2.1 Why `modernc.org/sqlite`
-- **`CGO_ENABLED=0` cross-platform:** Single static binary for Linux, macOS, and Windows with no C toolchain or `libsqlite3` runtime dependency.
-- **Zero external infrastructure:** Still one binary, one data directory, instant single-file backup (`VACUUM INTO`).
-- **Interface-preserving:** Implements the existing Go interfaces (`directory.Store`, `eventlog.Store`, `telemetry.Store`, `secrets.Backend`, plus a thin job-persistence adapter in `primitives.Kernel`) — no API, CLI, or Kernel logic changes.
+### 2.1 Why bbolt
+- **`CGO_ENABLED=0`:** One static binary on Linux, macOS, and Windows. No C toolchain.
+- **One file, one writer, concurrent readers in that process:** Matches `shoal serve`. No WAL sidecar to forget during a copy.
+- **Hot backup is a read-only transaction:** `Tx.WriteTo` copies a consistent snapshot. `Tx.Size()` is the byte length.
+- **The Kernel does not import bbolt.** `directory.Store`, `eventlog.Store`, `telemetry.Store`, and `primitives.JobStore` sit on the one `*state.DB`.
 
-### 2.2 Runtime Configuration & Connection Discipline
-- **Single-writer pool (`SetMaxOpenConns(1)` for writes or WAL + `busy_timeout=5000`):** Eliminates `SQLITE_BUSY` errors under concurrent API requests, `observe/poll`, and `eventlog` appends.
-- **Pragmas on open:**
-  ```sql
-  PRAGMA journal_mode = WAL;
-  PRAGMA synchronous = NORMAL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA busy_timeout = 5000;
-  ```
-- **Forward-only schema migrations:** Tracked via `PRAGMA user_version` inside an embedded Go migration slice (`[]string`), applied transactionally at startup.
+### 2.2 Open and schema
+`state.Open` uses `bbolt.Options{Timeout: 1s}`. The `meta` bucket holds `schema_version` (forward-only), `next_event_seq`, `site_id`, and `tenant_id`. Missing site and tenant keys are filled from `SHOAL_SITE_ID` (default `local`) and `SHOAL_TENANT_ID` (default `default`). A later open does not overwrite those keys, so an offline backup open cannot reset them. New device and event records still stamp the process's configured site and tenant when their own fields are empty.
 
-### 2.3 Core Schema Outline
-```sql
-CREATE TABLE devices (
-    id                 TEXT PRIMARY KEY,
-    name               TEXT NOT NULL DEFAULT '',
-    serial             TEXT NOT NULL DEFAULT '',
-    vendor             TEXT NOT NULL DEFAULT '',
-    model              TEXT NOT NULL DEFAULT '',
-    bmc_ip             TEXT NOT NULL DEFAULT '',
-    credential_ref     TEXT NOT NULL DEFAULT '',
-    lifecycle_state    TEXT NOT NULL DEFAULT 'enroll',
-    maintenance_mode   INTEGER NOT NULL DEFAULT 0,
-    maintenance_reason TEXT NOT NULL DEFAULT '',
-    cleanup_pending    INTEGER NOT NULL DEFAULT 0,
-    cleanup_reason     TEXT NOT NULL DEFAULT '',
-    extra_json         TEXT NOT NULL DEFAULT '{}',
-    updated_at         TEXT NOT NULL
-);
+Buckets created at version 1: `meta`, `devices`, `devices_by_serial`, `devices_by_name`, `jobs`, `events`, `events_by_job`, `events_by_device`, `telemetry_events`, `telemetry_sensors`, `telemetry_power`, `telemetry_firmware`, `secrets_local`, `export_cursors`.
 
-CREATE TABLE agent_jobs (
-    id              TEXT PRIMARY KEY,
-    device_id       TEXT NOT NULL,
-    state           TEXT NOT NULL,
-    idempotency_key TEXT NOT NULL DEFAULT '',
-    flash_lock      INTEGER NOT NULL DEFAULT 0,
-    trace_id        TEXT NOT NULL DEFAULT '',
-    payload_json    TEXT NOT NULL, -- full AgentJob snapshot
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
-);
-CREATE INDEX idx_agent_jobs_device_created ON agent_jobs(device_id, created_at DESC);
-CREATE INDEX idx_agent_jobs_idem ON agent_jobs(device_id, idempotency_key) WHERE idempotency_key != '';
+Writes are short `DB.Update` calls around the record itself. Redfish and SOL I/O stay outside the transaction. bbolt `Update` is not reentrant.
 
-CREATE TABLE events (
-    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts          TEXT NOT NULL,
-    device_id   TEXT NOT NULL DEFAULT '',
-    job_id      TEXT NOT NULL DEFAULT '',
-    source      TEXT NOT NULL,
-    type        TEXT NOT NULL,
-    severity    TEXT NOT NULL DEFAULT 'info',
-    summary     TEXT NOT NULL DEFAULT '',
-    data_json   TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX idx_events_job_seq ON events(job_id, seq);
-CREATE INDEX idx_events_device_ts ON events(device_id, ts DESC);
+### 2.3 Backup and restore
+A full site copy is three pieces. The database is only operational state.
 
-CREATE TABLE telemetry_events (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    device_id  TEXT NOT NULL,
-    dedup_key  TEXT NOT NULL,
-    ts         TEXT NOT NULL,
-    payload    TEXT NOT NULL,
-    UNIQUE(device_id, dedup_key)
-);
+1. **`state.db` snapshot** from `shoal admin backup -out <path>` or `GET /v1/admin/backup` (bearer token when `SHOAL_API_TOKEN` is set). The handler writes the snapshot to a temp file inside the read transaction, then streams the file. The transaction is not held across the client. Copying the live file with the shell is not a backup: the exclusive lock and in-flight page writes make that copy unsafe.
+2. **File trees** next to it: blobs, bundles, scripts, knowledge, fewshot, and ISOs. For a quiet pair, `POST /v1/admin/drain`, wait until active jobs are zero, take the snapshot, then copy the trees. Extra blobs are harmless. A job that points at a blob missing from the tree fails that read and does not corrupt the store.
+3. **The secrets key, stored somewhere else** (`SHOAL_SECRETS_KEY` or `SHOAL_SECRETS_KEY_FILE`). A snapshot without the key restores inventory and history and cannot decrypt BMC passwords. Vault and exec mode have no local key.
 
-CREATE TABLE telemetry_sensors (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    device_id  TEXT NOT NULL,
-    ts         TEXT NOT NULL,
-    payload    TEXT NOT NULL
-);
-CREATE INDEX idx_telem_sensors_dev_ts ON telemetry_sensors(device_id, ts DESC);
+`shoal admin backup -db <path> -out <path>` opens the file directly. Serve must be stopped. While serve is running, omit `-db` and the command GETs `/v1/admin/backup`.
 
-CREATE TABLE telemetry_firmware (
-    device_id  TEXT PRIMARY KEY,
-    ts         TEXT NOT NULL,
-    payload    TEXT NOT NULL
-);
+**Restore:** stop `shoal serve`, replace `state.db` with the snapshot, start again with the same secrets key that encrypted the snapshot.
 
-CREATE TABLE secrets_local (
-    ref        TEXT PRIMARY KEY,
-    nonce      BLOB NOT NULL, -- 12-byte AES-256-GCM nonce
-    ciphertext BLOB NOT NULL, -- encrypted JSON {"username":...,"password":...}
-    updated_at TEXT NOT NULL
-);
-```
+### 2.4 Retention and the export cursor
+A goroutine prunes once at startup and then hourly.
 
-- **Hot path preserved:** `eventlog` keeps its in-RAM ring + broadcast waiter channels for sub-millisecond `events.wait` wakeups, persisting synchronously to the `events` table in WAL mode.
-- **Retention:** Background daily prune removes `telemetry_sensors` and `events` older than configurable TTLs (e.g., `SHOAL_EVENT_RETENTION_DAYS=30`, `SHOAL_TELEMETRY_RETENTION_DAYS=14`) while never deleting events referenced by active jobs.
+- `SHOAL_EVENT_RETENTION_DAYS` default 30. `0` disables the prune.
+- `SHOAL_TELEMETRY_RETENTION_DAYS` default 14. `0` disables the prune.
+- An event is removed only when it is older than the TTL, its job is not lease-holding, and either no export cursor is registered or its seq is at or below every registered cursor. A cursor at 0 blocks event deletion. Cursors never move backward.
+- Sensor rows and normalized telemetry events older than the cutoff are removed. The latest firmware snapshot and the power row stay.
+
+`GET /v1/internal/events/tail?after_seq=` reads `eventlog.Since`. `POST /v1/internal/events/ack` with `{"name":"hub","acked_seq":N}` writes `export_cursors`. Both sit under `/v1/` and use the same bearer auth. No relay process exists yet.
+
+### 2.5 Identifiers
+`state.NewUUIDv7` uses `crypto/rand` and the RFC 9562 layout. Federation can later project these ids without a rewrite.
 
 ---
 
 ## 3. Secrets Architecture: External-First, Zero Passwords on Disk
 
-BMC credentials are the only long-lived secrets Shoal handles (per-job OS install secrets already live strictly in RAM via `blob put -secret`). Keeping BMC credential resolution behind `secrets.Backend` preserves three critical invariants:
+**Implemented.** `secrets.Open` selects the backend. `local` is the default and refuses to start without a key unless `SHOAL_SECRETS_ALLOW_DEV_KEY=true`. A missing key does not fall back to memory or to the lab key. `SHOAL_SECRETS_DIR` is ignored.
+
+BMC credentials are the only long-lived secrets Shoal handles (per-job OS install secrets already live strictly in RAM via `blob put -secret`). Keeping BMC credential resolution behind `secrets.Backend` preserves three invariants:
+
 1. **AI agents never see plaintext BMC passwords** (they only pass `device_id`).
 2. **Background `observe/poll`** continues polling SEL/sensors/firmware unattended.
-3. **Crash recovery (`ReconcileOrphans`) & `cleanup_pending` sweeper** can eject zombie VirtualMedia after a daemon restart.
+3. **Crash recovery (`ReconcileOrphans`) and the `cleanup_pending` sweeper** can eject zombie Virtual Media after a daemon restart.
 
-### 3.1 Supported `secrets.Backend` Modes (`SHOAL_SECRETS_BACKEND`)
+### 3.1 Supported `secrets.Backend` modes (`SHOAL_SECRETS_BACKEND`)
 
-| Mode | Configuration | Passwords on Shoal Disk? | Best For |
+| Mode | Configuration | Passwords on Shoal disk? | Best for |
 |---|---|---|---|
-| **`vault`** *(External — Recommended for Prod)* | `SHOAL_VAULT_ADDR`, `SHOAL_VAULT_TOKEN` (or AppRole/K8s JWT), `SHOAL_VAULT_MOUNT` | **None** | Production fleets using HashiCorp Vault / OpenBao (pure-Go stdlib HTTP client, zero Vault SDK deps) |
-| **`exec`** *(External — Universal Plugin)* | `SHOAL_SECRETS_CMD="/usr/local/bin/get-bmc-cred"` | **None** | AWS Secrets Manager, CyberArk, 1Password CLI (`op`), GCP Secret Manager, KeePassXC, or internal CMDBs |
-| **`sqlite`** *(Encrypted Local Fallback)* | `SHOAL_SECRETS_KEY` (32-byte hex/base64) or `SHOAL_SECRETS_KEY_FILE` | **AES-256-GCM encrypted in `secrets_local`** | Standalone, edge, or air-gapped labs without an external secret manager |
+| **`vault`** *(external, recommended for production)* | `SHOAL_VAULT_ADDR`, `SHOAL_VAULT_TOKEN` (or AppRole), `SHOAL_VAULT_MOUNT` | **None** | HashiCorp Vault / OpenBao through a stdlib HTTP client |
+| **`exec`** *(external plugin)* | `SHOAL_SECRETS_CMD` | **None** | AWS Secrets Manager, CyberArk, 1Password CLI, GCP Secret Manager, or an internal CMDB |
+| **`local`** *(encrypted fallback)* | `SHOAL_SECRETS_KEY` (32-byte hex or base64) or `SHOAL_SECRETS_KEY_FILE` | **AES-256-GCM ciphertext in `secrets_local`** | Standalone or air-gapped labs. The config name is `local`. The key is not stored in `state.db` |
 
-#### `exec` Helper Contract (`SHOAL_SECRETS_BACKEND=exec`)
-- **Read (`Get`):** Shoal executes `$SHOAL_SECRETS_CMD get <credential_ref>` (with a 10s timeout) and reads `{"username":"...","password":"..."}` from `stdout`.
-- **Write (`Put`, optional — enables `PUT /v1/devices/{id}/credentials` & `redfish.rotate-password`):** Shoal executes `$SHOAL_SECRETS_CMD put <credential_ref>` passing the JSON credential on `stdin` (never on argv/env). If the helper exits `78` (`EX_CONFIG`) or is read-only, Shoal returns `501 Not Implemented` cleanly.
+#### `exec` helper contract
+- **Read (`Get`):** `$SHOAL_SECRETS_CMD get <credential_ref>` with a 10s timeout. Stdout is `{"username":"...","password":"..."}`. Exit `2` is not found.
+- **Write (`Put`):** `$SHOAL_SECRETS_CMD put <credential_ref>` with the JSON credential on stdin, never on argv or in the environment. Exit `78` is `secrets.ErrNotImplemented` (HTTP 501).
+- **Delete:** `$SHOAL_SECRETS_CMD delete <credential_ref>`. Exit `2` is success. Exit `78` is `secrets.ErrNotImplemented`.
+- Stdout and stderr are not attached to errors.
 
-#### Encrypted Local Fallback (`SHOAL_SECRETS_BACKEND=sqlite`)
-- Encrypts `{"username":..., "password":...}` with **AES-256-GCM** (stdlib `crypto/aes` + `crypto/cipher`) using a fresh 12-byte `crypto/rand` nonce per write and `ref` as Additional Authenticated Data (`AAD`) so ciphertexts cannot be swapped across devices.
-- Refuses to start in `sqlite` secret mode without `SHOAL_SECRETS_KEY` / `SHOAL_SECRETS_KEY_FILE` unless `SHOAL_SECRETS_ALLOW_DEV_KEY=true` (explicit lab opt-in).
-- **Short-TTL RAM Cache:** External backends (`vault`, `exec`) wrap an optional in-RAM cache (default `60s` TTL) so `observe/poll` and multi-step jobs don't hammer Vault on every Redfish call, invalidated immediately on `401` auth failure or `Put`/`Delete`.
+#### Encrypted local fallback (`SHOAL_SECRETS_BACKEND=local`)
+- AES-256-GCM (`crypto/aes`, `crypto/cipher`), a fresh 12-byte nonce per write, and `ref` as additional authenticated data. The stored value is nonce plus ciphertext.
+- `SHOAL_SECRETS_KEY` wins over `SHOAL_SECRETS_KEY_FILE`. The value is 32 bytes of hex or standard/raw base64. A short passphrase is rejected and is not used as a key.
+- Refuse to start in `local` mode without a key unless `SHOAL_SECRETS_ALLOW_DEV_KEY=true`. The lab key is `sha256("shoal-dev-key-not-for-production")`. Serve logs one warning when that key is in use and never logs the key.
+- External backends (`vault`, `exec`) cache plaintext in RAM for 60s. The cache drops the entry at the start of `Put` / `Delete` and when `Get` returns `secrets.ErrUnauthorized`. `local` is not cached.
+- Vault uses `net/http` (no SDK). KV v2 is the default (`SHOAL_VAULT_KV_VERSION=1` selects v1). A static token wins over AppRole. A `401` with AppRole configured logs in once and retries. Redirects are not followed. `404` is `ErrNotFound`. Response bodies are not included in errors.
+
+`PUT /v1/devices/{id}/credentials` calls `Backend.Put`. A read-only `exec` helper (exit 78) returns HTTP 501. The response does not include the password.
 
 ---
 
 ## 4. Implementation Plan (Clean Cutover — No Legacy File Import)
 
-Start clean on `shoal.db` with no flat-file migration code:
-
-1. **Phase 1 — `internal/common/sqlite` + `secrets` backends:**
-   - Add `modernc.org/sqlite` to `go.mod`, implement `sqlite.Open(path)` + forward-only schema creation.
-   - Implement `secrets.NewVault`, `secrets.NewExec`, and `secrets.NewSQLiteEncrypted` behind `secrets.Backend`, and remove the plaintext `secrets.File` backend.
-2. **Phase 2 — Replace Flat-File State Stores:**
-   - Swap `directory`, `eventlog`, `telemetry`, and `AgentJob` persistence onto `shoal.db` and remove the old JSON/JSONL file store implementations.
-3. **Phase 3 — Atomic `redfish.rotate-password`:**
-   - Layer `redfish.rotate-password` on top of `secrets.Backend` so rotating a BMC password updates Redfish `AccountService` and the configured secret backend (`vault` / `exec` / encrypted `sqlite`) atomically.
+1. **State file — done.** `internal/common/state`, bolt drivers for directory, eventlog, telemetry, and jobs, backup command, retention, and export cursor routes. JSON/JSONL types remain for tests. No importer.
+2. **Secrets backends — done.** `secrets.NewVault`, `secrets.NewExec`, and AES-256-GCM in `secrets_local`. Plaintext `secrets.File` is deleted. `openSecrets` fails closed. The systemd example documents a production key. The lab env sets `SHOAL_SECRETS_ALLOW_DEV_KEY=true`.
+3. **`redfish.rotate-password` — done.** Update `AccountService` and `secrets.Backend` so a crash cannot leave Shoal holding only the old password while the BMC has the new one. Order: write the new secret under a pending ref, PATCH the BMC, commit the ref on the device and the live job, delete the old secret. On BMC failure, delete the pending secret and keep the old ref.

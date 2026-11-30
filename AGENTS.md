@@ -13,9 +13,13 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
   - `internal/primitives/bundle/` — Immutable unextracted `.tar.gz` bundle overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtin`).
   - `internal/primitives/guidance/` — Vendor/model guidance store + `.feedback.json` sidecars.
 - `internal/agent/` — `shoal-guestd` RPC protocol (`GuestHello`, `GuestRPCRequest`, `GuestRPCResponse`) and sysfs hardware tag discovery.
-- `internal/api/` — HTTP server, auth middleware, REST endpoints, `/metrics`, `/readyz`, `/v1/admin/drain`.
-- `internal/cli/` — CLI command handlers mirroring `/v1/*`.
-- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `directory`, `eventlog`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`.
+- `internal/api/` — HTTP server, auth middleware, REST endpoints, `POST /mcp`, `/metrics`, `/readyz`, `/v1/admin/drain`, `/v1/admin/backup`.
+- `internal/cli/` — CLI command handlers mirroring `/v1/*`, plus `shoal hub`, `shoal relay`, and `shoal route`.
+- `internal/federation/` — Tunnel frames, ECDSA hub CA, capability JWTs, bundle signatures, OIDC verification, and yamux/TLS helpers shared by the hub and the relay.
+- `internal/hub/` — `shoal hub`: Postgres read model, enrollment, mTLS WebSocket tunnel, OIDC/RBAC, signed bundle catalog, rollout controller, REST/MCP router. It does not open `state.db`.
+- `internal/relay/` — Outbound `shoal relay`. It tails `GET /v1/internal/events/tail` over loopback, asks the site to import signed bundles, and does not import `internal/common/state`.
+- `internal/route/` — `shoal route`: read fan-out and write routing across regional hubs. No database and no consensus.
+- `internal/common/` — Shared packages: `state` (one `go.etcd.io/bbolt` file for devices, jobs, events, telemetry, and export cursors), `blobstore` (CAS + LRU), `directory`, `eventlog`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`.
 - `prompts/` — Embedded JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
 - `live-image/` — `shoal-live` ISO build assets.
 - `lab/ansible/` — Local KVM + `sushy-tools` + `otel-lgtm` test lab.
@@ -26,7 +30,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 
 1. **Cross-Platform `CGO_ENABLED=0` Binary:**
    - Must build cleanly on Linux, macOS, and Windows with `CGO_ENABLED=0`.
-   - Keep `go.mod` minimal—prefer Go stdlib over adding dependencies unless explicitly approved in a design doc (e.g., `modernc.org/sqlite`).
+   - Keep `go.mod` minimal—prefer Go stdlib over adding dependencies unless explicitly approved in a design doc. Approved modules: `go.etcd.io/bbolt`, `github.com/jackc/pgx/v5` v5.8.0 (hub only; stay on Go 1.24), `github.com/coder/websocket`, and `github.com/hashicorp/yamux`.
 2. **Windows CI Hygiene:**
    - Never use `:` or other Windows-illegal characters in test fixture filenames or directories.
    - Always close open file handles and cancel active jobs/SOL sessions **before** `httptest.Server.Close()` and `t.TempDir()` cleanup (prefer LIFO `defer` before `ts.Close()` rather than `t.Cleanup` after it).
@@ -41,7 +45,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
    - Preserve `flash_lock` (never power-cycle or eject media mid-firmware-flash), `hold_state=rescue`, active-host `maintenance_mode` gates, and `oob.bmc_hygiene` checks.
    - Keep `GuestHello` / `GuestRPCRequest` / `GuestRPCResponse` free of SOL-specific framing fields so future HTTP guest transport stays drop-in.
 5. **Clean Cutover Preference:**
-   - When implementing major storage/architecture upgrades (such as the SQLite cutover), prefer clean cutovers over carrying legacy flat-file migration code unless explicitly requested.
+   - When implementing major storage/architecture upgrades (such as the bbolt state cutover), prefer clean cutovers over carrying legacy flat-file migration code unless explicitly requested.
 
 ---
 
@@ -70,10 +74,11 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
 
 - **Implemented:**
   - `primitives-foundation-and-playbooks.md` — Milestones A (kernel hardening/observability), B (portable scripts), C (bundle overlay & PCI tags).
-  - `os-provisioning-recipes.md`, `resilience-and-failure-modes.md`, `app-observability.md`, `firmware-and-config.md` (core features implemented; minor follow-ups noted inline).
+  - `os-provisioning-recipes.md`, `resilience-and-failure-modes.md`, `app-observability.md`, `firmware-and-config.md` (`redfish.push-firmware`, `redfish.rotate-password`, and the PowerCycle fallback are implemented; the optional inventory cache is not).
+  - `storage-and-secrets.md` — `go.etcd.io/bbolt` `state.db` for devices, jobs, events, telemetry, export cursors, and AES-256-GCM `secrets_local`, plus `shoal admin backup`. `secrets.Backend` is `local` (default), `vault`, or `exec`. The key stays outside the snapshot.
+  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 tools + `shoal://` resources) and `shoal mcp` stdio bridge. `SHOAL_MCP_ENABLED=false` turns it off.
+  - `federation-and-multitenancy.md` — Phase 1 and Phase 2. The site store stays bbolt. The hub read model stays Postgres. OIDC and `X-Shoal-Capability` stay inactive until configured. The signed catalog, `shoal route`, and the rollout controller are in this binary. `/iso` is not proxied.
 - **Proposed (Next Up):**
-  - `storage-and-secrets.md` — Clean-cutover `modernc.org/sqlite` state store + external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM encrypted `sqlite`).
-  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (~16 curated tools + resources) and `shoal mcp` stdio bridge.
-  - `federation-and-multitenancy.md` — Autonomous `shoal serve` + outbound `shoal relay` sidecar (WebSocket + mTLS + `yamux`) + regional/global `shoal hub`.
+  - None. Phase 2 of federation is in the binary. The remaining design doc is exploratory.
 - **Exploratory / Longer-Horizon (Lower Priority):**
   - `inband-http-transport.md` — Optional BYO-iPXE + in-band HTTPS `shoal-guestd` transport. Do not over-complicate near-term work for this; just respect its lightweight guardrails.

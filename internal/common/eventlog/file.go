@@ -54,7 +54,8 @@ type SegmentedFileStore struct {
 	mem *MemoryStore
 }
 
-// NewFileStore opens or initializes a segmented JSONL event store in dir.
+// NewFileStore opens a segmented JSONL event store for tests.
+// shoal serve stores causal events in state.db and does not call this.
 func NewFileStore(opts FileOptions) (*SegmentedFileStore, error) {
 	dir := strings.TrimSpace(opts.Dir)
 	if dir == "" {

@@ -17,6 +17,9 @@ type Config struct {
 	CAFile         string // when TLSMode=custom_ca
 	MaxConcurrent  int    // default 1–2
 	RequestTimeout time.Duration
+	// PowerCycleDrain is the wait between ForceOff and On when a BMC rejects
+	// ResetType PowerCycle. Zero uses PowerCycleDrainDefault (10s).
+	PowerCycleDrain time.Duration
 }
 
 // ServiceRoot is a Shoal-domain view of the Redfish service root.

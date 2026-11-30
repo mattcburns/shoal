@@ -421,6 +421,18 @@ func (f *Fake) RawRequest(_ context.Context, req RawHTTPRequest) (RawHTTPRespons
 		if body.ResetType == "" {
 			body.ResetType = "ForceRestart"
 		}
+		if f.RejectPowerCycle && strings.EqualFold(body.ResetType, "PowerCycle") {
+			f.PowerCalls = append(f.PowerCalls, "PowerCycle")
+			return RawHTTPResponse{
+				StatusCode: http.StatusBadRequest,
+				BodyJSON: map[string]any{
+					"error": map[string]any{
+						"code":    "Base.1.0.ActionParameterNotInList",
+						"message": "ResetType PowerCycle is not supported",
+					},
+				},
+			}, nil
+		}
 		_ = f.resetLocked("1", body.ResetType)
 		return RawHTTPResponse{StatusCode: http.StatusNoContent}, nil
 	case method == http.MethodPost && strings.Contains(subPath, "UpdateService.SimpleUpdate"):

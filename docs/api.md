@@ -5,10 +5,51 @@
 | Path Prefix | Purpose | Auth (`SHOAL_API_TOKEN`) |
 |---|---|---|
 | `/v1/*` | JSON API (Primitives Kernel, Events, Devices, Discovery, Observe) | Optional `Authorization: Bearer <token>` |
+| `POST /mcp` | Streamable HTTP MCP (JSON-RPC 2.0) for remote agents | Same bearer token as `/v1/*` |
 | `/iso/*` | Built-in HTTP ISO, `VirtualISO`, and capability-blob server (`GET`/`HEAD`/`Range`) | **Open** (so BMCs can mount Redfish Virtual Media directly) |
 | `/healthz`, `/readyz`, `/metrics` | Liveness, readiness, Prometheus-style counters | Open |
 
 ---
+
+## MCP (`POST /mcp`)
+
+Remote agents speak [Model Context Protocol](design/mcp-interface.md) JSON-RPC to `POST /mcp`. The route is on unless `SHOAL_MCP_ENABLED=false`. Callers pass `device_id`. BMC passwords are rejected. `events_wait` caps at 60 seconds.
+
+`shoal mcp -api http://127.0.0.1:8088 [-token <tok>]` copies newline-delimited JSON-RPC between a desktop client and that endpoint. `GET /mcp` returns 405. There is no server-sent event stream.
+
+Tool names: `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `guest_boot_live`, `guest_rpc`, `verify`.
+
+Resources: `shoal://scripts/{id}`, `shoal://guidance/{id}`, `shoal://jobs/{id}/trace`, `shoal://primitives/{name}`.
+
+A kernel failure is a successful JSON-RPC result with `isError: true` and `structuredContent.code` of `policy_blocked`, `lease_conflict`, `timeout`, `hardware_error`, or `draining`.
+
+## Hub (`shoal hub`)
+
+`shoal hub` is a separate HTTPS process. It is not mounted on `shoal serve`. The bearer token is `SHOAL_HUB_API_TOKEN`. `POST /v1/hub/enroll` and `GET /v1/hub/tunnel` do not use that bearer. Enroll requires TLS plus the bootstrap token, or a client certificate whose `shoal://site/<site_id>` URI matches the body. The tunnel requires a hub-issued client certificate. WebSocket subprotocol `shoal.tunnel.v1`.
+
+| Path | Behavior |
+|---|---|
+| `GET /healthz`, `GET /readyz` | `200 {"status":"ok"}`. Open. |
+| `POST /v1/hub/enroll` | `201` with `client_cert_pem`, `client_key_pem`, `ca_pem`, `expires_at`, `site_id`. The key is returned once. |
+| `GET /v1/hub/tunnel` | mTLS WebSocket. The relay opens the control stream first. |
+| `GET /v1/devices` | Hub inventory. May include `credential_ref`. Query: `site_id`, `region` or `region_id`, `tenant_id`, `lifecycle_state`, `maintenance_mode`, `tag`. A non-admin caller only sees tenants they hold. |
+| `GET /v1/agent/jobs` | Projected jobs. Query: `site_id`, `device_id`, `tenant_id`. Filtered the same way as devices. |
+| `POST /v1/hub/catalog` | Admin. Body `id`, `version`, `url`, `sha256`, optional `tenant_id`. The hub signs the row and notifies connected sites. It does not download the archive. |
+| `GET /v1/hub/catalog` | Catalog rows visible to the caller. |
+| `POST /v1/hub/rollouts` | Admin. Body `script_id`, `device_ids`, optional `tenant_id`, `wave_size`, `failure_threshold`, `params`. Runs the site script runner in waves and pauses at the failure threshold. Draining sites are skipped. Status is in memory and is dropped on hub restart. |
+| `GET /v1/hub/rollouts/{id}` | Rollout status. |
+| `POST /mcp` | Hub MCP. `device_list` is local and omits `credential_ref` and `bmc_ip`. Other tools need `device_id` or `job_id` and run on the owning site. Plaintext password arguments are rejected. |
+| `GET /mcp` | `405`. |
+| `/iso`, `/iso/*` | `404`. The hub does not open a tunnel stream for media. |
+| other `/v1/*` and `/mcp` | Proxied when the body, path, or query names `device_id` or `job_id`. The hub attaches `X-Shoal-Capability`. Site down is `503 {"error":"site unavailable","code":"unavailable"}`. A tenant the caller cannot use is `403`. |
+
+The break-glass bearer (`SHOAL_HUB_API_TOKEN`) is an admin. When `SHOAL_HUB_OIDC_ISSUER` is set, other bearers are OIDC access tokens. `shoal_access` maps tenant to `viewer`, `operator`, or `admin`. With neither an API token nor an issuer, the hub API stays open.
+
+`shoal relay` forwards proxied HTTP to `SHOAL_RELAY_API_URL` and replaces `Authorization` with the site token (`SHOAL_API_TOKEN`). It forwards `X-Shoal-Capability`. It refuses `/iso` locally. A bundle frame makes the relay `POST /v1/agent/bundles/import` on the site. The site downloads the archive itself.
+
+On the site, `X-Shoal-Capability` is ignored unless `SHOAL_HUB_CAPABILITY_PUB` is set. A missing header still accepts the local bearer. A bad or mismatched capability is rejected. A signed import checks the sha256 of the downloaded bytes and the catalog signature before `Import`.
+
+`shoal route` listens on `SHOAL_ROUTER_ADDR` (default `:8444`). `SHOAL_ROUTER_UPSTREAMS` is `region=url` pairs. `GET /v1/devices` and `GET /v1/agent/jobs` fan out and merge by id. A call that names `device_id` or `job_id` goes to the hub that owns it. `/iso` is `404` and is not forwarded. `/healthz` is local.
 
 ## Health, Readiness, Metrics & Admin
 
@@ -88,7 +129,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
   ```
 - **`PATCH /v1/devices/{id}/state`** — Update a device's resting lifecycle state (`enroll` | `manageable` | `available` | `active` | `rescue`) and/or `maintenance_mode` / `maintenance_reason`.
 - **`GET /v1/devices/{id}/credentials`** — Non-secret view (`username`, `has_password`, `credential_ref`, `bmc_ip`). Never returns passwords.
-- **`PUT /v1/devices/{id}/credentials`** — Store or update BMC username/password in the local secrets store (`~/.shoal/secrets/`). Omitting `password` on update keeps the existing stored password.
+- **`PUT /v1/devices/{id}/credentials`** — Store or update BMC username/password through `secrets.Backend` (`local` ciphertext in `state.db`, Vault, or `SHOAL_SECRETS_CMD`). Omitting `password` on update keeps the existing stored password. A read-only backend returns 501 and does not echo the password.
 
 ---
 

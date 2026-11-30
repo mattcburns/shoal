@@ -47,6 +47,8 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
 
 	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
 	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
@@ -471,6 +473,53 @@ func (s *Server) handleAgentRedfishWaitTask(w http.ResponseWriter, r *http.Reque
 		"task":       taskDoc,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func (s *Server) handleAgentRedfishPushFirmware(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		BlobID  string   `json:"blob_id"`
+		Targets []string `json:"targets"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.PushFirmware(r.Context(), r.PathValue("id"), body.BlobID, body.Targets)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		Generate   bool   `json:"generate"`
+		FromSecret string `json:"from_secret"`
+		AccountID  string `json:"account_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.RotatePassword(r.Context(), r.PathValue("id"), primitives.RotatePasswordInput{
+		Generate:   body.Generate,
+		FromSecret: body.FromSecret,
+		AccountID:  body.AccountID,
+	})
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentBlobList(w http.ResponseWriter, _ *http.Request) {

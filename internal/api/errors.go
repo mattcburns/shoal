@@ -56,7 +56,7 @@ func writeUpstreamErrorBody(w http.ResponseWriter, log *slog.Logger, msg string,
 
 // isNotConfiguredErr reports whether err represents an optional dependency
 // that simply isn't wired up (e.g. observe's Telemetry store being nil
-// because SHOAL_TELEMETRY_DIR is unset) rather than a configured
+// because the telemetry store is nil) rather than a configured
 // dependency that failed at call time. This is a genuinely different
 // situation from writeUpstreamError's class of failure: it mirrors the 503
 // "not configured" responses handlers already return when a Server field

@@ -46,7 +46,14 @@ func TestServeHealthzIntegration(t *testing.T) {
 	_ = ln.Close()
 
 	serve := exec.Command(bin, "serve", "-addr", addr)
-	serve.Env = append(os.Environ(), "SHOAL_LOG_LEVEL=error", "SHOAL_DATA_DIR="+t.TempDir())
+	serve.Env = append(os.Environ(),
+		"SHOAL_LOG_LEVEL=error",
+		"SHOAL_DATA_DIR="+t.TempDir(),
+		"SHOAL_SECRETS_BACKEND=local",
+		"SHOAL_SECRETS_ALLOW_DEV_KEY=true",
+		"SHOAL_SECRETS_KEY=",
+		"SHOAL_SECRETS_KEY_FILE=",
+	)
 	stderr, _ := serve.StderrPipe()
 	if err := serve.Start(); err != nil {
 		t.Fatal(err)

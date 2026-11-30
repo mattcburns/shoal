@@ -27,7 +27,8 @@ type FileStore struct {
 	mem *Memory
 }
 
-// NewFileStore opens (or initializes) a durable telemetry store in dir.
+// NewFileStore opens JSONL telemetry files for tests.
+// shoal serve stores telemetry in state.db and does not call this.
 func NewFileStore(dir string) (*FileStore, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("telemetry: empty store directory")

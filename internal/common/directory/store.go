@@ -102,9 +102,9 @@ type FileStore struct {
 	devices map[string]models.DeviceIdentity
 }
 
-// NewFileStore creates dir (mode 0700) if needed, loads devices.json from
-// it if present, and returns a ready-to-use FileStore. A missing
-// devices.json is not an error -- the store simply starts empty.
+// NewFileStore creates dir (mode 0700) if needed and loads devices.json.
+// A missing file starts empty. shoal serve stores devices in state.db and
+// does not call this; tests still use it.
 func NewFileStore(dir string) (*FileStore, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("directory: empty store directory")

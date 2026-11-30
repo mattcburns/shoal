@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/core/ai"
@@ -82,10 +83,13 @@ func cmdDiscoverProbe(args []string) int {
 		fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
 		return 1
 	}
-	svc, err := openDiscoverService(cfg, log)
+	svc, closer, err := openDiscoverService(cfg, log)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "discover: %v\n", err)
 		return 1
+	}
+	if closer != nil {
+		defer closer()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -155,10 +159,13 @@ func cmdDiscoverIngest(args []string) int {
 		return 2
 	}
 
-	svc, err := openDiscoverService(cfg, log)
+	svc, closer, err := openDiscoverService(cfg, log)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "discover: %v\n", err)
 		return 1
+	}
+	if closer != nil {
+		defer closer()
 	}
 	got, err := svc.Ingest(context.Background(), in)
 	if err != nil {
@@ -248,10 +255,13 @@ func cmdDiscoverConfirm(args []string) int {
 		req.DeviceID = *deviceID
 	}
 
-	svc, err := openDiscoverService(cfg, log)
+	svc, closer, err := openDiscoverService(cfg, log)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "discover: %v\n", err)
 		return 1
+	}
+	if closer != nil {
+		defer closer()
 	}
 	got, err := svc.Confirm(context.Background(), req)
 	if err != nil {
@@ -262,7 +272,7 @@ func cmdDiscoverConfirm(args []string) int {
 	return 0
 }
 
-func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service, error) {
+func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service, func(), error) {
 	if log == nil {
 		log = newLogger(cfg.LogLevel)
 	}
@@ -270,41 +280,36 @@ func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service
 	if cfg.FewShotDir != "" {
 		st, err := fewshot.NewFileStore(cfg.FewShotDir)
 		if err != nil {
-			return nil, fmt.Errorf("fewshot: %w", err)
+			return nil, nil, fmt.Errorf("fewshot: %w", err)
 		}
 		fsStore = st
 	}
 
 	llm, err := ai.NewFromConfig(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var rec reconcile.Reconciler
 	if llm != nil {
 		rec, err = reconcile.NewWithFewShot(llm, log, fsStore)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	// The device directory backend is always a real, working store now: the
-	// NetBox adapter when SHOAL_NETBOX_URL/SHOAL_NETBOX_TOKEN are set,
-	// otherwise the local FileStore (see buildDirectory in directory.go).
-	// Previously, when NetBox was unconfigured, this passed nil rather than
-	// falling back to netbox.NewMemory() -- a non-persistent in-memory fake
-	// that would silently discard every ingest/confirm upsert on process
-	// exit. That's no longer the tradeoff: the FileStore fallback is
-	// persistent, so there's no "unconfigured" nil case left to special-case
-	// here. If even the FileStore fails to open (e.g. an unwritable
-	// SHOAL_DEVICE_STORE_DIR), degrade to nil rather than hard-failing --
-	// discover.Service nil-checks NetBox before use, so ingest/confirm still
-	// normalize and return a result, just without persistence, matching the
-	// old unconfigured-NetBox behavior.
-	dirStore, err := buildDirectory(cfg, log)
+	db, err := openStateDB(cfg)
 	if err != nil {
-		log.Warn("device directory unavailable", "err", err.Error())
-		dirStore = nil
+		return nil, nil, err
 	}
-	return discover.NewWithFewShot(log, rec, openSecrets(cfg), dirStore, fsStore), nil
+	sec, err := openSecrets(cfg, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	dirStore := directory.NewBolt(db)
+	if log != nil {
+		log.Info("device directory enabled", "path", db.Path())
+	}
+	return discover.NewWithFewShot(log, rec, sec, dirStore, fsStore), func() { _ = db.Close() }, nil
 }
 
 func parseCSVRow(raw []byte) (map[string]string, error) {

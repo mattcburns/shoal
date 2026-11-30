@@ -142,4 +142,9 @@ type DeviceIdentity struct {
 	CleanupReason     string         `json:"cleanup_reason,omitempty"`
 	CredentialRef     string         `json:"credential_ref"`
 	BMCIP             string         `json:"bmc_ip"`
+	// SiteID and TenantID scope a device for later federation.
+	// Empty on records written before the state cutover. New bolt records
+	// default to the server's SHOAL_SITE_ID and "default".
+	SiteID   string `json:"site_id,omitempty"`
+	TenantID string `json:"tenant_id,omitempty"`
 }

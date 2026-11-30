@@ -4,6 +4,7 @@
 package api
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/state"
 	"github.com/mattcburns/shoal/internal/discover"
+	"github.com/mattcburns/shoal/internal/federation"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/bundle"
@@ -24,20 +27,23 @@ const maxListLimit = 200
 
 // Server is the HTTP API surface (health + primitives + discover + observe).
 type Server struct {
-	cfg        config.Config
-	log        *slog.Logger
-	mux        *http.ServeMux
-	discover   *discover.Service
-	observe    *observe.Service
-	power      DevicePower
-	creds      DeviceCredentials
-	poll       DevicePoll
+	cfg          config.Config
+	log          *slog.Logger
+	mux          *http.ServeMux
+	discover     *discover.Service
+	observe      *observe.Service
+	power        DevicePower
+	creds        DeviceCredentials
+	poll         DevicePoll
 	directory    directory.Store
 	primitives   *primitives.Kernel
 	scriptStore  *script.Store
 	scriptRunner *script.Runner
 	bundleStore  *bundle.Store
 	onDrain      func()
+	stateDB      *state.DB
+	capPub       *ecdsa.PublicKey
+	capBroken    bool
 }
 
 // WithDrainHook registers a callback invoked when POST /v1/admin/drain is called.
@@ -65,6 +71,15 @@ func New(cfg config.Config, log *slog.Logger) *Server {
 		cfg: cfg,
 		log: log,
 		mux: http.NewServeMux(),
+	}
+	if len(cfg.HubCapabilityPub) > 0 {
+		pub, err := federation.ParsePublicPEM(cfg.HubCapabilityPub)
+		if err != nil {
+			s.capBroken = true
+			log.Error("hub capability public key rejected")
+		} else {
+			s.capPub = pub
+		}
 	}
 	s.routes()
 	return s
@@ -94,9 +109,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
+	s.mux.HandleFunc("GET /v1/admin/backup", s.handleAdminBackup)
+	s.mux.HandleFunc("GET /v1/internal/events/tail", s.handleInternalEventsTail)
+	s.mux.HandleFunc("POST /v1/internal/events/ack", s.handleInternalEventsAck)
 	s.registerPrimitiveRoutes()
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()
+	if !s.cfg.MCPDisabled {
+		s.mux.HandleFunc("POST /mcp", s.handleMCP)
+	}
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

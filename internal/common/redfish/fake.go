@@ -41,6 +41,24 @@ type Fake struct {
 	// SOLStream / SOLErr are returned by OpenSOL when set.
 	SOLStream SOLStream
 	SOLErr    error
+
+	// RejectPowerCycle makes ComputerSystem.Reset of PowerCycle return HTTP 400
+	// without changing power state. Kernel fallback then uses Reset.
+	RejectPowerCycle bool
+
+	// Account password updates (SetAccountPassword). AccountPass is test-only.
+	FailAccount  bool
+	AccountID    string
+	AccountUser  string
+	AccountPass  string
+	AccountCalls int
+
+	// Firmware pushes. PushedData is the streamed image.
+	PushErr       error
+	PushTaskURI   string
+	PushedName    string
+	PushedData    []byte
+	PushedTargets []string
 }
 
 // NewFake returns a Fake with one system and one CD virtual media slot.
@@ -196,7 +214,46 @@ func (f *Fake) Power(_ context.Context, systemID, resetType string) error {
 func (f *Fake) Reset(_ context.Context, systemID, resetType string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.RejectPowerCycle && strings.EqualFold(resetType, "PowerCycle") {
+		f.PowerCalls = append(f.PowerCalls, "PowerCycle")
+		return fmt.Errorf("%w: %q", ErrResetUnsupported, resetType)
+	}
 	return f.resetLocked(systemID, resetType)
+}
+
+// SetAccountPassword records the new password. FailAccount returns a password-free error.
+func (f *Fake) SetAccountPassword(_ context.Context, accountID, username, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.AccountCalls++
+	if f.FailAccount {
+		return fmt.Errorf("redfish: set account password: HTTP 400")
+	}
+	f.AccountID = accountID
+	f.AccountUser = username
+	f.AccountPass = password
+	return nil
+}
+
+// PushFirmware reads the image to completion and returns a task URI.
+func (f *Fake) PushFirmware(_ context.Context, body io.Reader, _ int64, filename string, targets []string) (string, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.PushErr != nil {
+		return "", f.PushErr
+	}
+	f.PushedName = filename
+	f.PushedData = data
+	f.PushedTargets = append([]string(nil), targets...)
+	uri := f.PushTaskURI
+	if uri == "" {
+		uri = "/redfish/v1/TaskService/Tasks/1"
+	}
+	return uri, nil
 }
 
 func (f *Fake) resetLocked(systemID, resetType string) error {

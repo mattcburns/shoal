@@ -52,7 +52,7 @@ func cmdObserveStatus(args []string) int {
 	fs := flag.NewFlagSet("observe status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	deviceID := fs.String("device-id", "", "device id (required)")
-	events := fs.Int("events", 0, "include last N telemetry events (from SHOAL_TELEMETRY_DIR)")
+	events := fs.Int("events", 0, "include last N telemetry events from state.db")
 	bmcURL := fs.String("bmc-url", "", "optional Redfish base URL for power state")
 	bmcUser := fs.String("bmc-user", cfg.BMCUsername, "BMC username")
 	bmcPass := fs.String("bmc-pass", cfg.BMCPassword, "BMC password")
@@ -69,23 +69,22 @@ func cmdObserveStatus(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	db, err := openStateDB(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "state: %v\n", err)
+		return 1
+	}
+	defer func() { _ = db.Close() }()
+	telem := telemetry.NewBolt(db)
+
 	var jobSrc observe.JobSource
 	var watchSrc observe.WatchState
 	if k, kerr := primitives.NewKernel(primitives.KernelOptions{
-		Log:     log,
-		JobsDir: jobsDir(cfg),
+		Log:  log,
+		Jobs: &boltJobs{db: db},
 	}); kerr == nil {
 		jobSrc = k
 		watchSrc = k
-	}
-
-	telem, telemCloser, err := openTelemetryStore(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
-		return 1
-	}
-	if telemCloser != nil {
-		defer telemCloser()
 	}
 
 	svc := observe.New(log, jobSrc, telem, watchSrc)
@@ -166,14 +165,13 @@ func cmdObservePoll(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	telem, closer, err := openTelemetryStore(cfg)
+	db, err := openStateDB(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
+		fmt.Fprintf(os.Stderr, "state: %v\n", err)
 		return 1
 	}
-	if closer != nil {
-		defer closer()
-	}
+	defer func() { _ = db.Close() }()
+	telem := telemetry.NewBolt(db)
 
 	// Deterministic normalize only (no ai.Fake). Core reconciler optional later.
 	p := poll.New(log, telem, redfish.NewBMC)
@@ -253,16 +251,14 @@ func cmdObserveOCR(args []string) int {
 
 	doPersist := *persist && !*noPersist
 	var telem telemetry.Store
-	var closer func()
 	if doPersist {
-		telem, closer, err = openTelemetryStore(cfg)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
+		db, dbErr := openStateDB(cfg)
+		if dbErr != nil {
+			fmt.Fprintf(os.Stderr, "state: %v\n", dbErr)
 			return 1
 		}
-		if closer != nil {
-			defer closer()
-		}
+		defer func() { _ = db.Close() }()
+		telem = telemetry.NewBolt(db)
 	}
 
 	in := observe.OCRInput{

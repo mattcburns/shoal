@@ -23,41 +23,44 @@ var (
 )
 
 var allowedPrimitives = map[string]bool{
-	"redfish.map":         true,
-	"redfish.request":     true,
-	"redfish.power":       true,
-	"redfish.wait-task":   true,
-	"blob.put":            true,
-	"blob.fetch":          true,
-	"blob.pull-oci":       true,
-	"blob.expose":         true,
-	"media.compose-iso":   true,
-	"media.insert":        true,
-	"media.eject":         true,
-	"console.read":        true,
-	"console.expect":      true,
-	"console.send":        true,
-	"console.screenshot":  true,
-	"guest.boot-live":     true,
-	"guest.exec":          true,
-	"guest.stream-image":  true,
-	"guest.put-file":      true,
-	"guest.get-file":      true,
-	"verify.bmc-hygiene":  true,
-	"verify.redfish":      true,
-	"verify.inband":       true,
-	"verify.boot-evidence": true,
-	"verify.all-oob":      true,
+	"redfish.map":             true,
+	"redfish.request":         true,
+	"redfish.power":           true,
+	"redfish.push-firmware":   true,
+	"redfish.rotate-password": true,
+	"redfish.wait-task":       true,
+	"blob.put":                true,
+	"blob.fetch":              true,
+	"blob.pull-oci":           true,
+	"blob.expose":             true,
+	"media.compose-iso":       true,
+	"media.insert":            true,
+	"media.eject":             true,
+	"console.read":            true,
+	"console.expect":          true,
+	"console.send":            true,
+	"console.screenshot":      true,
+	"guest.boot-live":         true,
+	"guest.exec":              true,
+	"guest.stream-image":      true,
+	"guest.put-file":          true,
+	"guest.get-file":          true,
+	"verify.bmc-hygiene":      true,
+	"verify.redfish":          true,
+	"verify.inband":           true,
+	"verify.boot-evidence":    true,
+	"verify.all-oob":          true,
 }
 
 var disruptivePrimitives = map[string]bool{
-	"redfish.power":      true,
-	"media.insert":       true,
-	"console.send":       true,
-	"guest.boot-live":    true,
-	"guest.exec":         true,
-	"guest.stream-image": true,
-	"guest.put-file":     true,
+	"redfish.power":         true,
+	"redfish.push-firmware": true,
+	"media.insert":          true,
+	"console.send":          true,
+	"guest.boot-live":       true,
+	"guest.exec":            true,
+	"guest.stream-image":    true,
+	"guest.put-file":        true,
 }
 
 var destructivePrimitives = map[string]bool{
@@ -137,6 +140,7 @@ func Validate(pkg Package) []string {
 	hasHygiene := false
 	needsDisruptive := false
 	needsDestructive := false
+	needsCredential := false
 
 	for idx, st := range s.Steps {
 		loc := fmt.Sprintf("steps[%d] (%s)", idx, st.ID)
@@ -158,6 +162,9 @@ func Validate(pkg Package) []string {
 		}
 		if destructivePrimitives[st.Primitive] {
 			needsDestructive = true
+		}
+		if st.Primitive == "redfish.rotate-password" {
+			needsCredential = true
 		}
 		if st.Primitive == "verify.bmc-hygiene" || st.Primitive == "verify.all-oob" {
 			hasHygiene = true
@@ -183,6 +190,9 @@ func Validate(pkg Package) []string {
 	}
 	if needsDestructive && !s.Capabilities.AllowDestructive {
 		errs = append(errs, "script invokes destructive primitives (e.g. guest.stream-image) but capabilities.allow_destructive is false")
+	}
+	if needsCredential && !s.Capabilities.AllowCredentialMutation {
+		errs = append(errs, "script invokes redfish.rotate-password but capabilities.allow_credential_mutation is false")
 	}
 	if !hasHygiene {
 		errs = append(errs, "script must include a verify.bmc-hygiene or verify.all-oob step")

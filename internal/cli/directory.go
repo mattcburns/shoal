@@ -3,18 +3,14 @@
 package cli
 
 import (
-	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
-	"github.com/mattcburns/shoal/internal/common/directory"
-	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
-	"github.com/mattcburns/shoal/internal/common/telemetry"
+	"github.com/mattcburns/shoal/internal/common/state"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -26,47 +22,29 @@ func defaultDataSubdir(name string) string {
 	return filepath.Join(".", "data", name)
 }
 
-func defaultDeviceStoreDir() string {
-	return defaultDataSubdir("devices")
+func openSecrets(cfg config.Config, db *state.DB) (secrets.Backend, error) {
+	return secrets.Open(secrets.Options{
+		Backend:     cfg.SecretsBackend,
+		DB:          db,
+		Key:         cfg.SecretsKey,
+		KeyFile:     cfg.SecretsKeyFile,
+		AllowDevKey: cfg.SecretsAllowDevKey,
+		Cmd:         cfg.SecretsCmd,
+		VaultAddr:   cfg.VaultAddr,
+		VaultToken:  cfg.VaultToken,
+		VaultRoleID: cfg.VaultRoleID,
+		VaultSecret: cfg.VaultSecretID,
+		VaultMount:  cfg.VaultMount,
+		VaultKV:     cfg.VaultKVVersion,
+	})
 }
 
-// buildDirectory opens the local file-backed device directory store.
-func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error) {
-	dir := cfg.DeviceStoreDir
-	if dir == "" {
-		dir = defaultDeviceStoreDir()
+func secretsUsesDevKey(cfg config.Config) bool {
+	backend := cfg.SecretsBackend
+	if backend == "" {
+		backend = "local"
 	}
-	st, err := directory.NewFileStore(dir)
-	if err != nil {
-		return nil, fmt.Errorf("device store: %w", err)
-	}
-	if log != nil {
-		log.Info("local device store enabled", "dir", dir)
-	}
-	return st, nil
-}
-
-func openTelemetryStore(cfg config.Config) (telemetry.Store, func(), error) {
-	dir := cfg.TelemetryDir
-	if dir == "" {
-		dir = defaultDataSubdir("telemetry")
-	}
-	st, err := telemetry.NewFileStore(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	return st, nil, nil
-}
-
-func openSecrets(cfg config.Config) secrets.Backend {
-	dir := cfg.SecretsDir
-	if dir == "" {
-		dir = defaultDataSubdir("secrets")
-	}
-	if fb, err := secrets.NewFile(dir); err == nil {
-		return fb
-	}
-	return secrets.NewMemory()
+	return backend == "local" && cfg.SecretsAllowDevKey && cfg.SecretsKey == "" && cfg.SecretsKeyFile == ""
 }
 
 func openImagePuller(cfg config.Config) primitives.ImagePuller {
@@ -84,14 +62,6 @@ func openImagePuller(cfg config.Config) primitives.ImagePuller {
 		return nil
 	}
 	return c
-}
-
-func openEventStore(cfg config.Config) (eventlog.Store, error) {
-	dir := cfg.EventsDir
-	if dir == "" {
-		dir = defaultDataSubdir("events")
-	}
-	return eventlog.NewFileStore(eventlog.FileOptions{Dir: dir})
 }
 
 func openBlobStore(cfg config.Config) (*blobstore.Store, error) {

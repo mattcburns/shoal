@@ -51,7 +51,7 @@ func (d deviceCreds) Get(ctx context.Context, deviceID, credentialRef string) (a
 
 func (d deviceCreds) Put(ctx context.Context, deviceID string, req api.DeviceCredentialsPut) (api.DeviceCredentialsView, error) {
 	if d.secrets == nil {
-		return api.DeviceCredentialsView{}, fmt.Errorf("secrets backend not configured (set SHOAL_SECRETS_DIR)")
+		return api.DeviceCredentialsView{}, fmt.Errorf("secrets backend not configured")
 	}
 	id, err := d.lookup(ctx, deviceID)
 	foundInDir := err == nil

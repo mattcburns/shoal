@@ -1,6 +1,6 @@
 # Design: Streamable HTTP MCP Interface (`/mcp`) for Remote AI Agents
 
-**Status:** Proposed  
+**Status:** Implemented. `POST /mcp` is on by default with the primitives kernel (`SHOAL_MCP_ENABLED=false` turns it off) and uses the same bearer token as `/v1/*`. The 16 tools and four `shoal://` resources call the Kernel and script runner directly. Legacy clients use `initialize`; `2026-07-28` clients use `server/discover`. Responses are a single JSON object. `Mcp-Session-Id` is echoed when the client sends one. `shoal mcp -api <url> [-token]` forwards newline-delimited JSON-RPC to that endpoint.  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [../api.md](../api.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
 **Scope:** Exposing a pure-Go, zero-dependency **Model Context Protocol (MCP) Streamable HTTP** endpoint (`POST /mcp`) directly on `shoal serve` so remote, hosted, or sandboxed AI agents can operate bare-metal servers without installing the `shoal` CLI or writing custom REST glue.
 
@@ -25,10 +25,11 @@ MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only tran
 - **Mounted directly on `shoal serve`** behind existing `withAPIAuth` (`Authorization: Bearer $SHOAL_API_TOKEN`) — no separate sidecar or proxy daemon.
 - **Stateless-friendly by default:** Every `POST /mcp` carries a JSON-RPC 2.0 request and returns `application/json` (or `202 Accepted` for notifications). Optional `Mcp-Session-Id` header supported for clients that track sessions.
 - **Supported JSON-RPC methods:**
-  - `initialize` / `notifications/initialized` / `ping`
+  - Legacy (`2025-03-26`, `2025-06-18`, `2025-11-25`): `initialize` / `notifications/initialized` / `ping`
+  - `2026-07-28`: `server/discover` (no handshake, no session)
   - `tools/list` / `tools/call`
   - `resources/list` / `resources/templates/list` / `resources/read`
-- **Optional local stdio bridge (`shoal mcp -api http://...`):** A ~50 LOC stdin/stdout line reader that forwards JSON-RPC frames to `POST /mcp` for desktop MCP clients that only speak stdio.
+- **Optional local stdio bridge (`shoal mcp -api http://...`):** A stdin/stdout line reader that forwards JSON-RPC frames to `POST /mcp` for desktop MCP clients that only speak stdio. `events_wait` is capped at 60s so agents can poll in 30–60s slices.
 
 ---
 
