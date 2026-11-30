@@ -1,6 +1,10 @@
 # Shoal Quickstart
 
-This guide walks through developing, testing, and running Shoal on **Windows (PowerShell)** or **Linux / macOS (bash)** with zero external infrastructure.
+This guide walks through developing, testing, and running **Shoal** — the AI-native bare-metal management platform — on **Windows (PowerShell)** or **Linux / macOS (bash)** with zero external infrastructure.
+
+Shoal supports two complementary ways to manage physical servers:
+1. **Deterministic Operator Scripts (`shoal script run`):** Zero-LLM execution of built-in or custom playbooks (`deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, `deprovision-wipe`) with optional `-on-error pause` handoff to an AI agent.
+2. **Interactive Agentic Primitives (`shoal job` / `redfish` / `guest` / `verify` / `guidance`):** Self-describing primitives that let an AI agent (Claude Code, Gemini CLI, Codex) or operator onboard unfamiliar hardware, inspect live disks/RAID over SOL in milliseconds, and save discovered quirks into the Guidance Store.
 
 ## Prerequisites
 
@@ -127,8 +131,29 @@ export SHOAL_ISO_BASE_URL=http://192.168.1.10:8088/iso
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
 
-### Provision a Node with Self-Describing Primitives
-Any CLI-capable AI agent (such as Gemini CLI) or operator can drive full bare-metal onboarding and OS provisioning over Redfish Virtual Media + SOL (see **[docs/primitives-kernel.md](primitives-kernel.md)**):
+### Provision a Node: Deterministic Script OR Interactive AI Agent
+
+#### Fast Path: Run a Built-In Operator Script (`shoal script run`)
+Shoal ships with embedded Layer 0 seed scripts (`deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, `deprovision-wipe`) that execute deterministically inside `shoal serve` with zero LLM calls:
+
+```bash
+# List available scripts (or filter by hardware tags with -match-job <job_id>)
+shoal script list
+
+# Inspect a script's parameters and steps
+shoal script show -id deploy-ubuntu-cloud
+
+# Run end-to-end Ubuntu 24.04 provisioning (use -on-error pause so an AI agent can attach if a step fails)
+shoal script run \
+  -script deploy-ubuntu-cloud \
+  -device node-1 \
+  -param hostname=edge-01 \
+  -param image_src=ubuntu-24.04-cloudimg-amd64.raw.gz \
+  -on-error pause
+```
+
+#### Interactive Path: Onboard & Provision with Self-Describing Agentic Primitives
+Any CLI-capable AI agent (such as Claude Code, Gemini CLI, or Codex) or operator can drive full bare-metal onboarding and OS provisioning step-by-step over Redfish Virtual Media + SOL (see **[docs/primitives-kernel.md](primitives-kernel.md)**):
 
 ```bash
 # 1. Inspect available primitives & schemas offline or against shoal serve
@@ -156,6 +181,9 @@ shoal verify inband -job <job_id> -check gpt_or_mbr:/dev/nvme0n1
 shoal media eject -job <job_id>
 shoal verify bmc-hygiene -job <job_id>
 shoal job complete -job <job_id> -summary "Provisioned edge-01"
+
+# 5. Inspect the job's end-to-end W3C timing trace waterfall
+curl -s http://localhost:8088/v1/agent/jobs/<job_id>/trace
 ```
 
 ### Testing Without Physical Hardware (`lab/`)

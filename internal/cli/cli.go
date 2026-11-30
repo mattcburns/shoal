@@ -91,7 +91,7 @@ func Run(args []string) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `shoal — cross-platform BMC-centric bare-metal lifecycle
+	fmt.Fprintf(w, `shoal — AI-native bare-metal management platform & capability kernel
 
 Usage:
   shoal <command> [flags]

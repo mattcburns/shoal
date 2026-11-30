@@ -1,6 +1,6 @@
 # AGENTS.md — Shoal Contributor & Agent Guide
 
-Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kernel in Go (`github.com/mattcburns/shoal`, Go 1.24+, AGPL-3.0-or-later). It exposes atomic out-of-band Redfish/IPMI/SOL, Virtual Media, and in-band `shoal-guestd` primitives behind a unified REST API (`/v1/*`), CLI (`shoal`), and portable Operator Script runner.
+Shoal is an **AI-native bare-metal management platform and capability kernel** shipped as a single `CGO_ENABLED=0` Go binary (`github.com/mattcburns/shoal`, Go 1.24+, AGPL-3.0-or-later). It pairs a zero-trust, hardware-safe **Primitives Kernel** (Redfish/IPMI/SOL, zero-copy Virtual Media, in-band `shoal-guestd` over SOL, causal event stream, and OOB verification receipts) with a **Guidance Store** (tagged hardware quirks & runbooks) and a **Portable Operator Script & Bundle Engine** (`shoal script` / `shoal bundle`) so AI agents can onboard unfamiliar hardware ("0 → 1") and graduate proven workflows into zero-LLM deterministic automation ("1 → 1,000").
 
 ---
 
