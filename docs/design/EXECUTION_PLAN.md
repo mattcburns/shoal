@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, and 1.7 are done. The next task is 1.8.
+**Progress:** 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, and 1.8 are done. The next task is 1.9.
 
 ## Scope
 
@@ -36,9 +36,9 @@ go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd6
 
 - `secrets.Backend` (`Put`/`Get`/`Delete`, no `List`) is in `internal/common/secrets/secrets.go`. `ValidateRef` forbids `/`, `\`, NUL, `.` and `..`.
 - `openSecrets` (`internal/cli/directory.go`) builds `SHOAL_SECRETS_BACKEND` (`encrypted_file` by default, `vault`, or `exec`). `vault` and `exec` are wrapped in `Cached`. Misconfiguration fails startup. The kernel still defaults to `NewMemory()` when given nil.
-- `StartJob` (`internal/primitives/kernel.go`, about lines 564–579) writes `agcred-<jobID>` to the backend for two cases: inline `bmc_username`/`bmc_password`, and the `SHOAL_BMC_USERNAME`/`SHOAL_BMC_PASSWORD` defaults. **These refs are never deleted today.**
+- `StartJob` writes `agcred-<jobID>` only for inline `bmc_username`/`bmc_password`. `releaseInlineCredential` is the only delete of that ref: the job must be terminal, the device must have no `cleanup_pending`, and `ErrNotFound` is success. Directory refs stay. Callers are `CompleteJob`, `CancelJob` after cleanup succeeds (not when cleanup fails or `flash_lock` skips it), the sweeper after `cleanup_pending` clears, and the end of each `ReconcileOrphans` iteration. `SHOAL_BMC_USERNAME`/`PASSWORD` are not copied into a per-job ref. A read-only `Put` fails `job.start` with `ErrValidation` (`register the credential externally`). Task 2.3 adds a `RotationPending` guard on the helper.
 - Credential reads:
-  - `openBMCWith` (kernel.go about line 2094) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It already falls back to `defBMCUser`/`defBMCPass` when the ref is empty.
+  - `openBMCWith` (kernel.go about line 2176) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It already falls back to `defBMCUser`/`defBMCPass` when the ref is empty.
   - kernel.go about line 1166 is `BlobPut` expanding `{{secret:}}` placeholders. It does not open a BMC and cannot see a Redfish 401.
   - `internal/observe/sol/redfish_transport.go` about line 65 resolves `CredentialRef` and builds its own client. It does not use `openBMCWith`.
   - `seedPollTargets` (`internal/cli/cli.go` about lines 320–331) runs at startup and again every 30s. Each pass copies the username and password into `poll.Target.BMC` (`redfish.Config`). `PollOnce` keeps that copy until the next pass.
@@ -130,7 +130,7 @@ Design: `storage-and-secrets.md` §2.
   - A startup test shows a bad backend config exits nonzero.
   - The env-var list is added to `packaging/` (env template only).
 
-### 1.8 Per-job credential lifecycle
+### 1.8 Per-job credential lifecycle (done)
 - **Goal:** Stop leaking `agcred-<jobID>` refs. Add one helper, `releaseInlineCredential(job)`, and make it the only delete site.
   - It deletes `job.CredentialRef` only when that ref is `agcred-<job.ID>`, the job is terminal, and the device has no `cleanup_pending`. `ErrNotFound` is fine. Directory refs (`bmc-<id>` and anything else) stay.
   - **Inline credentials** (`bmc_username`/`bmc_password` in `job.start`): keep writing `agcred-<jobID>` so crash recovery can still eject media. Call the helper from `CompleteJob`, from `CancelJob` when cleanup succeeded, from the `cleanup_pending` sweeper after cleanup succeeds, and at the **end** of each `ReconcileOrphans` iteration.
