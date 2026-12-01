@@ -272,6 +272,46 @@ func (s *SegmentedFileStore) enforceRetentionLocked() {
 	}
 }
 
+// PruneOlderThan deletes closed segment files whose newest event timestamp is
+// strictly before cutoff AND whose maxSeq is strictly less than minKeepSeq.
+// The active segment is never removed, and count-based retention is preserved.
+func (s *SegmentedFileStore) PruneOlderThan(cutoff time.Time, minKeepSeq uint64) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if cutoff.IsZero() || len(s.segments) <= 1 {
+		return 0, nil
+	}
+
+	var kept []segmentMeta
+	var firstErr error
+	removed := 0
+	var maxPrunedSeq uint64
+
+	for _, seg := range s.segments {
+		if seg.index == s.activeIdx || seg.maxTS.IsZero() || !seg.maxTS.Before(cutoff) || seg.maxSeq >= minKeepSeq {
+			kept = append(kept, seg)
+			continue
+		}
+		if err := os.Remove(seg.path); err != nil && !os.IsNotExist(err) {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("eventlog: prune segment %s: %w", seg.path, err)
+			}
+			kept = append(kept, seg)
+			continue
+		}
+		removed++
+		if seg.maxSeq > maxPrunedSeq {
+			maxPrunedSeq = seg.maxSeq
+		}
+	}
+	s.segments = kept
+	if maxPrunedSeq > 0 {
+		s.mem.dropAtOrBefore(maxPrunedSeq)
+	}
+	return removed, firstErr
+}
+
 // Append writes an event durably to the active JSONL segment and broadcasts it in memory.
 func (s *SegmentedFileStore) Append(_ context.Context, e Event) (Event, error) {
 	e = normalize(e)
