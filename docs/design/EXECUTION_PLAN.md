@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–1.9 are done. The next task is 2.1.
+**Progress:** 1.1–2.1 are done. The next task is 2.2.
 
 ## Scope
 
@@ -47,6 +47,7 @@ go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd6
   - `client.Open` GETs `/redfish/v1/`. In basic mode (the default) that GET carries the password, and a rejection returns from `Open` as a wrapped `*rfHTTPError` (`redfish: connect:`). In session mode the GET is unauthenticated and the same error type comes back from `createSession` (`redfish: create session:`, then the connect wrap).
   - Later `getJSON` callers (`GetSystem`, `DiscoverMap`, `ListSEL`, and the other inventory calls) return that error **after** `Open` has succeeded, when the service root allowed the first GET.
   - `RawRequest` / `doRawOnce` returns `StatusCode: 401` and a nil error. `IsUnauthorized` does not see that status.
+- AccountService helpers are in `internal/common/redfish/account.go`. `(*client).FindAccount` matches `UserName` exactly and returns `Account` (`URI`, `ETag`, `ID`, `Username`). The ETag is the response header, or `@odata.etag` when the header is empty. `SetAccountPassword` PATCHes `{"Password": ...}` and sets `If-Match` when the etag is non-empty. `ProbeLogin(ctx, endpoint, AccountCred)` is one Basic GET of `/redfish/v1/AccountService/Accounts/{id}`: no session and no redirects. `endpoint` is `scheme://host[:port]` with no userinfo. A non-2xx is `*rfHTTPError`; a 401 satisfies `IsUnauthorized`. Passwords are stripped from errors with `redact.Map` and a literal scrub. `AccountClient` is implemented by `*client` only. `authRetryBMC` does not forward it yet.
 - `allow_disruptive`, `allow_destructive` and `allow_credential_mutation` are **job-level** flags set at `job.start`, enforced by `evaluateRedfishPolicy`. The `maintenance_mode` gate runs **only in `StartJob`**, and only when the job is disruptive or destructive.
 - `flash_lock` engages automatically in `RedfishRequest` on any 2xx mutation to an `UpdateService` path (kernel.go about lines 934–981). `clearFlashLockIfMatch` clears the lock when `FlashTaskURI` is empty **or** equals the URI it was given, so an empty URI matches every `RedfishWaitTask` and the in-band clear `"inband:guest.exec"`. `RedfishRequest` takes a buffered `[]byte` body.
 - `eventlog.segmentMeta` already tracks `minSeq`, `maxSeq`, `minTS` and `maxTS`. Count-based `enforceRetentionLocked` must stay.
@@ -167,7 +168,7 @@ Design: `storage-and-secrets.md` §2.
 
 Design: `storage-and-secrets.md` §4 Phase 2.
 
-### 2.1 Redfish AccountService helper
+### 2.1 Redfish AccountService helper (done)
 - **Goal:** In `internal/common/redfish`:
   - `FindAccount(ctx, username)` returns the account URI and ETag.
   - `SetAccountPassword(ctx, uri, etag, password)` sends `PATCH {"Password": ...}` with `If-Match`.
