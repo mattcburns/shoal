@@ -57,6 +57,7 @@ type KernelOptions struct {
 	Secrets            secrets.Backend
 	Directory          directory.Store
 	NewBMC             redfish.Factory
+	ProbeLogin         func(ctx context.Context, cfg redfish.Config, accountURI string) error
 	NewSOLTransport    func(models.WatchSession) sol.Transport
 	OCRService         *ocr.Service
 	VirtualISOs        ReadObservedVirtualISORegistrar
@@ -117,6 +118,8 @@ type Kernel struct {
 	secrets         secrets.Backend
 	dir             directory.Store
 	newBMC          redfish.Factory
+	probeLogin      func(ctx context.Context, cfg redfish.Config, accountURI string) error
+	rotateBackoffs  []time.Duration
 	newSOLTransport func(models.WatchSession) sol.Transport
 	ocrSvc          *ocr.Service
 	virtualISOs     ReadObservedVirtualISORegistrar
@@ -167,6 +170,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if newBMC == nil {
 		newBMC = redfish.NewBMC
 	}
+	probeLogin := opts.ProbeLogin
+	if probeLogin == nil {
+		probeLogin = redfish.ProbeLogin
+	}
 	auth := opts.AuthMode
 	if auth == "" {
 		auth = "basic"
@@ -196,6 +203,8 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		secrets:         sec,
 		dir:             opts.Directory,
 		newBMC:          newBMC,
+		probeLogin:      probeLogin,
+		rotateBackoffs:  defaultRotateBackoffs,
 		newSOLTransport: opts.NewSOLTransport,
 		ocrSvc:          opts.OCRService,
 		virtualISOs:     opts.VirtualISOs,
@@ -327,6 +336,11 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 	recovered := 0
 	for _, orig := range orphans {
 		recovered++
+		rotationUnknown := false
+		if orig.RotationPending != nil {
+			rotationUnknown = k.reconcileInterruptedRotation(ctx, orig)
+		}
+
 		now := time.Now().UTC()
 		k.mu.Lock()
 		j := k.jobs[orig.ID]
@@ -338,6 +352,31 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 			_ = k.persistJobLocked(j)
 		}
 		k.mu.Unlock()
+
+		if rotationUnknown {
+			k.teardownJobEphemeral(orig.ID, orig.Mounts)
+			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "lease.orphan_recovered",
+				Severity: eventlog.SeverityCritical,
+				Summary:  "recovered orphaned job after interrupted password rotation; credential state unknown",
+				Data:     map[string]any{"credential_state_unknown": true},
+			})
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "job.failed",
+				Severity: eventlog.SeverityCritical,
+				Summary:  "credential_state_unknown: interrupted rotation could not verify old or new credential",
+				Data:     map[string]any{"reason": "credential_state_unknown"},
+			})
+			k.events.UnpinJob(orig.ID)
+			continue
+		}
 
 		if orig.FlashLock {
 			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
@@ -369,13 +408,20 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 				Summary:  "recovered orphaned job lease after daemon restart",
 				Data:     map[string]any{"cleanup_pending": cleanErr != nil},
 			})
+			failSummary := "job interrupted by daemon restart"
+			var failData map[string]any
+			if orig.RotationPending != nil {
+				failSummary = "interrupted_rotation: job interrupted during password rotation"
+				failData = map[string]any{"reason": "interrupted_rotation"}
+			}
 			_, _ = k.events.Append(ctx, eventlog.Event{
 				DeviceID: orig.DeviceID,
 				JobID:    orig.ID,
 				Source:   "lease",
 				Type:     "job.failed",
 				Severity: eventlog.SeverityError,
-				Summary:  "job interrupted by daemon restart",
+				Summary:  failSummary,
+				Data:     failData,
 			})
 			k.events.UnpinJob(orig.ID)
 		}
