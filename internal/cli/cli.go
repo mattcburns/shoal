@@ -80,6 +80,8 @@ func Run(args []string) int {
 		return cmdScript(args[1:])
 	case "bundle":
 		return cmdBundle(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -116,6 +118,7 @@ Primitives Kernel (CLI -> shoal serve):
   guidance   In-context memory: match | search | get | save | feedback
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
+  mcp        Stdio-to-HTTP MCP bridge: shoal mcp -api <url> [-token <tok>]
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -150,7 +153,7 @@ func cmdServe(args []string) int {
 	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 
-	srvAPI := api.New(cfg, log)
+	srvAPI := api.New(cfg, log).WithVersion(Version)
 	if cfg.PprofEnabled {
 		srvAPI.WithPprof()
 		log.Warn("pprof debug endpoints enabled at /debug/pprof/")

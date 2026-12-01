@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–4.4 are done. The next task is 5.1.
+**Progress:** 1.1–5.4 are done. The next task is 6.1.
 
 ## Scope
 
@@ -324,7 +324,7 @@ Design: `firmware-and-config.md` §2.1 (Push Mode).
 
 Design: `mcp-interface.md` §2, §4 and §5. The tool input schemas are fixed in **Appendix A**.
 
-### 5.1 Transport and `initialize`
+### 5.1 Transport and `initialize` (done)
 - **Goal:** `POST /mcp` behind `withAPIAuth`. Enabled when primitives are enabled, with the opt-out `SHOAL_MCP_ENABLED=false`.
   - JSON-RPC 2.0: single requests only (no batches). Return parse error -32700, invalid request -32600, unknown method -32601, invalid params -32602.
   - **`initialize` result:**
@@ -342,7 +342,7 @@ Design: `mcp-interface.md` §2, §4 and §5. The tool input schemas are fixed in
     - `GET /mcp` and `DELETE /mcp` return 405.
 - **Done when:** `mcp_test.go` covers initialize negotiation, ping, a notification returning 202, every JSON-RPC error code, 401 without a token, a bad `Origin`, a bad protocol header, 405 on GET, and the disabled flag.
 
-### 5.2 Tool registry, `tools/list` and result format
+### 5.2 Tool registry, `tools/list` and result format (done)
 - **Goal:**
   - Registry `tool{name, description, inputSchema, handler}`, plus `tools/list` and `tools/call`.
   - Every call returns `CallToolResult`:
@@ -366,13 +366,13 @@ Design: `mcp-interface.md` §2, §4 and §5. The tool input schemas are fixed in
   - Output passes through `redact`.
 - **Done when:** Tests with a dummy tool cover every error-code mapping, an unknown tool, bad arguments and enum rejection.
 
-### 5.3 Resources
+### 5.3 Resources (done)
 - **Goal:**
   - `resources/list`, `resources/templates/list` and `resources/read` for `shoal://scripts/{id}`, `shoal://guidance/{id}`, `shoal://jobs/{id}/trace` and `shoal://primitives/{name}`.
   - Add the missing `blob.pull-oci` entry to `primitives/spec.go`.
 - **Done when:** Tests cover each URI, an unknown URI (-32002), that `blob.pull-oci` resolves, and no secrets in the output.
 
-### 5.4 Stdio bridge
+### 5.4 Stdio bridge (done)
 - **Goal:** `shoal mcp -api <url> [-token <tok>]` (the token can also come from `SHOAL_API_TOKEN`). Reads newline-delimited JSON-RPC from stdin, POSTs each line, and writes the response line to stdout. A 202 produces no output. HTTP errors become a JSON-RPC error with the request id.
 - **Files:** `internal/cli/mcp_cmd.go`, a test, and registration in `cli.go`.
 - **Done when:** An `httptest` round-trip test passes, including the notification case and the server-down case.
