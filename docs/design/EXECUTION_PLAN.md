@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–6.9 are done. The next task is 7.1.
+**Progress:** 1.1–7.2 are done. Phase 8 is frozen.
 
 ## Scope
 
@@ -400,8 +400,8 @@ Implement each tool exactly as specified in **Appendix A**. Every task must:
 ---
 
 ## Phase 7 — Docs and sign-off (owns all status and `AGENTS.md` edits)
-- **7.1** Mark `storage-and-secrets.md` and `mcp-interface.md` as **Implemented**, and mark push mode implemented in `firmware-and-config.md`. Move them in the `AGENTS.md` design list. Add the `<ref>.enc` per-ref note to the secrets design table. Document the MCP endpoint and `shoal mcp` in `docs/`.
-- **7.2** Live KVM lab run:
+- **7.1 (done)** Mark `storage-and-secrets.md` and `mcp-interface.md` as **Implemented**, and mark push mode implemented in `firmware-and-config.md`. Move them in the `AGENTS.md` design list. Add the `<ref>.enc` per-ref note to the secrets design table. Document the MCP endpoint and `shoal mcp` in `docs/`.
+- **7.2 (done)** Live KVM lab run:
   - Start with `ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/rebuild-shoal.yml`, then `smoke-test.yml`.
   - Add rotate-password to the smoke test if `sushy-tools` supports AccountService PATCH, and push-firmware if it supports `UpdateService` push. Otherwise record each as unsupported in the lab README.
 

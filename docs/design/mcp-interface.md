@@ -1,6 +1,6 @@
 # Design: Streamable HTTP MCP Interface (`/mcp`) for Remote AI Agents
 
-**Status:** Proposed  
+**Status:** Implemented  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [../api.md](../api.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
 **Scope:** Exposing a pure-Go, zero-dependency **Model Context Protocol (MCP) Streamable HTTP** endpoint (`POST /mcp`) directly on `shoal serve` so remote, hosted, or sandboxed AI agents can operate bare-metal servers without installing the `shoal` CLI or writing custom REST glue.
 
