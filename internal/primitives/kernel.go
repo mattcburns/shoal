@@ -928,17 +928,7 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	jobCopy := cloneJob(j)
 	k.mu.Unlock()
 
-	bmc, err := k.openJobBMC(ctx, jobCopy)
-	if err != nil {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
-	}
-	defer func() { _ = bmc.Close(context.Background()) }()
-
-	rc, ok := bmc.(redfish.RawClient)
-	if !ok {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: BMC client does not implement RawClient", ErrHardware)
-	}
-	resp, err := rc.RawRequest(ctx, req)
+	resp, err := k.rawWithAuthRetry(ctx, jobCopy.BMCEndpoint, jobCopy.CredentialRef, req)
 	if err != nil {
 		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
 	}
@@ -1122,16 +1112,7 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 }
 
 func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (redfish.RawHTTPResponse, error) {
-	bmc, err := k.openJobBMC(ctx, j)
-	if err != nil {
-		return redfish.RawHTTPResponse{}, err
-	}
-	defer func() { _ = bmc.Close(context.Background()) }()
-	rc, ok := bmc.(redfish.RawClient)
-	if !ok {
-		return redfish.RawHTTPResponse{}, fmt.Errorf("BMC client lacks RawClient")
-	}
-	return rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
+	return k.rawWithAuthRetry(ctx, j.BMCEndpoint, j.CredentialRef, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
 }
 
 func isTerminalRedfishTaskState(st string) bool {
@@ -2170,31 +2151,6 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 
 func (k *Kernel) openJobBMC(ctx context.Context, j AgentJob) (redfish.BMC, error) {
 	return k.openBMCWith(ctx, j.BMCEndpoint, j.CredentialRef)
-}
-
-func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfish.BMC, error) {
-	user, pass := k.defBMCUser, k.defBMCPass
-	if credRef != "" && k.secrets != nil {
-		if c, err := k.secrets.Get(ctx, credRef); err == nil {
-			user, pass = c.Username, c.Password
-		}
-	}
-	bmc, err := k.newBMC(redfish.Config{
-		BaseURL:       bmcURL,
-		Username:      user,
-		Password:      pass,
-		AuthMode:      k.authMode,
-		TLSMode:       k.tlsMode,
-		CAFile:        k.caFile,
-		MaxConcurrent: 1,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := bmc.Open(ctx); err != nil {
-		return nil, err
-	}
-	return bmc, nil
 }
 
 func (k *Kernel) lookupDevice(ctx context.Context, ref string) (models.DeviceIdentity, bool, error) {

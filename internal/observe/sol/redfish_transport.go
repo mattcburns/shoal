@@ -56,31 +56,21 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 		return nil, fmt.Errorf("sol: redfish transport missing NewBMC factory")
 	}
 
-	var cred secrets.Credential
-	if t.CredentialRef != "" {
-		if t.Secrets == nil {
-			return nil, fmt.Errorf("sol: redfish transport has credential_ref but no secrets backend")
-		}
-		var err error
-		cred, err = t.Secrets.Get(ctx, t.CredentialRef)
-		if err != nil {
-			return nil, fmt.Errorf("sol: redfish transport: resolve credential_ref: %w", err)
-		}
-	}
-
-	bmc, err := t.NewBMC(redfish.Config{
-		BaseURL:  target,
-		Username: cred.Username,
-		Password: cred.Password,
-		AuthMode: t.AuthMode,
-		TLSMode:  t.TLSMode,
-		CAFile:   t.CAFile,
-	})
+	cred, err := t.resolveCred(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("sol: redfish transport: new bmc: %w", err)
+		return nil, err
 	}
-	if err := bmc.Open(ctx); err != nil {
-		return nil, fmt.Errorf("sol: redfish transport: open bmc: %w", err)
+	bmc, err := t.openBMC(ctx, target, cred)
+	if err != nil && redfish.IsUnauthorized(err) {
+		t.invalidateCred()
+		cred, err = t.resolveCred(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bmc, err = t.openBMC(ctx, target, cred)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	stream, err := bmc.OpenSOL(ctx, t.SystemID)
@@ -113,6 +103,52 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 		}
 	}()
 	return ch, nil
+}
+
+func (t *RedfishTransport) resolveCred(ctx context.Context) (secrets.Credential, error) {
+	if t.CredentialRef == "" {
+		return secrets.Credential{}, nil
+	}
+	if t.Secrets == nil {
+		return secrets.Credential{}, fmt.Errorf("sol: redfish transport has credential_ref but no secrets backend")
+	}
+	cred, err := t.Secrets.Get(ctx, t.CredentialRef)
+	if err != nil {
+		return secrets.Credential{}, fmt.Errorf("sol: redfish transport: resolve credential_ref: %w", err)
+	}
+	return cred, nil
+}
+
+func (t *RedfishTransport) invalidateCred() {
+	if t.CredentialRef == "" || t.Secrets == nil {
+		return
+	}
+	inv, ok := t.Secrets.(secrets.Invalidator)
+	if !ok {
+		return
+	}
+	inv.Invalidate(t.CredentialRef)
+}
+
+// openBMC dials target and Opens it. Open failures are wrapped, and
+// IsUnauthorized still unwraps a Redfish 401 so Open can retry once.
+func (t *RedfishTransport) openBMC(ctx context.Context, target string, cred secrets.Credential) (redfish.BMC, error) {
+	bmc, err := t.NewBMC(redfish.Config{
+		BaseURL:  target,
+		Username: cred.Username,
+		Password: cred.Password,
+		AuthMode: t.AuthMode,
+		TLSMode:  t.TLSMode,
+		CAFile:   t.CAFile,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sol: redfish transport: new bmc: %w", err)
+	}
+	if err := bmc.Open(ctx); err != nil {
+		_ = bmc.Close(context.Background())
+		return nil, fmt.Errorf("sol: redfish transport: open bmc: %w", err)
+	}
+	return bmc, nil
 }
 
 // Close cancels the scan loop and releases the SOL stream and BMC session.

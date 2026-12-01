@@ -419,15 +419,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 		}
 		return "https://" + raw
 	}
-	resolveCreds := func(credRef string) (string, string) {
-		user, pass := cfg.BMCUsername, cfg.BMCPassword
-		if credRef != "" && sec != nil {
-			if cred, err := sec.Get(ctx, credRef); err == nil {
-				user, pass = cred.Username, cred.Password
-			}
-		}
-		return user, pass
-	}
+	p.SetDefaultCreds(cfg.BMCUsername, cfg.BMCPassword)
 
 	if dir != nil {
 		if devs, err := dir.ListDevices(ctx); err == nil {
@@ -440,13 +432,12 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 				if id == "" || bmcURL == "" {
 					continue
 				}
-				user, pass := resolveCreds(d.CredentialRef)
 				_ = p.SetTarget(poll.Target{
-					DeviceID: id,
+					DeviceID:      id,
+					CredentialRef: d.CredentialRef,
+					Secrets:       sec,
 					BMC: redfish.Config{
 						BaseURL:  bmcURL,
-						Username: user,
-						Password: pass,
 						AuthMode: cfg.RedfishAuthMode,
 						TLSMode:  cfg.RedfishTLSMode,
 						CAFile:   cfg.RedfishCAFile,
@@ -461,14 +452,13 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 			if j.BMCEndpoint == "" || j.DeviceID == "" {
 				continue
 			}
-			user, pass := resolveCreds(j.CredentialRef)
 			_ = p.SetTarget(poll.Target{
-				DeviceID: j.DeviceID,
-				SystemID: j.SystemID,
+				DeviceID:      j.DeviceID,
+				SystemID:      j.SystemID,
+				CredentialRef: j.CredentialRef,
+				Secrets:       sec,
 				BMC: redfish.Config{
 					BaseURL:  j.BMCEndpoint,
-					Username: user,
-					Password: pass,
 					AuthMode: cfg.RedfishAuthMode,
 					TLSMode:  cfg.RedfishTLSMode,
 					CAFile:   cfg.RedfishCAFile,
