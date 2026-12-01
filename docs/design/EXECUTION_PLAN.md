@@ -36,18 +36,19 @@ go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd6
 
 - `secrets.Backend` (`Put`/`Get`/`Delete`, no `List`) is in `internal/common/secrets/secrets.go`. `ValidateRef` forbids `/`, `\`, NUL, `.` and `..`.
 - `openSecrets` (`internal/cli/directory.go`) builds `SHOAL_SECRETS_BACKEND` (`encrypted_file` by default, `vault`, or `exec`). `vault` and `exec` are wrapped in `Cached`. Misconfiguration fails startup. The kernel still defaults to `NewMemory()` when given nil.
-- `StartJob` writes `agcred-<jobID>` only for inline `bmc_username`/`bmc_password`. `releaseInlineCredential` is the only delete of that ref: the job must be terminal, the device must have no `cleanup_pending`, and `ErrNotFound` is success. Directory refs stay. Callers are `CompleteJob`, `CancelJob` after cleanup succeeds (not when cleanup fails or `flash_lock` skips it), the sweeper after `cleanup_pending` clears, and the end of each `ReconcileOrphans` iteration. `SHOAL_BMC_USERNAME`/`PASSWORD` are not copied into a per-job ref. A read-only `Put` fails `job.start` with `ErrValidation` (`register the credential externally`). Task 2.3 adds a `RotationPending` guard on the helper.
+- `StartJob` writes `agcred-<jobID>` only for inline `bmc_username`/`bmc_password`. `releaseInlineCredential` is the only delete of that ref: the job must be terminal, the device must have no `cleanup_pending`, and `ErrNotFound` is success. Directory refs stay. Callers are `CompleteJob`, `CancelJob` after cleanup succeeds (not when cleanup fails or `flash_lock` skips it), the sweeper after `cleanup_pending` clears, and the end of each `ReconcileOrphans` iteration. `SHOAL_BMC_USERNAME`/`PASSWORD` are not copied into a per-job ref. A read-only `Put` fails `job.start` with `ErrValidation` (`register the credential externally`).
 - Credential reads:
-  - `openBMCWith` (`internal/primitives/bmc_auth.go`) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It resolves the ref with `secrets.Get` and falls back to `defBMCUser`/`defBMCPass` when the ref is empty or `Get` fails. `dialBMC` retries `Open` once on `redfish.IsUnauthorized`: `Invalidate(ref)` when the backend implements `secrets.Invalidator`, then re-resolve and open again. A second 401 is returned. The returned client is `authRetryBMC`, which retries one later `IsUnauthorized` from `getJSON` the same way. Reopen calls `dialBMC`, so that second attempt does not retry again. `Invalidate` is a no-op when the backend does not implement `Invalidator` (memory, and unwrapped `encrypted_file`); the call still re-resolves and retries once. `Cached` implements `Invalidator`. Vault itself does not.
+  - `openBMCWith` (`internal/primitives/bmc_auth.go`) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It resolves the ref with `secrets.Get` and falls back to `defBMCUser`/`defBMCPass` when the ref is empty or `Get` fails. `dialBMC` retries `Open` once on `redfish.IsUnauthorized`: `Invalidate(ref)` when the backend implements `secrets.Invalidator`, then re-resolve and open again. A second 401 is returned. The returned client is `authRetryBMC`, which retries one later `IsUnauthorized` from `getJSON` (and `FindAccount`) the same way. Reopen calls `dialBMC`, so that second attempt does not retry again. `Invalidate` is a no-op when the backend does not implement `Invalidator` (memory, and unwrapped `encrypted_file`); the call still re-resolves and retries once. `Cached` implements `Invalidator`. Vault itself does not.
   - `rawWithAuthRetry` is what `RedfishRequest` and `RedfishWaitTask` (`pollTaskOnce`) use. A `RawRequest` 401 is `StatusCode == 401` with a nil error, so `IsUnauthorized` does not see it. The helper invalidates, reopens through `openBMCWith`, and retries that call once. The second 401 is returned as a status code. `authRetryBMC.RawRequest` does not retry.
   - `BlobPut` (kernel.go about line 1149) expands `{{secret:}}` placeholders. It does not open a BMC, invalidate the cache, or retry.
-  - SOL (`internal/observe/sol/redfish_transport.go`) builds its own client and does not use `openBMCWith`. On an unauthorized `Open` only (not `OpenSOL`), it invalidates, re-resolves, and retries `Open` once. A second 401 is returned. `openBMC` wraps a constructor failure as `sol: redfish transport: new bmc:` and an `Open` failure as `sol: redfish transport: open bmc:`.
+  - SOL (`internal/observe/sol/redfish_transport.go`) builds its own client and does not use `openBMCWith`. When `CredentialRef` is empty it falls back to `DefaultUsername`/`DefaultPassword` (`SHOAL_BMC_*` wired via `sol.RedfishSOLConfig`). On an unauthorized `Open` only (not `OpenSOL`), it invalidates, re-resolves, and retries `Open` once. A second 401 is returned. `openBMC` wraps a constructor failure as `sol: redfish transport: new bmc:` and an `Open` failure as `sol: redfish transport: open bmc:`.
   - `seedPollTargets` (`internal/cli/cli.go`) runs at startup and again every 30s. It stores `CredentialRef` and the serve secrets backend on `poll.Target`. `SetDefaultCreds` holds `SHOAL_BMC_*`. `SetTarget` clears `BMC.Username` and `BMC.Password` (either field alone is treated as an explicit credential). `PollOnce` resolves the ref when `Get` succeeds, then an in-flight username or password, then those defaults. On `IsUnauthorized` from `Open`, `ListSEL`, `ListSensors`, `ListFirmware`, or `GetSystem`, it invalidates and retries that cycle once, before any telemetry write. `POST /v1/devices/{id}/poll` still accepts `bmc_password`; `devicePoll` uses it for that call only when the seeded target has no ref, and does not store it.
 - Redfish 401 shape. `SHOAL_REDFISH_AUTH_MODE` defaults to `basic`. `*rfHTTPError` is unexported. `redfish.IsUnauthorized` unwraps it when the status is 401. `redfish.UnauthorizedError` returns that error for tests.
   - `client.Open` GETs `/redfish/v1/`. In basic mode (the default) that GET carries the password, and a rejection returns from `Open` as a wrapped `*rfHTTPError` (`redfish: connect:`). In session mode the GET is unauthenticated and the same error type comes back from `createSession` (`redfish: create session:`, then the connect wrap).
   - Later `getJSON` callers (`GetSystem`, `DiscoverMap`, `ListSEL`, and the other inventory calls) return that error **after** `Open` has succeeded, when the service root allowed the first GET.
   - `RawRequest` / `doRawOnce` returns `StatusCode: 401` and a nil error. `IsUnauthorized` does not see that status.
-- AccountService helpers are in `internal/common/redfish/account.go`. `(*client).FindAccount` matches `UserName` exactly and returns `Account` (`URI`, `ETag`, `ID`, `Username`). The ETag is the response header, or `@odata.etag` when the header is empty. `SetAccountPassword` PATCHes `{"Password": ...}` and sets `If-Match` when the etag is non-empty. `ProbeLogin(ctx, endpoint, AccountCred)` is one Basic GET of `/redfish/v1/AccountService/Accounts/{id}`: no session and no redirects. `endpoint` is `scheme://host[:port]` with no userinfo. A non-2xx is `*rfHTTPError`; a 401 satisfies `IsUnauthorized`. Passwords are stripped from errors with `redact.Map` and a literal scrub. `AccountClient` is implemented by `*client` only. `authRetryBMC` does not forward it yet.
+- AccountService helpers are in `internal/common/redfish/account.go`. `(*client).FindAccount` matches `UserName` exactly and returns `Account` (`URI`, `ETag`, `ID`, `Username`). The ETag is the response header, or `@odata.etag` when the header is empty. `SetAccountPassword` PATCHes `{"Password": ...}` and sets `If-Match` when the etag is non-empty. `ProbeLogin(ctx, cfg, accountURI)` verifies `cfg.Username`/`cfg.Password` against `accountURI` on `cfg.BaseURL` (no userinfo, no redirects), honoring `cfg.TLSMode`, `cfg.CAFile`, and `cfg.AuthMode` (`basic` GET or `session` login + GET + immediate session `DELETE`). A non-2xx is `*rfHTTPError`; a 401 satisfies `IsUnauthorized`. Passwords are stripped from errors with `redact.Map` and a literal scrub. `AccountClient` is implemented by `*client` and forwarded by `authRetryBMC` (`FindAccount` retries once on 401; `SetAccountPassword` does not auto-retry).
+- `secrets.Exec` maps exit `66` (`EX_NOINPUT`) to `secrets.ErrNotFound` (idempotent on `Delete`) and exit `78` (`EX_CONFIG`) to `secrets.ErrNotImplemented`. `writePrimitiveErr` maps `secrets.ErrNotImplemented` to HTTP `501`, and `requiresAPIAuth` (`internal/api/auth.go`) already covers `/v1/*`, `/mcp`, and `/debug/pprof/*`.
 - `evaluateRedfishPolicy` rejects mutations on `/AccountService/Accounts/{id}` whose body sets a `Password` field (`policy_blocked: use redfish.rotate-password`) before the AccountService allow return. The match is a JSON key named `Password` (any case, including `\u` escapes) or a raw `Password` field; `PasswordChangeRequired` and `MinPasswordLength` are not that field. Other AccountService mutations require only `allow_credential_mutation` and return without checking `allow_disruptive`. `redfish.rotate-password` is in the primitive catalog (`-job`, `-generate` default or `-from-secret <blob_id>`, optional `-length`). The kernel method is task 2.3; the CLI and HTTP handlers are task 2.5.
 - `allow_disruptive`, `allow_destructive` and `allow_credential_mutation` are **job-level** flags set at `job.start`, enforced by `evaluateRedfishPolicy`. The `maintenance_mode` gate runs **only in `StartJob`**, and only when the job is disruptive or destructive. Credential-only jobs therefore skip that gate.
 - `flash_lock` engages automatically in `RedfishRequest` on any 2xx mutation to an `UpdateService` path (kernel.go about lines 934–981). `clearFlashLockIfMatch` clears the lock when `FlashTaskURI` is empty **or** equals the URI it was given, so an empty URI matches every `RedfishWaitTask` and the in-band clear `"inband:guest.exec"`. `RedfishRequest` takes a buffered `[]byte` body.
@@ -102,7 +103,7 @@ Design: `storage-and-secrets.md` §2.
   - `get <ref>`: JSON `{"username","password"}` on stdout.
   - `put <ref>`: JSON on **stdin only**.
   - `delete <ref>`.
-  - Exit code 78 maps to a new exported `secrets.ErrNotImplemented`.
+  - Exit code 66 (`EX_NOINPUT`) maps to `secrets.ErrNotFound` (idempotent on `Delete`); exit code 78 (`EX_CONFIG`) maps to `secrets.ErrNotImplemented`.
 - **Files:** `exec.go` and `exec_test.go`. Use the `os.Args[0]` re-exec helper pattern so it works on Windows.
 - **Done when:** Tests cover success, timeout, nonzero exit, exit 78, invalid JSON, and that the password never appears in argv or env.
 
@@ -138,8 +139,7 @@ Design: `storage-and-secrets.md` §2.
   - It deletes `job.CredentialRef` only when that ref is `agcred-<job.ID>`, the job is terminal, and the device has no `cleanup_pending`. `ErrNotFound` is fine. Directory refs (`bmc-<id>` and anything else) stay.
   - **Inline credentials** (`bmc_username`/`bmc_password` in `job.start`): keep writing `agcred-<jobID>` so crash recovery can still eject media. Call the helper from `CompleteJob`, from `CancelJob` when cleanup succeeded, from the `cleanup_pending` sweeper after cleanup succeeds, and at the **end** of each `ReconcileOrphans` iteration.
   - If `Put` returns `ErrNotImplemented` (read-only backend), `job.start` fails with a validation error telling the operator to register the credential externally.
-  - **Default credentials** (`SHOAL_BMC_USERNAME`/`PASSWORD`): stop copying them into a per-job ref. `openBMCWith` already uses `defBMCUser`/`defBMCPass` when the ref is empty. Leave that fallback as it is.
-  - Task 2.3 adds a `RotationPending` guard to this helper. Do not add a second delete on the fail path.
+  - **Default credentials** (`SHOAL_BMC_USERNAME`/`PASSWORD`): stop copying them into a per-job ref. `openBMCWith`, `poller`, and `sol.RedfishTransport` apply `defBMCUser`/`defBMCPass` when the ref is empty.
 - **Files:** `internal/primitives/kernel.go` and the kernel tests.
 - **Done when:** Tests cover:
   - deleted on complete and on cancel
@@ -173,8 +173,8 @@ Design: `storage-and-secrets.md` §4 Phase 2.
 - **Goal:** In `internal/common/redfish`:
   - `FindAccount(ctx, username)` returns the account URI and ETag.
   - `SetAccountPassword(ctx, uri, etag, password)` sends `PATCH {"Password": ...}` with `If-Match`.
-  - `ProbeLogin(ctx, endpoint, cred)` does a single authenticated `GET /redfish/v1/AccountService/Accounts/{id}`.
-- **Done when:** A mock-BMC test passes, and the password is absent from all errors and logs (use `internal/common/redact`).
+  - `ProbeLogin(ctx, cfg, accountURI)` verifies `cfg.Username`/`cfg.Password` against `accountURI`, honoring `cfg.TLSMode`, `cfg.CAFile`, and `cfg.AuthMode` (`basic` GET or `session` login + GET + immediate session logout).
+- **Done when:** A mock-BMC test passes (including `insecure`/`custom_ca` TLS and `session` mode), and the password is absent from all errors and logs (use `internal/common/redact`).
 
 ### 2.2 Policy change, spec and raw-PATCH guard (done)
 - **Goal:**
@@ -197,13 +197,13 @@ Design: `storage-and-secrets.md` §4 Phase 2.
     - Alphabet `A-Z a-z 0-9` plus `-_.~`.
     - Length 20 by default (accepted range 12–64).
     - At least one upper-case letter, one lower-case letter, one digit and one symbol.
-  - **`from_secret`:** a blobstore id created with `blob put -secret` (RAM-only), containing JSON `{"password":"..."}`. The username never changes.
+  - **`from_secret`:** a blobstore id created with `blob put -secret` (RAM-only), containing JSON `{"password":"..."}`. Reject non-RAM blobs (`!res.Meta.EphemeralRAM`) and blobs owned by another job (`res.Meta.JobID != "" && res.Meta.JobID != jobID`). The username never changes.
   - The new password **never** appears in the job result, events, PlanLedger, trace attributes or logs.
 - **Steps:**
-  1. **Pre-check:** caller holds the lease and `allow_credential_mutation`. Resolve the old credential from `job.CredentialRef`. Call `FindAccount`.
-  2. **Write pending:** `Put("<ref>.pending", newCred)`, then persist on the job record `RotationPending{Ref, PendingRef, AccountURI, StartedAt}` with `persistJobLocked`. **Both must succeed before step 3.**
+  1. **Pre-check:** caller holds the lease and `allow_credential_mutation`. Require a **durable** `job.CredentialRef`: reject empty `job.CredentialRef` (env-var default only) and ephemeral `agcred-*` inline refs with `ErrValidation` (`register a durable device credential before rotating password`) so a generated password can never be written to an ephemeral ref that `CompleteJob` deletes. Resolve the old credential from `job.CredentialRef`. Call `FindAccount`.
+  2. **Write pending:** `Put("<ref>.pending", newCred)`, then persist on the job record `RotationPending{Ref, PendingRef, AccountURI, StartedAt}` with `persistJobLocked`. **Both must succeed before step 3.** If `Put` returns `secrets.ErrNotImplemented`, return it directly so the API returns HTTP `501`.
   3. **PATCH:** call `SetAccountPassword` using the old credential.
-  4. **Verify:** `ProbeLogin` with the new credential.
+  4. **Verify:** `ProbeLogin(ctx, cfg, accountURI)` with the new credential, passing the Kernel's `TLSMode`, `CAFile`, and `AuthMode`.
   5. **Commit:** `Put(ref, newCred)`, then `Delete(pendingRef)`, clear `RotationPending`, call `Invalidate(ref)`, and emit `credential.rotated` (data: ref and account URI only).
 - **Outcomes:**
 
@@ -215,27 +215,30 @@ Design: `storage-and-secrets.md` §4 Phase 2.
 | D. Process dies after step 2 | Handled by reconcile (task 2.4) | — |
 | E. Neither credential works | **Delete nothing.** Keep both refs and the marker. Emit a critical `credential.rotation_unknown` event. Fail the job with reason `credential_state_unknown`. | Operator must intervene. |
 
-  - **`releaseInlineCredential`:** teach the task 1.8 helper to return immediately while `RotationPending` is set. Case E fails the job with the marker still set, so an inline `agcred-<jobID>` survives. Directory refs were never deleted by that helper.
   - **Invariant:** the pending ref is deleted **only** after the old credential is proven to work or the new one is committed.
   - **Lockout:** total failed logins per rotation must stay at 5 or fewer, to avoid BMC account lockout. No retry loops beyond the table above.
-- **Done when:** A mock-BMC test exists for each of cases A, B (each sub-branch), C (late success and give-up), E and the happy path. Each test asserts the backend state and that no password leaks. The case E test uses an inline `agcred-<jobID>` and shows both refs still present after the job is failed.
+- **Done when:** A mock-BMC test exists for each of cases A, B (each sub-branch), C (late success and give-up), E, the happy path, rejection of empty/`agcred-*` refs, and rejection of non-RAM `-from-secret` blobs. Each test asserts the backend state and that no password leaks.
 
 ### 2.4 Startup reconcile of interrupted rotations
-- **Goal:** Extend `ReconcileOrphans`. Run this pass **before** the task 1.8 `releaseInlineCredential` call, and do not call that helper from the line that marks the orphan failed. The job is already terminal there, so a delete at that point removes `agcred-<jobID>` before the probes run.
-  - For any job with `RotationPending`:
-    - probe the pending credential once; if it works, commit
-    - otherwise probe the old credential once; if it works, delete the pending ref and clear the marker
-    - otherwise apply case E (marker stays, so `releaseInlineCredential` no-ops)
+- **Goal:** Extend `ReconcileOrphans`. Run rotation reconciliation **before** `cleanupJobBMC` (and before `releaseInlineCredential`) so `cleanupJobBMC` never dials the BMC with a stale credential and burns lockout attempts before the probes run. Leave already-terminal Case E jobs untouched across restarts so restarts do not re-probe and trigger account lockout.
+  - For any non-terminal orphaned job with `RotationPending`:
     - if the credential stored at `ref` already equals the credential stored at `pendingRef` (crash after the commit `Put`, not equal ref strings), just delete the pending ref and clear the marker
-    - In all cases, mark the job failed with reason `interrupted_rotation` unless it is already terminal.
-  - Call `releaseInlineCredential` only after this pass.
-- **Done when:** Tests cover a crash after step 2 (BMC unchanged), a crash after step 3 (BMC changed), a crash mid-commit, and neither credential working. The last one keeps the inline `agcred-<jobID>` and the pending ref.
+    - otherwise probe the pending credential once via `ProbeLogin(ctx, cfg, rp.AccountURI)`; if it works, commit
+    - otherwise probe the old credential once; if it works, delete the pending ref and clear the marker
+    - otherwise apply case E (keep both refs and marker, emit `credential.rotation_unknown`, skip `cleanupJobBMC`)
+    - Mark the job failed with reason `interrupted_rotation` (or `credential_state_unknown` for case E).
+  - Then run the existing `cleanupJobBMC` / `teardownJobEphemeral` / `releaseInlineCredential` steps when not in case E.
+- **Done when:** Tests cover a crash after step 2 (BMC unchanged), a crash after step 3 (BMC changed), a crash mid-commit, and neither credential working (both durable ref and `<ref>.pending` kept, `cleanupJobBMC` skipped, and an already-terminal Case E job is not re-probed on a subsequent restart).
 
 ### 2.5 CLI and HTTP surface
 - **Goal:**
   - `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob_id>] [-length N]`. There is **no** per-call permission flag; the job must be started with `-allow-credential-mutation`.
   - `POST /v1/agent/jobs/{id}/redfish/rotate-password` returns `{ "rotated": true, "latest_seq": N }`.
-- **Done when:** CLI and API tests pass, the help text is updated, and 501 is returned if the backend is read-only.
+- **Done when:** CLI and API tests pass, the help text is updated, and 501 is returned if the backend is read-only (`writePrimitiveErr` already maps `secrets.ErrNotImplemented` to 501).
+
+### 2.6 Script runner support for `redfish.rotate-password`
+- **Goal:** Add `redfish.rotate-password` to `prompts/schemas/script.v1.json` (enum), `script/validate.go` (`allowedPrimitives` and a `credentialMutationPrimitives` map requiring `capabilities.allow_credential_mutation`), and `script/runner.go` (`execStep`). Step fields: `generate` (bool, default true), `from_secret` (blob id), `length` (int).
+- **Done when:** The validator accepts a rotate-password script with `capabilities.allow_credential_mutation: true`, rejects it without that capability, and a runner test with a fake/mock BMC rotates the password without leaking it into `RunResult.Vars`.
 
 ---
 
@@ -292,7 +295,7 @@ Design: `firmware-and-config.md` §2.1 (Push Mode).
   - Refactor the policy check and the post-mutation event and `flash_lock` block out of `RedfishRequest` (kernel.go about lines 934–981) into shared helpers. No behaviour change: the existing tests must pass unchanged.
   - Add `Kernel.PushFirmware(ctx, jobID, blobID, targets)`:
     - Uses the same policy check. A POST to `UpdateService` requires `allow_disruptive`.
-    - Opens the blob with `os.Open` through the blobstore.
+    - Pin the blob (`k.blobs.Pin(jobID, blobID)`) and open it with `os.Open(res.DiskPath)` (falling back to `bytes.NewReader(res.RAMData)` when `DiskPath` is empty) so LRU eviction cannot delete it mid-stream.
     - Engages `flash_lock` **before** streaming with `FlashTaskURI` set to the sentinel `push-pending`. An empty URI matches every caller of `clearFlashLockIfMatch` (`RedfishWaitTask` and the in-band `"inband:guest.exec"` clear), so a concurrent wait during the stream would drop the lock.
     - On 2xx, replace the sentinel with the real task URI. If the BMC returns no task URI, set `FlashTaskURI` to `""` only after the push call has returned, which is the existing match-any behaviour for a `SimpleUpdate` that had no `Location`.
     - On push failure, release the lock directly. Do not leave the sentinel or an empty URI behind.
@@ -312,7 +315,7 @@ Design: `firmware-and-config.md` §2.1 (Push Mode).
 - **Done when:** CLI and API tests pass and the help text is updated.
 
 ### 4.4 Script runner support
-- **Goal:** Add `redfish.push-firmware` to the schema enum, `allowedPrimitives`, `disruptivePrimitives` and the runner `execStep` switch. Step fields: `blob` and `targets`. Output: `task_uri`, usable by a following `redfish.wait-task` step.
+- **Goal:** Add `redfish.push-firmware` to the schema enum, `allowedPrimitives`, `disruptivePrimitives` and the runner `execStep` switch. Step fields: `blob_id` and `targets`. Output: `task_uri`, usable by a following `redfish.wait-task` step.
 - **Done when:** The validator accepts a push-then-wait script and rejects it without `allow_disruptive`. A runner test with a fake kernel runs both steps in order.
 
 ---
@@ -350,13 +353,14 @@ Design: `mcp-interface.md` §2, §4 and §5. The tool input schemas are fixed in
 
 | Kernel error | `code` |
 |---|---|
-| `ErrPolicyBlocked` | `policy_blocked` |
+| `ErrPolicyBlocked` / `script.ErrBuiltinReadOnly` | `policy_blocked` |
 | `ErrLeaseConflict` | `lease_conflict` |
-| context deadline | `timeout` |
+| `ErrTimeout` / `context.DeadlineExceeded` | `timeout` |
 | `ErrHardware` | `hardware_error` |
-| draining | `draining` |
-| `ErrValidation` / bad arguments | `invalid_argument` |
-| not found | `not_found` |
+| `ErrDraining` | `draining` |
+| `ErrValidation` / `script.ErrValidation` / bad arguments | `invalid_argument` |
+| `ErrNotFound` / `script.ErrNotFound` | `not_found` |
+| `secrets.ErrNotImplemented` | `not_implemented` |
 
   - Unknown tool name returns JSON-RPC -32602. Argument validation is a minimal hand-rolled check of required fields, types and enums.
   - Output passes through `redact`.
@@ -420,7 +424,7 @@ Conventions:
 
 | # | Tool | Inputs | Calls |
 |---|---|---|---|
-| 1 | `device_list` | `lifecycle_state?`, `tag?` | `directory.ListDevices` (filter in handler). Returns `id, vendor, model, lifecycle_state, maintenance_mode, cleanup_pending` per device. |
+| 1 | `device_list` | `lifecycle_state?`, `vendor?` | `directory.ListDevices` (filter in handler). Returns `id, name, serial, vendor, model, lifecycle_state, maintenance_mode, cleanup_pending` per device. |
 | 2 | `device_set_state` | `device_id`, `state?` (`enroll\|manageable\|available\|active\|rescue`), `maintenance_mode?` (bool), `maintenance_reason?`. At least one of `state` / `maintenance_mode` is required. | Shared helper from `handlePatchDeviceState` |
 | 3 | `script_list` | `tag?`, `match_job?` (job id: match on the job's fingerprint tags and intent) | `scriptStore.List(tag)` / `scriptStore.Match(tags, intent, limit)` |
 | 4 | `script_run` | `script_id`, `device_id`, `params?` (object), `on_error?` (`pause\|cleanup_and_fail`), `dry_run?`, `maintenance_override?`, `idempotency_key?`, `serial_target?` | `scriptRunner.Run(script.RunRequest)` |
