@@ -15,6 +15,7 @@ import (
 	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -108,6 +109,8 @@ func writePrimitiveErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, primitives.ErrDraining):
 		w.Header().Set("Retry-After", "30")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "draining"})
+	case errors.Is(err, secrets.ErrNotImplemented):
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": err.Error(), "code": "not_implemented"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
 	}

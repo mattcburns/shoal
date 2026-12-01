@@ -698,3 +698,37 @@ func TestInlineCredentialDiscardedWhenLeaseAppearsDuringPut(t *testing.T) {
 	}
 	assertNoSecretMaterial(t, k, pw)
 }
+
+func TestDefaultCredentialsReachRedfishSOLWithoutBackend(t *testing.T) {
+	ctx := context.Background()
+	const pw = "pw-default-sol-sentinel"
+	dir := directory.NewMemory()
+	putLifeDevice(t, dir, "node-sol-def", "")
+	sec := &countingSecrets{}
+	fake := redfish.NewFake()
+	fake.SOLStream = redfish.NewFakeSOLLines(redfish.SOLConnectSSH, "login:")
+	bmc := &bmcScript{fake: fake}
+	k := newLifeKernel(t, "", dir, sec, bmc.open, "root", pw)
+
+	res, err := k.StartJob(ctx, StartJobInput{
+		DeviceID: "node-sol-def",
+		Intent:   "attach console with default creds",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = k.CancelJob(ctx, res.Job.ID, "done") }()
+
+	bmc.resetSeen()
+	callsBefore := sec.Calls()
+	if _, err := k.ConsoleRead(ctx, res.Job.ID, 0, 10, ""); err != nil {
+		t.Fatalf("ConsoleRead: %v", err)
+	}
+	if !bmc.sawPassword(pw) {
+		t.Fatal("Redfish SOL did not receive default BMC password")
+	}
+	if sec.Calls() != callsBefore {
+		t.Fatalf("ConsoleRead called secrets backend %d times, want 0", sec.Calls()-callsBefore)
+	}
+	assertNoSecretMaterial(t, k, pw)
+}

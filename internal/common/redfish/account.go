@@ -24,18 +24,10 @@ type Account struct {
 	URI string
 	// ETag is the account ETag header, or @odata.etag when the header is empty.
 	ETag string
-	// ID is the account Id used by ProbeLogin.
+	// ID is the account Id.
 	ID string
 	// Username is the UserName property that matched.
 	Username string
-}
-
-// AccountCred is the identity ProbeLogin presents to one account.
-// Password is never written to an error or a log.
-type AccountCred struct {
-	Username  string
-	Password  string
-	AccountID string
 }
 
 // AccountClient is the AccountService capability of an open BMC client.
@@ -158,54 +150,189 @@ func (c *client) SetAccountPassword(ctx context.Context, uri, etag, password str
 	return nil
 }
 
-// ProbeLogin checks cred with one Basic-authenticated GET of
-// /redfish/v1/AccountService/Accounts/{id}. It does not create a session.
-// endpoint is the BMC base URL (scheme://host[:port]). A 401 satisfies
-// IsUnauthorized. The password is never included in the error.
-func ProbeLogin(ctx context.Context, endpoint string, cred AccountCred) error {
-	if strings.TrimSpace(cred.Username) == "" {
+// ProbeLogin checks cfg's Username and Password against accountURI on cfg.BaseURL,
+// honoring cfg.TLSMode, cfg.CAFile, and cfg.AuthMode ("basic" default, or
+// "session" with immediate session logout). Redirects are not followed.
+// A 401 satisfies IsUnauthorized. The password is never included in the error.
+func ProbeLogin(ctx context.Context, cfg Config, accountURI string) error {
+	username := strings.TrimSpace(cfg.Username)
+	if username == "" {
 		return fmt.Errorf("redfish: probe: username is required")
 	}
-	if cred.Password == "" {
+	if cfg.Password == "" {
 		return fmt.Errorf("redfish: probe: password is required")
 	}
-	accountID := strings.TrimSpace(cred.AccountID)
-	if accountID == "" || accountID == "." || accountID == ".." || strings.ContainsAny(accountID, "/\\\x00") {
-		return fmt.Errorf("redfish: probe: invalid account id")
+	acctPath, err := probeAccountPath(accountURI)
+	if err != nil {
+		return err
 	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return fmt.Errorf("redfish: probe: invalid endpoint")
+	origin, err := probeOrigin(cfg.BaseURL)
+	if err != nil {
+		return err
+	}
+	authMode := strings.ToLower(strings.TrimSpace(cfg.AuthMode))
+	if authMode == "" {
+		authMode = "basic"
+	}
+	if authMode != "basic" && authMode != "session" {
+		return fmt.Errorf("redfish: probe: unknown auth mode")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	accountURL := u.Scheme + "://" + u.Host + "/redfish/v1/AccountService/Accounts/" + url.PathEscape(accountID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, accountURL, nil)
+
+	transport, err := newHTTPTransport(cfg.TLSMode, cfg.CAFile)
 	if err != nil {
-		return fmt.Errorf("redfish: probe: invalid endpoint")
+		return scrubErr(err, cfg.Password)
 	}
-	req.Header.Set("Accept", "application/json")
-	req.SetBasicAuth(cred.Username, cred.Password)
-	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
-	client := &http.Client{
-		Timeout:   probeLoginTimeout,
+	timeout := cfg.RequestTimeout
+	if timeout <= 0 {
+		timeout = probeLoginTimeout
+	}
+	httpClient := &http.Client{
+		Timeout:   timeout,
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Do(req)
+
+	if authMode == "session" {
+		return probeSessionLogin(ctx, httpClient, origin, acctPath, username, cfg.Password)
+	}
+	return probeBasicLogin(ctx, httpClient, origin+acctPath, username, cfg.Password)
+}
+
+func probeAccountPath(accountURI string) (string, error) {
+	p := strings.TrimSpace(accountURI)
+	if p == "" || strings.ContainsAny(p, "?#\\\x00") || strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+		return "", fmt.Errorf("redfish: probe: invalid account uri")
+	}
+	clean, err := validateRedfishSubPath(p)
+	if err != nil || !strings.HasPrefix(clean, "/redfish/") {
+		return "", fmt.Errorf("redfish: probe: invalid account uri")
+	}
+	return clean, nil
+}
+
+func probeOrigin(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return "", fmt.Errorf("redfish: probe: invalid endpoint")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("redfish: probe: invalid endpoint")
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+func probeBasicLogin(ctx context.Context, httpClient *http.Client, accountURL, username, password string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, accountURL, nil)
 	if err != nil {
-		return scrubErr(err, cred.Password)
+		return fmt.Errorf("redfish: probe: invalid endpoint")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.SetBasicAuth(username, password)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return scrubErr(err, password)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	return accountStatusError(http.MethodGet, accountURL, resp.StatusCode, body, cred.Password)
+	return accountStatusError(http.MethodGet, accountURL, resp.StatusCode, body, password)
+}
+
+func probeSessionLogin(ctx context.Context, httpClient *http.Client, origin, acctPath, username, password string) error {
+	rootURL := origin + "/redfish/v1/"
+	rootReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rootURL, nil)
+	if err != nil {
+		return fmt.Errorf("redfish: probe: invalid endpoint")
+	}
+	rootReq.Header.Set("Accept", "application/json")
+	rootResp, err := httpClient.Do(rootReq)
+	if err != nil {
+		return scrubErr(err, password)
+	}
+	rootBody, _ := io.ReadAll(io.LimitReader(rootResp.Body, 1<<20))
+	_ = rootResp.Body.Close()
+	if rootResp.StatusCode < 200 || rootResp.StatusCode >= 300 {
+		return accountStatusError(http.MethodGet, rootURL, rootResp.StatusCode, rootBody, password)
+	}
+	var root rfServiceRoot
+	if err := json.Unmarshal(rootBody, &root); err != nil {
+		return scrubErr(fmt.Errorf("redfish: probe: decode service root: %w", err), password)
+	}
+	sessionsRaw := strings.TrimSpace(root.Links.Sessions.ODataID)
+	if sessionsRaw == "" {
+		return fmt.Errorf("redfish: service root did not advertise a Sessions link (Links.Sessions)")
+	}
+	sessionsPath, err := canonicalRedfishPath(sessionsRaw)
+	if err != nil {
+		return fmt.Errorf("redfish: probe: invalid sessions path")
+	}
+
+	loginPayload, err := json.Marshal(map[string]string{"UserName": username, "Password": password})
+	if err != nil {
+		return fmt.Errorf("redfish: probe: encode session login")
+	}
+	sessionsURL := origin + sessionsPath
+	loginReq, err := http.NewRequestWithContext(ctx, http.MethodPost, sessionsURL, bytes.NewReader(loginPayload))
+	if err != nil {
+		return fmt.Errorf("redfish: probe: invalid endpoint")
+	}
+	loginReq.Header.Set("Accept", "application/json")
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp, err := httpClient.Do(loginReq)
+	if err != nil {
+		return scrubErr(err, password)
+	}
+	loginBody, _ := io.ReadAll(io.LimitReader(loginResp.Body, 1<<20))
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode < 200 || loginResp.StatusCode >= 300 {
+		return accountStatusError(http.MethodPost, sessionsURL, loginResp.StatusCode, loginBody, password)
+	}
+	token := strings.TrimSpace(loginResp.Header.Get("X-Auth-Token"))
+	if token == "" || strings.ContainsAny(token, "\r\n") {
+		return fmt.Errorf("redfish: create session: no X-Auth-Token in response")
+	}
+	if loc := strings.TrimSpace(loginResp.Header.Get("Location")); loc != "" {
+		if sessPath, err := canonicalRedfishPath(loc); err == nil {
+			defer func() {
+				delCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				delReq, derr := http.NewRequestWithContext(delCtx, http.MethodDelete, origin+sessPath, nil)
+				if derr != nil {
+					return
+				}
+				delReq.Header.Set("X-Auth-Token", token)
+				if delResp, derr := httpClient.Do(delReq); derr == nil {
+					_ = delResp.Body.Close()
+				}
+			}()
+		}
+	}
+
+	accountURL := origin + acctPath
+	acctReq, err := http.NewRequestWithContext(ctx, http.MethodGet, accountURL, nil)
+	if err != nil {
+		return fmt.Errorf("redfish: probe: invalid endpoint")
+	}
+	acctReq.Header.Set("Accept", "application/json")
+	acctReq.Header.Set("X-Auth-Token", token)
+	acctResp, err := httpClient.Do(acctReq)
+	if err != nil {
+		return scrubErr(err, password)
+	}
+	defer func() { _ = acctResp.Body.Close() }()
+	acctBody, _ := io.ReadAll(io.LimitReader(acctResp.Body, 1<<20))
+	if acctResp.StatusCode >= 200 && acctResp.StatusCode < 300 {
+		return nil
+	}
+	return accountStatusError(http.MethodGet, accountURL, acctResp.StatusCode, acctBody, password, token)
 }
 
 func (a *rfAPI) accountMembers(ctx context.Context, first string) ([]string, error) {

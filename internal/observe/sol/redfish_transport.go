@@ -30,8 +30,11 @@ type RedfishTransport struct {
 	SystemID string
 
 	// Secrets resolves CredentialRef into a username/password at Open time.
-	Secrets       secrets.Backend
-	CredentialRef string
+	// DefaultUsername and DefaultPassword apply only when CredentialRef is empty.
+	Secrets         secrets.Backend
+	CredentialRef   string
+	DefaultUsername string
+	DefaultPassword string
 
 	mu       sync.Mutex
 	bmc      redfish.BMC
@@ -107,7 +110,7 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 
 func (t *RedfishTransport) resolveCred(ctx context.Context) (secrets.Credential, error) {
 	if t.CredentialRef == "" {
-		return secrets.Credential{}, nil
+		return secrets.Credential{Username: t.DefaultUsername, Password: t.DefaultPassword}, nil
 	}
 	if t.Secrets == nil {
 		return secrets.Credential{}, fmt.Errorf("sol: redfish transport has credential_ref but no secrets backend")

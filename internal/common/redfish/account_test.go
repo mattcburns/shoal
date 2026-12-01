@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -213,9 +216,11 @@ func TestAccountServiceHelper(t *testing.T) {
 	mu.Lock()
 	probes = 0
 	mu.Unlock()
-	if err := ProbeLogin(ctx, srv.URL, AccountCred{
-		Username: accountUser, Password: accountNewPass, AccountID: root.ID,
-	}); err != nil {
+	if err := ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountNewPass,
+	}, root.URI); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -229,9 +234,11 @@ func TestAccountServiceHelper(t *testing.T) {
 		t.Fatalf("probe url %q", gotProbeURL)
 	}
 
-	err = ProbeLogin(ctx, srv.URL, AccountCred{
-		Username: accountUser, Password: accountOldPass, AccountID: root.ID,
-	})
+	err = ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountOldPass,
+	}, root.URI)
 	if !IsUnauthorized(err) {
 		t.Fatal("old password should be unauthorized")
 	}
@@ -338,9 +345,11 @@ func TestProbeLoginRedactsUnauthorizedBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := ProbeLogin(context.Background(), srv.URL, AccountCred{
-		Username: accountUser, Password: pass, AccountID: "1",
-	})
+	err := ProbeLogin(context.Background(), Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: pass,
+	}, "/redfish/v1/AccountService/Accounts/1")
 	if !IsUnauthorized(err) {
 		t.Fatal("want unauthorized")
 	}
@@ -411,7 +420,11 @@ func TestProbeLoginCancelled(t *testing.T) {
 		<-entered
 		cancel()
 	}()
-	err := ProbeLogin(ctx, srv.URL, AccountCred{Username: accountUser, Password: pass, AccountID: "1"})
+	err := ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: pass,
+	}, "/redfish/v1/AccountService/Accounts/1")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal("want context canceled")
 	}
@@ -432,9 +445,11 @@ func TestProbeLoginRejectsSecretEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.User = url.UserPassword("root", pass)
-	err = ProbeLogin(context.Background(), u.String(), AccountCred{
-		Username: accountUser, Password: pass, AccountID: "1",
-	})
+	err = ProbeLogin(context.Background(), Config{
+		BaseURL:  u.String(),
+		Username: accountUser,
+		Password: pass,
+	}, "/redfish/v1/AccountService/Accounts/1")
 	if err == nil {
 		t.Fatal("expected invalid endpoint")
 	}
@@ -443,14 +458,150 @@ func TestProbeLoginRejectsSecretEndpoint(t *testing.T) {
 	}
 	assertNoSecret(t, "endpoint", err.Error(), pass)
 
-	err = ProbeLogin(context.Background(), srv.URL, AccountCred{Username: accountUser, Password: pass, AccountID: "../1"})
-	if err == nil {
-		t.Fatal("expected invalid account id")
+	for _, badURI := range []string{"../1", "/redfish/v1/AccountService/../1", "http://evil/redfish/v1/AccountService/Accounts/1", "/redfish/v1/Accounts/" + pass + "?q=1"} {
+		err = ProbeLogin(context.Background(), Config{
+			BaseURL:  srv.URL,
+			Username: accountUser,
+			Password: pass,
+		}, badURI)
+		if err == nil {
+			t.Fatalf("expected invalid account uri for %q", badURI)
+		}
+		if hits.Load() != 0 {
+			t.Fatal("invalid account uri was dialed")
+		}
+		assertNoSecret(t, "account uri", err.Error(), pass)
 	}
-	if hits.Load() != 0 {
-		t.Fatal("invalid account id was dialed")
+}
+
+func TestProbeLoginTLSAndSessionModes(t *testing.T) {
+	logs := captureLogs(t)
+	var srvLog bytes.Buffer
+	const sessionTok = "sess-tok-sentinel"
+	var deletedSessions atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"@odata.id": "/redfish/v1/",
+			"Links": map[string]any{
+				"Sessions": map[string]any{"@odata.id": "/redfish/v1/SessionService/Sessions"},
+			},
+		})
+	})
+	mux.HandleFunc("/redfish/v1/SessionService/Sessions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			UserName string `json:"UserName"`
+			Password string `json:"Password"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.UserName != accountUser || body.Password != accountNewPass {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"denied ` + body.Password + `"}`))
+			return
+		}
+		w.Header().Set("X-Auth-Token", sessionTok)
+		w.Header().Set("Location", "/redfish/v1/SessionService/Sessions/42")
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/redfish/v1/SessionService/Sessions/42", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.Header.Get("X-Auth-Token") == sessionTok {
+			deletedSessions.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Error(w, "bad session delete", http.StatusBadRequest)
+	})
+	// Non-standard Manager account URI to verify AccountURI is used directly.
+	const managerAcctURI = "/redfish/v1/Managers/iDRAC.Embedded.1/Accounts/2"
+	mux.HandleFunc(managerAcctURI, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Auth-Token") == sessionTok {
+			writeJSON(w, http.StatusOK, map[string]any{"@odata.id": managerAcctURI, "Id": "2", "UserName": accountUser})
+			return
+		}
+		if !basicOK(w, r, accountUser, accountNewPass) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"@odata.id": managerAcctURI, "Id": "2", "UserName": accountUser})
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ErrorLog = log.New(&srvLog, "", 0)
+	srv.StartTLS()
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	// 1. Default TLSMode ("off") rejects self-signed HTTPS BMC without leaking password.
+	err := ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountNewPass,
+		TLSMode:  "off",
+	}, managerAcctURI)
+	if err == nil || IsUnauthorized(err) {
+		t.Fatalf("expected TLS verification failure with TLSMode=off, got %v", err)
 	}
-	assertNoSecret(t, "account id", err.Error(), pass)
+	assertNoSecret(t, "tls off error", err.Error(), accountNewPass)
+
+	// 2. TLSMode="insecure" succeeds on self-signed HTTPS BMC.
+	if err := ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountNewPass,
+		TLSMode:  "insecure",
+	}, managerAcctURI); err != nil {
+		t.Fatalf("insecure TLS probe failed: %v", err)
+	}
+
+	// 3. TLSMode="custom_ca" succeeds with the server's CA PEM.
+	caPath := filepath.Join(t.TempDir(), "bmc-ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caPath, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountNewPass,
+		TLSMode:  "custom_ca",
+		CAFile:   caPath,
+	}, managerAcctURI); err != nil {
+		t.Fatalf("custom_ca probe failed: %v", err)
+	}
+
+	// 4. AuthMode="session" logs in, GETs the account, and DELETEs the session immediately.
+	if err := ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountNewPass,
+		AuthMode: "session",
+		TLSMode:  "custom_ca",
+		CAFile:   caPath,
+	}, managerAcctURI); err != nil {
+		t.Fatalf("session probe failed: %v", err)
+	}
+	if deletedSessions.Load() != 1 {
+		t.Fatalf("deleted sessions = %d, want 1", deletedSessions.Load())
+	}
+
+	// 5. Wrong password in session mode returns IsUnauthorized with password scrubbed.
+	err = ProbeLogin(ctx, Config{
+		BaseURL:  srv.URL,
+		Username: accountUser,
+		Password: accountOldPass,
+		AuthMode: "session",
+		TLSMode:  "custom_ca",
+		CAFile:   caPath,
+	}, managerAcctURI)
+	if !IsUnauthorized(err) {
+		t.Fatalf("expected unauthorized on bad session password, got %v", err)
+	}
+	assertNoSecret(t, "session 401", err.Error()+"\n"+logs.String(), accountOldPass, accountNewPass, sessionTok)
 }
 
 func TestSetAccountPasswordRequiresOpenClient(t *testing.T) {

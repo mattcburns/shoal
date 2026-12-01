@@ -167,3 +167,24 @@ func TestRedfishTransportDoesNotRetryOpenSOL(t *testing.T) {
 		t.Fatal("password leaked")
 	}
 }
+
+func TestRedfishTransportUsesDefaultCredsWhenRefEmpty(t *testing.T) {
+	script := &solScript{}
+	tr := &sol.RedfishTransport{
+		NewBMC:          script.factory,
+		DefaultUsername: "root",
+		DefaultPassword: solNewPass,
+		SystemID:        "1",
+	}
+	lines, err := tr.Open(context.Background(), "http://bmc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-lines
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if script.n() != 1 || script.pass(0) != solNewPass {
+		t.Fatalf("default password was not passed to NewBMC (dials=%d pass=%q)", script.n(), script.pass(0))
+	}
+}

@@ -116,6 +116,9 @@ func helperStore(args []string, stdin []byte) int {
 	case "get":
 		b, err := os.ReadFile(path)
 		if err != nil {
+			if os.IsNotExist(err) {
+				return 66
+			}
 			return 1
 		}
 		if _, err := os.Stdout.Write(b); err != nil {
@@ -128,7 +131,10 @@ func helperStore(args []string, stdin []byte) int {
 		}
 		return 0
 	case "delete":
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(path); err != nil {
+			if os.IsNotExist(err) {
+				return 66
+			}
 			return 1
 		}
 		return 0
@@ -279,8 +285,8 @@ func TestExecRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	cred := Credential{Username: user, Password: pass}
 
-	if _, err := f.be.Get(ctx, ref); err == nil || errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("missing get: %v", err)
+	if _, err := f.be.Get(ctx, ref); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing get: %v, want ErrNotFound", err)
 	}
 	if err := f.be.Put(ctx, ref, cred); err != nil {
 		t.Fatal(err)
@@ -306,11 +312,11 @@ func TestExecRoundTrip(t *testing.T) {
 	if err := f.be.Delete(ctx, ref); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.be.Get(ctx, ref); err == nil {
-		t.Fatal("get after delete succeeded")
+	if _, err := f.be.Get(ctx, ref); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get after delete = %v, want ErrNotFound", err)
 	}
 	if err := f.be.Delete(ctx, ref); err != nil {
-		t.Fatal(err)
+		t.Fatalf("delete missing (exit 66): %v", err)
 	}
 
 	recs := f.records(t)

@@ -50,15 +50,19 @@ func (m *mutableSecret) set(cred secrets.Credential) {
 }
 
 type authScript struct {
-	mu       sync.Mutex
-	mode     string
-	want     string
-	opens    int
-	gets     int
-	raws     int
-	openPass []string
-	getPass  []string
-	rawPass  []string
+	mu          sync.Mutex
+	mode        string
+	want        string
+	opens       int
+	gets        int
+	raws        int
+	finds       int
+	sets        int
+	openPass    []string
+	getPass     []string
+	rawPass     []string
+	findPass    []string
+	setPassSeen []string
 }
 
 func (s *authScript) factory(cfg redfish.Config) (redfish.BMC, error) {
@@ -114,6 +118,30 @@ func (b *authBMC) RawRequest(ctx context.Context, req redfish.RawHTTPRequest) (r
 	return b.Fake.RawRequest(ctx, req)
 }
 
+func (b *authBMC) FindAccount(_ context.Context, username string) (redfish.Account, error) {
+	b.s.mu.Lock()
+	b.s.finds++
+	b.s.findPass = append(b.s.findPass, b.pass)
+	mode, want := b.s.mode, b.s.want
+	b.s.mu.Unlock()
+	if mode == "find-always" || (mode == "find-once" && b.pass != want) {
+		return redfish.Account{}, redfish.UnauthorizedError()
+	}
+	return redfish.Account{URI: "/redfish/v1/AccountService/Accounts/1", ID: "1", ETag: `"e1"`, Username: username}, nil
+}
+
+func (b *authBMC) SetAccountPassword(_ context.Context, _, _, _ string) error {
+	b.s.mu.Lock()
+	b.s.sets++
+	b.s.setPassSeen = append(b.s.setPassSeen, b.pass)
+	mode := b.s.mode
+	b.s.mu.Unlock()
+	if mode == "set-unauth" {
+		return redfish.UnauthorizedError()
+	}
+	return nil
+}
+
 func (s *authScript) counts() (opens, gets, raws int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -131,6 +159,8 @@ func (s *authScript) passAt(kind string, i int) string {
 		seq = s.getPass
 	case "raw":
 		seq = s.rawPass
+	case "find":
+		seq = s.findPass
 	}
 	if i < 0 || i >= len(seq) {
 		return ""
@@ -421,6 +451,45 @@ func TestOpenRetriesWithoutInvalidator(t *testing.T) {
 	}
 	if script.passAt("open", 0) != authOldPass || script.passAt("open", 1) != authOldPass {
 		t.Fatal("empty ref did not keep the default credential")
+	}
+	assertNoAuthSecret(t, logs, err.Error())
+}
+
+func TestAccountClientForwardedOnAuthRetryBMC(t *testing.T) {
+	script := &authScript{mode: "find-once", want: authNewPass}
+	_, cached := cachedSwap(t, "bmc-auth")
+	k, logs := newAuthKernel(t, cached, script, "", "")
+	bmc, err := k.openBMCWith(context.Background(), "http://bmc", "bmc-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
+
+	ac, ok := bmc.(redfish.AccountClient)
+	if !ok {
+		t.Fatal("authRetryBMC does not implement AccountClient")
+	}
+	acct, err := ac.FindAccount(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acct.URI != "/redfish/v1/AccountService/Accounts/1" {
+		t.Fatalf("acct %+v", acct)
+	}
+	if script.finds != 2 || script.passAt("find", 0) != authOldPass || script.passAt("find", 1) != authNewPass {
+		t.Fatal("FindAccount did not retry with new credential")
+	}
+
+	// SetAccountPassword must not auto-retry so RotatePassword keeps its exact attempt budget.
+	script.mu.Lock()
+	script.mode = "set-unauth"
+	script.mu.Unlock()
+	err = ac.SetAccountPassword(context.Background(), acct.URI, acct.ETag, authNewPass)
+	if !redfish.IsUnauthorized(err) {
+		t.Fatalf("want unauthorized, got %v", err)
+	}
+	if script.sets != 1 {
+		t.Fatalf("sets = %d, want 1 (no auto-retry)", script.sets)
 	}
 	assertNoAuthSecret(t, logs, err.Error())
 }

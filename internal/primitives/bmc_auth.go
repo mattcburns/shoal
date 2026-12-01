@@ -293,7 +293,33 @@ func (a *authRetryBMC) DiscoverMap(ctx context.Context) (redfish.ResourceMap, er
 	})
 }
 
+func (a *authRetryBMC) FindAccount(ctx context.Context, username string) (redfish.Account, error) {
+	return retryAuth(a, ctx, func(b redfish.BMC) (redfish.Account, error) {
+		ac, ok := b.(redfish.AccountClient)
+		if !ok {
+			return redfish.Account{}, fmt.Errorf("BMC client does not implement AccountClient")
+		}
+		return ac.FindAccount(ctx, username)
+	})
+}
+
+// SetAccountPassword does not auto-retry so RotatePassword owns its exact login-attempt budget.
+func (a *authRetryBMC) SetAccountPassword(ctx context.Context, uri, etag, password string) error {
+	a.mu.Lock()
+	inner := a.inner
+	a.mu.Unlock()
+	if inner == nil {
+		return fmt.Errorf("redfish: not open")
+	}
+	ac, ok := inner.(redfish.AccountClient)
+	if !ok {
+		return fmt.Errorf("BMC client does not implement AccountClient")
+	}
+	return ac.SetAccountPassword(ctx, uri, etag, password)
+}
+
 var (
-	_ redfish.BMC       = (*authRetryBMC)(nil)
-	_ redfish.RawClient = (*authRetryBMC)(nil)
+	_ redfish.BMC           = (*authRetryBMC)(nil)
+	_ redfish.RawClient     = (*authRetryBMC)(nil)
+	_ redfish.AccountClient = (*authRetryBMC)(nil)
 )

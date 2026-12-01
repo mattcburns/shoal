@@ -21,7 +21,9 @@ var ErrNotImplemented = errors.New("secrets: not implemented")
 const (
 	// defaultExecTimeout matches the exec helper contract.
 	defaultExecTimeout = 10 * time.Second
-	// exitNotImplemented is sysexits.h EX_CONFIG.
+	// exitNotFound is sysexits.h EX_NOINPUT (missing credential).
+	exitNotFound = 66
+	// exitNotImplemented is sysexits.h EX_CONFIG (read-only helper).
 	exitNotImplemented = 78
 	// maxExecOutput bounds a helper's stdout so a bad helper cannot
 	// grow memory without limit. Credentials are far smaller.
@@ -90,12 +92,15 @@ func (e *Exec) Get(ctx context.Context, ref string) (Credential, error) {
 	return Credential{Username: wire.Username, Password: wire.Password}, nil
 }
 
-// Delete runs "<cmd> delete <ref>".
+// Delete runs "<cmd> delete <ref>". Exit 66 (not found) is not an error.
 func (e *Exec) Delete(ctx context.Context, ref string) error {
 	if err := ValidateRef(ref); err != nil {
 		return err
 	}
 	_, err := e.run(ctx, "delete", ref, nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
 	return err
 }
 
@@ -125,7 +130,10 @@ func (e *Exec) run(ctx context.Context, op, ref string, stdin []byte) ([]byte, e
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			if exitErr.ExitCode() == exitNotImplemented {
+			switch exitErr.ExitCode() {
+			case exitNotFound:
+				return nil, ErrNotFound
+			case exitNotImplemented:
 				return nil, ErrNotImplemented
 			}
 			return nil, fmt.Errorf("secrets: exec %s: exit %d", op, exitErr.ExitCode())
