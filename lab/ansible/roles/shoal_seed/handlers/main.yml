@@ -5,3 +5,10 @@
     daemon_reload: true
     state: restarted
   when: lab_manage_shoal_service | bool
+
+- name: Restart shoal-demo-ui
+  ansible.builtin.systemd:
+    name: shoal-demo-ui
+    daemon_reload: true
+    state: restarted
+  when: lab_enable_demo_ui | default(false) | bool

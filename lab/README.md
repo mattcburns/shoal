@@ -70,6 +70,8 @@ flowchart TB
 lab/
 ├── README.md                              # This operator & developer guide
 ├── bootstrap.sh                           # Installs ansible-core + pinned Galaxy collections on Ubuntu 24.04
+├── demo-ui/
+│   └── shoal-demo-ui.py                   # Optional loopback-only Mission Control demo UI (127.0.0.1:8090)
 └── ansible/
     ├── ansible.cfg                        # Local defaults, YAML output, SSH pipelining
     ├── requirements.yml                   # Pinned: ansible.posix, community.general, community.docker
@@ -83,6 +85,8 @@ lab/
     │   ├── reset-nodes.yml                # Fast (~2s) wipe of VM qcow2 disks + UEFI NVRAM vars
     │   ├── rebuild-shoal.yml              # Rebuild shoal + content-hashed live-image + symlink swap
     │   ├── smoke-test.yml                 # Unit + Redfish integration + live UEFI KVM E2E smoke test
+    │   ├── demo-ui.yml                    # Optional: start/stop loopback Mission Control UI (:8090)
+    │   ├── inject-fault.yml               # Optional: inject broken /etc/fstab (emergency mode on SOL)
     │   └── teardown.yml                   # Stop services and undefine VMs (optional data purge)
     └── roles/
         ├── host_security/                 # UFW anti-lockout SSH rule + private bridge isolation
@@ -244,6 +248,7 @@ ssh -N -o ServerAliveInterval=30 \
 | **`oci-registry`** (`registry:2` TLS) | `127.0.0.1:5000` | None *(TLS trusted via `/etc/docker/certs.d` + `SHOAL_OCI_INSECURE=true`)* | Hosts Tier-1 hardware action containers (seeded with `127.0.0.1:5000/shoal/mock-hw-tool:1.0`) |
 | **`s3-store`** (`seaweedfs` S3, enabled by default) | `127.0.0.1:9000` (S3)<br>`127.0.0.1:9001` (Filer UI) | `shoaladmin` / `shoal-minio-password` | Bucket `shoal-artifacts` + `/usr/local/bin/shoal-s3-tool` for S3 SigV4 presigned URLs & `ETag` `ArtifactRef` caching |
 | **`otel-lgtm`** (Docker, enabled by default) | `127.0.0.1:4318` (OTLP/HTTP)<br>`127.0.0.1:3000` (Grafana) | `admin` / `admin` | OpenTelemetry Collector + Tempo + Prometheus + Loki + Grafana |
+| **`shoal-demo-ui.service`** (`systemd`, optional, off by default) | `127.0.0.1:8090` | Loopback only | Zero-dependency Mission Control web UI (live jobs, W3C trace waterfall, causal events, one-click inspect & fault injection) |
 
 ---
 
@@ -294,6 +299,28 @@ Runs 3 layers sequentially:
 
 ```bash
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
+```
+
+### Optional: Mission Control Demo UI (`demo-ui.yml`)
+Starts a zero-dependency, loopback-only web UI (`shoal-demo-ui.service` on `127.0.0.1:8090`) that visualizes live jobs, W3C trace waterfalls, causal events, built-in seed scripts, and the Guidance Store, plus one-click **Run Live Hardware Inspect** and **Inject Broken fstab** actions:
+
+```bash
+# Enable and start (or pass -e lab_enable_demo_ui=true to site.yml):
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/demo-ui.yml
+
+# Access from your workstation over SSH:
+ssh -N -L 8090:127.0.0.1:8090 <lab-host>   # open http://localhost:8090
+
+# Stop and disable:
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/demo-ui.yml -e demo_ui_state=stopped
+```
+
+### Optional: Inject Broken `/etc/fstab` Fault (`inject-fault.yml`)
+Prepares a realistic AI-agent rescue scenario on a target node (default `shoal-uefi-2`): provisions Ubuntu 24.04 if the disk is blank, appends a non-existent UUID mount (`x-systemd.device-timeout=5s`) to `/etc/fstab`, ejects media, and reboots the VM so systemd drops into **Emergency Mode** on Serial-over-LAN:
+
+```bash
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/inject-fault.yml
+# Or target another node: -e target_node=shoal-uefi-1
 ```
 
 ### Selective `site.yml` Tags

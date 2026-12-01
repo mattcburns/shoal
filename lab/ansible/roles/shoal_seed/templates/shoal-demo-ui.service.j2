@@ -1,0 +1,19 @@
+[Unit]
+Description=Shoal Lab Mission Control Demo UI (Loopback Only)
+After=network-online.target shoal-lab.service
+Wants=shoal-lab.service
+
+[Service]
+Type=simple
+Environment=SHOAL_API_URL=http://{{ lab_shoal_http_addr }}
+Environment=SHOAL_REPO_DIR={{ shoal_repo_dir }}
+Environment=SHOAL_BMC_URL=http://127.0.0.1:{{ lab_bmc_port }}
+Environment=SHOAL_SERIAL_BIND_IP={{ lab_serial_bind_ip }}
+Environment=DEMO_BIND_HOST={{ lab_demo_ui_bind_ip }}
+Environment=DEMO_BIND_PORT={{ lab_demo_ui_port }}
+ExecStart=/usr/bin/python3 {{ shoal_repo_dir }}/lab/demo-ui/shoal-demo-ui.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

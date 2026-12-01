@@ -21,3 +21,6 @@ lab/ansible/inventory/hosts.yml
 *.out
 coverage.out
 vendor/
+
+__pycache__/
+*.pyc

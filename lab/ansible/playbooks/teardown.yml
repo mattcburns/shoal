@@ -19,6 +19,12 @@
         state: stopped
       failed_when: false
 
+    - name: Stop optional shoal-demo-ui.service if present
+      ansible.builtin.systemd:
+        name: shoal-demo-ui
+        state: stopped
+      failed_when: false
+
     - name: Destroy and undefine all lab_nodes VMs
       ansible.builtin.shell:
         executable: /bin/bash

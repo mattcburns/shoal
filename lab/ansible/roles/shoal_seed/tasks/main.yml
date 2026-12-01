@@ -124,6 +124,22 @@
     state: started
   when: lab_manage_shoal_service | bool
 
+- name: Install optional /etc/systemd/system/shoal-demo-ui.service
+  ansible.builtin.template:
+    src: shoal-demo-ui.service.j2
+    dest: /etc/systemd/system/shoal-demo-ui.service
+    mode: "0644"
+  when: lab_enable_demo_ui | default(false) | bool
+  notify: Restart shoal-demo-ui
+
+- name: Enable and start optional shoal-demo-ui.service
+  ansible.builtin.systemd:
+    name: shoal-demo-ui
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: lab_enable_demo_ui | default(false) | bool
+
 # --- Sample Tier-1 OCI Hardware Action Container ------------------------------
 - name: Build and push mock Tier-1 hardware OCI container ({{ lab_mock_oci_image }})
   when: lab_seed_mock_oci_action | bool

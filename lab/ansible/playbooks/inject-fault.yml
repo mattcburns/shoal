@@ -1,0 +1,143 @@
+---
+# Day-2 Playbook: Inject a realistic broken-server fault for AI Agent rescue demos.
+#
+# Fault: `broken-fstab`
+#   Ensures Ubuntu 24.04 is installed on the target node (provisioning it from
+#   the staged local cloud image if the disk is blank), appends a non-existent
+#   UUID mount to `/etc/fstab` with `x-systemd.device-timeout=5s`, ejects media,
+#   and reboots the node so systemd drops into Emergency Mode on Serial-over-LAN.
+#
+# Usage:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook \
+#     -i lab/ansible/inventory/local.yml lab/ansible/playbooks/inject-fault.yml
+#
+#   # Target a specific node:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook \
+#     -i lab/ansible/inventory/local.yml lab/ansible/playbooks/inject-fault.yml \
+#     -e target_node=shoal-uefi-1
+
+- name: Inject realistic broken /etc/fstab fault on a Shoal virtual bare-metal node
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    target_node: shoal-uefi-2
+    fault_hostname: "{{ target_node }}"
+    matched_nodes: "{{ lab_nodes | selectattr('name', 'equalto', target_node) | list }}"
+
+  tasks:
+    - name: Verify target_node exists in lab_nodes
+      ansible.builtin.assert:
+        that:
+          - matched_nodes | length == 1
+        fail_msg: >-
+          Unknown target_node={{ target_node }}.
+          Available nodes: {{ lab_nodes | map(attribute='name') | join(', ') }}
+
+    - name: Provision (if blank) and inject broken /etc/fstab via Shoal Primitives Kernel
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+
+          NODE="{{ matched_nodes[0].name }}"
+          SERIAL_PORT="{{ matched_nodes[0].serial_port }}"
+
+          START_JSON="$(shoal job start \
+            -device "$NODE" \
+            -system-id "$NODE" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -serial-target "{{ lab_serial_bind_ip }}:${SERIAL_PORT}" \
+            -intent "Lab fault injection: broken /etc/fstab on $NODE" \
+            -allow-disruptive \
+            -allow-destructive)"
+          JOB_ID="$(echo "$START_JSON" | jq -r '.job.job_id')"
+          SYS_ID="$(echo "$START_JSON" | jq -r '.job.system_id')"
+          if [[ -z "$JOB_ID" || "$JOB_ID" == "null" ]]; then
+            echo "Failed to lease job: $START_JSON" >&2
+            exit 1
+          fi
+          cleanup() {
+            shoal job cancel -job "$JOB_ID" -reason "inject-fault cleanup" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source ubuntu-24.04-cloudimg-amd64.raw.gz | jq -r '.blob.blob_id')"
+
+          shoal guest boot-live \
+            -job "$JOB_ID" \
+            -overlay "images/ubuntu.raw.gz=${IMG_BLOB}" \
+            -timeout 3m >/dev/null
+
+          TARGET_DISK="$(shoal guest exec -job "$JOB_ID" -- sh -ceu "lsblk -dnbo PATH,TYPE | awk '\$2==\"disk\"{print \$1}' | head -n1" | jq -r '.response.stdout' | tr -d '[:space:]')"
+          ROOT_PART="$(shoal guest exec -job "$JOB_ID" -- sh -cu "blkid -L cloudimg-rootfs 2>/dev/null || true" | jq -r '.response.stdout' | tr -d '[:space:]')"
+
+          if [[ -z "$ROOT_PART" ]]; then
+            echo "Disk $TARGET_DISK is blank; streaming Ubuntu 24.04 cloud image first..."
+            shoal guest stream-image -job "$JOB_ID" -src /cdrom/images/ubuntu.raw.gz -dst "$TARGET_DISK" >/dev/null
+
+            shoal guest exec -job "$JOB_ID" -- sh -ceu "
+              sgdisk -e '$TARGET_DISK'
+              sgdisk -n 0:-32M:0 -t 0:0700 -c 0:CIDATA '$TARGET_DISK'
+              partprobe '$TARGET_DISK' || true
+              sleep 1
+              CIDATA_PART=\$(lsblk -dnpo PATH,PARTLABEL '$TARGET_DISK' | awk '\$2==\"CIDATA\"{print \$1}' | tail -n1)
+              mkfs.vfat -F 32 -n CIDATA \"\$CIDATA_PART\"
+              mkdir -p /mnt/cidata
+              mount \"\$CIDATA_PART\" /mnt/cidata
+              cat >/mnt/cidata/meta-data <<'EOF'
+          instance-id: {{ fault_hostname }}-01
+          local-hostname: {{ fault_hostname }}
+          EOF
+              cat >/mnt/cidata/user-data <<'EOF'
+          #cloud-config
+          ssh_pwauth: false
+          chpasswd:
+            expire: false
+          EOF
+              cat >/mnt/cidata/network-config <<'EOF'
+          version: 2
+          ethernets:
+            all-nics:
+              match:
+                name: "en*"
+              dhcp4: true
+              optional: true
+          EOF
+              sync
+              umount /mnt/cidata
+            " >/dev/null
+            ROOT_PART="$(shoal guest exec -job "$JOB_ID" -- sh -ceu "blkid -L cloudimg-rootfs" | jq -r '.response.stdout' | tr -d '[:space:]')"
+          fi
+
+          echo "Injecting broken /etc/fstab entry on $ROOT_PART..."
+          shoal guest exec -job "$JOB_ID" -- sh -ceu "
+            mkdir -p /mnt/target
+            mount '$ROOT_PART' /mnt/target
+            if ! grep -q 'deadbeef-0000-4000-8000-000000000bad' /mnt/target/etc/fstab; then
+              printf '\n# Data volume migrated to new HBA\nUUID=deadbeef-0000-4000-8000-000000000bad /mnt/data-raid ext4 defaults,x-systemd.device-timeout=5s 0 2\n' >> /mnt/target/etc/fstab
+            fi
+            sync
+            umount /mnt/target
+          " >/dev/null
+
+          shoal media eject -job "$JOB_ID" >/dev/null
+          shoal verify bmc-hygiene -job "$JOB_ID" >/dev/null
+          shoal redfish request -job "$JOB_ID" \
+            -method POST \
+            -path "/redfish/v1/Systems/${SYS_ID}/Actions/ComputerSystem.Reset" \
+            -body '{"ResetType":"ForceRestart"}' >/dev/null
+
+          shoal job complete -job "$JOB_ID" -summary "Injected broken /etc/fstab fault on $NODE and rebooted into emergency mode" >/dev/null
+          trap - EXIT
+          echo "Fault injected on $NODE! It will boot into systemd emergency mode on SOL (~15s)."
+      changed_when: true
+      register: fault_out
+
+    - name: Print fault injection result
+      ansible.builtin.debug:
+        var: fault_out.stdout_lines
