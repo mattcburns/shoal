@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–2.1 are done. The next task is 2.2.
+**Progress:** 1.1–2.2 are done. The next task is 2.3.
 
 ## Scope
 
@@ -48,7 +48,8 @@ go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd6
   - Later `getJSON` callers (`GetSystem`, `DiscoverMap`, `ListSEL`, and the other inventory calls) return that error **after** `Open` has succeeded, when the service root allowed the first GET.
   - `RawRequest` / `doRawOnce` returns `StatusCode: 401` and a nil error. `IsUnauthorized` does not see that status.
 - AccountService helpers are in `internal/common/redfish/account.go`. `(*client).FindAccount` matches `UserName` exactly and returns `Account` (`URI`, `ETag`, `ID`, `Username`). The ETag is the response header, or `@odata.etag` when the header is empty. `SetAccountPassword` PATCHes `{"Password": ...}` and sets `If-Match` when the etag is non-empty. `ProbeLogin(ctx, endpoint, AccountCred)` is one Basic GET of `/redfish/v1/AccountService/Accounts/{id}`: no session and no redirects. `endpoint` is `scheme://host[:port]` with no userinfo. A non-2xx is `*rfHTTPError`; a 401 satisfies `IsUnauthorized`. Passwords are stripped from errors with `redact.Map` and a literal scrub. `AccountClient` is implemented by `*client` only. `authRetryBMC` does not forward it yet.
-- `allow_disruptive`, `allow_destructive` and `allow_credential_mutation` are **job-level** flags set at `job.start`, enforced by `evaluateRedfishPolicy`. The `maintenance_mode` gate runs **only in `StartJob`**, and only when the job is disruptive or destructive.
+- `evaluateRedfishPolicy` rejects mutations on `/AccountService/Accounts/{id}` whose body sets a `Password` field (`policy_blocked: use redfish.rotate-password`) before the AccountService allow return. The match is a JSON key named `Password` (any case, including `\u` escapes) or a raw `Password` field; `PasswordChangeRequired` and `MinPasswordLength` are not that field. Other AccountService mutations require only `allow_credential_mutation` and return without checking `allow_disruptive`. `redfish.rotate-password` is in the primitive catalog (`-job`, `-generate` default or `-from-secret <blob_id>`, optional `-length`). The kernel method is task 2.3; the CLI and HTTP handlers are task 2.5.
+- `allow_disruptive`, `allow_destructive` and `allow_credential_mutation` are **job-level** flags set at `job.start`, enforced by `evaluateRedfishPolicy`. The `maintenance_mode` gate runs **only in `StartJob`**, and only when the job is disruptive or destructive. Credential-only jobs therefore skip that gate.
 - `flash_lock` engages automatically in `RedfishRequest` on any 2xx mutation to an `UpdateService` path (kernel.go about lines 934–981). `clearFlashLockIfMatch` clears the lock when `FlashTaskURI` is empty **or** equals the URI it was given, so an empty URI matches every `RedfishWaitTask` and the in-band clear `"inband:guest.exec"`. `RedfishRequest` takes a buffered `[]byte` body.
 - `eventlog.segmentMeta` already tracks `minSeq`, `maxSeq`, `minTS` and `maxTS`. Count-based `enforceRetentionLocked` must stay.
 - `telemetry.FileStore` writes **one shared** `events.jsonl`, `sensors.jsonl` and `firmware.jsonl` for all devices (not per device), plus `power.json`. It loads everything into unbounded in-RAM slices (`telemetry.Memory`) at startup.
@@ -175,7 +176,7 @@ Design: `storage-and-secrets.md` §4 Phase 2.
   - `ProbeLogin(ctx, endpoint, cred)` does a single authenticated `GET /redfish/v1/AccountService/Accounts/{id}`.
 - **Done when:** A mock-BMC test passes, and the password is absent from all errors and logs (use `internal/common/redact`).
 
-### 2.2 Policy change, spec and raw-PATCH guard
+### 2.2 Policy change, spec and raw-PATCH guard (done)
 - **Goal:**
   - **Block raw password changes first:** reject `redfish.request` mutations on `/AccountService/Accounts/*` whose body contains `Password`, with `policy_blocked: use redfish.rotate-password`. This check runs before the early return below, or that return makes it unreachable. A raw PATCH would leave the stored credential stale and lock Shoal out of the BMC.
   - Then, in `evaluateRedfishPolicy`, AccountService mutations require **only** `allow_credential_mutation`. Return nil after that rule instead of falling through to the `allow_disruptive` rule.
