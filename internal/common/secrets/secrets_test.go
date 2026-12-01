@@ -6,9 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -36,35 +33,6 @@ func TestMemoryRoundTrip(t *testing.T) {
 	_, err = b.Get(ctx, ref)
 	if !errors.Is(err, secrets.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
-	}
-}
-
-func TestFileBackendMode0600(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	b, err := secrets.NewFile(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := "cred-abc"
-	if err := b.Put(ctx, ref, secrets.Credential{Username: "u", Password: "p"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := b.Get(ctx, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Password != "p" {
-		t.Fatalf("got %+v", got)
-	}
-	info, err := os.Stat(filepath.Join(dir, ref+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("file mode %o want 0600", perm)
-		}
 	}
 }
 

@@ -155,7 +155,11 @@ func cmdServe(args []string) int {
 		srvAPI.WithPprof()
 		log.Warn("pprof debug endpoints enabled at /debug/pprof/")
 	}
-	secretBackend := openSecrets(cfg)
+	secretBackend, err := openSecrets(cfg, log)
+	if err != nil {
+		log.Error("secrets backend unavailable", "err", err.Error())
+		return 1
+	}
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
 		log.Warn("device directory unavailable", "err", err.Error())

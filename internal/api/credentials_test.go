@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 type fakeCreds struct {
@@ -149,6 +150,25 @@ func TestDeviceCredentialsPutDoesNotLeakWrappedUpstreamError(t *testing.T) {
 	assertUpstreamError(t, rr)
 	if bytes.Contains(rr.Body.Bytes(), []byte("bmc_ip")) || bytes.Contains(rr.Body.Bytes(), []byte("/api/dcim")) {
 		t.Fatalf("leaked wrapped upstream detail: %s", rr.Body.String())
+	}
+}
+
+func TestDeviceCredentialsPutNotImplemented(t *testing.T) {
+	const pass = "pw-not-implemented-sentinel"
+	fc := &fakeCreds{err: secrets.ErrNotImplemented}
+	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
+	body, _ := json.Marshal(DeviceCredentialsPut{Username: "root", Password: pass})
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("status %d", rr.Code)
+	}
+	if bytes.Contains(rr.Body.Bytes(), []byte(pass)) {
+		t.Fatal("response leaked the password")
+	}
+	if !bytes.Contains(rr.Body.Bytes(), []byte("not implemented")) {
+		t.Fatalf("body %s", rr.Body.String())
 	}
 }
 

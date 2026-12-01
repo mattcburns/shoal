@@ -5,8 +5,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 // DeviceCredentialsView is a non-secret view of stored BMC credentials.
@@ -81,6 +84,11 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 	}
 	view, err := s.creds.Put(r.Context(), id, req)
 	if err != nil {
+		if errors.Is(err, secrets.ErrNotImplemented) {
+			s.log.Warn("device credentials put", "device_id", id, "err", err.Error())
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "not implemented"})
+			return
+		}
 		msg := err.Error()
 		// Exact-match (not substring) against the handful of client-facing
 		// messages deviceCreds.Put crafts itself (see internal/cli/credentials.go).
