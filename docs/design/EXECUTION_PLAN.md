@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–2.2 are done. The next task is 2.3.
+**Progress:** 1.1–2.6 are done. The next task is 3.1.
 
 ## Scope
 
@@ -189,7 +189,7 @@ Design: `storage-and-secrets.md` §4 Phase 2.
   - other AccountService PATCHes still pass
   - the catalog lists the primitive
 
-### 2.3 Atomic rotate flow (kernel)
+### 2.3 Atomic rotate flow (kernel) (done)
 - **Goal:** `Kernel.RotatePassword(ctx, jobID, opts)`.
 - **Password source:**
   - **`generate`:**
@@ -219,7 +219,7 @@ Design: `storage-and-secrets.md` §4 Phase 2.
   - **Lockout:** total failed logins per rotation must stay at 5 or fewer, to avoid BMC account lockout. No retry loops beyond the table above.
 - **Done when:** A mock-BMC test exists for each of cases A, B (each sub-branch), C (late success and give-up), E, the happy path, rejection of empty/`agcred-*` refs, and rejection of non-RAM `-from-secret` blobs. Each test asserts the backend state and that no password leaks.
 
-### 2.4 Startup reconcile of interrupted rotations
+### 2.4 Startup reconcile of interrupted rotations (done)
 - **Goal:** Extend `ReconcileOrphans`. Run rotation reconciliation **before** `cleanupJobBMC` (and before `releaseInlineCredential`) so `cleanupJobBMC` never dials the BMC with a stale credential and burns lockout attempts before the probes run. Leave already-terminal Case E jobs untouched across restarts so restarts do not re-probe and trigger account lockout.
   - For any non-terminal orphaned job with `RotationPending`:
     - if the credential stored at `ref` already equals the credential stored at `pendingRef` (crash after the commit `Put`, not equal ref strings), just delete the pending ref and clear the marker
@@ -230,13 +230,13 @@ Design: `storage-and-secrets.md` §4 Phase 2.
   - Then run the existing `cleanupJobBMC` / `teardownJobEphemeral` / `releaseInlineCredential` steps when not in case E.
 - **Done when:** Tests cover a crash after step 2 (BMC unchanged), a crash after step 3 (BMC changed), a crash mid-commit, and neither credential working (both durable ref and `<ref>.pending` kept, `cleanupJobBMC` skipped, and an already-terminal Case E job is not re-probed on a subsequent restart).
 
-### 2.5 CLI and HTTP surface
+### 2.5 CLI and HTTP surface (done)
 - **Goal:**
   - `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob_id>] [-length N]`. There is **no** per-call permission flag; the job must be started with `-allow-credential-mutation`.
   - `POST /v1/agent/jobs/{id}/redfish/rotate-password` returns `{ "rotated": true, "latest_seq": N }`.
 - **Done when:** CLI and API tests pass, the help text is updated, and 501 is returned if the backend is read-only (`writePrimitiveErr` already maps `secrets.ErrNotImplemented` to 501).
 
-### 2.6 Script runner support for `redfish.rotate-password`
+### 2.6 Script runner support for `redfish.rotate-password` (done)
 - **Goal:** Add `redfish.rotate-password` to `prompts/schemas/script.v1.json` (enum), `script/validate.go` (`allowedPrimitives` and a `credentialMutationPrimitives` map requiring `capabilities.allow_credential_mutation`), and `script/runner.go` (`execStep`). Step fields: `generate` (bool, default true), `from_secret` (blob id), `length` (int).
 - **Done when:** The validator accepts a rotate-password script with `capabilities.allow_credential_mutation: true`, rejects it without that capability, and a runner test with a fake/mock BMC rotates the password without leaking it into `RunResult.Vars`.
 
