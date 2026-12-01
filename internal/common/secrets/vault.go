@@ -35,11 +35,21 @@ var errVaultRedirect = errors.New("secrets: vault: redirect")
 // VaultConfig configures the KV v2 client.
 // NewVault does not read the process environment. Callers pass the
 // SHOAL_VAULT_* values.
+//
+// Exactly one auth method is set: Token, TokenFile, or RoleID with SecretID.
 type VaultConfig struct {
 	// Addr is SHOAL_VAULT_ADDR, an http or https origin with no path.
 	Addr string
 	// Token is SHOAL_VAULT_TOKEN. It is sent as X-Vault-Token.
 	Token string
+	// TokenFile is SHOAL_VAULT_TOKEN_FILE. The file is read at startup
+	// and again after a 403. Empty means unset.
+	TokenFile string
+	// RoleID is SHOAL_VAULT_ROLE_ID. Set it with SecretID for AppRole.
+	RoleID string
+	// SecretID is SHOAL_VAULT_SECRET_ID. It is sent only in the AppRole
+	// login body.
+	SecretID string
 	// Mount is SHOAL_VAULT_MOUNT. Empty uses "secret".
 	Mount string
 	// Prefix is SHOAL_VAULT_PREFIX. Empty uses "shoal/bmc".
@@ -59,28 +69,31 @@ type VaultConfig struct {
 //
 // The credential JSON is {"username","password"} inside the KV v2 data
 // object. The token is sent only in the X-Vault-Token header.
+//
+// Auth is one of a static token, a token file re-read after a 403, or
+// AppRole. AppRole logs in on first use, renews at 2/3 of the lease,
+// and logs in again after a 403.
 type Vault struct {
 	base      string
 	mount     string
 	prefix    string
-	token     string
 	namespace string
 	client    *http.Client
+	auth      vaultTokenSource
 }
 
-// NewVault returns a KV v2 client that uses the static token in cfg.
+// NewVault returns a KV v2 client.
+// cfg sets one of Token, TokenFile, or RoleID with SecretID.
 // An empty mount uses "secret". An empty prefix uses "shoal/bmc".
+// NewVault does not read the process environment.
 func NewVault(cfg VaultConfig) (*Vault, error) {
 	base, err := parseVaultAddr(cfg.Addr)
 	if err != nil {
 		return nil, err
 	}
-	token := strings.TrimSpace(cfg.Token)
-	if token == "" {
-		return nil, fmt.Errorf("secrets: empty vault token")
-	}
-	if strings.ContainsAny(token, "\r\n") {
-		return nil, fmt.Errorf("secrets: invalid vault token")
+	prepared, err := prepareVaultAuth(cfg)
+	if err != nil {
+		return nil, err
 	}
 	namespace := strings.TrimSpace(cfg.Namespace)
 	if strings.ContainsAny(namespace, "\r\n") {
@@ -98,14 +111,15 @@ func NewVault(cfg VaultConfig) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Vault{
+	v := &Vault{
 		base:      base,
 		mount:     mount,
 		prefix:    prefix,
-		token:     token,
 		namespace: namespace,
 		client:    client,
-	}, nil
+	}
+	v.auth = prepared.source(v)
+	return v, nil
 }
 
 func parseVaultAddr(raw string) (string, error) {
@@ -259,15 +273,58 @@ func (v *Vault) resource(kind, ref string) string {
 }
 
 func (v *Vault) do(ctx context.Context, method, op, rawURL string, payload []byte) ([]byte, error) {
+	tok, err := v.auth.token(ctx, false)
+	if err != nil {
+		return nil, fmt.Errorf("secrets: vault %s: %w", op, err)
+	}
+	body, status, err := v.raw(ctx, method, op, rawURL, payload, tok)
+	if err != nil {
+		return nil, err
+	}
+	// A 403 re-reads a token file or logs in with AppRole again.
+	// The KV call is retried once, and only when the token changed,
+	// so a static token is not sent twice.
+	if status == http.StatusForbidden {
+		wipe(body)
+		tok2, err := v.auth.token(ctx, true)
+		if err != nil {
+			return nil, fmt.Errorf("secrets: vault %s: %w", op, err)
+		}
+		if tok2 == tok {
+			return nil, fmt.Errorf("secrets: vault %s: status %d", op, status)
+		}
+		body, status, err = v.raw(ctx, method, op, rawURL, payload, tok2)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return vaultStatus(op, status, body)
+}
+
+func vaultStatus(op string, status int, body []byte) ([]byte, error) {
+	if status == http.StatusNotFound {
+		wipe(body)
+		return nil, ErrNotFound
+	}
+	if status < 200 || status >= 300 {
+		wipe(body)
+		return nil, fmt.Errorf("secrets: vault %s: status %d", op, status)
+	}
+	return body, nil
+}
+
+func (v *Vault) raw(ctx context.Context, method, op, rawURL string, payload []byte, token string) ([]byte, int, error) {
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
-		return nil, fmt.Errorf("secrets: vault %s: request failed", op)
+		return nil, 0, fmt.Errorf("secrets: vault %s: request failed", op)
 	}
-	req.Header.Set("X-Vault-Token", v.token)
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
+	}
 	if v.namespace != "" {
 		req.Header.Set("X-Vault-Namespace", v.namespace)
 	}
@@ -280,7 +337,7 @@ func (v *Vault) do(ctx context.Context, method, op, rawURL string, payload []byt
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
 		}
-		return nil, v.requestError(op, err)
+		return nil, 0, v.requestError(op, err)
 	}
 	defer resp.Body.Close()
 
@@ -288,19 +345,11 @@ func (v *Vault) do(ctx context.Context, method, op, rawURL string, payload []byt
 	if err != nil {
 		wipe(respBody)
 		if errors.Is(err, errVaultBodyLimit) {
-			return nil, fmt.Errorf("secrets: vault %s: response too large", op)
+			return nil, 0, fmt.Errorf("secrets: vault %s: response too large", op)
 		}
-		return nil, v.requestError(op, err)
+		return nil, 0, v.requestError(op, err)
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		wipe(respBody)
-		return nil, ErrNotFound
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		wipe(respBody)
-		return nil, fmt.Errorf("secrets: vault %s: status %d", op, resp.StatusCode)
-	}
-	return respBody, nil
+	return respBody, resp.StatusCode, nil
 }
 
 func (v *Vault) requestError(op string, err error) error {
