@@ -28,6 +28,7 @@ func TestLoadDefaults(t *testing.T) {
 		"SHOAL_VAULT_ROLE_ID", "SHOAL_VAULT_SECRET_ID", "SHOAL_VAULT_MOUNT",
 		"SHOAL_VAULT_PREFIX", "SHOAL_VAULT_NAMESPACE", "SHOAL_VAULT_CA_FILE",
 		"SHOAL_EVENT_RETENTION_DAYS", "SHOAL_TELEMETRY_RETENTION_DAYS",
+		"SHOAL_MCP_ENABLED", "SHOAL_MCP_ALLOWED_ORIGINS",
 	} {
 		t.Setenv(k, "")
 	}
@@ -71,6 +72,28 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.EventRetentionDays != 30 || c.TelemetryRetentionDays != 14 {
 		t.Fatalf("retention defaults event=%d telemetry=%d", c.EventRetentionDays, c.TelemetryRetentionDays)
+	}
+	if c.MCPDisabled || len(c.MCPAllowedOrigins) != 0 {
+		t.Fatalf("mcp defaults disabled=%v origins=%v", c.MCPDisabled, c.MCPAllowedOrigins)
+	}
+}
+
+func TestLoadMCPConfig(t *testing.T) {
+	t.Setenv("SHOAL_MCP_ENABLED", "false")
+	t.Setenv("SHOAL_MCP_ALLOWED_ORIGINS", "https://a.example, https://b.example")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !c.MCPDisabled {
+		t.Fatal("expected MCPDisabled=true")
+	}
+	if len(c.MCPAllowedOrigins) != 2 || c.MCPAllowedOrigins[0] != "https://a.example" || c.MCPAllowedOrigins[1] != "https://b.example" {
+		t.Fatalf("MCPAllowedOrigins = %v", c.MCPAllowedOrigins)
+	}
+	t.Setenv("SHOAL_MCP_ENABLED", "not-a-bool")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for invalid SHOAL_MCP_ENABLED")
 	}
 }
 

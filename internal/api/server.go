@@ -36,8 +36,17 @@ type Server struct {
 	primitives   *primitives.Kernel
 	scriptStore  *script.Store
 	scriptRunner *script.Runner
-	bundleStore  *bundle.Store
-	onDrain      func()
+	bundleStore    *bundle.Store
+	onDrain        func()
+	version        string
+	mcpTools       []mcpTool
+	mcpToolsByName map[string]mcpTool
+}
+
+// WithVersion sets the build version reported in MCP serverInfo.
+func (s *Server) WithVersion(v string) *Server {
+	s.version = v
+	return s
 }
 
 // WithDrainHook registers a callback invoked when POST /v1/admin/drain is called.
@@ -97,6 +106,7 @@ func (s *Server) routes() {
 	s.registerPrimitiveRoutes()
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()
+	s.mux.HandleFunc("/mcp", s.handleMCP)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

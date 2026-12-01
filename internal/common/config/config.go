@@ -80,6 +80,10 @@ type Config struct {
 	EventRetentionDays int
 	// TelemetryRetentionDays is the age threshold in days for pruning telemetry JSONL files (0 disables).
 	TelemetryRetentionDays int
+	// MCPDisabled disables POST /mcp when SHOAL_MCP_ENABLED=false.
+	MCPDisabled bool
+	// MCPAllowedOrigins is an optional allowlist of Origin header values permitted on /mcp.
+	MCPAllowedOrigins []string
 }
 
 // Load reads SHOAL_* environment variables with cross-platform defaults.
@@ -178,6 +182,20 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_PPROF_ENABLED: %w", err)
 		}
 		c.PprofEnabled = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_MCP_ENABLED")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_MCP_ENABLED: %w", err)
+		}
+		c.MCPDisabled = !b
+	}
+	if rawOrigins := strings.TrimSpace(os.Getenv("SHOAL_MCP_ALLOWED_ORIGINS")); rawOrigins != "" {
+		for _, o := range strings.Split(rawOrigins, ",") {
+			if so := strings.TrimSpace(o); so != "" {
+				c.MCPAllowedOrigins = append(c.MCPAllowedOrigins, so)
+			}
+		}
 	}
 	drain, err := envDuration("SHOAL_DRAIN_TIMEOUT", 30*time.Minute)
 	if err != nil {

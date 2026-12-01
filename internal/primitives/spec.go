@@ -208,6 +208,14 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Resolve a local SHOAL_ISO_DIR image zero-copy or pull and SHA-256 verify a remote HTTP/presigned artifact into CAS.",
 		},
 		{
+			Name:       "blob.pull-oci",
+			Group:      "blob",
+			CLI:        "shoal blob pull-oci -job <job_id> -image <oci_image_ref> [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/blobs/pull-oci",
+			Summary:    "Pull an OCI container image tarball into CAS for air-gapped in-band hardware actions via shoal-guestd, surfacing org.shoal.action.* labels.",
+		},
+		{
 			Name:       "blob.inspect-iso",
 			Group:      "blob",
 			CLI:        "shoal blob inspect-iso -blob <blob_id> [-read-path <iso_path>] [-json]",
