@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, and 1.8 are done. The next task is 1.9.
+**Progress:** 1.1–1.9 are done. The next task is 2.1.
 
 ## Scope
 
@@ -38,14 +38,15 @@ go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd6
 - `openSecrets` (`internal/cli/directory.go`) builds `SHOAL_SECRETS_BACKEND` (`encrypted_file` by default, `vault`, or `exec`). `vault` and `exec` are wrapped in `Cached`. Misconfiguration fails startup. The kernel still defaults to `NewMemory()` when given nil.
 - `StartJob` writes `agcred-<jobID>` only for inline `bmc_username`/`bmc_password`. `releaseInlineCredential` is the only delete of that ref: the job must be terminal, the device must have no `cleanup_pending`, and `ErrNotFound` is success. Directory refs stay. Callers are `CompleteJob`, `CancelJob` after cleanup succeeds (not when cleanup fails or `flash_lock` skips it), the sweeper after `cleanup_pending` clears, and the end of each `ReconcileOrphans` iteration. `SHOAL_BMC_USERNAME`/`PASSWORD` are not copied into a per-job ref. A read-only `Put` fails `job.start` with `ErrValidation` (`register the credential externally`). Task 2.3 adds a `RotationPending` guard on the helper.
 - Credential reads:
-  - `openBMCWith` (kernel.go about line 2176) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It already falls back to `defBMCUser`/`defBMCPass` when the ref is empty.
-  - kernel.go about line 1166 is `BlobPut` expanding `{{secret:}}` placeholders. It does not open a BMC and cannot see a Redfish 401.
-  - `internal/observe/sol/redfish_transport.go` about line 65 resolves `CredentialRef` and builds its own client. It does not use `openBMCWith`.
-  - `seedPollTargets` (`internal/cli/cli.go` about lines 320–331) runs at startup and again every 30s. Each pass copies the username and password into `poll.Target.BMC` (`redfish.Config`). `PollOnce` keeps that copy until the next pass.
-- Redfish 401 shape. `SHOAL_REDFISH_AUTH_MODE` defaults to `basic`. `*rfHTTPError` is unexported, so callers outside `package redfish` cannot `errors.As` to it.
-  - `client.Open` GETs `/redfish/v1/`. In basic mode (the default) that GET carries the password, and a rejection returns from `Open` as a wrapped `*rfHTTPError`. In session mode the GET is unauthenticated and the same error type comes back from `createSession`.
+  - `openBMCWith` (`internal/primitives/bmc_auth.go`) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It resolves the ref with `secrets.Get` and falls back to `defBMCUser`/`defBMCPass` when the ref is empty or `Get` fails. `dialBMC` retries `Open` once on `redfish.IsUnauthorized`: `Invalidate(ref)` when the backend implements `secrets.Invalidator`, then re-resolve and open again. A second 401 is returned. The returned client is `authRetryBMC`, which retries one later `IsUnauthorized` from `getJSON` the same way. Reopen calls `dialBMC`, so that second attempt does not retry again. `Invalidate` is a no-op when the backend does not implement `Invalidator` (memory, and unwrapped `encrypted_file`); the call still re-resolves and retries once. `Cached` implements `Invalidator`. Vault itself does not.
+  - `rawWithAuthRetry` is what `RedfishRequest` and `RedfishWaitTask` (`pollTaskOnce`) use. A `RawRequest` 401 is `StatusCode == 401` with a nil error, so `IsUnauthorized` does not see it. The helper invalidates, reopens through `openBMCWith`, and retries that call once. The second 401 is returned as a status code. `authRetryBMC.RawRequest` does not retry.
+  - `BlobPut` (kernel.go about line 1149) expands `{{secret:}}` placeholders. It does not open a BMC, invalidate the cache, or retry.
+  - SOL (`internal/observe/sol/redfish_transport.go`) builds its own client and does not use `openBMCWith`. On an unauthorized `Open` only (not `OpenSOL`), it invalidates, re-resolves, and retries `Open` once. A second 401 is returned. `openBMC` wraps a constructor failure as `sol: redfish transport: new bmc:` and an `Open` failure as `sol: redfish transport: open bmc:`.
+  - `seedPollTargets` (`internal/cli/cli.go`) runs at startup and again every 30s. It stores `CredentialRef` and the serve secrets backend on `poll.Target`. `SetDefaultCreds` holds `SHOAL_BMC_*`. `SetTarget` clears `BMC.Username` and `BMC.Password` (either field alone is treated as an explicit credential). `PollOnce` resolves the ref when `Get` succeeds, then an in-flight username or password, then those defaults. On `IsUnauthorized` from `Open`, `ListSEL`, `ListSensors`, `ListFirmware`, or `GetSystem`, it invalidates and retries that cycle once, before any telemetry write. `POST /v1/devices/{id}/poll` still accepts `bmc_password`; `devicePoll` uses it for that call only when the seeded target has no ref, and does not store it.
+- Redfish 401 shape. `SHOAL_REDFISH_AUTH_MODE` defaults to `basic`. `*rfHTTPError` is unexported. `redfish.IsUnauthorized` unwraps it when the status is 401. `redfish.UnauthorizedError` returns that error for tests.
+  - `client.Open` GETs `/redfish/v1/`. In basic mode (the default) that GET carries the password, and a rejection returns from `Open` as a wrapped `*rfHTTPError` (`redfish: connect:`). In session mode the GET is unauthenticated and the same error type comes back from `createSession` (`redfish: create session:`, then the connect wrap).
   - Later `getJSON` callers (`GetSystem`, `DiscoverMap`, `ListSEL`, and the other inventory calls) return that error **after** `Open` has succeeded, when the service root allowed the first GET.
-  - `RawRequest` / `doRawOnce` returns `StatusCode: 401` and a nil error. `RedfishRequest` and `RedfishWaitTask` do not see that as an `Open` failure.
+  - `RawRequest` / `doRawOnce` returns `StatusCode: 401` and a nil error. `IsUnauthorized` does not see that status.
 - `allow_disruptive`, `allow_destructive` and `allow_credential_mutation` are **job-level** flags set at `job.start`, enforced by `evaluateRedfishPolicy`. The `maintenance_mode` gate runs **only in `StartJob`**, and only when the job is disruptive or destructive.
 - `flash_lock` engages automatically in `RedfishRequest` on any 2xx mutation to an `UpdateService` path (kernel.go about lines 934–981). `clearFlashLockIfMatch` clears the lock when `FlashTaskURI` is empty **or** equals the URI it was given, so an empty URI matches every `RedfishWaitTask` and the in-band clear `"inband:guest.exec"`. `RedfishRequest` takes a buffered `[]byte` body.
 - `eventlog.segmentMeta` already tracks `minSeq`, `maxSeq`, `minTS` and `maxTS`. Count-based `enforceRetentionLocked` must stay.
@@ -146,7 +147,7 @@ Design: `storage-and-secrets.md` §2.
   - a read-only backend rejects inline credentials
   - default credentials never touch the backend
 
-### 1.9 Invalidate the cache on Redfish 401
+### 1.9 Invalidate the cache on Redfish 401 (done)
 - **Goal:** `Cached` already drops an entry on `Put` and `Delete`, so a secret Shoal itself writes is visible on the next `Get`. This task is for a 401 caused by a secret that changed without a local `Put`, and for the password copied onto a poll target between reseeds.
   - Add `redfish.IsUnauthorized(err error) bool`. It unwraps to `*rfHTTPError` with status 401.
   - **`openBMCWith`:** if `bmc.Open` is unauthorized, call `Invalidate(ref)` when the backend implements `secrets.Invalidator`, re-resolve, and retry `Open` once. That covers a rejected `GET /redfish/v1/` and a rejected session login. Do not touch `BlobPut`.
