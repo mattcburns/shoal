@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -317,6 +318,36 @@ func (k *Kernel) ActiveJobCount() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return len(k.deviceLeases)
+}
+
+// MinActiveEventSeq returns the minimum non-zero StartSeq across all non-terminal
+// jobs (lease-holding states) and jobs whose device has cleanup_pending set.
+// Returns math.MaxUint64 when no such job exists.
+func (k *Kernel) MinActiveEventSeq(ctx context.Context) uint64 {
+	cleanupDevices := map[string]bool{}
+	if k.dir != nil {
+		if devs, err := k.dir.ListDevices(ctx); err == nil {
+			for _, d := range devs {
+				if d.CleanupPending {
+					cleanupDevices[d.ID] = true
+				}
+			}
+		}
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	minSeq := uint64(math.MaxUint64)
+	for _, j := range k.jobs {
+		if j.StartSeq == 0 {
+			continue
+		}
+		if isLeaseHoldingState(j.State) || cleanupDevices[j.DeviceID] {
+			if j.StartSeq < minSeq {
+				minSeq = j.StartSeq
+			}
+		}
+	}
+	return minSeq
 }
 
 // ReconcileOrphans recovers active/paused jobs left over from an unclean daemon crash.

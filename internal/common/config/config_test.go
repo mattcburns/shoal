@@ -27,6 +27,7 @@ func TestLoadDefaults(t *testing.T) {
 		"SHOAL_VAULT_ADDR", "SHOAL_VAULT_TOKEN", "SHOAL_VAULT_TOKEN_FILE",
 		"SHOAL_VAULT_ROLE_ID", "SHOAL_VAULT_SECRET_ID", "SHOAL_VAULT_MOUNT",
 		"SHOAL_VAULT_PREFIX", "SHOAL_VAULT_NAMESPACE", "SHOAL_VAULT_CA_FILE",
+		"SHOAL_EVENT_RETENTION_DAYS", "SHOAL_TELEMETRY_RETENTION_DAYS",
 	} {
 		t.Setenv(k, "")
 	}
@@ -67,6 +68,35 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.VaultMount != "secret" || c.VaultPrefix != "shoal/bmc" {
 		t.Fatalf("vault defaults mount=%q prefix=%q", c.VaultMount, c.VaultPrefix)
+	}
+	if c.EventRetentionDays != 30 || c.TelemetryRetentionDays != 14 {
+		t.Fatalf("retention defaults event=%d telemetry=%d", c.EventRetentionDays, c.TelemetryRetentionDays)
+	}
+}
+
+func TestLoadRetentionDays(t *testing.T) {
+	t.Setenv("SHOAL_EVENT_RETENTION_DAYS", "0")
+	t.Setenv("SHOAL_TELEMETRY_RETENTION_DAYS", "7")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.EventRetentionDays != 0 || c.TelemetryRetentionDays != 7 {
+		t.Fatalf("got event=%d telemetry=%d", c.EventRetentionDays, c.TelemetryRetentionDays)
+	}
+
+	t.Setenv("SHOAL_EVENT_RETENTION_DAYS", "-1")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for negative SHOAL_EVENT_RETENTION_DAYS")
+	}
+	t.Setenv("SHOAL_EVENT_RETENTION_DAYS", "30")
+	t.Setenv("SHOAL_TELEMETRY_RETENTION_DAYS", "-5")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for negative SHOAL_TELEMETRY_RETENTION_DAYS")
+	}
+	t.Setenv("SHOAL_TELEMETRY_RETENTION_DAYS", "abc")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for non-integer SHOAL_TELEMETRY_RETENTION_DAYS")
 	}
 }
 

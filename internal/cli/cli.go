@@ -254,6 +254,8 @@ func cmdServe(args []string) int {
 		DefaultBMCPassword: cfg.BMCPassword,
 		Tracer:             tracer,
 	})
+	pruneCtx, cancelPrune := context.WithCancel(ctx)
+	defer cancelPrune()
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
@@ -264,6 +266,7 @@ func cmdServe(args []string) int {
 		go primKernel.RunCleanupSweeper(ctx, 60*time.Second)
 		srvAPI.WithPrimitives(primKernel)
 		srvAPI.WithDrainHook(func() {
+			cancelPrune()
 			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
 		})
 		if scStore, scErr := script.NewStore(filepath.Join(cfg.DataDir, "scripts")); scErr != nil {
@@ -295,6 +298,28 @@ func cmdServe(args []string) int {
 		}
 		telemStore = ts
 	}
+
+	var evPruner eventlogPruner
+	if p, ok := evStore.(eventlogPruner); ok {
+		evPruner = p
+	}
+	var tPruner telemetryPruner
+	if p, ok := telemStore.(telemetryPruner); ok {
+		tPruner = p
+	}
+	pruneOpts := retentionPrunerOptions{
+		Log:                    log,
+		EventStore:             evPruner,
+		TelemetryStore:         tPruner,
+		EventRetentionDays:     cfg.EventRetentionDays,
+		TelemetryRetentionDays: cfg.TelemetryRetentionDays,
+		Interval:               24 * time.Hour,
+	}
+	if primKernel != nil {
+		pruneOpts.MinActiveSeq = primKernel.MinActiveEventSeq
+		pruneOpts.IsDraining = primKernel.IsDraining
+	}
+	go runRetentionPruner(pruneCtx, pruneOpts)
 
 	var jobSource observe.JobSource
 	var watchState observe.WatchState

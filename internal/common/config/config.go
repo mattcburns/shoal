@@ -76,6 +76,10 @@ type Config struct {
 	PollIdleInterval time.Duration
 	// PollWatchInterval is the elevated poll period while a job lease is active on the device.
 	PollWatchInterval time.Duration
+	// EventRetentionDays is the age threshold in days for pruning closed eventlog segments (0 disables).
+	EventRetentionDays int
+	// TelemetryRetentionDays is the age threshold in days for pruning telemetry JSONL files (0 disables).
+	TelemetryRetentionDays int
 }
 
 // Load reads SHOAL_* environment variables with cross-platform defaults.
@@ -128,8 +132,10 @@ func Load() (Config, error) {
 		BlobsDir:            sub("SHOAL_BLOBS_DIR", "blobs"),
 		KnowledgeDir:        sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
 		APIToken:            os.Getenv("SHOAL_API_TOKEN"),
-		OTLPEndpoint:        strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
-		TraceRingSize:       200,
+		OTLPEndpoint:           strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
+		TraceRingSize:          200,
+		EventRetentionDays:     30,
+		TelemetryRetentionDays: 14,
 	}
 	if rawHosts := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_ALLOWED_HOSTS")); rawHosts != "" {
 		for _, h := range strings.Split(rawHosts, ",") {
@@ -151,6 +157,20 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_TRACE_RING_SIZE must be > 0")
 		}
 		c.TraceRingSize = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_EVENT_RETENTION_DAYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_EVENT_RETENTION_DAYS must be >= 0")
+		}
+		c.EventRetentionDays = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_TELEMETRY_RETENTION_DAYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_TELEMETRY_RETENTION_DAYS must be >= 0")
+		}
+		c.TelemetryRetentionDays = n
 	}
 	if v := os.Getenv("SHOAL_PPROF_ENABLED"); v != "" {
 		b, err := strconv.ParseBool(v)

@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–2.6 are done. The next task is 3.1.
+**Progress:** 1.1–3.3 are done. The next task is 4.1.
 
 ## Scope
 
@@ -246,14 +246,14 @@ Design: `storage-and-secrets.md` §4 Phase 2.
 
 Design: `storage-and-secrets.md` §3.
 
-### 3.1 `eventlog` PruneOlderThan
+### 3.1 `eventlog` PruneOlderThan (done)
 - **Goal:** `(*SegmentedFileStore).PruneOlderThan(cutoff time.Time, minKeepSeq uint64) (removed int, err error)`.
   - Remove closed segments where `maxTS < cutoff` **and** `maxSeq < minKeepSeq`, using the existing `segmentMeta`. Never remove the active segment.
   - Keep count-based `enforceRetentionLocked` unchanged.
   - Keep in-memory ring and `Since`/`History` behaviour consistent: queries below the oldest retained seq return what remains, with no error.
 - **Done when:** Tests cover old and new segments, the active segment, `minKeepSeq` protection, and `Since`/`History` after a prune.
 
-### 3.2 `telemetry` PruneOlderThan
+### 3.2 `telemetry` PruneOlderThan (done)
 - **Goal:** `(*FileStore).PruneOlderThan(cutoff time.Time) error`.
   - Rewrite each of `events.jsonl`, `sensors.jsonl` and **`firmware.jsonl`** atomically (`.tmp`, `fsync`, rename) under `f.mu`, dropping records older than the cutoff.
   - **Always keep the newest sample per `(device_id, sensor)`, and every firmware row that shares the newest timestamp for that device**, even when those rows are older than the cutoff. One leftover row per device drops the rest of the inventory.
@@ -261,7 +261,7 @@ Design: `storage-and-secrets.md` §3.
   - `power.json` is untouched.
 - **Done when:** Tests cover pruning, keeping the latest snapshot, a no-op case, a torn trailing line, RAM and disk matching after reload, and `-race` with concurrent writes.
 
-### 3.3 Pruner loop and config
+### 3.3 Pruner loop and config (done)
 - **Goal:**
   - Add `SHOAL_EVENT_RETENTION_DAYS` (default 30) and `SHOAL_TELEMETRY_RETENTION_DAYS` (default 14). **0 disables** that pruner.
   - A daily goroutine in `shoal serve` with an injectable ticker. It runs once at startup and stops on shutdown or drain.
