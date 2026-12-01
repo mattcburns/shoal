@@ -986,27 +986,10 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	req.Method = method
 	subPath := strings.TrimSpace(req.Path)
 
-	k.mu.Lock()
-	j, err := k.requireActiveJobLocked(jobID)
+	jobCopy, err := k.checkRedfishPolicy(ctx, jobID, method, subPath, req.Body)
 	if err != nil {
-		k.mu.Unlock()
-		return redfish.RawHTTPResponse{}, 0, err
-	}
-	if err := evaluateRedfishPolicy(j, method, subPath, req.Body); err != nil {
-		k.mu.Unlock()
-		_, _ = k.events.Append(ctx, eventlog.Event{
-			DeviceID: j.DeviceID,
-			JobID:    jobID,
-			Source:   "lease",
-			Type:     "policy.blocked",
-			Severity: eventlog.SeverityWarn,
-			Summary:  err.Error(),
-			Data:     map[string]any{"method": method, "path": subPath},
-		})
 		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), err
 	}
-	jobCopy := cloneJob(j)
-	k.mu.Unlock()
 
 	resp, err := k.rawWithAuthRetry(ctx, jobCopy.BMCEndpoint, jobCopy.CredentialRef, req)
 	if err != nil {
@@ -1015,51 +998,85 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 
 	// Emit mutation & flash_lock events on state-changing Redfish calls.
 	if method != http.MethodGet && method != http.MethodHead {
-		ev, _ := k.events.Append(ctx, eventlog.Event{
-			DeviceID: jobCopy.DeviceID,
-			JobID:    jobID,
-			Source:   "redfish",
-			Type:     "redfish.mutated",
-			Summary:  fmt.Sprintf("%s %s -> HTTP %d", method, subPath, resp.StatusCode),
-			Data: map[string]any{
-				"method":      method,
-				"path":        subPath,
-				"status_code": resp.StatusCode,
-				"task_uri":    resp.TaskURI,
-			},
-		})
-
-		isFlash := isFirmwareUpdatePath(subPath) && resp.StatusCode >= 200 && resp.StatusCode < 300
-		isMediaOrBoot := isMediaOrBootMutation(method, subPath, req.Body) && resp.StatusCode >= 200 && resp.StatusCode < 300
-
-		k.mu.Lock()
-		if live, ok := k.jobs[jobID]; ok {
-			live.LatestSeq = ev.Seq
-			if isMediaOrBoot {
-				live.LastMediaBootMutSeq = ev.Seq
-			}
-			if isFlash {
-				live.FlashLock = true
-				live.FlashTaskURI = resp.TaskURI
-			}
-			live.UpdatedAt = time.Now().UTC()
-			_ = k.persistJobLocked(live)
-		}
-		k.mu.Unlock()
-
-		if isFlash {
-			_, _ = k.events.Append(ctx, eventlog.Event{
-				DeviceID: jobCopy.DeviceID,
-				JobID:    jobID,
-				Source:   "lease",
-				Type:     "lease.flash_lock_changed",
-				Severity: eventlog.SeverityWarn,
-				Summary:  "engaged anti-bricking flash_lock during firmware update",
-				Data:     map[string]any{"flash_lock": true, "task_uri": resp.TaskURI},
-			})
-		}
+		k.recordRedfishMutation(ctx, jobID, jobCopy.DeviceID, method, subPath, req.Body, resp.StatusCode, resp.TaskURI)
 	}
 	return resp, k.events.LatestSeq(), nil
+}
+
+// checkRedfishPolicy validates that jobID is active and permitted to execute method+subPath.
+// On policy denial it appends a policy.blocked event before returning the error.
+func (k *Kernel) checkRedfishPolicy(ctx context.Context, jobID, method, subPath string, body []byte) (AgentJob, error) {
+	k.mu.Lock()
+	j, err := k.requireActiveJobLocked(jobID)
+	if err != nil {
+		k.mu.Unlock()
+		return AgentJob{}, err
+	}
+	if err := evaluateRedfishPolicy(j, method, subPath, body); err != nil {
+		devID := j.DeviceID
+		k.mu.Unlock()
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: devID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "policy.blocked",
+			Severity: eventlog.SeverityWarn,
+			Summary:  err.Error(),
+			Data:     map[string]any{"method": method, "path": subPath},
+		})
+		return AgentJob{}, err
+	}
+	jobCopy := cloneJob(j)
+	k.mu.Unlock()
+	return jobCopy, nil
+}
+
+// recordRedfishMutation appends the redfish.mutated event, updates media/boot and
+// flash_lock job state, and emits lease.flash_lock_changed when a firmware update succeeded.
+func (k *Kernel) recordRedfishMutation(ctx context.Context, jobID, deviceID, method, subPath string, body []byte, statusCode int, taskURI string) {
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: deviceID,
+		JobID:    jobID,
+		Source:   "redfish",
+		Type:     "redfish.mutated",
+		Summary:  fmt.Sprintf("%s %s -> HTTP %d", method, subPath, statusCode),
+		Data: map[string]any{
+			"method":      method,
+			"path":        subPath,
+			"status_code": statusCode,
+			"task_uri":    taskURI,
+		},
+	})
+
+	isFlash := isFirmwareUpdatePath(subPath) && statusCode >= 200 && statusCode < 300
+	isMediaOrBoot := isMediaOrBootMutation(method, subPath, body) && statusCode >= 200 && statusCode < 300
+
+	k.mu.Lock()
+	if live, ok := k.jobs[jobID]; ok {
+		live.LatestSeq = ev.Seq
+		if isMediaOrBoot {
+			live.LastMediaBootMutSeq = ev.Seq
+		}
+		if isFlash {
+			live.FlashLock = true
+			live.FlashTaskURI = taskURI
+		}
+		live.UpdatedAt = time.Now().UTC()
+		_ = k.persistJobLocked(live)
+	}
+	k.mu.Unlock()
+
+	if isFlash {
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: deviceID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "lease.flash_lock_changed",
+			Severity: eventlog.SeverityWarn,
+			Summary:  "engaged anti-bricking flash_lock during firmware update",
+			Data:     map[string]any{"flash_lock": true, "task_uri": taskURI},
+		})
+	}
 }
 
 // evaluateRedfishPolicy enforces capability gates and anti-bricking flash_lock at the kernel boundary.

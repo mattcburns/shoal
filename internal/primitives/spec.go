@@ -159,6 +159,19 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Poll a Redfish Task inside the daemon until terminal completion (tolerating BMC self-reboots) and release flash_lock when finished.",
 		},
 		{
+			Name:         "redfish.push-firmware",
+			Group:        "redfish",
+			CLI:          "shoal redfish push-firmware -job <job_id> -blob <blob_id> [-targets <uri1,uri2>] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/jobs/{id}/redfish/push-firmware",
+			Summary:      "Stream a cached firmware blob directly to the BMC UpdateService (MultipartHttpPushUri / HttpPushUri), engage flash_lock, and return the Task URI.",
+			Capabilities: []string{"allow_disruptive", "flash_lock guard"},
+			Examples: []string{
+				`shoal redfish push-firmware -job agjob_123 -blob sha256:abc123 -json`,
+				`shoal redfish push-firmware -job agjob_123 -blob sha256:abc123 -targets /redfish/v1/Managers/1 -json`,
+			},
+		},
+		{
 			Name:         "redfish.rotate-password",
 			Group:        "redfish",
 			CLI:          "shoal redfish rotate-password -job <job_id> [-generate | -from-secret <blob_id>] [-length <N>] [-json]",
