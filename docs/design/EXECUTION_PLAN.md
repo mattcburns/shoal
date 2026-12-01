@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1, 1.2, 1.3, 1.4, 1.5, and 1.6 are done. The next task is 1.7.
+**Progress:** 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, and 1.7 are done. The next task is 1.8.
 
 ## Scope
 
@@ -35,7 +35,7 @@ go vet ./... && go test -count=1 ./... && CGO_ENABLED=0 GOOS=windows GOARCH=amd6
 ## Facts about the current code (read before starting)
 
 - `secrets.Backend` (`Put`/`Get`/`Delete`, no `List`) is in `internal/common/secrets/secrets.go`. `ValidateRef` forbids `/`, `\`, NUL, `.` and `..`.
-- The plaintext store is built in `internal/cli/directory.go` (`openSecrets`). It silently falls back to `secrets.NewMemory()` on error. The kernel defaults to `NewMemory()` when given nil.
+- `openSecrets` (`internal/cli/directory.go`) builds `SHOAL_SECRETS_BACKEND` (`encrypted_file` by default, `vault`, or `exec`). `vault` and `exec` are wrapped in `Cached`. Misconfiguration fails startup. The kernel still defaults to `NewMemory()` when given nil.
 - `StartJob` (`internal/primitives/kernel.go`, about lines 564–579) writes `agcred-<jobID>` to the backend for two cases: inline `bmc_username`/`bmc_password`, and the `SHOAL_BMC_USERNAME`/`SHOAL_BMC_PASSWORD` defaults. **These refs are never deleted today.**
 - Credential reads:
   - `openBMCWith` (kernel.go about line 2094) is the only kernel BMC constructor. `openJobBMC` wraps it. `probeFingerprint` and `SweepPendingCleanups` call it directly. It already falls back to `defBMCUser`/`defBMCPass` when the ref is empty.
@@ -117,7 +117,7 @@ Design: `storage-and-secrets.md` §2.
 - **Files:** `vault_auth.go` and its test.
 - **Done when:** A mock Vault test covers login, renewal, re-login after a 403, and token-file rotation.
 
-### 1.7 Config, wiring and clean cutover
+### 1.7 Config, wiring and clean cutover (done)
 - **Goal:**
   - Add `SHOAL_SECRETS_BACKEND` (`encrypted_file` default, `vault`, `exec`), `SHOAL_SECRETS_CMD`, `SHOAL_SECRETS_CACHE_TTL` (default `60s`, applies to `vault` and `exec` only), and all `SHOAL_SECRETS_KEY*` / `SHOAL_VAULT_*` fields to `internal/common/config`.
   - Rewrite `openSecrets` in `internal/cli/directory.go` to build the selected backend and wrap `vault`/`exec` in `Cached`.
@@ -125,7 +125,7 @@ Design: `storage-and-secrets.md` §2.
   - Delete `secrets/file.go` (the plaintext `secrets.File`) and its tests, and fix the callers.
   - `PUT /v1/devices/{id}/credentials` returns 501 on `ErrNotImplemented`.
 - **Done when:**
-  - `grep -rn "secrets.NewFile" .` returns nothing.
+  - The plaintext file backend and its constructor are gone.
   - Config tests cover every variable.
   - A startup test shows a bad backend config exits nonzero.
   - The env-var list is added to `packaging/` (env template only).
