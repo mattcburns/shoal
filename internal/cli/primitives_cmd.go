@@ -472,7 +472,7 @@ func cmdPlan(args []string) int {
 
 func cmdRedfish(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|push-firmware|rotate-password> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -542,6 +542,35 @@ func cmdRedfish(args []string) int {
 			"timeout":             timeout.String(),
 		})
 
+	case "push-firmware":
+		fs := flag.NewFlagSet("redfish push-firmware", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		blobID := fs.String("blob", "", "firmware blob ID")
+		targetsRaw := fs.String("targets", "", "optional comma-separated Redfish target URIs")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*jobID) == "" || strings.TrimSpace(*blobID) == "" {
+			fmt.Fprintf(os.Stderr, "redfish push-firmware: -job and -blob are required\n")
+			return 2
+		}
+		payload := map[string]any{"blob_id": strings.TrimSpace(*blobID)}
+		if strings.TrimSpace(*targetsRaw) != "" {
+			var targets []string
+			for _, t := range strings.Split(*targetsRaw, ",") {
+				if st := strings.TrimSpace(t); st != "" {
+					targets = append(targets, st)
+				}
+			}
+			if len(targets) > 0 {
+				payload["targets"] = targets
+			}
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Minute)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/push-firmware", payload)
+
 	case "rotate-password":
 		fs := flag.NewFlagSet("redfish rotate-password", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
@@ -571,7 +600,7 @@ func cmdRedfish(args []string) int {
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/rotate-password", payload)
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|push-firmware|rotate-password> [flags]\n")
 		return 2
 	}
 }

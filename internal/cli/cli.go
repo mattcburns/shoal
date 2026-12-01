@@ -107,7 +107,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | rotate-password
+  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
