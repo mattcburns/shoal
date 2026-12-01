@@ -11,7 +11,9 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
@@ -156,7 +158,12 @@ func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 		},
 	}}
 
-	p := poll.New(nil, nil, nil)
+	var gotUser, gotPass string
+	store := telemetry.NewMemory()
+	p := poll.New(nil, store, func(cfg redfish.Config) (redfish.BMC, error) {
+		gotUser, gotPass = cfg.Username, cfg.Password
+		return redfish.NewFake(), nil
+	})
 	cfg := config.Config{BMCUsername: "admin", BMCPassword: "password"}
 	seedPollTargets(ctx, p, nil, jobs, cfg, sec)
 
@@ -168,14 +175,32 @@ func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 	if !ok {
 		t.Fatal("device 6 not seeded")
 	}
-	if real.BMC.Username != "root" || real.BMC.Password != "realpass" {
-		t.Fatalf("real device got wrong creds: %+v", real.BMC)
+	if real.CredentialRef != "bmc-real" {
+		t.Fatalf("credential ref %q", real.CredentialRef)
+	}
+	if real.BMC.Password != "" || real.BMC.Username != "" {
+		t.Fatal("poll target contains a credential")
+	}
+	if _, err := p.PollOnce(ctx, real); err != nil {
+		t.Fatal(err)
+	}
+	if gotUser != "root" || gotPass != "realpass" {
+		t.Fatal("poll did not resolve the credential ref")
+	}
+	if real.BMC.Password != "" {
+		t.Fatal("poll target contains a password")
 	}
 	lab, ok := byDevice["1"]
 	if !ok {
 		t.Fatal("device 1 not seeded")
 	}
-	if lab.BMC.Username != "admin" || lab.BMC.Password != "password" {
-		t.Fatalf("no-CredentialRef device should fall back to global default: %+v", lab.BMC)
+	if lab.CredentialRef != "" || lab.BMC.Password != "" || lab.BMC.Username != "" {
+		t.Fatal("empty credential ref was copied onto the target")
+	}
+	if _, err := p.PollOnce(ctx, lab); err != nil {
+		t.Fatal(err)
+	}
+	if gotUser != "admin" || gotPass != "password" {
+		t.Fatal("empty credential ref did not use the configured default")
 	}
 }

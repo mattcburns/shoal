@@ -5,17 +5,52 @@ package cli_test
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/cli"
 )
+
+func TestServeRejectsBadSecretsConfig(t *testing.T) {
+	const (
+		token    = "hvs.startup-token-sentinel"
+		secretID = "startup-secret-id-sentinel"
+	)
+	t.Setenv("SHOAL_LOG_LEVEL", "error")
+	t.Setenv("SHOAL_LOG_FORMAT", "text")
+	t.Setenv("SHOAL_DATA_DIR", t.TempDir())
+	t.Setenv("SHOAL_SECRETS_BACKEND", "vault")
+	t.Setenv("SHOAL_VAULT_ADDR", "")
+	t.Setenv("SHOAL_VAULT_TOKEN", token)
+	t.Setenv("SHOAL_VAULT_TOKEN_FILE", "")
+	t.Setenv("SHOAL_VAULT_ROLE_ID", "")
+	t.Setenv("SHOAL_VAULT_SECRET_ID", secretID)
+	t.Setenv("SHOAL_SECRETS_KEY", "")
+	t.Setenv("SHOAL_SECRETS_CMD", "")
+
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	code, out, errOut := runCLI(t, "serve", "-addr", "127.0.0.1:0")
+	combined := out + errOut
+	if strings.Contains(combined, token) || strings.Contains(combined, secretID) {
+		t.Fatal("secret material leaked into serve output")
+	}
+	if code == 0 {
+		t.Fatal("bad secrets config exited 0")
+	}
+	if !strings.Contains(combined, "empty vault address") {
+		t.Fatalf("code=%d output=%s", code, combined)
+	}
+}
 
 func TestVersion(t *testing.T) {
 	// cmdVersion writes to stdout via Run only for "version" — use Run with captured stdout.

@@ -114,3 +114,17 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
   ```json
   { "bmc_endpoint": "https://192.168.1.100", "reset_type": "ForceRestart" }
   ```
+
+---
+
+## Streamable HTTP MCP (`/mcp`) & Stdio Bridge (`shoal mcp`)
+
+`shoal serve` mounts a pure-Go, stateless **Model Context Protocol (MCP) Streamable HTTP** endpoint at **`POST /mcp`** behind the same `Authorization: Bearer $SHOAL_API_TOKEN` auth middleware as `/v1/*`. It is enabled by default whenever the Primitives Kernel is active (disable with `SHOAL_MCP_ENABLED=false`; configure cross-origin browser clients with `SHOAL_MCP_ALLOWED_ORIGINS`).
+
+- **Protocol:** JSON-RPC 2.0 single requests (`initialize`, `notifications/initialized` → `202 Accepted`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`). Negotiates protocol versions `2025-11-25`, `2025-06-18`, and `2025-03-26`.
+- **16 Curated Tools:** `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request` (`request|wait_task|rotate_password|push_firmware`), `blob_stage` (`fetch|pull_oci|expose`), `media_manage` (`compose_iso|insert|eject`), `guest_boot_live`, `guest_rpc` (`exec|stream_image|put_file|get_file`), and `verify` (`bmc_hygiene|redfish|inband|boot_evidence`). Plaintext BMC passwords never cross `/mcp`.
+- **On-Demand Resources:** `shoal://scripts/{id}`, `shoal://guidance/{id}`, `shoal://jobs/{id}/trace`, and `shoal://primitives/{name}`.
+- **Local Stdio Bridge:** For desktop MCP clients that speak stdio instead of Streamable HTTP:
+  ```bash
+  shoal mcp -api http://127.0.0.1:8088 -token "$SHOAL_API_TOKEN"
+  ```

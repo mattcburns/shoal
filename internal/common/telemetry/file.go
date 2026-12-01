@@ -46,7 +46,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 }
 
 func (f *FileStore) load() error {
-	if err := readJSONL(filepath.Join(f.dir, "events.jsonl"), func(b []byte) error {
+	if _, err := readJSONL(filepath.Join(f.dir, "events.jsonl"), func(b []byte) error {
 		var e models.NormalizedEvent
 		if err := json.Unmarshal(b, &e); err != nil {
 			return err
@@ -56,7 +56,7 @@ func (f *FileStore) load() error {
 	}); err != nil {
 		return fmt.Errorf("telemetry: load events: %w", err)
 	}
-	if err := readJSONL(filepath.Join(f.dir, "sensors.jsonl"), func(b []byte) error {
+	if _, err := readJSONL(filepath.Join(f.dir, "sensors.jsonl"), func(b []byte) error {
 		var r SensorReading
 		if err := json.Unmarshal(b, &r); err != nil {
 			return err
@@ -66,7 +66,7 @@ func (f *FileStore) load() error {
 	}); err != nil {
 		return fmt.Errorf("telemetry: load sensors: %w", err)
 	}
-	if err := readJSONL(filepath.Join(f.dir, "firmware.jsonl"), func(b []byte) error {
+	if _, err := readJSONL(filepath.Join(f.dir, "firmware.jsonl"), func(b []byte) error {
 		var c FirmwareComponent
 		if err := json.Unmarshal(b, &c); err != nil {
 			return err
@@ -91,27 +91,37 @@ func (f *FileStore) load() error {
 	return nil
 }
 
-func readJSONL(path string, fn func([]byte) error) error {
+// readJSONL streams JSONL lines from path, calling fn on each non-empty line.
+// A torn or corrupt final line at EOF is tolerated and reported via tornTail=true;
+// corrupt lines followed by additional valid lines still return an error.
+func readJSONL(path string, fn func([]byte) error) (tornTail bool, err error) {
 	fh, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	defer fh.Close()
 	sc := bufio.NewScanner(fh)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	var pendingErr error
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
+		if pendingErr != nil {
+			return false, pendingErr
+		}
 		if err := fn([]byte(line)); err != nil {
-			return err
+			pendingErr = err
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		return false, err
+	}
+	return pendingErr != nil, nil
 }
 
 func (f *FileStore) appendJSONL(filename string, v any) error {
@@ -258,9 +268,191 @@ func (f *FileStore) ListEvents(ctx context.Context, deviceID string, since time.
 	return f.mem.ListEvents(ctx, deviceID, since, limit)
 }
 
-// ListSensors returns sensor readings for a device.
+// ListSensors returns sensor readings for deviceID at or after since, newest first.
 func (f *FileStore) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error) {
 	return f.mem.ListSensors(ctx, deviceID, since, limit)
+}
+
+// PruneOlderThan rewrites events.jsonl, sensors.jsonl, and firmware.jsonl
+// atomically, dropping records older than cutoff while preserving:
+//   - the newest sample per (device_id, sensor) in sensors.jsonl
+//   - all rows sharing the newest timestamp per device_id in firmware.jsonl
+//
+// power.json is untouched. The in-memory cache is updated in place to match disk.
+func (f *FileStore) PruneOlderThan(cutoff time.Time) error {
+	if cutoff.IsZero() {
+		return nil
+	}
+	cutoff = cutoff.UTC()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	// 1. events.jsonl
+	var allEvents []models.NormalizedEvent
+	eventsTorn, err := readJSONL(filepath.Join(f.dir, "events.jsonl"), func(b []byte) error {
+		var e models.NormalizedEvent
+		if err := json.Unmarshal(b, &e); err != nil {
+			return err
+		}
+		allEvents = append(allEvents, e)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("telemetry: prune read events: %w", err)
+	}
+	keptEvents := make([]models.NormalizedEvent, 0, len(allEvents))
+	for _, e := range allEvents {
+		if !e.Timestamp.Before(cutoff) {
+			keptEvents = append(keptEvents, e)
+		}
+	}
+	eventsChanged := eventsTorn || len(keptEvents) != len(allEvents)
+
+	// 2. sensors.jsonl
+	var allSensors []SensorReading
+	sensorsTorn, err := readJSONL(filepath.Join(f.dir, "sensors.jsonl"), func(b []byte) error {
+		var r SensorReading
+		if err := json.Unmarshal(b, &r); err != nil {
+			return err
+		}
+		allSensors = append(allSensors, r)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("telemetry: prune read sensors: %w", err)
+	}
+	type sensorKey struct {
+		deviceID string
+		sensor   string
+	}
+	latestSensorTS := make(map[sensorKey]time.Time)
+	latestSensorIdx := make(map[sensorKey]int)
+	for i, r := range allSensors {
+		k := sensorKey{deviceID: r.DeviceID, sensor: r.Sensor}
+		if prev, ok := latestSensorTS[k]; !ok || !r.TS.Before(prev) {
+			latestSensorTS[k] = r.TS
+			latestSensorIdx[k] = i
+		}
+	}
+	keptSensors := make([]SensorReading, 0, len(allSensors))
+	for i, r := range allSensors {
+		k := sensorKey{deviceID: r.DeviceID, sensor: r.Sensor}
+		if !r.TS.Before(cutoff) || latestSensorIdx[k] == i {
+			keptSensors = append(keptSensors, r)
+		}
+	}
+	sensorsChanged := sensorsTorn || len(keptSensors) != len(allSensors)
+
+	// 3. firmware.jsonl
+	var allFirmware []FirmwareComponent
+	firmwareTorn, err := readJSONL(filepath.Join(f.dir, "firmware.jsonl"), func(b []byte) error {
+		var c FirmwareComponent
+		if err := json.Unmarshal(b, &c); err != nil {
+			return err
+		}
+		allFirmware = append(allFirmware, c)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("telemetry: prune read firmware: %w", err)
+	}
+	latestFirmwareTS := make(map[string]time.Time)
+	for _, c := range allFirmware {
+		if c.TS.After(latestFirmwareTS[c.DeviceID]) {
+			latestFirmwareTS[c.DeviceID] = c.TS
+		}
+	}
+	keptFirmware := make([]FirmwareComponent, 0, len(allFirmware))
+	for _, c := range allFirmware {
+		if !c.TS.Before(cutoff) || c.TS.Equal(latestFirmwareTS[c.DeviceID]) {
+			keptFirmware = append(keptFirmware, c)
+		}
+	}
+	firmwareChanged := firmwareTorn || len(keptFirmware) != len(allFirmware)
+
+	// Atomically rewrite any changed JSONL files.
+	if eventsChanged {
+		if err := rewriteJSONL(f.dir, "events.jsonl", keptEvents); err != nil {
+			return fmt.Errorf("telemetry: prune rewrite events: %w", err)
+		}
+	}
+	if sensorsChanged {
+		if err := rewriteJSONL(f.dir, "sensors.jsonl", keptSensors); err != nil {
+			return fmt.Errorf("telemetry: prune rewrite sensors: %w", err)
+		}
+	}
+	if firmwareChanged {
+		if err := rewriteJSONL(f.dir, "firmware.jsonl", keptFirmware); err != nil {
+			return fmt.Errorf("telemetry: prune rewrite firmware: %w", err)
+		}
+	}
+
+	// Update in-memory cache so RAM matches disk identically.
+	if eventsChanged || sensorsChanged || firmwareChanged {
+		f.mem.mu.Lock()
+		if eventsChanged {
+			f.mem.events = keptEvents
+		}
+		if sensorsChanged {
+			f.mem.sensors = keptSensors
+		}
+		if firmwareChanged {
+			f.mem.firmware = keptFirmware
+		}
+		f.mem.mu.Unlock()
+	}
+
+	return nil
+}
+
+func rewriteJSONL[T any](dir, filename string, records []T) error {
+	tmp, err := os.CreateTemp(dir, filename+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	bw := bufio.NewWriter(tmp)
+	for _, rec := range records {
+		data, err := json.Marshal(rec)
+		if err != nil {
+			cleanup()
+			return err
+		}
+		if _, err := bw.Write(data); err != nil {
+			cleanup()
+			return err
+		}
+		if err := bw.WriteByte('\n'); err != nil {
+			cleanup()
+			return err
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, filepath.Join(dir, filename)); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 var _ Store = (*FileStore)(nil)

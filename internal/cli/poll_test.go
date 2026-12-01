@@ -28,7 +28,11 @@ func TestDevicePollSetsTargetAndWritesSensors(t *testing.T) {
 	if out.SensorsWritten != 1 {
 		t.Fatalf("%+v", out)
 	}
-	if len(p.Targets()) != 1 || p.Targets()[0].DeviceID != "6" {
-		t.Fatalf("targets %+v", p.Targets())
+	got := p.Targets()
+	if len(got) != 1 || got[0].DeviceID != "6" {
+		t.Fatalf("targets %d", len(got))
+	}
+	if got[0].BMC.Password != "" || got[0].BMC.Username != "" {
+		t.Fatal("stored poll target contains a credential")
 	}
 }

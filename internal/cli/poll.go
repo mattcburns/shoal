@@ -26,15 +26,28 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 		SystemID: req.SystemID,
 		BMC: redfish.Config{
 			BaseURL:  req.BMCEndpoint,
-			Username: req.BMCUsername,
-			Password: req.BMCPassword,
 			AuthMode: d.cfg.RedfishAuthMode,
 			TLSMode:  d.cfg.RedfishTLSMode,
 			CAFile:   d.cfg.RedfishCAFile,
 		},
 	}
-	// Keep this device on the background interval after an on-demand poll.
-	_ = d.p.SetTarget(t)
+	for _, ex := range d.p.Targets() {
+		if ex.DeviceID == deviceID && ex.CredentialRef != "" {
+			t.CredentialRef = ex.CredentialRef
+			t.Secrets = ex.Secrets
+			break
+		}
+	}
+	// A one-shot username/password is used only for this call when the
+	// device has no credential ref. SetTarget drops both fields.
+	if t.CredentialRef == "" {
+		t.BMC.Username = req.BMCUsername
+		t.BMC.Password = req.BMCPassword
+	}
+	stored := t
+	stored.BMC.Username = ""
+	stored.BMC.Password = ""
+	_ = d.p.SetTarget(stored)
 	res, err := d.p.PollOnce(ctx, t)
 	out := api.DevicePollResult{
 		DeviceID:        deviceID,

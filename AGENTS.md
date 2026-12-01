@@ -78,9 +78,8 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `os-provisioning-recipes.md` — Zero-copy `seediso` VirtualISO overlays, `shoal-guestd` live-image streaming, and Layer 0 seed scripts (`deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, `deprovision-wipe`).
   - `resilience-and-failure-modes.md` — Startup orphan recovery (`ReconcileOrphans`), `cleanup_pending` sweeper, `/readyz` & `/v1/admin/drain` graceful drain, `flash_lock`, `blobstore` LRU/free-space/SSRF guards, `eventlog` tail recovery, and SOL `SHOAL_NACK` retransmit.
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
-  - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` and `redfish.rotate-password` helper primitives remain future additions).
-- **Proposed (Next Up):**
-  - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file`), `redfish.rotate-password`, and JSONL retention pruning.
-  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (~16 curated tools + resources) and `shoal mcp` stdio bridge.
+  - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `redfish.push-firmware`, `wait-task`, `Bios/Settings`, `redfish.rotate-password`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows.
+  - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` per-ref `<ref>.enc`), `redfish.rotate-password`, and JSONL retention pruning.
+  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 curated tools + 4 resource templates) and `shoal mcp` stdio bridge.
 - **Exploratory / Longer-Horizon (Lower Priority):**
   - `inband-http-transport.md` — Optional BYO-iPXE + in-band HTTPS `shoal-guestd` transport. Do not over-complicate near-term work for this; just respect its lightweight guardrails.

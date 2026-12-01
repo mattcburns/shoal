@@ -279,6 +279,23 @@ func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, erro
 	return matched, nil
 }
 
+// dropAtOrBefore trims ring events with Seq <= maxSeq so the in-memory ring
+// stays consistent after closed disk segments are pruned.
+func (m *MemoryStore) dropAtOrBefore(maxSeq uint64) {
+	if maxSeq == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cut := 0
+	for cut < len(m.ring) && m.ring[cut].Seq <= maxSeq {
+		cut++
+	}
+	if cut > 0 {
+		m.ring = append(m.ring[:0], m.ring[cut:]...)
+	}
+}
+
 // oldestInRing returns whether the ring is empty or its oldest timestamp + seq.
 func (m *MemoryStore) oldestRingSeqTS() (uint64, bool) {
 	m.mu.Lock()

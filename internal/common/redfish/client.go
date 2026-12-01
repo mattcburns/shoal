@@ -100,14 +100,25 @@ func (c *client) Open(ctx context.Context) error {
 }
 
 func (c *client) httpClient() (*http.Client, error) {
+	transport, err := newHTTPTransport(c.cfg.TLSMode, c.cfg.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: transport}, nil
+}
+
+func newHTTPTransport(tlsMode, caFile string) (*http.Transport, error) {
+	if tlsMode == "" {
+		tlsMode = "off"
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	switch strings.ToLower(c.cfg.TLSMode) {
+	switch strings.ToLower(tlsMode) {
 	case "off":
 		// plain HTTP endpoints; TLS config unused for http://
 	case "insecure":
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit lab/BMC self-signed mode
 	case "custom_ca":
-		pem, err := os.ReadFile(c.cfg.CAFile)
+		pem, err := os.ReadFile(caFile)
 		if err != nil {
 			return nil, fmt.Errorf("redfish: read CA file: %w", err)
 		}
@@ -117,9 +128,9 @@ func (c *client) httpClient() (*http.Client, error) {
 		}
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	default:
-		return nil, fmt.Errorf("redfish: unknown TLS mode %q", c.cfg.TLSMode)
+		return nil, fmt.Errorf("redfish: unknown TLS mode %q", tlsMode)
 	}
-	return &http.Client{Transport: transport}, nil
+	return transport, nil
 }
 
 // Close logs out of an active session (best-effort; a no-op for Basic-Auth,

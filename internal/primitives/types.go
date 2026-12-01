@@ -134,6 +134,28 @@ type MountedVirtualISO struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
+// RotationPending records an in-flight BMC password rotation for crash recovery.
+// Passwords are never persisted here; only opaque credential refs and account URI.
+type RotationPending struct {
+	Ref        string    `json:"ref"`
+	PendingRef string    `json:"pending_ref"`
+	AccountURI string    `json:"account_uri"`
+	StartedAt  time.Time `json:"started_at"`
+}
+
+// RotatePasswordOptions configures Kernel.RotatePassword.
+type RotatePasswordOptions struct {
+	Generate   bool   `json:"generate,omitempty"`
+	FromSecret string `json:"from_secret,omitempty"`
+	Length     int    `json:"length,omitempty"`
+}
+
+// RotatePasswordResult reports a completed BMC password rotation.
+type RotatePasswordResult struct {
+	Rotated   bool   `json:"rotated"`
+	LatestSeq uint64 `json:"latest_seq"`
+}
+
 // AgentJob is the durable record of a lease-protected agentic bare-metal session.
 type AgentJob struct {
 	ID                      string                  `json:"job_id"`
@@ -143,6 +165,7 @@ type AgentJob struct {
 	SystemID                string                  `json:"system_id,omitempty"`
 	SerialTarget            string                  `json:"serial_target,omitempty"`
 	CredentialRef           string                  `json:"credential_ref,omitempty"`
+	RotationPending         *RotationPending        `json:"rotation_pending,omitempty"`
 	Intent                  string                  `json:"intent"`
 	State                   string                  `json:"state"`
 	HoldState               string                  `json:"hold_state,omitempty"` // optional "rescue"

@@ -111,3 +111,23 @@ func TestAPIAuthRejectsWrongToken(t *testing.T) {
 		t.Fatalf("want 401, got %d", rr.Code)
 	}
 }
+
+func TestAPIAuthProtectsPprofAndMCP(t *testing.T) {
+	s := api.New(config.Config{APIToken: "secret-token"}, nil).WithPprof()
+	for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/mcp"} {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		s.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: want 401 without bearer, got %d", path, rr.Code)
+		}
+
+		rr = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer secret-token")
+		s.Handler().ServeHTTP(rr, req)
+		if rr.Code == http.StatusUnauthorized {
+			t.Fatalf("%s: valid bearer still unauthorized", path)
+		}
+	}
+}

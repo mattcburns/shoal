@@ -13,6 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/core/reconcile"
 )
@@ -26,10 +27,14 @@ const (
 )
 
 // Target is one device BMC to poll.
+// CredentialRef is resolved inside PollOnce. SetTarget clears BMC username
+// and password so a stored target does not keep a credential.
 type Target struct {
-	DeviceID string
-	BMC      redfish.Config
-	SystemID string // optional; empty = first/single system
+	DeviceID      string
+	BMC           redfish.Config
+	SystemID      string // optional; empty = first/single system
+	CredentialRef string
+	Secrets       secrets.Backend
 }
 
 // WatchChecker reports whether a device has an active SOL watch (elevated rate).
@@ -51,6 +56,11 @@ type Poller struct {
 	WatchInterval time.Duration
 	MaxConcurrent int
 	SELMaxEntries int
+
+	// defaultUser and defaultPass are the SHOAL_BMC_* fallback used when
+	// CredentialRef is empty. They are not copied onto Target.
+	defaultUser string
+	defaultPass string
 
 	mu        sync.Mutex
 	targets   map[string]Target
@@ -91,6 +101,8 @@ func (p *Poller) SetTarget(t Target) error {
 	if t.BMC.BaseURL == "" {
 		return fmt.Errorf("poll: bmc base url required")
 	}
+	t.BMC.Username = ""
+	t.BMC.Password = ""
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.targets[t.DeviceID] = t
@@ -98,6 +110,15 @@ func (p *Poller) SetTarget(t Target) error {
 		p.seenSEL[t.DeviceID] = make(map[string]struct{})
 	}
 	return nil
+}
+
+// SetDefaultCreds sets the SHOAL_BMC_* fallback used when a target has no
+// credential ref. The values are not written onto Target.
+func (p *Poller) SetDefaultCreds(user, pass string) {
+	p.mu.Lock()
+	p.defaultUser = user
+	p.defaultPass = pass
+	p.mu.Unlock()
 }
 
 // RemoveTarget drops a device from the poll set.
@@ -150,11 +171,25 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 		return Result{}, ctx.Err()
 	}
 
-	bmc, err := p.NewBMC(t.BMC)
+	res, err := p.pollCycle(ctx, t)
+	if err != nil && redfish.IsUnauthorized(err) {
+		invalidatePollSecret(t)
+		res, err = p.pollCycle(ctx, t)
+	}
+	return res, err
+}
+
+func (p *Poller) pollCycle(ctx context.Context, t Target) (Result, error) {
+	user, pass := p.resolveTargetCred(ctx, t)
+	cfg := t.BMC
+	cfg.Username = user
+	cfg.Password = pass
+	bmc, err := p.NewBMC(cfg)
 	if err != nil {
 		return Result{}, fmt.Errorf("poll: bmc: %w", err)
 	}
 	if err := bmc.Open(ctx); err != nil {
+		_ = bmc.Close(context.Background())
 		return Result{}, fmt.Errorf("poll: open: %w", err)
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
@@ -176,6 +211,9 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 		fwItems = nil
 	}
 	sys, sysErr := bmc.GetSystem(ctx, t.SystemID)
+	if authErr := pollUnauthorized(selErr, sensErr, fwErr, sysErr); authErr != nil {
+		return Result{}, authErr
+	}
 
 	p.mu.Lock()
 	if p.seenSEL[t.DeviceID] == nil {
@@ -371,6 +409,47 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			failN, out.SELNew, out.SensorsWritten, out.FirmwareWritten, firstFail)
 	}
 	return out, nil
+}
+
+func pollUnauthorized(selErr, sensErr, fwErr, sysErr error) error {
+	switch {
+	case redfish.IsUnauthorized(selErr):
+		return fmt.Errorf("poll: list sel: %w", selErr)
+	case redfish.IsUnauthorized(sensErr):
+		return fmt.Errorf("poll: list sensors: %w", sensErr)
+	case redfish.IsUnauthorized(fwErr):
+		return fmt.Errorf("poll: list firmware: %w", fwErr)
+	case redfish.IsUnauthorized(sysErr):
+		return fmt.Errorf("poll: power state: %w", sysErr)
+	default:
+		return nil
+	}
+}
+
+func (p *Poller) resolveTargetCred(ctx context.Context, t Target) (string, string) {
+	if ref := strings.TrimSpace(t.CredentialRef); ref != "" && t.Secrets != nil {
+		if cred, err := t.Secrets.Get(ctx, ref); err == nil {
+			return cred.Username, cred.Password
+		}
+	}
+	if t.BMC.Username != "" || t.BMC.Password != "" {
+		return t.BMC.Username, t.BMC.Password
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.defaultUser, p.defaultPass
+}
+
+func invalidatePollSecret(t Target) {
+	ref := strings.TrimSpace(t.CredentialRef)
+	if ref == "" || t.Secrets == nil {
+		return
+	}
+	inv, ok := t.Secrets.(secrets.Invalidator)
+	if !ok {
+		return
+	}
+	inv.Invalidate(ref)
 }
 
 func (p *Poller) normalizeSEL(ctx context.Context, deviceID string, e redfish.SELEntry) (models.NormalizedEvent, error) {

@@ -3,13 +3,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 // WithDirectory attaches a device directory store for GET/POST /v1/devices.
@@ -122,29 +125,49 @@ func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	resolved, err := s.directory.ResolveDeviceID(r.Context(), id)
+	dev, err := s.patchDeviceState(r.Context(), id, req)
 	if err != nil {
-		if errors.Is(err, directory.ErrNotFound) {
+		switch {
+		case errors.Is(err, primitives.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
-			return
+		case errors.Is(err, primitives.ErrValidation):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		default:
+			writeUpstreamError(w, s.log, "update device state", err, "device_id", id)
 		}
-		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
 		return
 	}
-	dev, err := s.directory.GetDevice(r.Context(), resolved)
+	writeJSON(w, http.StatusOK, dev)
+}
+
+// patchDeviceState is the shared helper behind PATCH /v1/devices/{id}/state
+// and the MCP device_set_state tool.
+func (s *Server) patchDeviceState(ctx context.Context, id string, req patchDeviceStateRequest) (models.DeviceIdentity, error) {
+	if s.directory == nil {
+		return models.DeviceIdentity{}, fmt.Errorf("%w: device directory not configured", primitives.ErrHardware)
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return models.DeviceIdentity{}, fmt.Errorf("%w: missing device id", primitives.ErrValidation)
+	}
+	resolved, err := s.directory.ResolveDeviceID(ctx, id)
 	if err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
-			return
+			return models.DeviceIdentity{}, fmt.Errorf("%w: device %q not found", primitives.ErrNotFound, id)
 		}
-		writeUpstreamError(w, s.log, "get device", err, "device_id", id)
-		return
+		return models.DeviceIdentity{}, err
+	}
+	dev, err := s.directory.GetDevice(ctx, resolved)
+	if err != nil {
+		if errors.Is(err, directory.ErrNotFound) {
+			return models.DeviceIdentity{}, fmt.Errorf("%w: device %q not found", primitives.ErrNotFound, id)
+		}
+		return models.DeviceIdentity{}, err
 	}
 	if st := strings.TrimSpace(req.State); st != "" {
 		ls := models.LifecycleState(strings.ToLower(st))
 		if !models.IsValidRestingState(ls) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid lifecycle state: " + st})
-			return
+			return models.DeviceIdentity{}, fmt.Errorf("%w: invalid lifecycle state: %s", primitives.ErrValidation, st)
 		}
 		dev.LifecycleState = ls
 	}
@@ -158,9 +181,8 @@ func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) 
 	} else if reason := strings.TrimSpace(req.MaintenanceReason); reason != "" && dev.MaintenanceMode {
 		dev.MaintenanceReason = reason
 	}
-	if _, err := s.directory.UpsertDevice(r.Context(), dev); err != nil {
-		writeUpstreamError(w, s.log, "update device state", err, "device_id", id)
-		return
+	if _, err := s.directory.UpsertDevice(ctx, dev); err != nil {
+		return models.DeviceIdentity{}, err
 	}
-	writeJSON(w, http.StatusOK, dev)
+	return dev, nil
 }

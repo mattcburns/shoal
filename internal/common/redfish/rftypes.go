@@ -35,6 +35,7 @@ type rfServiceRoot struct {
 	Managers       rfLink `json:"Managers"`
 	Chassis        rfLink `json:"Chassis"`
 	UpdateService  rfLink `json:"UpdateService"`
+	AccountService rfLink `json:"AccountService"`
 	Links          struct {
 		Sessions rfLink `json:"Sessions"`
 	} `json:"Links"`

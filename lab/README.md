@@ -409,6 +409,8 @@ Every piece of infrastructure needed for [`docs/primitives-kernel.md`](../docs/p
 | **[app-observability.md](../docs/design/app-observability.md)**<br>*(Pure-Go OTLP Traces, `/metrics` & Correlated `slog`)* | • `otel-lgtm` (`OTLP/HTTP` at `http://127.0.0.1:4318`, Grafana at `http://127.0.0.1:3000`)<br>• `SHOAL_OTLP_ENDPOINT` pre-set in `/etc/shoal/lab.env` | Inspect `/metrics` in Prometheus and job span waterfalls in Grafana (`localhost:3000` → Explore → **Tempo**) alongside `shoal events since` / `history`. |
 | **[live-image.md](../docs/live-image.md)**<br>*(Boot Pipeline, `/dev/sr*` Polling & Dual UARTs)* | • `shoal-hw-1` (empty SATA DVD + SCSI Virtual Media CD, `:4404` `ttyS0` + `:4414` `ttyS1`) | Boot `shoal-hw-1` via `shoal guest boot-live` to verify 30s `/dev/sr*` enumeration, `virtio_pci` + NVMe + SCSI discovery, and air-gapped Podman execution. |
 
+> **Known `sushy-tools` emulator limitations:** `sushy-tools` does not implement Redfish `AccountService` (`GET /redfish/v1/AccountService` returns `404`) or `UpdateService` push uploads (`POST /redfish/v1/UpdateService/FirmwareInventory` returns `404` even though `HttpPushUri` is advertised). Accordingly, `redfish.rotate-password` and `redfish.push-firmware` are verified by unit/HTTP-mock suites rather than the `sushy-tools` smoke test.
+
 ---
 
 ## 9. Configuration Reference (`group_vars/all.yml`)

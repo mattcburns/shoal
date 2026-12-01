@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,6 +58,7 @@ type KernelOptions struct {
 	Secrets            secrets.Backend
 	Directory          directory.Store
 	NewBMC             redfish.Factory
+	ProbeLogin         func(ctx context.Context, cfg redfish.Config, accountURI string) error
 	NewSOLTransport    func(models.WatchSession) sol.Transport
 	OCRService         *ocr.Service
 	VirtualISOs        ReadObservedVirtualISORegistrar
@@ -109,14 +111,16 @@ type mountTracker struct {
 // Kernel enforces device leases, safety interceptors, event emission, plan tracking,
 // media composition, OOB verification gates, and guidance persistence.
 type Kernel struct {
-	log         *slog.Logger
-	jobsDir     string
-	events      eventlog.Store
-	blobs       *blobstore.Store
-	guidance    *guidance.Store
+	log             *slog.Logger
+	jobsDir         string
+	events          eventlog.Store
+	blobs           *blobstore.Store
+	guidance        *guidance.Store
 	secrets         secrets.Backend
 	dir             directory.Store
 	newBMC          redfish.Factory
+	probeLogin      func(ctx context.Context, cfg redfish.Config, accountURI string) error
+	rotateBackoffs  []time.Duration
 	newSOLTransport func(models.WatchSession) sol.Transport
 	ocrSvc          *ocr.Service
 	virtualISOs     ReadObservedVirtualISORegistrar
@@ -167,6 +171,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if newBMC == nil {
 		newBMC = redfish.NewBMC
 	}
+	probeLogin := opts.ProbeLogin
+	if probeLogin == nil {
+		probeLogin = redfish.ProbeLogin
+	}
 	auth := opts.AuthMode
 	if auth == "" {
 		auth = "basic"
@@ -196,6 +204,8 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		secrets:         sec,
 		dir:             opts.Directory,
 		newBMC:          newBMC,
+		probeLogin:      probeLogin,
+		rotateBackoffs:  defaultRotateBackoffs,
 		newSOLTransport: opts.NewSOLTransport,
 		ocrSvc:          opts.OCRService,
 		virtualISOs:     opts.VirtualISOs,
@@ -310,6 +320,36 @@ func (k *Kernel) ActiveJobCount() int {
 	return len(k.deviceLeases)
 }
 
+// MinActiveEventSeq returns the minimum non-zero StartSeq across all non-terminal
+// jobs (lease-holding states) and jobs whose device has cleanup_pending set.
+// Returns math.MaxUint64 when no such job exists.
+func (k *Kernel) MinActiveEventSeq(ctx context.Context) uint64 {
+	cleanupDevices := map[string]bool{}
+	if k.dir != nil {
+		if devs, err := k.dir.ListDevices(ctx); err == nil {
+			for _, d := range devs {
+				if d.CleanupPending {
+					cleanupDevices[d.ID] = true
+				}
+			}
+		}
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	minSeq := uint64(math.MaxUint64)
+	for _, j := range k.jobs {
+		if j.StartSeq == 0 {
+			continue
+		}
+		if isLeaseHoldingState(j.State) || cleanupDevices[j.DeviceID] {
+			if j.StartSeq < minSeq {
+				minSeq = j.StartSeq
+			}
+		}
+	}
+	return minSeq
+}
+
 // ReconcileOrphans recovers active/paused jobs left over from an unclean daemon crash.
 // Jobs with flash_lock=true are marked failed without issuing any power reset/eject;
 // rescue-held jobs are preserved; all other orphaned leases run best-effort BMC
@@ -327,6 +367,11 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 	recovered := 0
 	for _, orig := range orphans {
 		recovered++
+		rotationUnknown := false
+		if orig.RotationPending != nil {
+			rotationUnknown = k.reconcileInterruptedRotation(ctx, orig)
+		}
+
 		now := time.Now().UTC()
 		k.mu.Lock()
 		j := k.jobs[orig.ID]
@@ -338,6 +383,31 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 			_ = k.persistJobLocked(j)
 		}
 		k.mu.Unlock()
+
+		if rotationUnknown {
+			k.teardownJobEphemeral(orig.ID, orig.Mounts)
+			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "lease.orphan_recovered",
+				Severity: eventlog.SeverityCritical,
+				Summary:  "recovered orphaned job after interrupted password rotation; credential state unknown",
+				Data:     map[string]any{"credential_state_unknown": true},
+			})
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "job.failed",
+				Severity: eventlog.SeverityCritical,
+				Summary:  "credential_state_unknown: interrupted rotation could not verify old or new credential",
+				Data:     map[string]any{"reason": "credential_state_unknown"},
+			})
+			k.events.UnpinJob(orig.ID)
+			continue
+		}
 
 		if orig.FlashLock {
 			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
@@ -351,35 +421,45 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 				Data:     map[string]any{"flash_lock": true, "flash_task_uri": orig.FlashTaskURI},
 			})
 			k.events.UnpinJob(orig.ID)
-			continue
-		}
-
-		cleanErr := k.cleanupJobBMC(ctx, orig)
-		if cleanErr != nil {
-			k.markCleanupPending(ctx, orig.DeviceID, cleanErr.Error())
 		} else {
-			k.clearCleanupPending(ctx, orig.DeviceID)
+			cleanErr := k.cleanupJobBMC(ctx, orig)
+			if cleanErr != nil {
+				k.markCleanupPending(ctx, orig.DeviceID, cleanErr.Error())
+			} else {
+				k.clearCleanupPending(ctx, orig.DeviceID)
+			}
+			k.teardownJobEphemeral(orig.ID, orig.Mounts)
+			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "lease.orphan_recovered",
+				Severity: eventlog.SeverityWarn,
+				Summary:  "recovered orphaned job lease after daemon restart",
+				Data:     map[string]any{"cleanup_pending": cleanErr != nil},
+			})
+			failSummary := "job interrupted by daemon restart"
+			var failData map[string]any
+			if orig.RotationPending != nil {
+				failSummary = "interrupted_rotation: job interrupted during password rotation"
+				failData = map[string]any{"reason": "interrupted_rotation"}
+			}
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "job.failed",
+				Severity: eventlog.SeverityError,
+				Summary:  failSummary,
+				Data:     failData,
+			})
+			k.events.UnpinJob(orig.ID)
 		}
-		k.teardownJobEphemeral(orig.ID, orig.Mounts)
-		k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
-		_, _ = k.events.Append(ctx, eventlog.Event{
-			DeviceID: orig.DeviceID,
-			JobID:    orig.ID,
-			Source:   "lease",
-			Type:     "lease.orphan_recovered",
-			Severity: eventlog.SeverityWarn,
-			Summary:  "recovered orphaned job lease after daemon restart",
-			Data:     map[string]any{"cleanup_pending": cleanErr != nil},
-		})
-		_, _ = k.events.Append(ctx, eventlog.Event{
-			DeviceID: orig.DeviceID,
-			JobID:    orig.ID,
-			Source:   "lease",
-			Type:     "job.failed",
-			Severity: eventlog.SeverityError,
-			Summary:  "job interrupted by daemon restart",
-		})
-		k.events.UnpinJob(orig.ID)
+		// After the job is terminal. cleanup_pending keeps an inline cred for the sweeper.
+		if live, gerr := k.GetJob(orig.ID); gerr == nil {
+			k.releaseInlineCredential(ctx, live)
+		}
 	}
 	return recovered
 }
@@ -439,6 +519,7 @@ func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
 		cancel()
 		if serr == nil {
 			k.clearCleanupPending(ctx, dev.ID)
+			k.releaseDeviceInlineCredentials(ctx, dev.ID)
 			cleared++
 			_, _ = k.events.Append(ctx, eventlog.Event{
 				DeviceID: dev.ID,
@@ -497,6 +578,15 @@ func (k *Kernel) loadJobs() {
 
 func isLeaseHoldingState(st string) bool {
 	return st == JobStateActive || st == JobStateAwaitingApproval
+}
+
+func isTerminalJobState(st string) bool {
+	switch st {
+	case JobStateCompleted, JobStateFailed, JobStateCanceled:
+		return true
+	default:
+		return false
+	}
 }
 
 // StartJob acquires an exclusive safety lease on DeviceID, fingerprints the server
@@ -562,45 +652,47 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	}
 
 	jobID := "agjob_" + randToken(8)
-	if strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != "" {
+	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	// Decide the start will be kept before writing an inline credential.
+	// A duplicate, a drain, or a busy lease must not leave agcred-<jobID> behind.
+	k.mu.Lock()
+	if snap, ok := k.idempotentJob(devID, idemKey); ok {
+		k.mu.Unlock()
+		return k.idempotentStartResult(snap), nil
+	}
+	if err := k.jobStartBlocked(devID); err != nil {
+		k.mu.Unlock()
+		return StartJobResult{}, err
+	}
+	k.mu.Unlock()
+
+	// Inline creds are stored per job so crash recovery can still eject media.
+	// Default SHOAL_BMC_* credentials stay on the kernel and are applied by openBMCWith when the ref is empty.
+	inline := strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != ""
+	if inline {
 		credRef = "agcred-" + jobID
 		if err := k.secrets.Put(ctx, credRef, secrets.Credential{
 			Username: in.BMCUsername,
 			Password: in.BMCPassword,
 		}); err != nil {
+			if errors.Is(err, secrets.ErrNotImplemented) {
+				return StartJobResult{}, fmt.Errorf("%w: secrets backend is read-only; register the credential externally", ErrValidation)
+			}
 			return StartJobResult{}, fmt.Errorf("store job credentials: %w", err)
 		}
-	} else if credRef == "" && k.defBMCUser != "" {
-		credRef = "agcred-" + jobID
-		_ = k.secrets.Put(ctx, credRef, secrets.Credential{
-			Username: k.defBMCUser,
-			Password: k.defBMCPass,
-		})
 	}
 
-	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	// The lease or an idempotent winner can appear while Put is in flight.
 	k.mu.Lock()
-	if idemKey != "" {
-		for _, existing := range k.jobs {
-			if existing.IdempotencyKey == idemKey && existing.DeviceID == devID {
-				snap := cloneJob(existing)
-				k.mu.Unlock()
-				matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
-				return StartJobResult{
-					Job:             snap,
-					MatchedGuidance: matched,
-					LatestSeq:       k.events.LatestSeq(),
-				}, nil
-			}
-		}
-	}
-	if k.draining {
+	if snap, ok := k.idempotentJob(devID, idemKey); ok {
 		k.mu.Unlock()
-		return StartJobResult{}, fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
+		k.abandonUnstoredInline(ctx, jobID, devID, inline)
+		return k.idempotentStartResult(snap), nil
 	}
-	if activeID, busy := k.deviceLeases[devID]; busy {
+	if err := k.jobStartBlocked(devID); err != nil {
 		k.mu.Unlock()
-		return StartJobResult{}, fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
+		k.abandonUnstoredInline(ctx, jobID, devID, inline)
+		return StartJobResult{}, err
 	}
 	now := time.Now().UTC()
 	traceID := observability.NewTraceID()
@@ -894,16 +986,37 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	req.Method = method
 	subPath := strings.TrimSpace(req.Path)
 
+	jobCopy, err := k.checkRedfishPolicy(ctx, jobID, method, subPath, req.Body)
+	if err != nil {
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), err
+	}
+
+	resp, err := k.rawWithAuthRetry(ctx, jobCopy.BMCEndpoint, jobCopy.CredentialRef, req)
+	if err != nil {
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+
+	// Emit mutation & flash_lock events on state-changing Redfish calls.
+	if method != http.MethodGet && method != http.MethodHead {
+		k.recordRedfishMutation(ctx, jobID, jobCopy.DeviceID, method, subPath, req.Body, resp.StatusCode, resp.TaskURI)
+	}
+	return resp, k.events.LatestSeq(), nil
+}
+
+// checkRedfishPolicy validates that jobID is active and permitted to execute method+subPath.
+// On policy denial it appends a policy.blocked event before returning the error.
+func (k *Kernel) checkRedfishPolicy(ctx context.Context, jobID, method, subPath string, body []byte) (AgentJob, error) {
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
 		k.mu.Unlock()
-		return redfish.RawHTTPResponse{}, 0, err
+		return AgentJob{}, err
 	}
-	if err := evaluateRedfishPolicy(j, method, subPath, req.Body); err != nil {
+	if err := evaluateRedfishPolicy(j, method, subPath, body); err != nil {
+		devID := j.DeviceID
 		k.mu.Unlock()
 		_, _ = k.events.Append(ctx, eventlog.Event{
-			DeviceID: j.DeviceID,
+			DeviceID: devID,
 			JobID:    jobID,
 			Source:   "lease",
 			Type:     "policy.blocked",
@@ -911,73 +1024,59 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 			Summary:  err.Error(),
 			Data:     map[string]any{"method": method, "path": subPath},
 		})
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), err
+		return AgentJob{}, err
 	}
 	jobCopy := cloneJob(j)
 	k.mu.Unlock()
+	return jobCopy, nil
+}
 
-	bmc, err := k.openJobBMC(ctx, jobCopy)
-	if err != nil {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
-	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+// recordRedfishMutation appends the redfish.mutated event, updates media/boot and
+// flash_lock job state, and emits lease.flash_lock_changed when a firmware update succeeded.
+func (k *Kernel) recordRedfishMutation(ctx context.Context, jobID, deviceID, method, subPath string, body []byte, statusCode int, taskURI string) {
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: deviceID,
+		JobID:    jobID,
+		Source:   "redfish",
+		Type:     "redfish.mutated",
+		Summary:  fmt.Sprintf("%s %s -> HTTP %d", method, subPath, statusCode),
+		Data: map[string]any{
+			"method":      method,
+			"path":        subPath,
+			"status_code": statusCode,
+			"task_uri":    taskURI,
+		},
+	})
 
-	rc, ok := bmc.(redfish.RawClient)
-	if !ok {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: BMC client does not implement RawClient", ErrHardware)
-	}
-	resp, err := rc.RawRequest(ctx, req)
-	if err != nil {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
-	}
+	isFlash := isFirmwareUpdatePath(subPath) && statusCode >= 200 && statusCode < 300
+	isMediaOrBoot := isMediaOrBootMutation(method, subPath, body) && statusCode >= 200 && statusCode < 300
 
-	// Emit mutation & flash_lock events on state-changing Redfish calls.
-	if method != http.MethodGet && method != http.MethodHead {
-		ev, _ := k.events.Append(ctx, eventlog.Event{
-			DeviceID: jobCopy.DeviceID,
-			JobID:    jobID,
-			Source:   "redfish",
-			Type:     "redfish.mutated",
-			Summary:  fmt.Sprintf("%s %s -> HTTP %d", method, subPath, resp.StatusCode),
-			Data: map[string]any{
-				"method":      method,
-				"path":        subPath,
-				"status_code": resp.StatusCode,
-				"task_uri":    resp.TaskURI,
-			},
-		})
-
-		isFlash := isFirmwareUpdatePath(subPath) && resp.StatusCode >= 200 && resp.StatusCode < 300
-		isMediaOrBoot := isMediaOrBootMutation(method, subPath, req.Body) && resp.StatusCode >= 200 && resp.StatusCode < 300
-
-		k.mu.Lock()
-		if live, ok := k.jobs[jobID]; ok {
-			live.LatestSeq = ev.Seq
-			if isMediaOrBoot {
-				live.LastMediaBootMutSeq = ev.Seq
-			}
-			if isFlash {
-				live.FlashLock = true
-				live.FlashTaskURI = resp.TaskURI
-			}
-			live.UpdatedAt = time.Now().UTC()
-			_ = k.persistJobLocked(live)
+	k.mu.Lock()
+	if live, ok := k.jobs[jobID]; ok {
+		live.LatestSeq = ev.Seq
+		if isMediaOrBoot {
+			live.LastMediaBootMutSeq = ev.Seq
 		}
-		k.mu.Unlock()
-
 		if isFlash {
-			_, _ = k.events.Append(ctx, eventlog.Event{
-				DeviceID: jobCopy.DeviceID,
-				JobID:    jobID,
-				Source:   "lease",
-				Type:     "lease.flash_lock_changed",
-				Severity: eventlog.SeverityWarn,
-				Summary:  "engaged anti-bricking flash_lock during firmware update",
-				Data:     map[string]any{"flash_lock": true, "task_uri": resp.TaskURI},
-			})
+			live.FlashLock = true
+			live.FlashTaskURI = taskURI
 		}
+		live.UpdatedAt = time.Now().UTC()
+		_ = k.persistJobLocked(live)
 	}
-	return resp, k.events.LatestSeq(), nil
+	k.mu.Unlock()
+
+	if isFlash {
+		_, _ = k.events.Append(ctx, eventlog.Event{
+			DeviceID: deviceID,
+			JobID:    jobID,
+			Source:   "lease",
+			Type:     "lease.flash_lock_changed",
+			Severity: eventlog.SeverityWarn,
+			Summary:  "engaged anti-bricking flash_lock during firmware update",
+			Data:     map[string]any{"flash_lock": true, "task_uri": taskURI},
+		})
+	}
 }
 
 // evaluateRedfishPolicy enforces capability gates and anti-bricking flash_lock at the kernel boundary.
@@ -990,12 +1089,24 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 	}
 	lp := strings.ToLower(subPath)
 
-	// 1. AccountService credential mutations require explicit allow_credential_mutation.
-	if strings.Contains(lp, "/accountservice") && !j.AllowCredentialMutation {
-		return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
+	// 1. Raw password writes on an account member are rejected before the
+	// AccountService allow return below. That return would make this check
+	// unreachable, and a raw PATCH would leave the stored credential stale.
+	if isAccountMemberPath(lp) && bodyHasPassword(body) {
+		return fmt.Errorf("%w: use redfish.rotate-password", ErrPolicyBlocked)
 	}
 
-	// 2. Anti-bricking flash_lock blocks host power resets even when allow_disruptive is true.
+	// 2. Other AccountService mutations require only allow_credential_mutation.
+	// Credential-only jobs do not need allow_disruptive, so StartJob also
+	// skips the maintenance_mode gate for them.
+	if strings.Contains(lp, "/accountservice") {
+		if !j.AllowCredentialMutation {
+			return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
+		}
+		return nil
+	}
+
+	// 3. Anti-bricking flash_lock blocks host power resets even when allow_disruptive is true.
 	if strings.Contains(lp, "computersystem.reset") || strings.HasSuffix(lp, "/actions/ chassis.reset") {
 		if j.FlashLock {
 			return fmt.Errorf("%w: flash_lock is active (%s); power resets are blocked to prevent hardware bricking", ErrPolicyBlocked, j.FlashTaskURI)
@@ -1006,7 +1117,7 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
-	// 3. Destructive storage volume operations require allow_destructive + allow_disruptive.
+	// 4. Destructive storage volume operations require allow_destructive + allow_disruptive.
 	if strings.Contains(lp, "/volumes") && (method == http.MethodDelete || method == http.MethodPost || strings.Contains(lp, "initialize")) {
 		if !j.AllowDisruptive || !j.AllowDestructive {
 			return fmt.Errorf("%w: storage volume mutation requires allow_disruptive and allow_destructive", ErrPolicyBlocked)
@@ -1014,12 +1125,69 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
-	// 4. Other host-affecting mutations require allow_disruptive.
+	// 5. Other host-affecting mutations require allow_disruptive.
 	if !j.AllowDisruptive {
 		return fmt.Errorf("%w: mutating %s %s requires allow_disruptive", ErrPolicyBlocked, method, subPath)
 	}
-	_ = body
 	return nil
+}
+
+// passwordFieldRe matches a Password field. It does not match
+// PasswordChangeRequired or MinPasswordLength.
+var passwordFieldRe = regexp.MustCompile(`(?i)(^|[{,\s])"password"\s*:|(^|[{\s,&])password\s*[:=]`)
+
+// isAccountMemberPath reports whether lp is /AccountService/Accounts/{id}...
+// lp is already lowercased. The collection itself is not a member.
+func isAccountMemberPath(lp string) bool {
+	if i := strings.IndexAny(lp, "?#"); i >= 0 {
+		lp = lp[:i]
+	}
+	const marker = "/accountservice/accounts/"
+	i := strings.Index(lp, marker)
+	if i < 0 {
+		return false
+	}
+	return strings.Trim(lp[i+len(marker):], "/") != ""
+}
+
+// bodyHasPassword reports whether body sets a Password field.
+// A JSON key named Password (any case, including \u escapes) matches, as does
+// a raw Password field in a body that is not valid JSON.
+func bodyHasPassword(body []byte) bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return false
+	}
+	if passwordFieldRe.Match(body) {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return false
+	}
+	return valueHasPasswordKey(v)
+}
+
+func valueHasPasswordKey(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if strings.EqualFold(k, "Password") {
+				return true
+			}
+			if valueHasPasswordKey(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range t {
+			if valueHasPasswordKey(child) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isFirmwareUpdatePath(subPath string) bool {
@@ -1110,16 +1278,7 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 }
 
 func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (redfish.RawHTTPResponse, error) {
-	bmc, err := k.openJobBMC(ctx, j)
-	if err != nil {
-		return redfish.RawHTTPResponse{}, err
-	}
-	defer func() { _ = bmc.Close(context.Background()) }()
-	rc, ok := bmc.(redfish.RawClient)
-	if !ok {
-		return redfish.RawHTTPResponse{}, fmt.Errorf("BMC client lacks RawClient")
-	}
-	return rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
+	return k.rawWithAuthRetry(ctx, j.BMCEndpoint, j.CredentialRef, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
 }
 
 func isTerminalRedfishTaskState(st string) bool {
@@ -1877,6 +2036,9 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 	} else {
 		k.setDeviceRestingState(ctx, devID, models.StateRescue)
 	}
+	if done, gerr := k.GetJob(jobID); gerr == nil {
+		k.releaseInlineCredential(ctx, done)
+	}
 	return k.GetJob(jobID)
 }
 
@@ -1945,6 +2107,9 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 			k.markCleanupPending(ctx, jobCopy.DeviceID, cerr.Error())
 		} else {
 			k.clearCleanupPending(ctx, jobCopy.DeviceID)
+			if done, gerr := k.GetJob(jobID); gerr == nil {
+				k.releaseInlineCredential(ctx, done)
+			}
 		}
 		k.teardownJobEphemeral(jobID, mounts)
 	} else {
@@ -1975,6 +2140,122 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	})
 	k.events.UnpinJob(jobID)
 	return k.GetJob(jobID)
+}
+
+// idempotentJob returns the stored job that already used this key.
+// The caller holds k.mu.
+func (k *Kernel) idempotentJob(devID, idemKey string) (AgentJob, bool) {
+	if idemKey == "" {
+		return AgentJob{}, false
+	}
+	for _, existing := range k.jobs {
+		if existing.IdempotencyKey == idemKey && existing.DeviceID == devID {
+			return cloneJob(existing), true
+		}
+	}
+	return AgentJob{}, false
+}
+
+func (k *Kernel) idempotentStartResult(snap AgentJob) StartJobResult {
+	return StartJobResult{
+		Job:             snap,
+		MatchedGuidance: k.guidance.Match(snap.FingerprintTags, snap.Intent, 10),
+		LatestSeq:       k.events.LatestSeq(),
+	}
+}
+
+// jobStartBlocked reports why a new lease cannot be taken.
+// The caller holds k.mu.
+func (k *Kernel) jobStartBlocked(devID string) error {
+	if k.draining {
+		return fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
+	}
+	if activeID, busy := k.deviceLeases[devID]; busy {
+		return fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
+	}
+	return nil
+}
+
+// abandonUnstoredInline deletes an inline ref that Put stored before StartJob
+// lost the race and never recorded the job. releaseInlineCredential is still
+// the only delete.
+func (k *Kernel) abandonUnstoredInline(ctx context.Context, jobID, devID string, inline bool) {
+	if !inline {
+		return
+	}
+	k.releaseInlineCredential(ctx, AgentJob{
+		ID:            jobID,
+		DeviceID:      devID,
+		CredentialRef: "agcred-" + jobID,
+		State:         JobStateCanceled,
+	})
+}
+
+// releaseInlineCredential is the only delete site for an inline agcred-<jobID> ref.
+// A stored job is deleted only when it is terminal and the device has no cleanup_pending.
+// A job that was never stored is deleted from the caller's terminal snapshot, because
+// that ref was never used to eject media. Directory refs are left in place.
+// ErrNotFound is success. Task 2.3 adds a RotationPending guard before the delete.
+func (k *Kernel) releaseInlineCredential(ctx context.Context, job AgentJob) {
+	id := strings.TrimSpace(job.ID)
+	if id == "" || k.secrets == nil {
+		return
+	}
+	k.mu.Lock()
+	live, stored := k.jobs[id]
+	var snap AgentJob
+	if stored {
+		snap = cloneJob(live)
+	}
+	k.mu.Unlock()
+	if !stored {
+		snap = job
+	}
+
+	ref := snap.CredentialRef
+	if ref == "" || ref != "agcred-"+snap.ID {
+		return
+	}
+	if !isTerminalJobState(snap.State) {
+		return
+	}
+	// An unstored ref has no media to eject, so cleanup_pending does not keep it.
+	if stored && k.deviceCleanupPending(ctx, snap.DeviceID) {
+		return
+	}
+	if err := k.secrets.Delete(ctx, ref); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+		k.log.Warn("release inline credential", "job_id", snap.ID, "err", err.Error())
+	}
+}
+
+// releaseDeviceInlineCredentials releases inline refs for terminal jobs on deviceID.
+// The sweeper calls it after cleanup_pending has been cleared.
+func (k *Kernel) releaseDeviceInlineCredentials(ctx context.Context, deviceID string) {
+	if strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	k.mu.Lock()
+	snaps := make([]AgentJob, 0, 1)
+	for _, j := range k.jobs {
+		if j.DeviceID == deviceID {
+			snaps = append(snaps, cloneJob(j))
+		}
+	}
+	k.mu.Unlock()
+	for _, j := range snaps {
+		k.releaseInlineCredential(ctx, j)
+	}
+}
+
+func (k *Kernel) deviceCleanupPending(ctx context.Context, deviceID string) bool {
+	if k.dir == nil || strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	dev, ok, err := k.lookupDevice(ctx, deviceID)
+	if err != nil || !ok {
+		return false
+	}
+	return dev.CleanupPending
 }
 
 // SaveGuidance saves a quirk or runbook, requiring a verified job when saving a runbook.
@@ -2089,31 +2370,6 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 
 func (k *Kernel) openJobBMC(ctx context.Context, j AgentJob) (redfish.BMC, error) {
 	return k.openBMCWith(ctx, j.BMCEndpoint, j.CredentialRef)
-}
-
-func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfish.BMC, error) {
-	user, pass := k.defBMCUser, k.defBMCPass
-	if credRef != "" && k.secrets != nil {
-		if c, err := k.secrets.Get(ctx, credRef); err == nil {
-			user, pass = c.Username, c.Password
-		}
-	}
-	bmc, err := k.newBMC(redfish.Config{
-		BaseURL:       bmcURL,
-		Username:      user,
-		Password:      pass,
-		AuthMode:      k.authMode,
-		TLSMode:       k.tlsMode,
-		CAFile:        k.caFile,
-		MaxConcurrent: 1,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := bmc.Open(ctx); err != nil {
-		return nil, err
-	}
-	return bmc, nil
 }
 
 func (k *Kernel) lookupDevice(ctx context.Context, ref string) (models.DeviceIdentity, bool, error) {

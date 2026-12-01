@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
@@ -58,15 +59,57 @@ func openTelemetryStore(cfg config.Config) (telemetry.Store, func(), error) {
 	return st, nil, nil
 }
 
-func openSecrets(cfg config.Config) secrets.Backend {
+// openSecrets builds the SHOAL_SECRETS_BACKEND store.
+// encrypted_file is the default. vault and exec are wrapped in a TTL cache.
+// Misconfiguration returns an error so startup fails closed.
+func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.SecretsBackend)) {
+	case "", "encrypted_file":
+		return openEncryptedFile(cfg, log)
+	case "vault":
+		v, err := secrets.NewVault(secrets.VaultConfig{
+			Addr:      cfg.VaultAddr,
+			Token:     cfg.VaultToken,
+			TokenFile: cfg.VaultTokenFile,
+			RoleID:    cfg.VaultRoleID,
+			SecretID:  cfg.VaultSecretID,
+			Mount:     cfg.VaultMount,
+			Prefix:    cfg.VaultPrefix,
+			Namespace: cfg.VaultNamespace,
+			CAFile:    cfg.VaultCAFile,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return secrets.NewCached(v, cfg.SecretsCacheTTL), nil
+	case "exec":
+		// A non-positive timeout selects the 10s helper default.
+		ex, err := secrets.NewExec(cfg.SecretsCmd, 0)
+		if err != nil {
+			return nil, err
+		}
+		return secrets.NewCached(ex, cfg.SecretsCacheTTL), nil
+	default:
+		return nil, fmt.Errorf("secrets: unknown backend %q", cfg.SecretsBackend)
+	}
+}
+
+func openEncryptedFile(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
 	dir := cfg.SecretsDir
 	if dir == "" {
 		dir = defaultDataSubdir("secrets")
 	}
-	if fb, err := secrets.NewFile(dir); err == nil {
-		return fb
+	key, err := secrets.LoadKey(secrets.KeyConfig{
+		Key:             cfg.SecretsKey,
+		KeyFile:         cfg.SecretsKeyFile,
+		Dir:             dir,
+		RequireExternal: cfg.SecretsRequireExternalKey,
+		Log:             log,
+	})
+	if err != nil {
+		return nil, err
 	}
-	return secrets.NewMemory()
+	return secrets.NewEncryptedFile(dir, key)
 }
 
 func openImagePuller(cfg config.Config) primitives.ImagePuller {

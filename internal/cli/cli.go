@@ -80,6 +80,8 @@ func Run(args []string) int {
 		return cmdScript(args[1:])
 	case "bundle":
 		return cmdBundle(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -107,7 +109,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task
+  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
@@ -116,6 +118,7 @@ Primitives Kernel (CLI -> shoal serve):
   guidance   In-context memory: match | search | get | save | feedback
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
+  mcp        Stdio-to-HTTP MCP bridge: shoal mcp -api <url> [-token <tok>]
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -150,12 +153,16 @@ func cmdServe(args []string) int {
 	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 
-	srvAPI := api.New(cfg, log)
+	srvAPI := api.New(cfg, log).WithVersion(Version)
 	if cfg.PprofEnabled {
 		srvAPI.WithPprof()
 		log.Warn("pprof debug endpoints enabled at /debug/pprof/")
 	}
-	secretBackend := openSecrets(cfg)
+	secretBackend, err := openSecrets(cfg, log)
+	if err != nil {
+		log.Error("secrets backend unavailable", "err", err.Error())
+		return 1
+	}
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
 		log.Warn("device directory unavailable", "err", err.Error())
@@ -250,6 +257,8 @@ func cmdServe(args []string) int {
 		DefaultBMCPassword: cfg.BMCPassword,
 		Tracer:             tracer,
 	})
+	pruneCtx, cancelPrune := context.WithCancel(ctx)
+	defer cancelPrune()
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
@@ -260,6 +269,7 @@ func cmdServe(args []string) int {
 		go primKernel.RunCleanupSweeper(ctx, 60*time.Second)
 		srvAPI.WithPrimitives(primKernel)
 		srvAPI.WithDrainHook(func() {
+			cancelPrune()
 			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
 		})
 		if scStore, scErr := script.NewStore(filepath.Join(cfg.DataDir, "scripts")); scErr != nil {
@@ -291,6 +301,28 @@ func cmdServe(args []string) int {
 		}
 		telemStore = ts
 	}
+
+	var evPruner eventlogPruner
+	if p, ok := evStore.(eventlogPruner); ok {
+		evPruner = p
+	}
+	var tPruner telemetryPruner
+	if p, ok := telemStore.(telemetryPruner); ok {
+		tPruner = p
+	}
+	pruneOpts := retentionPrunerOptions{
+		Log:                    log,
+		EventStore:             evPruner,
+		TelemetryStore:         tPruner,
+		EventRetentionDays:     cfg.EventRetentionDays,
+		TelemetryRetentionDays: cfg.TelemetryRetentionDays,
+		Interval:               24 * time.Hour,
+	}
+	if primKernel != nil {
+		pruneOpts.MinActiveSeq = primKernel.MinActiveEventSeq
+		pruneOpts.IsDraining = primKernel.IsDraining
+	}
+	go runRetentionPruner(pruneCtx, pruneOpts)
 
 	var jobSource observe.JobSource
 	var watchState observe.WatchState
@@ -415,15 +447,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 		}
 		return "https://" + raw
 	}
-	resolveCreds := func(credRef string) (string, string) {
-		user, pass := cfg.BMCUsername, cfg.BMCPassword
-		if credRef != "" && sec != nil {
-			if cred, err := sec.Get(ctx, credRef); err == nil {
-				user, pass = cred.Username, cred.Password
-			}
-		}
-		return user, pass
-	}
+	p.SetDefaultCreds(cfg.BMCUsername, cfg.BMCPassword)
 
 	if dir != nil {
 		if devs, err := dir.ListDevices(ctx); err == nil {
@@ -436,13 +460,12 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 				if id == "" || bmcURL == "" {
 					continue
 				}
-				user, pass := resolveCreds(d.CredentialRef)
 				_ = p.SetTarget(poll.Target{
-					DeviceID: id,
+					DeviceID:      id,
+					CredentialRef: d.CredentialRef,
+					Secrets:       sec,
 					BMC: redfish.Config{
 						BaseURL:  bmcURL,
-						Username: user,
-						Password: pass,
 						AuthMode: cfg.RedfishAuthMode,
 						TLSMode:  cfg.RedfishTLSMode,
 						CAFile:   cfg.RedfishCAFile,
@@ -457,14 +480,13 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 			if j.BMCEndpoint == "" || j.DeviceID == "" {
 				continue
 			}
-			user, pass := resolveCreds(j.CredentialRef)
 			_ = p.SetTarget(poll.Target{
-				DeviceID: j.DeviceID,
-				SystemID: j.SystemID,
+				DeviceID:      j.DeviceID,
+				SystemID:      j.SystemID,
+				CredentialRef: j.CredentialRef,
+				Secrets:       sec,
 				BMC: redfish.Config{
 					BaseURL:  j.BMCEndpoint,
-					Username: user,
-					Password: pass,
 					AuthMode: cfg.RedfishAuthMode,
 					TLSMode:  cfg.RedfishTLSMode,
 					CAFile:   cfg.RedfishCAFile,

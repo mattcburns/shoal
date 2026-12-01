@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -47,6 +49,8 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
 
 	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
 	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
@@ -108,6 +112,8 @@ func writePrimitiveErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, primitives.ErrDraining):
 		w.Header().Set("Retry-After", "30")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "draining"})
+	case errors.Is(err, secrets.ErrNotImplemented):
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": err.Error(), "code": "not_implemented"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
 	}
@@ -471,6 +477,47 @@ func (s *Server) handleAgentRedfishWaitTask(w http.ResponseWriter, r *http.Reque
 		"task":       taskDoc,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func (s *Server) handleAgentRedfishPushFirmware(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req struct {
+		BlobID  string   `json:"blob_id"`
+		Targets []string `json:"targets,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.PushFirmware(r.Context(), r.PathValue("id"), req.BlobID, req.Targets)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var opts primitives.RotatePasswordOptions
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+			return
+		}
+	}
+	res, err := k.RotatePassword(r.Context(), r.PathValue("id"), opts)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentBlobList(w http.ResponseWriter, _ *http.Request) {

@@ -177,13 +177,12 @@ func cmdObservePoll(args []string) int {
 
 	// Deterministic normalize only (no ai.Fake). Core reconciler optional later.
 	p := poll.New(log, telem, redfish.NewBMC)
+	p.SetDefaultCreds(*bmcUser, *bmcPass)
 	res, err := p.PollOnce(ctx, poll.Target{
 		DeviceID: *deviceID,
 		SystemID: *systemID,
 		BMC: redfish.Config{
 			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
 			AuthMode: cfg.RedfishAuthMode,
 			TLSMode:  cfg.RedfishTLSMode,
 			CAFile:   cfg.RedfishCAFile,

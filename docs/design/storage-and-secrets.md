@@ -1,6 +1,6 @@
 # Design: External-First Secrets Architecture & Local State Hygiene (Zero New Dependencies)
 
-**Status:** Proposed  
+**Status:** Implemented  
 **Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md)  
 **Scope:** Keeping Shoal's `go.mod` strictly at zero added dependencies (`golang.org/x/crypto` + `golang.org/x/sys` only) by retaining the atomic JSON / segmented JSONL state stores (adding configurable TTL retention pruning) while moving BMC credentials to an **external-first, zero-passwords-on-disk** `secrets.Backend` (`vault`, `exec`, or AES-256-GCM encrypted local store) in 100% Go standard library.
 
@@ -20,7 +20,7 @@ Because a single-site `shoal serve` instance manages facility-scoped state (tens
 | **Agent jobs & leases** (`PlanLedger`, assertions, receipt, `flash_lock`) | `jobs/<id>.json` + in-RAM map | Atomic per-job snapshot writes; scanned on startup by `ReconcileOrphans` |
 | **Causal event stream** (`events/since`, `wait`, `history`) | `events/seg-*.jsonl` + 8,192-event RAM ring | Monotonic `seq`, torn-tail recovery on startup, segment rotation + TTL retention pruning |
 | **Hardware telemetry** (SEL, sensors, firmware) | `telemetry/*.jsonl` | Append-only per-device JSONL + background TTL retention pruning |
-| **BMC credentials** (`secrets.Backend`) | External (`vault` / `exec`) or `secrets/secrets.enc` (AES-256-GCM) | **Zero plaintext passwords on disk** |
+| **BMC credentials** (`secrets.Backend`) | External (`vault` / `exec`) or per-ref `secrets/<ref>.enc` (AES-256-GCM) | **Zero plaintext passwords on disk** |
 | **Unextracted bundles** (`*.tar.gz`) | `bundles/<id>@<ver>.tar.gz` | Immutable archives; atomic `rename` install & 1-file rollback |
 | **Scripts & Guidance** (`scripts/`, `knowledge/`) | Plain JSON / Markdown files | Git-friendly, human-editable Layer 2 overrides |
 | **CAS Blobs & Local ISOs** (`blobs/`, `SHOAL_ISO_DIR`) | Raw disk files | Multi-GiB `io.ReaderAt` zero-copy VirtualISO backing with LRU cache eviction |

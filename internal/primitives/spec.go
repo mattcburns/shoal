@@ -144,7 +144,7 @@ func Catalog() []PrimitiveSpec {
 			HTTPMethod:   "POST",
 			HTTPPath:     "/v1/agent/jobs/{id}/redfish/request",
 			Summary:      "Execute an authenticated Redfish call pinned to the leased BMC with automatic session/ETag handling, secret scrubbing, and safety policy enforcement.",
-			Capabilities: []string{"allow_disruptive (for host resets / boot / BIOS / storage writes)", "allow_destructive (for volume deletes)", "flash_lock guard"},
+			Capabilities: []string{"allow_disruptive (for host resets / boot / BIOS / storage writes)", "allow_destructive (for volume deletes)", "allow_credential_mutation (for AccountService mutations other than Password)", "flash_lock guard"},
 			Examples: []string{
 				`shoal redfish request -job agjob_123 -method GET -path /redfish/v1/Systems/1 -json`,
 				`shoal redfish request -job agjob_123 -method PATCH -path /redfish/v1/Systems/1/Bios/Settings -body '{"Attributes":{"SriovGlobalEnable":"Enabled"}}' -json`,
@@ -157,6 +157,39 @@ func Catalog() []PrimitiveSpec {
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/redfish/wait-task",
 			Summary:    "Poll a Redfish Task inside the daemon until terminal completion (tolerating BMC self-reboots) and release flash_lock when finished.",
+		},
+		{
+			Name:         "redfish.push-firmware",
+			Group:        "redfish",
+			CLI:          "shoal redfish push-firmware -job <job_id> -blob <blob_id> [-targets <uri1,uri2>] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/jobs/{id}/redfish/push-firmware",
+			Summary:      "Stream a cached firmware blob directly to the BMC UpdateService (MultipartHttpPushUri / HttpPushUri), engage flash_lock, and return the Task URI.",
+			Capabilities: []string{"allow_disruptive", "flash_lock guard"},
+			Examples: []string{
+				`shoal redfish push-firmware -job agjob_123 -blob sha256:abc123 -json`,
+				`shoal redfish push-firmware -job agjob_123 -blob sha256:abc123 -targets /redfish/v1/Managers/1 -json`,
+			},
+		},
+		{
+			Name:         "redfish.rotate-password",
+			Group:        "redfish",
+			CLI:          "shoal redfish rotate-password -job <job_id> [-generate | -from-secret <blob_id>] [-length <N>] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/jobs/{id}/redfish/rotate-password",
+			Summary:      "Rotate the leased BMC account password and persist the new credential. Raw AccountService password changes are rejected; use this primitive.",
+			Capabilities: []string{"allow_credential_mutation"},
+			Flags: []FlagSpec{
+				{Name: "-job", Type: "string", Required: true, Description: "Active job that holds the device lease"},
+				{Name: "-generate", Type: "bool", Description: "Generate a new password (default)"},
+				{Name: "-from-secret", Type: "string", Description: "Blob id from blob put -secret; JSON object with a password field. Username is unchanged"},
+				{Name: "-length", Type: "int", Description: "Generated password length (default 20, range 12-64)"},
+			},
+			Examples: []string{
+				`shoal redfish rotate-password -job agjob_123 -json`,
+				`shoal redfish rotate-password -job agjob_123 -from-secret <blob_id> -json`,
+				`shoal redfish rotate-password -job agjob_123 -generate -length 24 -json`,
+			},
 		},
 		{
 			Name:       "blob.put",
@@ -173,6 +206,14 @@ func Catalog() []PrimitiveSpec {
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/blobs/fetch",
 			Summary:    "Resolve a local SHOAL_ISO_DIR image zero-copy or pull and SHA-256 verify a remote HTTP/presigned artifact into CAS.",
+		},
+		{
+			Name:       "blob.pull-oci",
+			Group:      "blob",
+			CLI:        "shoal blob pull-oci -job <job_id> -image <oci_image_ref> [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/blobs/pull-oci",
+			Summary:    "Pull an OCI container image tarball into CAS for air-gapped in-band hardware actions via shoal-guestd, surfacing org.shoal.action.* labels.",
 		},
 		{
 			Name:       "blob.inspect-iso",

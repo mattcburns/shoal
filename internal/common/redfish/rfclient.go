@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -226,6 +227,19 @@ func (e *rfHTTPError) Error() string {
 		return fmt.Sprintf("redfish: %s %s: HTTP %d", e.Method, e.URL, e.StatusCode)
 	}
 	return fmt.Sprintf("redfish: %s %s: HTTP %d: %s", e.Method, e.URL, e.StatusCode, msg)
+}
+
+// UnauthorizedError is a Redfish HTTP 401 with no response body.
+// IsUnauthorized reports true for this error. RawRequest does not return it:
+// an HTTP 401 from RawRequest is RawHTTPResponse.StatusCode with a nil error.
+func UnauthorizedError() error {
+	return &rfHTTPError{Method: http.MethodGet, URL: "/redfish/v1/", StatusCode: http.StatusUnauthorized}
+}
+
+// IsUnauthorized reports whether err unwraps to a Redfish HTTP 401.
+func IsUnauthorized(err error) bool {
+	var httpErr *rfHTTPError
+	return errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode == http.StatusUnauthorized
 }
 
 // fetchOne GETs a single resource link and decodes it into T. An empty link

@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-// withAPIAuth requires Authorization: Bearer <token> for /v1/* when APIToken is set.
+// withAPIAuth requires Authorization: Bearer <token> for /v1/*, /mcp, and
+// /debug/pprof/* when APIToken is set.
 // /healthz, /readyz, and /metrics stay open for probes and scrapers.
 func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 	token := strings.TrimSpace(s.cfg.APIToken)
@@ -33,7 +34,9 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 }
 
 func requiresAPIAuth(path string) bool {
-	return strings.HasPrefix(path, "/v1/")
+	return strings.HasPrefix(path, "/v1/") ||
+		path == "/mcp" || strings.HasPrefix(path, "/mcp/") ||
+		path == "/debug/pprof" || strings.HasPrefix(path, "/debug/pprof/")
 }
 
 func bearerToken(h string) string {

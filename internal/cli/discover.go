@@ -304,7 +304,11 @@ func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service
 		log.Warn("device directory unavailable", "err", err.Error())
 		dirStore = nil
 	}
-	return discover.NewWithFewShot(log, rec, openSecrets(cfg), dirStore, fsStore), nil
+	sec, err := openSecrets(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	return discover.NewWithFewShot(log, rec, sec, dirStore, fsStore), nil
 }
 
 func parseCSVRow(raw []byte) (map[string]string, error) {
