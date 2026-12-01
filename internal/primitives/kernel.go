@@ -109,11 +109,11 @@ type mountTracker struct {
 // Kernel enforces device leases, safety interceptors, event emission, plan tracking,
 // media composition, OOB verification gates, and guidance persistence.
 type Kernel struct {
-	log         *slog.Logger
-	jobsDir     string
-	events      eventlog.Store
-	blobs       *blobstore.Store
-	guidance    *guidance.Store
+	log             *slog.Logger
+	jobsDir         string
+	events          eventlog.Store
+	blobs           *blobstore.Store
+	guidance        *guidance.Store
 	secrets         secrets.Backend
 	dir             directory.Store
 	newBMC          redfish.Factory
@@ -351,35 +351,38 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 				Data:     map[string]any{"flash_lock": true, "flash_task_uri": orig.FlashTaskURI},
 			})
 			k.events.UnpinJob(orig.ID)
-			continue
-		}
-
-		cleanErr := k.cleanupJobBMC(ctx, orig)
-		if cleanErr != nil {
-			k.markCleanupPending(ctx, orig.DeviceID, cleanErr.Error())
 		} else {
-			k.clearCleanupPending(ctx, orig.DeviceID)
+			cleanErr := k.cleanupJobBMC(ctx, orig)
+			if cleanErr != nil {
+				k.markCleanupPending(ctx, orig.DeviceID, cleanErr.Error())
+			} else {
+				k.clearCleanupPending(ctx, orig.DeviceID)
+			}
+			k.teardownJobEphemeral(orig.ID, orig.Mounts)
+			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "lease.orphan_recovered",
+				Severity: eventlog.SeverityWarn,
+				Summary:  "recovered orphaned job lease after daemon restart",
+				Data:     map[string]any{"cleanup_pending": cleanErr != nil},
+			})
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "job.failed",
+				Severity: eventlog.SeverityError,
+				Summary:  "job interrupted by daemon restart",
+			})
+			k.events.UnpinJob(orig.ID)
 		}
-		k.teardownJobEphemeral(orig.ID, orig.Mounts)
-		k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
-		_, _ = k.events.Append(ctx, eventlog.Event{
-			DeviceID: orig.DeviceID,
-			JobID:    orig.ID,
-			Source:   "lease",
-			Type:     "lease.orphan_recovered",
-			Severity: eventlog.SeverityWarn,
-			Summary:  "recovered orphaned job lease after daemon restart",
-			Data:     map[string]any{"cleanup_pending": cleanErr != nil},
-		})
-		_, _ = k.events.Append(ctx, eventlog.Event{
-			DeviceID: orig.DeviceID,
-			JobID:    orig.ID,
-			Source:   "lease",
-			Type:     "job.failed",
-			Severity: eventlog.SeverityError,
-			Summary:  "job interrupted by daemon restart",
-		})
-		k.events.UnpinJob(orig.ID)
+		// After the job is terminal. cleanup_pending keeps an inline cred for the sweeper.
+		if live, gerr := k.GetJob(orig.ID); gerr == nil {
+			k.releaseInlineCredential(ctx, live)
+		}
 	}
 	return recovered
 }
@@ -439,6 +442,7 @@ func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
 		cancel()
 		if serr == nil {
 			k.clearCleanupPending(ctx, dev.ID)
+			k.releaseDeviceInlineCredentials(ctx, dev.ID)
 			cleared++
 			_, _ = k.events.Append(ctx, eventlog.Event{
 				DeviceID: dev.ID,
@@ -497,6 +501,15 @@ func (k *Kernel) loadJobs() {
 
 func isLeaseHoldingState(st string) bool {
 	return st == JobStateActive || st == JobStateAwaitingApproval
+}
+
+func isTerminalJobState(st string) bool {
+	switch st {
+	case JobStateCompleted, JobStateFailed, JobStateCanceled:
+		return true
+	default:
+		return false
+	}
 }
 
 // StartJob acquires an exclusive safety lease on DeviceID, fingerprints the server
@@ -562,20 +575,19 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	}
 
 	jobID := "agjob_" + randToken(8)
+	// Inline creds are stored per job so crash recovery can still eject media.
+	// Default SHOAL_BMC_* credentials stay on the kernel and are applied by openBMCWith when the ref is empty.
 	if strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != "" {
 		credRef = "agcred-" + jobID
 		if err := k.secrets.Put(ctx, credRef, secrets.Credential{
 			Username: in.BMCUsername,
 			Password: in.BMCPassword,
 		}); err != nil {
+			if errors.Is(err, secrets.ErrNotImplemented) {
+				return StartJobResult{}, fmt.Errorf("%w: secrets backend is read-only; register the credential externally", ErrValidation)
+			}
 			return StartJobResult{}, fmt.Errorf("store job credentials: %w", err)
 		}
-	} else if credRef == "" && k.defBMCUser != "" {
-		credRef = "agcred-" + jobID
-		_ = k.secrets.Put(ctx, credRef, secrets.Credential{
-			Username: k.defBMCUser,
-			Password: k.defBMCPass,
-		})
 	}
 
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
@@ -1877,6 +1889,9 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 	} else {
 		k.setDeviceRestingState(ctx, devID, models.StateRescue)
 	}
+	if done, gerr := k.GetJob(jobID); gerr == nil {
+		k.releaseInlineCredential(ctx, done)
+	}
 	return k.GetJob(jobID)
 }
 
@@ -1945,6 +1960,9 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 			k.markCleanupPending(ctx, jobCopy.DeviceID, cerr.Error())
 		} else {
 			k.clearCleanupPending(ctx, jobCopy.DeviceID)
+			if done, gerr := k.GetJob(jobID); gerr == nil {
+				k.releaseInlineCredential(ctx, done)
+			}
 		}
 		k.teardownJobEphemeral(jobID, mounts)
 	} else {
@@ -1975,6 +1993,69 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	})
 	k.events.UnpinJob(jobID)
 	return k.GetJob(jobID)
+}
+
+// releaseInlineCredential is the only delete site for an inline agcred-<jobID> ref.
+// It deletes only when the ref is exactly that job's inline ref, the job is terminal,
+// and the device has no cleanup_pending. Directory refs are left in place.
+// ErrNotFound is success. Task 2.3 adds a RotationPending guard before the delete.
+func (k *Kernel) releaseInlineCredential(ctx context.Context, job AgentJob) {
+	id := strings.TrimSpace(job.ID)
+	if id == "" || k.secrets == nil {
+		return
+	}
+	k.mu.Lock()
+	live, ok := k.jobs[id]
+	if !ok {
+		k.mu.Unlock()
+		return
+	}
+	snap := cloneJob(live)
+	k.mu.Unlock()
+
+	ref := snap.CredentialRef
+	if ref == "" || ref != "agcred-"+snap.ID {
+		return
+	}
+	if !isTerminalJobState(snap.State) {
+		return
+	}
+	if k.deviceCleanupPending(ctx, snap.DeviceID) {
+		return
+	}
+	if err := k.secrets.Delete(ctx, ref); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+		k.log.Warn("release inline credential", "job_id", snap.ID, "err", err.Error())
+	}
+}
+
+// releaseDeviceInlineCredentials releases inline refs for terminal jobs on deviceID.
+// The sweeper calls it after cleanup_pending has been cleared.
+func (k *Kernel) releaseDeviceInlineCredentials(ctx context.Context, deviceID string) {
+	if strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	k.mu.Lock()
+	snaps := make([]AgentJob, 0, 1)
+	for _, j := range k.jobs {
+		if j.DeviceID == deviceID {
+			snaps = append(snaps, cloneJob(j))
+		}
+	}
+	k.mu.Unlock()
+	for _, j := range snaps {
+		k.releaseInlineCredential(ctx, j)
+	}
+}
+
+func (k *Kernel) deviceCleanupPending(ctx context.Context, deviceID string) bool {
+	if k.dir == nil || strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	dev, ok, err := k.lookupDevice(ctx, deviceID)
+	if err != nil || !ok {
+		return false
+	}
+	return dev.CleanupPending
 }
 
 // SaveGuidance saves a quirk or runbook, requiring a verified job when saving a runbook.
