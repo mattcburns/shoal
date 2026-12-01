@@ -995,12 +995,24 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 	}
 	lp := strings.ToLower(subPath)
 
-	// 1. AccountService credential mutations require explicit allow_credential_mutation.
-	if strings.Contains(lp, "/accountservice") && !j.AllowCredentialMutation {
-		return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
+	// 1. Raw password writes on an account member are rejected before the
+	// AccountService allow return below. That return would make this check
+	// unreachable, and a raw PATCH would leave the stored credential stale.
+	if isAccountMemberPath(lp) && bodyHasPassword(body) {
+		return fmt.Errorf("%w: use redfish.rotate-password", ErrPolicyBlocked)
 	}
 
-	// 2. Anti-bricking flash_lock blocks host power resets even when allow_disruptive is true.
+	// 2. Other AccountService mutations require only allow_credential_mutation.
+	// Credential-only jobs do not need allow_disruptive, so StartJob also
+	// skips the maintenance_mode gate for them.
+	if strings.Contains(lp, "/accountservice") {
+		if !j.AllowCredentialMutation {
+			return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
+		}
+		return nil
+	}
+
+	// 3. Anti-bricking flash_lock blocks host power resets even when allow_disruptive is true.
 	if strings.Contains(lp, "computersystem.reset") || strings.HasSuffix(lp, "/actions/ chassis.reset") {
 		if j.FlashLock {
 			return fmt.Errorf("%w: flash_lock is active (%s); power resets are blocked to prevent hardware bricking", ErrPolicyBlocked, j.FlashTaskURI)
@@ -1011,7 +1023,7 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
-	// 3. Destructive storage volume operations require allow_destructive + allow_disruptive.
+	// 4. Destructive storage volume operations require allow_destructive + allow_disruptive.
 	if strings.Contains(lp, "/volumes") && (method == http.MethodDelete || method == http.MethodPost || strings.Contains(lp, "initialize")) {
 		if !j.AllowDisruptive || !j.AllowDestructive {
 			return fmt.Errorf("%w: storage volume mutation requires allow_disruptive and allow_destructive", ErrPolicyBlocked)
@@ -1019,12 +1031,69 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
-	// 4. Other host-affecting mutations require allow_disruptive.
+	// 5. Other host-affecting mutations require allow_disruptive.
 	if !j.AllowDisruptive {
 		return fmt.Errorf("%w: mutating %s %s requires allow_disruptive", ErrPolicyBlocked, method, subPath)
 	}
-	_ = body
 	return nil
+}
+
+// passwordFieldRe matches a Password field. It does not match
+// PasswordChangeRequired or MinPasswordLength.
+var passwordFieldRe = regexp.MustCompile(`(?i)(^|[{,\s])"password"\s*:|(^|[{\s,&])password\s*[:=]`)
+
+// isAccountMemberPath reports whether lp is /AccountService/Accounts/{id}...
+// lp is already lowercased. The collection itself is not a member.
+func isAccountMemberPath(lp string) bool {
+	if i := strings.IndexAny(lp, "?#"); i >= 0 {
+		lp = lp[:i]
+	}
+	const marker = "/accountservice/accounts/"
+	i := strings.Index(lp, marker)
+	if i < 0 {
+		return false
+	}
+	return strings.Trim(lp[i+len(marker):], "/") != ""
+}
+
+// bodyHasPassword reports whether body sets a Password field.
+// A JSON key named Password (any case, including \u escapes) matches, as does
+// a raw Password field in a body that is not valid JSON.
+func bodyHasPassword(body []byte) bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return false
+	}
+	if passwordFieldRe.Match(body) {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return false
+	}
+	return valueHasPasswordKey(v)
+}
+
+func valueHasPasswordKey(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if strings.EqualFold(k, "Password") {
+				return true
+			}
+			if valueHasPasswordKey(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range t {
+			if valueHasPasswordKey(child) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isFirmwareUpdatePath(subPath string) bool {
