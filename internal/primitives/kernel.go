@@ -575,9 +575,24 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	}
 
 	jobID := "agjob_" + randToken(8)
+	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	// Decide the start will be kept before writing an inline credential.
+	// A duplicate, a drain, or a busy lease must not leave agcred-<jobID> behind.
+	k.mu.Lock()
+	if snap, ok := k.idempotentJob(devID, idemKey); ok {
+		k.mu.Unlock()
+		return k.idempotentStartResult(snap), nil
+	}
+	if err := k.jobStartBlocked(devID); err != nil {
+		k.mu.Unlock()
+		return StartJobResult{}, err
+	}
+	k.mu.Unlock()
+
 	// Inline creds are stored per job so crash recovery can still eject media.
 	// Default SHOAL_BMC_* credentials stay on the kernel and are applied by openBMCWith when the ref is empty.
-	if strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != "" {
+	inline := strings.TrimSpace(in.BMCUsername) != "" || strings.TrimSpace(in.BMCPassword) != ""
+	if inline {
 		credRef = "agcred-" + jobID
 		if err := k.secrets.Put(ctx, credRef, secrets.Credential{
 			Username: in.BMCUsername,
@@ -590,29 +605,17 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		}
 	}
 
-	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	// The lease or an idempotent winner can appear while Put is in flight.
 	k.mu.Lock()
-	if idemKey != "" {
-		for _, existing := range k.jobs {
-			if existing.IdempotencyKey == idemKey && existing.DeviceID == devID {
-				snap := cloneJob(existing)
-				k.mu.Unlock()
-				matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
-				return StartJobResult{
-					Job:             snap,
-					MatchedGuidance: matched,
-					LatestSeq:       k.events.LatestSeq(),
-				}, nil
-			}
-		}
-	}
-	if k.draining {
+	if snap, ok := k.idempotentJob(devID, idemKey); ok {
 		k.mu.Unlock()
-		return StartJobResult{}, fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
+		k.abandonUnstoredInline(ctx, jobID, devID, inline)
+		return k.idempotentStartResult(snap), nil
 	}
-	if activeID, busy := k.deviceLeases[devID]; busy {
+	if err := k.jobStartBlocked(devID); err != nil {
 		k.mu.Unlock()
-		return StartJobResult{}, fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
+		k.abandonUnstoredInline(ctx, jobID, devID, inline)
+		return StartJobResult{}, err
 	}
 	now := time.Now().UTC()
 	traceID := observability.NewTraceID()
@@ -1976,9 +1979,59 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	return k.GetJob(jobID)
 }
 
+// idempotentJob returns the stored job that already used this key.
+// The caller holds k.mu.
+func (k *Kernel) idempotentJob(devID, idemKey string) (AgentJob, bool) {
+	if idemKey == "" {
+		return AgentJob{}, false
+	}
+	for _, existing := range k.jobs {
+		if existing.IdempotencyKey == idemKey && existing.DeviceID == devID {
+			return cloneJob(existing), true
+		}
+	}
+	return AgentJob{}, false
+}
+
+func (k *Kernel) idempotentStartResult(snap AgentJob) StartJobResult {
+	return StartJobResult{
+		Job:             snap,
+		MatchedGuidance: k.guidance.Match(snap.FingerprintTags, snap.Intent, 10),
+		LatestSeq:       k.events.LatestSeq(),
+	}
+}
+
+// jobStartBlocked reports why a new lease cannot be taken.
+// The caller holds k.mu.
+func (k *Kernel) jobStartBlocked(devID string) error {
+	if k.draining {
+		return fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
+	}
+	if activeID, busy := k.deviceLeases[devID]; busy {
+		return fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
+	}
+	return nil
+}
+
+// abandonUnstoredInline deletes an inline ref that Put stored before StartJob
+// lost the race and never recorded the job. releaseInlineCredential is still
+// the only delete.
+func (k *Kernel) abandonUnstoredInline(ctx context.Context, jobID, devID string, inline bool) {
+	if !inline {
+		return
+	}
+	k.releaseInlineCredential(ctx, AgentJob{
+		ID:            jobID,
+		DeviceID:      devID,
+		CredentialRef: "agcred-" + jobID,
+		State:         JobStateCanceled,
+	})
+}
+
 // releaseInlineCredential is the only delete site for an inline agcred-<jobID> ref.
-// It deletes only when the ref is exactly that job's inline ref, the job is terminal,
-// and the device has no cleanup_pending. Directory refs are left in place.
+// A stored job is deleted only when it is terminal and the device has no cleanup_pending.
+// A job that was never stored is deleted from the caller's terminal snapshot, because
+// that ref was never used to eject media. Directory refs are left in place.
 // ErrNotFound is success. Task 2.3 adds a RotationPending guard before the delete.
 func (k *Kernel) releaseInlineCredential(ctx context.Context, job AgentJob) {
 	id := strings.TrimSpace(job.ID)
@@ -1986,13 +2039,15 @@ func (k *Kernel) releaseInlineCredential(ctx context.Context, job AgentJob) {
 		return
 	}
 	k.mu.Lock()
-	live, ok := k.jobs[id]
-	if !ok {
-		k.mu.Unlock()
-		return
+	live, stored := k.jobs[id]
+	var snap AgentJob
+	if stored {
+		snap = cloneJob(live)
 	}
-	snap := cloneJob(live)
 	k.mu.Unlock()
+	if !stored {
+		snap = job
+	}
 
 	ref := snap.CredentialRef
 	if ref == "" || ref != "agcred-"+snap.ID {
@@ -2001,7 +2056,8 @@ func (k *Kernel) releaseInlineCredential(ctx context.Context, job AgentJob) {
 	if !isTerminalJobState(snap.State) {
 		return
 	}
-	if k.deviceCleanupPending(ctx, snap.DeviceID) {
+	// An unstored ref has no media to eject, so cleanup_pending does not keep it.
+	if stored && k.deviceCleanupPending(ctx, snap.DeviceID) {
 		return
 	}
 	if err := k.secrets.Delete(ctx, ref); err != nil && !errors.Is(err, secrets.ErrNotFound) {

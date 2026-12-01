@@ -544,3 +544,157 @@ func TestDefaultCredentialsDoNotTouchBackend(t *testing.T) {
 	}
 	assertNoSecretMaterial(t, k, pw)
 }
+
+// hookSecrets records Put refs and can run a callback after a successful Put.
+// The callback runs without the recorder lock held.
+type hookSecrets struct {
+	inner secrets.Backend
+	mu    sync.Mutex
+	puts  []string
+	hook  func()
+}
+
+func (h *hookSecrets) Put(ctx context.Context, ref string, cred secrets.Credential) error {
+	if err := h.inner.Put(ctx, ref, cred); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.puts = append(h.puts, ref)
+	hook := h.hook
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return nil
+}
+
+func (h *hookSecrets) Get(ctx context.Context, ref string) (secrets.Credential, error) {
+	return h.inner.Get(ctx, ref)
+}
+
+func (h *hookSecrets) Delete(ctx context.Context, ref string) error {
+	return h.inner.Delete(ctx, ref)
+}
+
+func (h *hookSecrets) putRefs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, len(h.puts))
+	copy(out, h.puts)
+	return out
+}
+
+func TestInlineCredentialNotWrittenOnRejectedStart(t *testing.T) {
+	ctx := context.Background()
+	const pw = "pw-rejected-start-sentinel"
+	sec := &hookSecrets{inner: secrets.NewMemory()}
+	k := newLifeKernel(t, "", nil, sec, nil, "", "")
+
+	k.SetDraining(true)
+	_, err := k.StartJob(ctx, StartJobInput{
+		DeviceID:    "node-drain",
+		BMCEndpoint: "http://bmc-drain",
+		Intent:      "blocked",
+		BMCUsername: "root",
+		BMCPassword: pw,
+	})
+	if !errors.Is(err, ErrDraining) {
+		t.Fatalf("err %v", err)
+	}
+	if strings.Contains(err.Error(), pw) {
+		t.Fatal("drain error contains the password")
+	}
+
+	k.SetDraining(false)
+	first, err := k.StartJob(ctx, StartJobInput{
+		DeviceID:       "node-idem",
+		BMCEndpoint:    "http://bmc-idem",
+		Intent:         "provision",
+		BMCUsername:    "root",
+		BMCPassword:    pw,
+		IdempotencyKey: "idem-inline-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := k.StartJob(ctx, StartJobInput{
+		DeviceID:       "node-idem",
+		BMCEndpoint:    "http://bmc-idem",
+		Intent:         "provision",
+		BMCUsername:    "root",
+		BMCPassword:    pw,
+		IdempotencyKey: "idem-inline-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Job.ID != first.Job.ID {
+		t.Fatalf("idempotent id %q", second.Job.ID)
+	}
+	if !credExists(t, sec, first.Job.CredentialRef) {
+		t.Fatal("kept job lost its inline credential")
+	}
+
+	_, err = k.StartJob(ctx, StartJobInput{
+		DeviceID:    "node-idem",
+		BMCEndpoint: "http://bmc-idem",
+		Intent:      "competing",
+		BMCUsername: "root",
+		BMCPassword: pw,
+	})
+	if !errors.Is(err, ErrLeaseConflict) {
+		t.Fatalf("err %v", err)
+	}
+	if strings.Contains(err.Error(), pw) {
+		t.Fatal("lease error contains the password")
+	}
+
+	puts := sec.putRefs()
+	if len(puts) != 1 || puts[0] != first.Job.CredentialRef {
+		t.Fatalf("puts %q", puts)
+	}
+	assertNoSecretMaterial(t, k, pw)
+}
+
+func TestInlineCredentialDiscardedWhenLeaseAppearsDuringPut(t *testing.T) {
+	ctx := context.Background()
+	const pw = "pw-put-race-sentinel"
+	sec := &hookSecrets{inner: secrets.NewMemory()}
+	var k *Kernel
+	sec.hook = func() {
+		sec.hook = nil
+		if _, err := k.StartJob(ctx, StartJobInput{
+			DeviceID:    "node-race",
+			BMCEndpoint: "http://bmc-race",
+			Intent:      "winner",
+		}); err != nil {
+			t.Errorf("competing start: %v", err)
+		}
+	}
+	k = newLifeKernel(t, "", nil, sec, nil, "", "")
+	_, err := k.StartJob(ctx, StartJobInput{
+		DeviceID:    "node-race",
+		BMCEndpoint: "http://bmc-race",
+		Intent:      "loser",
+		BMCUsername: "root",
+		BMCPassword: pw,
+	})
+	if !errors.Is(err, ErrLeaseConflict) {
+		t.Fatalf("err %v", err)
+	}
+	if strings.Contains(err.Error(), pw) {
+		t.Fatal("lease error contains the password")
+	}
+	puts := sec.putRefs()
+	if len(puts) != 1 {
+		t.Fatalf("puts %q", puts)
+	}
+	if credExists(t, sec, puts[0]) {
+		t.Fatal("unpublished inline credential was kept")
+	}
+	jobs := k.ListJobs("node-race")
+	if len(jobs) != 1 || jobs[0].CredentialRef != "" || jobs[0].Intent != "winner" {
+		t.Fatalf("jobs %+v", jobs)
+	}
+	assertNoSecretMaterial(t, k, pw)
+}
