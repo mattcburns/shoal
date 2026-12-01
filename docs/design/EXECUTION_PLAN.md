@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1, 1.2, 1.3, 1.4, and 1.5 are done. The next task is 1.6.
+**Progress:** 1.1, 1.2, 1.3, 1.4, 1.5, and 1.6 are done. The next task is 1.7.
 
 ## Scope
 
@@ -110,7 +110,7 @@ Design: `storage-and-secrets.md` §2.
 - **Files:** `vault.go` and `vault_test.go` (`httptest`).
 - **Done when:** Tests cover get, put, delete, 404 → `ErrNotFound`, the `X-Vault-Token` and `X-Vault-Namespace` headers, and the custom CA. Errors never include the token.
 
-### 1.6 Vault token file and AppRole
+### 1.6 Vault token file and AppRole (done)
 - **Goal:**
   - `SHOAL_VAULT_TOKEN_FILE`: re-read the file on 403.
   - AppRole login with `SHOAL_VAULT_ROLE_ID` and `SHOAL_VAULT_SECRET_ID`, renewing at 2/3 of the TTL.
