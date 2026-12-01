@@ -76,6 +76,7 @@ func New(cfg config.Config, log *slog.Logger) *Server {
 		mux: http.NewServeMux(),
 	}
 	s.routes()
+	s.registerMCPTools()
 	return s
 }
 

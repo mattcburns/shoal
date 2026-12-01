@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–5.4 are done. The next task is 6.1.
+**Progress:** 1.1–6.9 are done. The next task is 7.1.
 
 ## Scope
 
@@ -387,15 +387,15 @@ Implement each tool exactly as specified in **Appendix A**. Every task must:
 - include a happy-path test and a `policy_blocked` or `invalid_argument` test
 - assert that no password crosses `/mcp`
 
-- **6.1** `device_list` and `device_set_state`. Move the `handlePatchDeviceState` logic into a shared helper used by both REST and MCP.
-- **6.2** `script_list` and `script_run`.
-- **6.3** `job_start`, `job_status`, `job_complete` and `job_cancel`.
-- **6.4** `events_wait`.
-- **6.5** `redfish_map` and `redfish_request` with all four actions: `request`, `wait_task`, `rotate_password` and `push_firmware`.
-- **6.6** `blob_stage` and `media_manage`.
-- **6.7** `guest_boot_live` and `guest_rpc`.
-- **6.8** `verify`.
-- **6.9** End-to-end MCP flow: `job_start` → `script_run inspect-hardware` → `job_complete`, against fakes. Assert that `tools/list` returns **exactly the 16 tools** in Appendix A.
+- **6.1 (done)** `device_list` and `device_set_state`. Move the `handlePatchDeviceState` logic into a shared helper used by both REST and MCP.
+- **6.2 (done)** `script_list` and `script_run`.
+- **6.3 (done)** `job_start`, `job_status`, `job_complete` and `job_cancel`.
+- **6.4 (done)** `events_wait`.
+- **6.5 (done)** `redfish_map` and `redfish_request` with all four actions: `request`, `wait_task`, `rotate_password` and `push_firmware`.
+- **6.6 (done)** `blob_stage` and `media_manage`.
+- **6.7 (done)** `guest_boot_live` and `guest_rpc`.
+- **6.8 (done)** `verify`.
+- **6.9 (done)** End-to-end MCP flow: `job_start` → `script_run inspect-hardware` → `job_complete`, against fakes. Assert that `tools/list` returns **exactly the 16 tools** in Appendix A.
 
 ---
 
