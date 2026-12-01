@@ -99,6 +99,7 @@
               "redfish.request",
               "redfish.power",
               "redfish.wait-task",
+              "redfish.rotate-password",
               "blob.put",
               "blob.fetch",
               "blob.pull-oci",

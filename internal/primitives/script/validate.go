@@ -23,10 +23,11 @@ var (
 )
 
 var allowedPrimitives = map[string]bool{
-	"redfish.map":         true,
-	"redfish.request":     true,
-	"redfish.power":       true,
-	"redfish.wait-task":   true,
+	"redfish.map":             true,
+	"redfish.request":         true,
+	"redfish.power":           true,
+	"redfish.wait-task":       true,
+	"redfish.rotate-password": true,
 	"blob.put":            true,
 	"blob.fetch":          true,
 	"blob.pull-oci":       true,
@@ -62,6 +63,10 @@ var disruptivePrimitives = map[string]bool{
 
 var destructivePrimitives = map[string]bool{
 	"guest.stream-image": true,
+}
+
+var credentialMutationPrimitives = map[string]bool{
+	"redfish.rotate-password": true,
 }
 
 // ParseStrict decodes script.json rejecting unknown fields (Layer 1 structural check).
@@ -137,6 +142,7 @@ func Validate(pkg Package) []string {
 	hasHygiene := false
 	needsDisruptive := false
 	needsDestructive := false
+	needsCredMutation := false
 
 	for idx, st := range s.Steps {
 		loc := fmt.Sprintf("steps[%d] (%s)", idx, st.ID)
@@ -158,6 +164,9 @@ func Validate(pkg Package) []string {
 		}
 		if destructivePrimitives[st.Primitive] {
 			needsDestructive = true
+		}
+		if credentialMutationPrimitives[st.Primitive] {
+			needsCredMutation = true
 		}
 		if st.Primitive == "verify.bmc-hygiene" || st.Primitive == "verify.all-oob" {
 			hasHygiene = true
@@ -183,6 +192,9 @@ func Validate(pkg Package) []string {
 	}
 	if needsDestructive && !s.Capabilities.AllowDestructive {
 		errs = append(errs, "script invokes destructive primitives (e.g. guest.stream-image) but capabilities.allow_destructive is false")
+	}
+	if needsCredMutation && !s.Capabilities.AllowCredentialMutation {
+		errs = append(errs, "script invokes credential mutation primitives (e.g. redfish.rotate-password) but capabilities.allow_credential_mutation is false")
 	}
 	if !hasHygiene {
 		errs = append(errs, "script must include a verify.bmc-hygiene or verify.all-oob step")

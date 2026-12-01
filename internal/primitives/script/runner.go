@@ -269,6 +269,42 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		return toMap(map[string]any{"task": res}), nil
 
+	case "redfish.rotate-password":
+		fromSec, err := strField("from_secret")
+		if err != nil {
+			return nil, err
+		}
+		length := 0
+		if rawLen, ok := st.With["length"]; ok && rawLen != nil {
+			switch v := rawLen.(type) {
+			case float64:
+				length = int(v)
+			case int:
+				length = v
+			case string:
+				s, err := interp(v)
+				if err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(s) != "" {
+					n, nerr := strconv.Atoi(strings.TrimSpace(s))
+					if nerr != nil {
+						return nil, fmt.Errorf("redfish.rotate-password: invalid length %q", s)
+					}
+					length = n
+				}
+			}
+		}
+		res, err := r.Kernel.RotatePassword(ctx, jobID, primitives.RotatePasswordOptions{
+			Generate:   boolField("generate", false),
+			FromSecret: fromSec,
+			Length:     length,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
 	case "blob.put":
 		fn, err := strField("filename")
 		if err != nil {
