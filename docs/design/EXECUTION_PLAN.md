@@ -2,7 +2,7 @@
 
 Hand this file to an implementing agent. **Do one task at a time, strictly in the order written.** Each task is a single PR-sized unit. Do not start a task until the previous one is merged and green.
 
-**Progress:** 1.1–3.3 are done. The next task is 4.1.
+**Progress:** 1.1–4.4 are done. The next task is 5.1.
 
 ## Scope
 
@@ -274,7 +274,7 @@ Design: `storage-and-secrets.md` §3.
 
 Design: `firmware-and-config.md` §2.1 (Push Mode).
 
-### 4.1 Redfish push client
+### 4.1 Redfish push client (done)
 - **Goal:** In `internal/common/redfish`:
   - Read `/redfish/v1/UpdateService` and prefer `MultipartHttpPushUri`, falling back to `HttpPushUri`.
   - `PushFirmware(ctx, r io.Reader, size int64, targets []string)`:
@@ -290,7 +290,7 @@ Design: `firmware-and-config.md` §2.1 (Push Mode).
   - a streaming test that never buffers the whole body
   - no credentials logged
 
-### 4.2 Kernel refactor and primitive
+### 4.2 Kernel refactor and primitive (done)
 - **Goal:**
   - Refactor the policy check and the post-mutation event and `flash_lock` block out of `RedfishRequest` (kernel.go about lines 934–981) into shared helpers. No behaviour change: the existing tests must pass unchanged.
   - Add `Kernel.PushFirmware(ctx, jobID, blobID, targets)`:
@@ -310,11 +310,11 @@ Design: `firmware-and-config.md` §2.1 (Push Mode).
   - a reset or cancel refused while the lock is held
   - `RedfishWaitTask` of the returned task URI releasing the lock
 
-### 4.3 CLI and HTTP routing
+### 4.3 CLI and HTTP routing (done)
 - **Goal:** `shoal redfish push-firmware -job $JOB -blob $BLOB [-targets a,b]` and `POST /v1/agent/jobs/{id}/redfish/push-firmware`. No per-call permission flag; the job needs `allow_disruptive`.
 - **Done when:** CLI and API tests pass and the help text is updated.
 
-### 4.4 Script runner support
+### 4.4 Script runner support (done)
 - **Goal:** Add `redfish.push-firmware` to the schema enum, `allowedPrimitives`, `disruptivePrimitives` and the runner `execStep` switch. Step fields: `blob_id` and `targets`. Output: `task_uri`, usable by a following `redfish.wait-task` step.
 - **Done when:** The validator accepts a push-then-wait script and rejects it without `allow_disruptive`. A runner test with a fake kernel runs both steps in order.
 

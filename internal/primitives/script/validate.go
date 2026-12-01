@@ -27,6 +27,7 @@ var allowedPrimitives = map[string]bool{
 	"redfish.request":         true,
 	"redfish.power":           true,
 	"redfish.wait-task":       true,
+	"redfish.push-firmware":   true,
 	"redfish.rotate-password": true,
 	"blob.put":            true,
 	"blob.fetch":          true,
@@ -52,8 +53,9 @@ var allowedPrimitives = map[string]bool{
 }
 
 var disruptivePrimitives = map[string]bool{
-	"redfish.power":      true,
-	"media.insert":       true,
+	"redfish.power":         true,
+	"redfish.push-firmware": true,
+	"media.insert":          true,
 	"console.send":       true,
 	"guest.boot-live":    true,
 	"guest.exec":         true,

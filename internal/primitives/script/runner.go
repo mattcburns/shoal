@@ -269,6 +269,52 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		return toMap(map[string]any{"task": res}), nil
 
+	case "redfish.push-firmware":
+		blobID, err := strField("blob_id")
+		if err != nil {
+			return nil, err
+		}
+		var targets []string
+		if rawTargets, ok := st.With["targets"]; ok && rawTargets != nil {
+			switch v := rawTargets.(type) {
+			case []any:
+				for _, elem := range v {
+					s, err := interp(fmt.Sprint(elem))
+					if err != nil {
+						return nil, err
+					}
+					if st := strings.TrimSpace(s); st != "" {
+						targets = append(targets, st)
+					}
+				}
+			case []string:
+				for _, elem := range v {
+					s, err := interp(elem)
+					if err != nil {
+						return nil, err
+					}
+					if st := strings.TrimSpace(s); st != "" {
+						targets = append(targets, st)
+					}
+				}
+			case string:
+				s, err := interp(v)
+				if err != nil {
+					return nil, err
+				}
+				for _, part := range strings.Split(s, ",") {
+					if st := strings.TrimSpace(part); st != "" {
+						targets = append(targets, st)
+					}
+				}
+			}
+		}
+		res, err := r.Kernel.PushFirmware(ctx, jobID, blobID, targets)
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
 	case "redfish.rotate-password":
 		fromSec, err := strField("from_secret")
 		if err != nil {
