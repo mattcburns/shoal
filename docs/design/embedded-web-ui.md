@@ -1,6 +1,6 @@
 # Design: Embedded Zero-Build Web UI (Demo & Diagnostics Console)
 
-**Status:** Implemented  
+**Status:** Implemented (`internal/ui/` zero-build embedded Web UI, `GET /{$}` & `/ui/*`, Fleet/Jobs/Device/Library/Events/Demo views, lab bring-up & smoke-test validation)  
 **Related:** [../api.md](../api.md), [app-observability.md](./app-observability.md), [mcp-interface.md](./mcp-interface.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
 **Scope:** Embedding a lightweight, zero-build, air-gap-safe web UI directly into `shoal serve` via `//go:embed` for live demos (including watching AI agents drive Shoal over `/mcp`) and quick bare-metal diagnostics, while keeping `go.mod` dependency-free and `CGO_ENABLED=0` cross-platform builds intact.
 
@@ -58,7 +58,7 @@ Three optional environment variables in `internal/common/config/config.go`:
 
 ### Security & Air-Gap Headers
 Every response from `internal/ui` sets strict security headers:
-- `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
+- `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
 - `X-Content-Type-Options: nosniff`
 - `X-Frame-Options: DENY`
 - `Referrer-Policy: no-referrer`
@@ -202,40 +202,26 @@ Instead of maintaining a separate Python sidecar (`lab/demo-ui/shoal-demo-ui.py`
 
 ## 5. Minimal Backend & Lab Touchpoints
 
-| File | Change |
+| File | Implemented Scope |
 |---|---|
-| `internal/ui/ui.go` | New package (~80–100 LOC): `//go:embed all:assets`, `Options{Version, AuthRequired, ReadOnly, DemoEnabled}`, `Handler(opts)` serving `index.html`, `/ui/*`, `/ui/config.json`, and security headers. |
+| `internal/ui/ui.go` | Embedded package (`//go:embed all:assets`), `Options{Version, VersionFunc, AuthRequired, ReadOnly, DemoEnabled}`, `Mount(mux, opts)` serving `index.html`, `/ui/*`, `/ui/config.json`, and security headers. |
 | `internal/ui/assets/*` | Vanilla HTML/CSS/ES modules (zero build). |
-| `internal/common/config/config.go` | Add `UIDisabled bool` (`SHOAL_UI_ENABLED`, default `true`), `UIReadOnly bool` (`SHOAL_UI_READONLY`, default `false`), and `UIDemoEnabled bool` (`SHOAL_UI_DEMO_ENABLED`, default `false`). |
-| `internal/api/server.go` | Mount UI handler on `GET /{$}` and `GET /ui/` when `!s.cfg.UIDisabled`. |
-| `internal/ui/ui_test.go` | Unit tests verifying `/` and `/ui/config.json`, CSP/security headers, `UIDisabled`, `UIReadOnly`, `UIDemoEnabled`, and non-interference with `/v1/*` auth. |
-| `lab/ansible/roles/shoal_seed/` & `lab/ansible/site.yml` | Set `SHOAL_UI_DEMO_ENABLED=true` in `/etc/shoal/lab.env`, seed the `fault-broken-fstab` Operator Script into the lab's Layer 2 script store, verify embedded UI readiness on `shoal-lab.service` during bring-up and `rebuild-shoal.yml`, and display the Shoal Web UI URL (`http://{{ lab_shoal_http_addr }}/`) in the convergence summary (reusing the existing `-L 8088` SSH port-forward). |
-| `lab/ansible/playbooks/smoke-test.yml` | Add automated UI validation checks (shell, `/ui/config.json`, static assets, CSP/security headers, and post-E2E job/trace/events API payload checks). |
-| `lab/demo-ui/` & `lab/ansible/playbooks/demo-ui.yml` | Retire cleanly once Phase 2 ships the embedded Demo & Fault Injection pane (clean cutover, eliminating the Python sidecar). |
+| `internal/common/config/config.go` | `UIDisabled bool` (`SHOAL_UI_ENABLED`, default `true`), `UIReadOnly bool` (`SHOAL_UI_READONLY`, default `false`), and `UIDemoEnabled bool` (`SHOAL_UI_DEMO_ENABLED`, default `false`). |
+| `internal/api/server.go` | Mounts UI on `GET /{$}` and `GET /ui/` when `!s.cfg.UIDisabled`. |
+| `internal/ui/ui_test.go` & `internal/api/server_test.go` | Unit tests verifying `/` and `/ui/config.json`, CSP/security headers, `UIDisabled`, `UIReadOnly`, `UIDemoEnabled`, and non-interference with `/v1/*` auth. |
+| `lab/ansible/roles/shoal_seed/` & `lab/ansible/site.yml` | Sets `SHOAL_UI_DEMO_ENABLED=true` in `/etc/shoal/lab.env`, seeds `fault-broken-fstab` into the lab's Layer 2 script store, verifies embedded UI readiness on `shoal-lab.service` during bring-up and `rebuild-shoal.yml`, and displays the Shoal Web UI URL (`http://{{ lab_shoal_http_addr }}/`) in the convergence summary. |
+| `lab/ansible/playbooks/smoke-test.yml` | Automated UI validation checks (shell, `/ui/config.json`, static assets, CSP/security headers, and post-E2E job/trace/events API payload checks). |
+| `lab/demo-ui/` & `lab/ansible/playbooks/demo-ui.yml` | Retired (clean cutover, eliminating the legacy Python sidecar). |
 
 No changes to `go.mod`, `internal/api/auth.go`, `internal/primitives/`, or any existing `/v1/*` contract.
 
 ---
 
-## 6. Phased Implementation Plan
+## 6. Completed Phases
 
-### Phase 1 — MVP (Demo + Core Live Diagnostics)
-- `internal/ui/` Go embed package + config flags + route mount in `internal/api/server.go`.
-- App shell, dark NOC CSS theme, `api.js` (Bearer auth + token modal), `dom.js`, `events.js` (long-poll `/v1/events/wait`).
-- **Fleet Overview (`#/fleet`)**: Device table/cards, power & safety-rail badges, active job links, `Poll Now`.
-- **Live Job Inspector (`#/jobs` & `#/jobs/:id`)**: `PlanLedger`, live SOL Console Viewer (incremental `since_offset` + screenshot), W3C Trace Waterfall, and job-scoped event feed.
-- **Live Event Firehose (`#/events`)**.
-
-### Phase 2 — Diagnostics, One-Click Actions & Opt-In Demo/Faults Pane
-- **Device Diagnostics (`#/devices/:id`)**: Sensors, Firmware inventory, device job history, power/state actions with safety-rail confirmation modals.
-- **Library (`#/library`)**: Scripts list + One-Click Script Runner form (`POST /v1/agent/scripts/{id}/run`), Bundles, Blobs, and Guidance browser.
-- **Opt-In Demo & Fault Injection (`#/demo`)**: `SHOAL_UI_DEMO_ENABLED=true` pane discovering `fault-injection`/`demo`-tagged Operator Scripts, seeding `fault-broken-fstab` in `shoal_seed`, and retiring `lab/demo-ui/shoal-demo-ui.py` & `playbooks/demo-ui.yml`.
-- `SHOAL_UI_READONLY=true` enforcement across all views.
-
-### Phase 3 — Polish
-- Interactive SOL send bar (`POST .../console/send`) with quick special-key buttons (`Enter`, `Ctrl+C`, `Esc`, `F2`, `F12`) for `rescue` sessions.
-- ANSI SGR color rendering in `console_viewer.js`.
-- Light/dark theme toggle and keyboard shortcuts (`g f` Fleet, `g j` Jobs, `g l` Library, `g e` Events).
+- **Phase 1 — MVP (Complete):** `internal/ui/` Go embed package + config flags + route mount, app shell, dark NOC theme, `sessionStorage` Bearer auth + 401 modal, long-poll `/v1/events/wait`, Fleet Overview (`#/fleet`), Live Job Inspector (`#/jobs` & `#/jobs/:id` with `PlanLedger`, incremental SOL Console Viewer + screenshot capture, W3C Trace Waterfall, and job-scoped events), and Live Event Firehose (`#/events`).
+- **Phase 2 — Diagnostics, Library & Opt-In Demo Pane (Complete):** Device Diagnostics (`#/devices/:id`: sensors, firmware, jobs, events, `Poll Now`, maintenance toggle, `flash_lock`-guarded power actions), Library (`#/library`: Layer 0/1/2 scripts + one-click Script Runner, bundles, blobs, searchable guidance), opt-in Demo & Fault Injection pane (`#/demo`), `fault-broken-fstab` lab seeding, `SHOAL_UI_READONLY` enforcement, and retirement of `lab/demo-ui/`.
+- **Phase 3 — Polish (Complete):** ANSI SGR color rendering in `console_viewer.js`, interactive SOL send bar (`POST .../console/send` with `ENTER`, `CTRL_C`, `ESC`, `TAB`, `F2`, `F12`), light/dark theme toggle, and keyboard shortcuts (`g f`, `g j`, `g l`, `g e`, `g d`, `?`, `Esc`).
 
 ---
 

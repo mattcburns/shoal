@@ -69,12 +69,11 @@ Instead, Shoal only serves a tiny dynamic text response over its existing HTTP s
 
 ---
 
-## 5. Lightweight Guardrails for Near-Term Work
+## 5. Architectural Invariants
 
-While this feature remains unscheduled, other designs and implementations can keep the door open at zero extra cost by:
-- Keeping `GuestHello` / `GuestRPCRequest` / `GuestRPCResponse` free of SOL-specific framing fields.
-- Storing optional NIC MACs and SMBIOS UUIDs on `devices` when discovered (already natural in `extra_json` / Redfish probe).
-- Avoiding assumptions in Operator Scripts (`script.v1.json`) that `guest.*` primitives require a Virtual Media CD-ROM mount to exist when fetching artifacts or running commands.
+- `GuestHello` / `GuestRPCRequest` / `GuestRPCResponse` stay free of SOL-specific framing fields so SOL and HTTP transports remain drop-in equivalents.
+- Device records persist optional NIC MACs, SMBIOS UUIDs, and `GuestNetConfig` in the device directory for iPXE matching and static/VLAN live boot.
+- Operator Scripts (`script.v1.json`) remain transport-agnostic and work identically across `sol` and `http` guest transports.
 
 ---
 
@@ -82,4 +81,3 @@ While this feature remains unscheduled, other designs and implementations can ke
 
 - **No built-in DHCP, TFTP, or PXE/iPXE server** in Shoal.
 - **No replacement of Virtual Media + SOL:** Virtual Media + SOL remains the default, zero-transit-network path.
-- **No near-term implementation commitment:** Deferred until core storage/secrets and `/mcp` foundations are in place.
