@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/pprof"
+	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
@@ -16,6 +17,7 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/bundle"
 	"github.com/mattcburns/shoal/internal/primitives/script"
+	"github.com/mattcburns/shoal/internal/ui"
 )
 
 // maxListLimit bounds the ?limit= query param on list endpoints (device jobs,
@@ -109,6 +111,14 @@ func (s *Server) routes() {
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()
 	s.mux.HandleFunc("/mcp", s.handleMCP)
+	if !s.cfg.UIDisabled {
+		ui.Mount(s.mux, ui.Options{
+			VersionFunc:  func() string { return s.version },
+			AuthRequired: strings.TrimSpace(s.cfg.APIToken) != "",
+			ReadOnly:     s.cfg.UIReadOnly,
+			DemoEnabled:  s.cfg.UIDemoEnabled,
+		})
+	}
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

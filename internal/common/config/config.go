@@ -89,6 +89,12 @@ type Config struct {
 	// by shoal-guestd over HTTPS (SHOAL_GUEST_CA_SHA256). When empty and native TLS
 	// is enabled, the pin is derived from TLSCertFile.
 	GuestCASHA256 string
+	// UIDisabled disables the embedded web UI (/, /ui/*) when SHOAL_UI_ENABLED=false.
+	UIDisabled bool
+	// UIReadOnly hides/disables mutating controls in the embedded web UI (SHOAL_UI_READONLY=true).
+	UIReadOnly bool
+	// UIDemoEnabled enables the opt-in Demo & Fault Injection pane in the web UI (SHOAL_UI_DEMO_ENABLED=true).
+	UIDemoEnabled bool
 }
 
 // Load reads SHOAL_* environment variables with cross-platform defaults.
@@ -221,6 +227,27 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_OCI_INSECURE: %w", err)
 		}
 		c.OCIInsecure = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_UI_ENABLED")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_UI_ENABLED: %w", err)
+		}
+		c.UIDisabled = !b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_UI_READONLY")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_UI_READONLY: %w", err)
+		}
+		c.UIReadOnly = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_UI_DEMO_ENABLED")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_UI_DEMO_ENABLED: %w", err)
+		}
+		c.UIDemoEnabled = b
 	}
 
 	if err := c.loadSecrets(); err != nil {

@@ -54,6 +54,7 @@
           - "Shoal KVM Bare-Metal Lab is converged and isolated from public NICs."
           - "Lab storage root     : {{ lab_root_dir }}"
           - "Shoal HTTP API       : http://{{ lab_shoal_http_addr }}/v1/primitives"
+          - "Shoal Web UI         : http://{{ lab_shoal_http_addr }}/"
           - "VirtualISO base URL  : {{ lab_shoal_iso_base_url }}"
           - "Redfish (sushy-tools): http://127.0.0.1:{{ lab_bmc_port }}/redfish/v1/Systems (user={{ lab_bmc_user }})"
           - "Local OCI Registry   : https://{{ lab_registry_addr }}/v2/ (mock image: {{ lab_mock_oci_image }})"

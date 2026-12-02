@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shoal — Bare-Metal Mission Control</title>
+  <link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a href="#/fleet" class="brand">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          <span class="brand-name">Shoal</span>
+          <span id="version-badge" class="badge badge-muted">dev</span>
+        </a>
+        <span id="readonly-badge" class="badge badge-warn hidden">READ-ONLY</span>
+        <nav class="nav" aria-label="Primary">
+          <a href="#/fleet" class="nav-link" data-nav="fleet">Fleet</a>
+          <a href="#/jobs" class="nav-link" data-nav="jobs">Jobs</a>
+          <a href="#/events" class="nav-link" data-nav="events">Events</a>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <div id="kernel-status" class="status-pill" title="Kernel readiness (/readyz)">
+          <span class="dot dot-muted"></span>
+          <span class="status-text">Checking…</span>
+        </div>
+        <div id="stream-status" class="status-pill" title="Live event stream (/v1/events/wait)">
+          <span class="dot dot-muted"></span>
+          <span class="status-text">Stream</span>
+        </div>
+        <button id="lock-btn" class="btn btn-sm btn-ghost hidden" type="button" title="Clear API token from session">Lock</button>
+      </div>
+    </header>
+
+    <main id="main-view" class="main-content" tabindex="-1"></main>
+  </div>
+
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+  <div id="toast-root" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>
