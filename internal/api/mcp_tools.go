@@ -281,14 +281,29 @@ func (s *Server) registerMCPTools() {
 	// 14. guest_boot_live
 	s.registerMCPTool(mcpTool{
 		Name:        "guest_boot_live",
-		Description: "Boot shoal-live with zero-copy overlays and wait for GUEST_READY over SOL.",
+		Description: "Boot shoal-live via Virtual Media or BYO-iPXE and wait for shoal-guestd readiness over SOL or in-band HTTPS.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"job_id":        map[string]any{"type": "string"},
-				"overlays":      map[string]any{"type": "array", "items": overlayItemSchema},
-				"serial_target": map[string]any{"type": "string"},
-				"timeout":       map[string]any{"type": "string"},
+				"job_id":          map[string]any{"type": "string"},
+				"overlays":        map[string]any{"type": "array", "items": overlayItemSchema},
+				"serial_target":   map[string]any{"type": "string"},
+				"boot_delivery":   map[string]any{"type": "string", "enum": []string{"virtual_media", "ipxe"}},
+				"guest_transport": map[string]any{"type": "string", "enum": []string{"sol", "http"}},
+				"net": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"mode":      map[string]any{"type": "string", "enum": []string{"dhcp", "static"}},
+						"address":   map[string]any{"type": "string"},
+						"gateway":   map[string]any{"type": "string"},
+						"dns":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"interface": map[string]any{"type": "string"},
+						"mac":       map[string]any{"type": "string"},
+						"vlan":      map[string]any{"type": "integer"},
+					},
+					"additionalProperties": false,
+				},
+				"timeout": map[string]any{"type": "string"},
 			},
 			"required":             []string{"job_id"},
 			"additionalProperties": false,
@@ -806,12 +821,30 @@ func (s *Server) mcpGuestBootLive(ctx context.Context, args map[string]any) (any
 		}
 		timeout = d
 	}
+	var netCfg *agent.GuestNetConfig
+	if rawNet, ok := args["net"]; ok && rawNet != nil {
+		b, merr := json.Marshal(rawNet)
+		if merr != nil {
+			return nil, fmt.Errorf("%w: invalid net object: %v", primitives.ErrValidation, merr)
+		}
+		var nc agent.GuestNetConfig
+		if uerr := json.Unmarshal(b, &nc); uerr != nil {
+			return nil, fmt.Errorf("%w: invalid net object: %v", primitives.ErrValidation, uerr)
+		}
+		if verr := agent.ValidateGuestNetConfig(&nc); verr != nil {
+			return nil, fmt.Errorf("%w: %v", primitives.ErrValidation, verr)
+		}
+		netCfg = &nc
+	}
 	return s.primitives.GuestBootLive(ctx, primitives.GuestBootLiveRequest{
-		JobID:        mcpStr(args, "job_id"),
-		Overlays:     overlays,
-		SerialTarget: mcpStr(args, "serial_target"),
-		Timeout:      timeout,
-		TimeoutStr:   timeoutStr,
+		JobID:          mcpStr(args, "job_id"),
+		Overlays:       overlays,
+		SerialTarget:   mcpStr(args, "serial_target"),
+		BootDelivery:   mcpStr(args, "boot_delivery"),
+		GuestTransport: mcpStr(args, "guest_transport"),
+		Net:            netCfg,
+		Timeout:        timeout,
+		TimeoutStr:     timeoutStr,
 	})
 }
 

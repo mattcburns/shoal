@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -57,12 +58,15 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 // handleCreateDevice), matching how Discover ingest establishes new device
 // records elsewhere in the system.
 type createDeviceRequest struct {
-	Name          string `json:"name"`
-	Serial        string `json:"serial"`
-	Vendor        string `json:"vendor"`
-	Model         string `json:"model"`
-	BMCIP         string `json:"bmc_ip"`
-	CredentialRef string `json:"credential_ref"`
+	Name          string                 `json:"name"`
+	Serial        string                 `json:"serial"`
+	Vendor        string                 `json:"vendor"`
+	Model         string                 `json:"model"`
+	BMCIP         string                 `json:"bmc_ip"`
+	CredentialRef string                 `json:"credential_ref"`
+	SMBIOSUUID    string                 `json:"smbios_uuid,omitempty"`
+	MACs          []string               `json:"macs,omitempty"`
+	GuestNet      *models.GuestNetConfig `json:"guest_net,omitempty"`
 }
 
 // handleCreateDevice registers a new device identity record.
@@ -82,6 +86,10 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if err := agent.ValidateGuestNetConfig(req.GuestNet); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	d := models.DeviceIdentity{
 		Name:           req.Name,
 		Serial:         req.Serial,
@@ -89,6 +97,9 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		Model:          req.Model,
 		BMCIP:          req.BMCIP,
 		CredentialRef:  req.CredentialRef,
+		SMBIOSUUID:     req.SMBIOSUUID,
+		MACs:           req.MACs,
+		GuestNet:       req.GuestNet,
 		LifecycleState: models.StateDiscovered,
 	}
 	id, err := s.directory.UpsertDevice(r.Context(), d)
@@ -96,7 +107,11 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamError(w, s.log, "create device", err)
 		return
 	}
-	d.ID = id
+	if stored, gerr := s.directory.GetDevice(r.Context(), id); gerr == nil {
+		d = stored
+	} else {
+		d.ID = id
+	}
 	writeJSON(w, http.StatusCreated, d)
 }
 

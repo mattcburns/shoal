@@ -207,6 +207,10 @@ func (a *authRetryBMC) SetBootOverrideOnceCD(ctx context.Context, systemID strin
 	return a.retryErr(ctx, func(b redfish.BMC) error { return b.SetBootOverrideOnceCD(ctx, systemID) })
 }
 
+func (a *authRetryBMC) SetBootOverrideOncePXE(ctx context.Context, systemID string) error {
+	return a.retryErr(ctx, func(b redfish.BMC) error { return b.SetBootOverrideOncePXE(ctx, systemID) })
+}
+
 func (a *authRetryBMC) ClearBootOverride(ctx context.Context, systemID string) error {
 	return a.retryErr(ctx, func(b redfish.BMC) error { return b.ClearBootOverride(ctx, systemID) })
 }

@@ -26,11 +26,11 @@ func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.
 
 	// Note: inband_check is strictly read-only, so permit it even on non-destructive jobs
 	// as long as shoal-guestd is running.
-	sess, err := k.ensureSOLSession(ctx, j, serialTarget)
+	transport, err := k.guestTransportForJob(ctx, j, serialTarget)
 	if err != nil {
 		return VerificationAssertion{}, err
 	}
-	resp, err := k.sendGuestRPCOnSession(ctx, sess, agent.GuestRPCRequest{
+	resp, err := transport.CallRPC(ctx, agent.GuestRPCRequest{
 		Method: "inband_check",
 		Checks: checks,
 	})

@@ -30,13 +30,37 @@ echo "Building Shoal live image (flavor=$FLAVOR, kver=$KVER)"
 
 # 1. Assemble initramfs (shared by both flavors; containers flavor switches root into squashfs).
 INITRD_ROOT="$WORK/initrd"
-mkdir -p "$INITRD_ROOT"/{bin,sbin,dev,proc,sys,tmp,run,mnt/cdrom,mnt/seed,mnt/squash,mnt/overlay,newroot,lib/modules/"$KVER"}
+mkdir -p "$INITRD_ROOT"/{bin,sbin,dev,proc,sys,tmp,run,etc,usr/share/udhcpc,mnt/cdrom,mnt/seed,mnt/squash,mnt/overlay,newroot,lib/modules/"$KVER"}
 
 cp /bin/busybox "$INITRD_ROOT/bin/busybox"
 chmod 0755 "$INITRD_ROOT/bin/busybox"
-for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr ln stty; do
+for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr ln stty seq ip udhcpc; do
   ln -sf busybox "$INITRD_ROOT/bin/$applet"
 done
+cat > "$INITRD_ROOT/usr/share/udhcpc/default.script" <<'UDEOF'
+#!/bin/busybox sh
+case "$1" in
+  deconfig)
+    ip addr flush dev "$interface" 2>/dev/null || true
+    ;;
+  bound|renew)
+    ip addr replace "$ip/$mask" dev "$interface"
+    if [ -n "$router" ]; then
+      for r in $router; do
+        ip route replace default via "$r" dev "$interface"
+        break
+      done
+    fi
+    if [ -n "$dns" ]; then
+      : > /etc/resolv.conf
+      for d in $dns; do
+        echo "nameserver $d" >> /etc/resolv.conf
+      done
+    fi
+    ;;
+esac
+UDEOF
+chmod 0755 "$INITRD_ROOT/usr/share/udhcpc/default.script"
 cp "$AGENT_BIN" "$INITRD_ROOT/bin/shoal-agent"
 chmod 0755 "$INITRD_ROOT/bin/shoal-agent"
 
@@ -45,7 +69,7 @@ MODULES=(
   ahci libahci libata sd_mod sr_mod cdrom isofs nls_utf8 nls_iso8859-1 vfat fat ext4 btrfs
   nvme nvme-core virtio_pci virtio_blk virtio_scsi scsi_mod
   megaraid_sas mpt3sas smartpqi hpsa
-  loop squashfs overlay
+  loop squashfs overlay 8021q
   e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net
 )
 copy_mod() {
@@ -115,15 +139,6 @@ if [ -x /lib/systemd/systemd-udevd ]; then
   udevadm settle --timeout=15 2>/dev/null || true
 fi
 
-# Optional host-networked servicing (enable with shoal.net=dhcp on kernel cmdline).
-if grep -q "shoal.net=dhcp" /proc/cmdline 2>/dev/null; then
-  ip link set lo up 2>/dev/null || true
-  for iface in \$(ls /sys/class/net 2>/dev/null | grep -v '^lo\$'); do
-    ip link set "\$iface" up 2>/dev/null || true
-    dhclient -1 "\$iface" 2>/dev/null || true
-  done
-fi
-
 # Pre-load any offline OCI/Docker image tarballs bundled on the seed or live ISO.
 for dir in /mnt/seed /mnt/seed/images /mnt/cdrom /mnt/cdrom/images /mnt/cdrom/oci /mnt/cdrom/OCI; do
   if [ -d "\$dir" ]; then
@@ -151,23 +166,12 @@ fi
 SOL_OUT="-"
 [ -n "\$SOL_TTY" ] && SOL_OUT="\$SOL_TTY"
 
-# Launch interactive shoal-guestd responder over SOL (honoring optional guestd.json read-only guard).
-GUESTD_CFG=""
-for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON /mnt/seed/shoal/guestd.json; do
-  if [ -f "\$gcand" ]; then
-    GUESTD_CFG="\$gcand"
-    break
-  fi
-done
-RO_ARG=""
-if [ -n "\$GUESTD_CFG" ] && grep -qi '"read_only_disks":true' "\$GUESTD_CFG" 2>/dev/null; then
-  RO_ARG="-ro-disks"
-fi
+# Delegate guestd.json + /proc/cmdline transport, network, and read-only config directly to shoal-agent.
 if [ -n "\$SOL_TTY" ]; then
   stty -F "\$SOL_TTY" 115200 -echo -icanon min 1 time 0 2>/dev/null || stty -F "\$SOL_TTY" -echo 2>/dev/null || true
-  /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
+  /usr/local/bin/shoal-agent -mode guestd -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
 else
-  /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in - -sol-out -
+  /usr/local/bin/shoal-agent -mode guestd -work-dir /shoal/work -sol-in - -sol-out -
 fi
 while true; do sleep 60; done
 EOF
@@ -186,34 +190,43 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay 8021q libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net; do
   modprobe "$m" 2>/dev/null || true
 done
 
-# Poll up to 30s for BMC USB/SATA/SCSI virtual CD-ROM enumeration across all /dev/sr* devices.
 MOUNTED=0
 SQUASHFS_FILE=""
-for attempt in $(seq 1 30); do
-  for dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do
-    [ -b "$dev" ] || continue
-    if mount -o ro "$dev" /mnt/cdrom 2>/dev/null; then
-      if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
-        SQUASHFS_FILE="/mnt/cdrom/live/filesystem.squashfs"
-        MOUNTED=1
-        break
-      elif [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS ]; then
-        SQUASHFS_FILE="/mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS"
-        MOUNTED=1
-        break
+if grep -q "shoal.rootfs=" /proc/cmdline 2>/dev/null; then
+  if /bin/shoal-agent -mode fetch-rootfs -out /tmp/filesystem.squashfs; then
+    SQUASHFS_FILE="/tmp/filesystem.squashfs"
+    MOUNTED=1
+  fi
+fi
+
+if [ "$MOUNTED" -eq 0 ]; then
+  # Poll up to 30s for BMC USB/SATA/SCSI virtual CD-ROM enumeration across all /dev/sr* devices.
+  for attempt in $(seq 1 30); do
+    for dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do
+      [ -b "$dev" ] || continue
+      if mount -o ro "$dev" /mnt/cdrom 2>/dev/null; then
+        if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+          SQUASHFS_FILE="/mnt/cdrom/live/filesystem.squashfs"
+          MOUNTED=1
+          break
+        elif [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS ]; then
+          SQUASHFS_FILE="/mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS"
+          MOUNTED=1
+          break
+        fi
+        umount /mnt/cdrom 2>/dev/null || true
       fi
-      umount /mnt/cdrom 2>/dev/null || true
-    fi
+    done
+    [ "$MOUNTED" -eq 1 ] && break
+    sleep 1
   done
-  [ "$MOUNTED" -eq 1 ] && break
-  sleep 1
-done
-if [ -b /dev/sr1 ] && ! grep -q " /mnt/cdrom " /proc/mounts 2>/dev/null; then
-  mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
+  if [ -b /dev/sr1 ] && ! grep -q " /mnt/cdrom " /proc/mounts 2>/dev/null; then
+    mount -o ro /dev/sr1 /mnt/seed 2>/dev/null || true
+  fi
 fi
 
 if [ -n "$SQUASHFS_FILE" ] && [ -f "$SQUASHFS_FILE" ]; then
@@ -264,15 +277,8 @@ elif [ -c /dev/ttyS1 ]; then
   SOL_OUT="/dev/ttyS1"
 fi
 
-RO_ARG=""
-for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON; do
-  if [ -f "\$gcand" ]; then
-    grep -qi '"read_only_disks":true' "\$gcand" 2>/dev/null && RO_ARG="-ro-disks"
-    break
-  fi
-done
 [ -n "\$SOL_TTY" ] && stty -F "\$SOL_TTY" -echo 2>/dev/null || true
-/bin/shoal-agent -mode guestd \$RO_ARG -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
+/bin/shoal-agent -mode guestd -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
 while true; do sleep 60; done
 EOF
   chmod 0755 "$INITRD_ROOT/init"

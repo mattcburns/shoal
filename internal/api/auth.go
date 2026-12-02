@@ -5,12 +5,14 @@ package api
 import (
 	"crypto/subtle"
 	"net/http"
+	"path"
 	"strings"
 )
 
 // withAPIAuth requires Authorization: Bearer <token> for /v1/*, /mcp, and
 // /debug/pprof/* when APIToken is set.
-// /healthz, /readyz, and /metrics stay open for probes and scrapers.
+// /healthz, /readyz, /metrics, /v1/boot/*, and /v1/guest/* stay exempt from
+// operator APIToken (/v1/guest/* enforces per-job guest tokens directly).
 func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 	token := strings.TrimSpace(s.cfg.APIToken)
 	if token == "" {
@@ -33,10 +35,14 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 	})
 }
 
-func requiresAPIAuth(path string) bool {
-	return strings.HasPrefix(path, "/v1/") ||
-		path == "/mcp" || strings.HasPrefix(path, "/mcp/") ||
-		path == "/debug/pprof" || strings.HasPrefix(path, "/debug/pprof/")
+func requiresAPIAuth(reqPath string) bool {
+	cleaned := path.Clean("/" + reqPath)
+	if strings.HasPrefix(cleaned, "/v1/guest/") || strings.HasPrefix(cleaned, "/v1/boot/") {
+		return false
+	}
+	return strings.HasPrefix(cleaned, "/v1/") ||
+		cleaned == "/mcp" || strings.HasPrefix(cleaned, "/mcp/") ||
+		cleaned == "/debug/pprof" || strings.HasPrefix(cleaned, "/debug/pprof/")
 }
 
 func bearerToken(h string) string {

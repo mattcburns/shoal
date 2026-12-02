@@ -20,6 +20,7 @@ type BMC interface {
 	GetSystem(ctx context.Context, systemID string) (SystemInfo, error)
 	GetBoot(ctx context.Context, systemID string) (BootInfo, error)
 	SetBootOverrideOnceCD(ctx context.Context, systemID string) error
+	SetBootOverrideOncePXE(ctx context.Context, systemID string) error
 	ClearBootOverride(ctx context.Context, systemID string) error
 	// ListVirtualMedia lists media under the given system (preferred) or all managers if systemID empty.
 	ListVirtualMedia(ctx context.Context, systemID string) ([]VirtualMedia, error)

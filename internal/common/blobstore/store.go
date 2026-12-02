@@ -268,6 +268,9 @@ func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 		s.mu.Lock()
 		s.ramBlobs[id] = ramEntry{meta: meta, data: payload}
 		s.mu.Unlock()
+		if meta.JobID != "" {
+			s.Pin(meta.JobID, meta.ID)
+		}
 		return meta, nil
 	}
 
@@ -287,6 +290,9 @@ func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 		CreatedAt: now,
 	}
 	s.saveCASMeta(hexSum, meta)
+	if strings.TrimSpace(req.JobID) != "" {
+		s.Pin(req.JobID, meta.ID)
+	}
 	return meta, nil
 }
 
@@ -401,6 +407,9 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 	s.mu.Lock()
 	s.localRefs[id] = localRef{meta: meta, diskPath: absTarget}
 	s.mu.Unlock()
+	if strings.TrimSpace(req.JobID) != "" {
+		s.Pin(req.JobID, meta.ID)
+	}
 	return meta, nil
 }
 
@@ -585,6 +594,19 @@ func (s *Store) Pin(jobID, blobID string) {
 		m.LastUsedAt = time.Now().UTC()
 		s.casMeta[blobID] = m
 	}
+}
+
+// IsPinnedBy reports whether blobID is currently pinned by jobID.
+func (s *Store) IsPinnedBy(jobID, blobID string) bool {
+	jobID = strings.TrimSpace(jobID)
+	blobID = strings.TrimSpace(blobID)
+	if jobID == "" || blobID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.pins[blobID][jobID]
+	return ok
 }
 
 // SetLabels attaches metadata labels (e.g. org.shoal.action.*) to a registered blob.

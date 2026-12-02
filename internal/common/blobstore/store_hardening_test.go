@@ -100,3 +100,51 @@ func TestPinEvictAndLRUBound(t *testing.T) {
 		t.Fatalf("Evict after ReleaseJob failed: %v", err)
 	}
 }
+
+func TestIsPinnedByAcrossPutFetchAndRelease(t *testing.T) {
+	ctx := context.Background()
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "img.raw"), []byte("RAW_IMAGE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := New(Options{Dir: t.TempDir(), ISODir: localDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	casMeta, err := st.Put(ctx, PutRequest{JobID: "job-a", Filename: "a.bin", Data: []byte("aaa")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ramMeta, err := st.Put(ctx, PutRequest{JobID: "job-a", Filename: "sec.cfg", Data: []byte("secret"), Secret: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	locMeta, err := st.Fetch(ctx, FetchRequest{JobID: "job-a", Source: "img.raw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpinnedMeta, err := st.Put(ctx, PutRequest{Filename: "global.bin", Data: []byte("ggg")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{casMeta.ID, ramMeta.ID, locMeta.ID} {
+		if !st.IsPinnedBy("job-a", id) {
+			t.Fatalf("expected %s to be pinned by job-a", id)
+		}
+		if st.IsPinnedBy("job-b", id) {
+			t.Fatalf("expected %s NOT to be pinned by job-b", id)
+		}
+	}
+	if st.IsPinnedBy("job-a", unpinnedMeta.ID) {
+		t.Fatalf("expected unpinned blob not to be pinned by job-a")
+	}
+
+	st.ReleaseJob("job-a")
+	for _, id := range []string{casMeta.ID, ramMeta.ID, locMeta.ID} {
+		if st.IsPinnedBy("job-a", id) {
+			t.Fatalf("expected %s unpinned after ReleaseJob", id)
+		}
+	}
+}

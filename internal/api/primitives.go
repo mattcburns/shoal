@@ -97,6 +97,8 @@ func (s *Server) requireKernel(w http.ResponseWriter) *primitives.Kernel {
 
 func writePrimitiveErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, primitives.ErrUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "code": "unauthorized"})
 	case errors.Is(err, primitives.ErrValidation):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
 	case errors.Is(err, primitives.ErrPolicyBlocked):

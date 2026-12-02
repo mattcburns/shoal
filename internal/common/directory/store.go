@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -200,6 +201,7 @@ func (f *FileStore) UpsertDevice(_ context.Context, d models.DeviceIdentity) (st
 	// must not survive into the stored value or a later trimmed-key lookup
 	// would silently fail to match it.
 	d.Serial = strings.TrimSpace(d.Serial)
+	normalizeIdentityFields(&d)
 
 	id := strings.TrimSpace(d.ID)
 	if id == "" {
@@ -332,6 +334,33 @@ func generateID() string {
 	// device).
 	n := atomic.AddUint64(&idFallbackCounter, 1)
 	return fmt.Sprintf("dev-fallback-%d-%d", time.Now().UnixNano(), n)
+}
+
+func normalizeIdentityFields(d *models.DeviceIdentity) {
+	if d == nil {
+		return
+	}
+	d.SMBIOSUUID = strings.ToLower(strings.TrimSpace(d.SMBIOSUUID))
+	if len(d.MACs) > 0 {
+		seen := make(map[string]struct{}, len(d.MACs))
+		norm := make([]string, 0, len(d.MACs))
+		for _, raw := range d.MACs {
+			s := strings.TrimSpace(raw)
+			if s == "" {
+				continue
+			}
+			if hw, err := net.ParseMAC(strings.ReplaceAll(s, "-", ":")); err == nil {
+				s = strings.ToLower(hw.String())
+			} else {
+				s = strings.ToLower(strings.ReplaceAll(s, "-", ":"))
+			}
+			if _, dup := seen[s]; !dup {
+				seen[s] = struct{}{}
+				norm = append(norm, s)
+			}
+		}
+		d.MACs = norm
+	}
 }
 
 var _ Store = (*FileStore)(nil)

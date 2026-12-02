@@ -52,6 +52,7 @@ func (m *Memory) UpsertDevice(_ context.Context, d models.DeviceIdentity) (strin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d.Serial = strings.TrimSpace(d.Serial)
+	normalizeIdentityFields(&d)
 	id := strings.TrimSpace(d.ID)
 	if id == "" {
 		if d.Serial != "" {

@@ -105,6 +105,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.registerPrimitiveRoutes()
+	s.registerGuestRoutes()
+	s.registerBootRoutes()
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()
 	s.mux.HandleFunc("/mcp", s.handleMCP)

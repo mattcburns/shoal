@@ -128,18 +128,32 @@ type WatchSession struct {
 	CredentialRef   string        `json:"credential_ref,omitempty"`
 }
 
+// GuestNetConfig specifies how shoal-live configures its transit NIC for HTTP transport.
+type GuestNetConfig struct {
+	Mode      string   `json:"mode,omitempty"`      // "dhcp" (default) | "static"
+	Address   string   `json:"address,omitempty"`   // CIDR, e.g. "10.20.30.40/24" (required when mode=="static")
+	Gateway   string   `json:"gateway,omitempty"`   // optional default gateway, e.g. "10.20.30.1"
+	DNS       []string `json:"dns,omitempty"`       // optional nameservers written to /etc/resolv.conf
+	Interface string   `json:"interface,omitempty"` // optional NIC name (e.g. "eth0", "ens3f0")
+	MAC       string   `json:"mac,omitempty"`       // optional NIC MAC match (case-insensitive; preferred over Interface)
+	VLAN      int      `json:"vlan,omitempty"`      // optional 802.1Q VLAN ID (1..4094)
+}
+
 // DeviceIdentity holds local directory identity fields for a managed server.
 type DeviceIdentity struct {
-	ID                string         `json:"id,omitempty"`
-	Name              string         `json:"name,omitempty"`
-	Serial            string         `json:"serial"`
-	Vendor            string         `json:"vendor,omitempty"`
-	Model             string         `json:"model,omitempty"`
-	LifecycleState    LifecycleState `json:"lifecycle_state"`
-	MaintenanceMode   bool           `json:"maintenance_mode,omitempty"`
-	MaintenanceReason string         `json:"maintenance_reason,omitempty"`
-	CleanupPending    bool           `json:"cleanup_pending,omitempty"`
-	CleanupReason     string         `json:"cleanup_reason,omitempty"`
-	CredentialRef     string         `json:"credential_ref"`
-	BMCIP             string         `json:"bmc_ip"`
+	ID                string          `json:"id,omitempty"`
+	Name              string          `json:"name,omitempty"`
+	Serial            string          `json:"serial"`
+	Vendor            string          `json:"vendor,omitempty"`
+	Model             string          `json:"model,omitempty"`
+	LifecycleState    LifecycleState  `json:"lifecycle_state"`
+	MaintenanceMode   bool            `json:"maintenance_mode,omitempty"`
+	MaintenanceReason string          `json:"maintenance_reason,omitempty"`
+	CleanupPending    bool            `json:"cleanup_pending,omitempty"`
+	CleanupReason     string          `json:"cleanup_reason,omitempty"`
+	CredentialRef     string          `json:"credential_ref"`
+	BMCIP             string          `json:"bmc_ip"`
+	SMBIOSUUID        string          `json:"smbios_uuid,omitempty"`
+	MACs              []string        `json:"macs,omitempty"`
+	GuestNet          *GuestNetConfig `json:"guest_net,omitempty"`
 }

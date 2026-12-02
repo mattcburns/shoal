@@ -131,7 +131,35 @@
             "type": "object",
             "additionalProperties": { "type": "string" }
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "primitive": { "const": "guest.boot-live" } } },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "boot_delivery": { "type": "string", "enum": ["virtual_media", "ipxe"] },
+                    "guest_transport": { "type": "string", "enum": ["sol", "http"] },
+                    "net": {
+                      "type": "object",
+                      "properties": {
+                        "mode": { "type": "string", "enum": ["dhcp", "static"] },
+                        "address": { "type": "string" },
+                        "gateway": { "type": "string" },
+                        "dns": { "type": "array", "items": { "type": "string" } },
+                        "interface": { "type": "string" },
+                        "mac": { "type": "string" },
+                        "vlan": { "type": "integer", "minimum": 0, "maximum": 4094 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "on_error": {

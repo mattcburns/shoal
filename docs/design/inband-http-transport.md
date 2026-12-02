@@ -1,20 +1,22 @@
 # Design: In-Band HTTP Guest Transport & Bring-Your-Own-Netboot (iPXE)
 
-**Status:** Exploratory / Longer-Horizon (Lower Priority)  
+**Status:** Implemented  
 **Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md)  
-**Scope:** Future optional support for booting `shoal-live` via a user's existing netboot/iPXE infrastructure and communicating with `shoal-guestd` over an in-band HTTPS transit link instead of (or in addition to) BMC Virtual Media and SOL.
-
-> **Priority & Design Guidance:** This is a **longer-horizon, lower-priority** capability. Near-term features and designs should **not** build this yet or add complexity for it—simply keep the **Boot Delivery** (Virtual Media vs. netboot) and **Guest Transport** (SOL vs. HTTP) boundaries clean when convenient so this remains a straightforward drop-in later.
+**Scope:** Optional support for booting `shoal-live` via Virtual Media or a user's existing netboot/iPXE infrastructure and communicating with `shoal-guestd` over an in-band HTTPS transit link (with optional static IP / VLAN networking and pinned native TLS) instead of (or in addition to) BMC SOL.
 
 ---
 
-## 1. Why Consider This Later
+## 1. Overview & Supported Modes
 
-Virtual Media + SOL remains Shoal's primary zero-network, air-gap-friendly path. However, adding an optional in-band HTTP transport later unlocks:
+Virtual Media + SOL remains Shoal's default zero-network, air-gap-friendly path. Decoupling **Boot Delivery** (`virtual_media` | `ipxe`) from **Guest Transport** (`sol` | `http`) unlocks three combinations:
 
-1. **Broader hardware coverage:** Works on servers with license-gated or flaky Redfish Virtual Media (e.g., iLO Standard, iDRAC Basic, older Supermicro/edge/consumer boards) or missing/broken SOL.
-2. **Line-rate throughput:** Streaming multi-GiB OS images (`stream_image`) and container tarballs over a 10G/25G transit NIC directly from `shoal serve`'s `blobstore` CAS is orders of magnitude faster than BMC Virtual Media, and removes the 80-column/128 KiB SOL RPC constraints.
-3. **Mix-and-match flexibility:** Decoupling **Boot Delivery** from **Guest Transport** allows combinations such as Virtual Media boot + HTTP transport (fast disk streaming with no iPXE required) or iPXE boot + HTTP transport (no Virtual Media or SOL required).
+1. **`virtual_media` + `sol` (default):** Zero transit network required; works air-gapped over BMC Redfish/IPMI.
+2. **`virtual_media` + `http` (hybrid):** Boots `shoal-live` via BMC Virtual Media with `shoal/guestd.json` embedded on the VirtualISO (supporting DHCP or explicit static IP, MAC/interface matching, and 802.1Q VLAN via `GuestNetConfig`), requiring no SOL and no iPXE infrastructure.
+3. **`ipxe` + `http` (BYO-Netboot):** Boots `shoal-live` via the facility's existing iPXE server chaining to `GET /v1/boot/ipxe?mac=${net0/mac}&uuid=${uuid}`, requiring neither Virtual Media nor SOL.
+
+In HTTP transport mode, `guest.stream-image` and `guest.exec` (`container_tar`) accept `blob://<blob_id>` URIs to stream staged artifacts at line rate directly from `shoal serve`'s `blobstore` CAS over `GET /v1/guest/blobs/{blob_id}` (with automatic magic-byte gzip/bzip2/zstd decompression).
+
+Optional native TLS on `shoal serve` (`SHOAL_TLS_CERT_FILE` + `SHOAL_TLS_KEY_FILE`, or `-tls-cert` / `-tls-key`) automatically derives the SHA-256 certificate pin (`SHOAL_GUEST_CA_SHA256`) when not explicitly overridden.
 
 ---
 

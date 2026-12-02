@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -84,6 +85,17 @@ type Config struct {
 	MCPDisabled bool
 	// MCPAllowedOrigins is an optional allowlist of Origin header values permitted on /mcp.
 	MCPAllowedOrigins []string
+	// TLSCertFile and TLSKeyFile enable optional native HTTPS on shoal serve
+	// (SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE). Both must be set together.
+	TLSCertFile string
+	TLSKeyFile  string
+	// GuestURL is the externally reachable base URL dialed by in-band shoal-guestd
+	// over HTTP/HTTPS (SHOAL_GUEST_URL).
+	GuestURL string
+	// GuestCASHA256 is the optional lowercase 64-hex SHA-256 certificate pin enforced
+	// by shoal-guestd over HTTPS (SHOAL_GUEST_CA_SHA256). When empty and native TLS
+	// is enabled, the pin is derived from TLSCertFile.
+	GuestCASHA256 string
 }
 
 // Load reads SHOAL_* environment variables with cross-platform defaults.
@@ -140,6 +152,10 @@ func Load() (Config, error) {
 		TraceRingSize:          200,
 		EventRetentionDays:     30,
 		TelemetryRetentionDays: 14,
+		TLSCertFile:            strings.TrimSpace(os.Getenv("SHOAL_TLS_CERT_FILE")),
+		TLSKeyFile:             strings.TrimSpace(os.Getenv("SHOAL_TLS_KEY_FILE")),
+		GuestURL:               strings.TrimRight(strings.TrimSpace(os.Getenv("SHOAL_GUEST_URL")), "/"),
+		GuestCASHA256:          strings.ToLower(strings.TrimSpace(os.Getenv("SHOAL_GUEST_CA_SHA256"))),
 	}
 	if rawHosts := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_ALLOWED_HOSTS")); rawHosts != "" {
 		for _, h := range strings.Split(rawHosts, ",") {
@@ -266,6 +282,21 @@ func (c Config) validateBasics() error {
 		default:
 			return fmt.Errorf("config: invalid SHOAL_AI_PROVIDER %q", c.AIProvider)
 		}
+	}
+	if (c.TLSCertFile != "") != (c.TLSKeyFile != "") {
+		return fmt.Errorf("config: SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE must both be set")
+	}
+	if c.GuestURL != "" {
+		u, err := url.Parse(c.GuestURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("config: invalid SHOAL_GUEST_URL %q (must be http:// or https:// with host)", c.GuestURL)
+		}
+		if u.User != nil {
+			return fmt.Errorf("config: SHOAL_GUEST_URL must not contain userinfo")
+		}
+	}
+	if c.GuestCASHA256 != "" && !IsValidSHA256Hex(c.GuestCASHA256) {
+		return fmt.Errorf("config: invalid SHOAL_GUEST_CA_SHA256 (must be 64 hex characters)")
 	}
 	return nil
 }

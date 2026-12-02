@@ -197,7 +197,8 @@ type inboundRPCBuffer struct {
 	chunks map[int]string
 }
 
-// GuestDaemon is the interactive in-guest SOL JSON-RPC responder (`shoal-agent -mode guestd`).
+// GuestDaemon is the interactive in-guest JSON-RPC responder (`shoal-agent -mode guestd`)
+// supporting both Serial-over-LAN (Serve) and in-band HTTPS (ServeHTTP).
 type GuestDaemon struct {
 	In                io.Reader
 	Emitter           *Emitter
@@ -207,6 +208,8 @@ type GuestDaemon struct {
 	ReadOnlyDisks     bool
 	LinePace          time.Duration // inter-line delay on uplink DATA chunks (default 5ms)
 	HeartbeatInterval time.Duration
+	// BlobOpener opens a server-hosted blob:// stream (wired automatically by ServeHTTP).
+	BlobOpener func(ctx context.Context, blobID string) (io.ReadCloser, error)
 
 	mu      sync.Mutex
 	history []cachedReply // last 4 replies for SHOAL_NACK selective retransmit
@@ -450,9 +453,43 @@ func (d *GuestDaemon) execCmd(ctx context.Context, req GuestRPCRequest) GuestRPC
 	errBuf.max = maxExecCaptureBytes
 
 	if strings.TrimSpace(req.ContainerTar) != "" {
+		imagePath := strings.TrimSpace(req.ContainerTar)
+		if strings.HasPrefix(imagePath, "blob://") {
+			if d.BlobOpener == nil {
+				return GuestRPCResponse{OK: false, ExitCode: 2, Error: "blob:// container_tar requires HTTP guest transport"}
+			}
+			blobID := strings.TrimSpace(strings.TrimPrefix(imagePath, "blob://"))
+			rc, berr := d.BlobOpener(ctx, blobID)
+			if berr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "open blob container_tar: " + berr.Error()}
+			}
+			tmpDir := d.WorkDir
+			if tmpDir == "" {
+				tmpDir = os.TempDir()
+			}
+			_ = os.MkdirAll(tmpDir, 0o755)
+			tmpFile, terr := os.CreateTemp(tmpDir, "shoal-container-*.tar")
+			if terr != nil {
+				_ = rc.Close()
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "create temp container tar: " + terr.Error()}
+			}
+			tmpPath := tmpFile.Name()
+			_, cerr := io.Copy(tmpFile, rc)
+			_ = rc.Close()
+			closeErr := tmpFile.Close()
+			if cerr != nil || closeErr != nil {
+				_ = os.Remove(tmpPath)
+				if cerr != nil {
+					return GuestRPCResponse{OK: false, ExitCode: 1, Error: "download blob container_tar: " + cerr.Error()}
+				}
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "close temp container tar: " + closeErr.Error()}
+			}
+			defer os.Remove(tmpPath)
+			imagePath = tmpPath
+		}
 		spec := ContainerSpec{
 			Name:  req.ID,
-			Image: req.ContainerTar,
+			Image: imagePath,
 			Args:  append([]string{req.Command}, req.Args...),
 			Env:   req.Env,
 		}
@@ -512,43 +549,88 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 	if src == "" || dst == "" {
 		return GuestRPCResponse{OK: false, ExitCode: 2, Error: "source and target are required"}
 	}
-	inFile, err := os.Open(src)
-	if err != nil {
-		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
-	}
-	defer inFile.Close()
-	st, err := inFile.Stat()
-	if err != nil {
-		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
-	}
+	var (
+		rawClose io.Closer
+		reader   io.Reader
+		zstdCmd  *exec.Cmd
+		totalRaw int64
+	)
+	if strings.HasPrefix(src, "blob://") {
+		if d.BlobOpener == nil {
+			return GuestRPCResponse{OK: false, ExitCode: 2, Error: "blob:// source requires HTTP guest transport"}
+		}
+		blobID := strings.TrimSpace(strings.TrimPrefix(src, "blob://"))
+		rc, berr := d.BlobOpener(ctx, blobID)
+		if berr != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: "open blob source: " + berr.Error()}
+		}
+		rawClose = rc
+		defer rawClose.Close()
 
-	var reader io.Reader = inFile
-	var zstdCmd *exec.Cmd
-	totalRaw := st.Size()
-	lower := strings.ToLower(src)
-	switch {
-	case strings.HasSuffix(lower, ".gz"):
-		gz, gerr := gzip.NewReader(inFile)
-		if gerr != nil {
-			return GuestRPCResponse{OK: false, ExitCode: 1, Error: gerr.Error()}
+		br := bufio.NewReaderSize(rc, 64<<10)
+		magic, _ := br.Peek(4)
+		switch {
+		case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b:
+			gz, gerr := gzip.NewReader(br)
+			if gerr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: gerr.Error()}
+			}
+			defer gz.Close()
+			reader = gz
+		case len(magic) >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h':
+			reader = bzip2.NewReader(br)
+		case len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd:
+			zstdCmd = exec.CommandContext(ctx, "zstdcat")
+			zstdCmd.Stdin = br
+			pipe, perr := zstdCmd.StdoutPipe()
+			if perr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: perr.Error()}
+			}
+			if serr := zstdCmd.Start(); serr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "zstdcat: " + serr.Error()}
+			}
+			reader = pipe
+		default:
+			reader = br
 		}
-		defer gz.Close()
-		reader = gz
-		totalRaw = 0
-	case strings.HasSuffix(lower, ".bz2"):
-		reader = bzip2.NewReader(inFile)
-		totalRaw = 0
-	case strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd"):
-		zstdCmd = exec.CommandContext(ctx, "zstdcat", src)
-		pipe, perr := zstdCmd.StdoutPipe()
-		if perr != nil {
-			return GuestRPCResponse{OK: false, ExitCode: 1, Error: perr.Error()}
+	} else {
+		inFile, err := os.Open(src)
+		if err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
 		}
-		if serr := zstdCmd.Start(); serr != nil {
-			return GuestRPCResponse{OK: false, ExitCode: 1, Error: "zstdcat: " + serr.Error()}
+		defer inFile.Close()
+		st, err := inFile.Stat()
+		if err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
 		}
-		reader = pipe
-		totalRaw = 0
+
+		reader = inFile
+		totalRaw = st.Size()
+		lower := strings.ToLower(src)
+		switch {
+		case strings.HasSuffix(lower, ".gz"):
+			gz, gerr := gzip.NewReader(inFile)
+			if gerr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: gerr.Error()}
+			}
+			defer gz.Close()
+			reader = gz
+			totalRaw = 0
+		case strings.HasSuffix(lower, ".bz2"):
+			reader = bzip2.NewReader(inFile)
+			totalRaw = 0
+		case strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd"):
+			zstdCmd = exec.CommandContext(ctx, "zstdcat", src)
+			pipe, perr := zstdCmd.StdoutPipe()
+			if perr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: perr.Error()}
+			}
+			if serr := zstdCmd.Start(); serr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "zstdcat: " + serr.Error()}
+			}
+			reader = pipe
+			totalRaw = 0
+		}
 	}
 
 	outFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o644)
@@ -557,7 +639,9 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 	}
 	defer outFile.Close()
 
-	_ = d.Emitter.Emit("IMAGE_WRITE", 0, "OK", fmt.Sprintf("streaming %s -> %s", filepath.Base(src), filepath.Base(dst)))
+	if d.Emitter != nil {
+		_ = d.Emitter.Emit("IMAGE_WRITE", 0, "OK", fmt.Sprintf("streaming %s -> %s", filepath.Base(src), filepath.Base(dst)))
+	}
 	buf := make([]byte, 1<<20)
 	h := sha256.New()
 	var written int64
@@ -577,7 +661,9 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 				pct := int((written * 100) / totalRaw)
 				if pct >= lastPct+20 && pct < 100 {
 					lastPct = pct
-					_ = d.Emitter.Emit("IMAGE_WRITE", pct, "OK", fmt.Sprintf("wrote %d bytes", written))
+					if d.Emitter != nil {
+						_ = d.Emitter.Emit("IMAGE_WRITE", pct, "OK", fmt.Sprintf("wrote %d bytes", written))
+					}
 				}
 			}
 		}
@@ -600,7 +686,9 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 		_ = exec.CommandContext(ctx, "partprobe", dst).Run()
 	}
 	defaultUdevSettle(ctx)
-	_ = d.Emitter.Emit("IMAGE_WRITE", 100, "OK", fmt.Sprintf("streamed %d bytes to %s", written, filepath.Base(dst)))
+	if d.Emitter != nil {
+		_ = d.Emitter.Emit("IMAGE_WRITE", 100, "OK", fmt.Sprintf("streamed %d bytes to %s", written, filepath.Base(dst)))
+	}
 
 	return GuestRPCResponse{
 		OK:           true,

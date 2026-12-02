@@ -106,16 +106,19 @@ type ConsoleScreenshotResult struct {
 
 // GuestBootLiveRequest configures `guest.boot_live`.
 type GuestBootLiveRequest struct {
-	JobID          string        `json:"job_id"`
-	Overlays       []OverlaySpec `json:"overlays,omitempty"`
-	SerialTarget   string        `json:"serial_target,omitempty"` // optional host:port for tcp_sol
-	Timeout        time.Duration `json:"-"`
-	TimeoutStr     string        `json:"timeout,omitempty"`
+	JobID          string                `json:"job_id"`
+	Overlays       []OverlaySpec         `json:"overlays,omitempty"`
+	SerialTarget   string                `json:"serial_target,omitempty"`   // optional host:port for tcp_sol
+	BootDelivery   string                `json:"boot_delivery,omitempty"`   // "virtual_media" (default) | "ipxe"
+	GuestTransport string                `json:"guest_transport,omitempty"` // "sol" (default) | "http"
+	Net            *agent.GuestNetConfig `json:"net,omitempty"`             // optional static/DHCP/VLAN config (HTTP transport)
+	Timeout        time.Duration         `json:"-"`
+	TimeoutStr     string                `json:"timeout,omitempty"`
 }
 
 // GuestBootLiveResult returns the mounted VirtualISO and live guest handshake details.
 type GuestBootLiveResult struct {
-	Mount     MountedVirtualISO `json:"mount"`
+	Mount     MountedVirtualISO `json:"mount,omitempty"`
 	Hello     agent.GuestHello  `json:"hello"`
 	LatestSeq uint64            `json:"latest_seq"`
 }
@@ -778,10 +781,40 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 }
 
 // GuestBootLive composes a shoal-live VirtualISO (with optional extra overlays), mounts it,
-// boots the host into shoal-guestd, and waits for GUEST_READY over SOL.
+// boots the host into shoal-guestd, and waits for guest readiness over SOL or in-band HTTPS.
 func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_ GuestBootLiveResult, retErr error) {
 	sp := k.startSpan(req.JobID, "guest.boot_live", "CLIENT", nil)
 	defer func() { sp.End(retErr) }()
+
+	bootDelivery := strings.ToLower(strings.TrimSpace(req.BootDelivery))
+	if bootDelivery == "" {
+		bootDelivery = "virtual_media"
+	}
+	if bootDelivery != "virtual_media" && bootDelivery != "ipxe" {
+		return GuestBootLiveResult{}, fmt.Errorf("%w: invalid boot_delivery %q (want virtual_media or ipxe)", ErrValidation, req.BootDelivery)
+	}
+
+	guestTransport := strings.ToLower(strings.TrimSpace(req.GuestTransport))
+	if guestTransport == "" {
+		if bootDelivery == "ipxe" {
+			guestTransport = GuestTransportHTTP
+		} else {
+			guestTransport = GuestTransportSOL
+		}
+	}
+	if guestTransport != GuestTransportSOL && guestTransport != GuestTransportHTTP {
+		return GuestBootLiveResult{}, fmt.Errorf("%w: invalid guest_transport %q (want sol or http)", ErrValidation, req.GuestTransport)
+	}
+	if bootDelivery == "ipxe" && guestTransport != GuestTransportHTTP {
+		return GuestBootLiveResult{}, fmt.Errorf("%w: boot_delivery=ipxe requires guest_transport=http", ErrValidation)
+	}
+	if err := agent.ValidateGuestNetConfig(req.Net); err != nil {
+		return GuestBootLiveResult{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	if guestTransport == GuestTransportHTTP && strings.TrimSpace(k.guestBaseURL) == "" {
+		return GuestBootLiveResult{}, fmt.Errorf("%w: guest_transport=http requires SHOAL_GUEST_URL or SHOAL_ISO_BASE_URL", ErrValidation)
+	}
+
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(req.JobID)
 	if err != nil {
@@ -794,17 +827,65 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 	}
 	if strings.TrimSpace(req.SerialTarget) != "" {
 		j.SerialTarget = strings.TrimSpace(req.SerialTarget)
-		_ = k.persistJobLocked(j)
 	}
+	j.GuestTransport = guestTransport
+	_ = k.persistJobLocked(j)
 	roDisks := !j.AllowDestructive
 	jobCopy := cloneJob(j)
 	k.mu.Unlock()
 
+	var (
+		devRec   models.DeviceIdentity
+		hasDev   bool
+		netCfg   = req.Net
+	)
+	if k.dir != nil {
+		if dev, derr := k.dir.GetDevice(ctx, jobCopy.DeviceID); derr == nil {
+			devRec = dev
+			hasDev = true
+			if guestTransport == GuestTransportHTTP && netCfg == nil && dev.GuestNet != nil {
+				if verr := agent.ValidateGuestNetConfig(dev.GuestNet); verr != nil {
+					return GuestBootLiveResult{}, fmt.Errorf("%w: device %q guest_net: %v", ErrValidation, jobCopy.DeviceID, verr)
+				}
+				netCfg = dev.GuestNet
+			}
+		}
+	}
+
+	if bootDelivery == "ipxe" {
+		return k.guestBootLiveIPXE(ctx, req, jobCopy, roDisks, netCfg, devRec, hasDev)
+	}
+
+	bootCfg := agent.GuestBootConfig{
+		Mode:          "guestd",
+		ReadOnlyDisks: roDisks,
+	}
+	var transport GuestTransport
+	if guestTransport == GuestTransportHTTP {
+		gtok, merr := k.guestBroker.MintBootstrap(req.JobID, jobCopy.DeviceID, DefaultGuestBootstrapTTL)
+		if merr != nil {
+			return GuestBootLiveResult{}, merr
+		}
+		bootCfg.Transport = GuestTransportHTTP
+		bootCfg.URL = k.guestBaseURL
+		bootCfg.Token = gtok
+		bootCfg.CASHA256 = k.guestCASHA256
+		bootCfg.Net = netCfg
+		transport = &httpGuestTransport{
+			broker: k.guestBroker,
+			jobID:  req.JobID,
+		}
+	}
+
+	bootCfgJSON, err := json.Marshal(bootCfg)
+	if err != nil {
+		return GuestBootLiveResult{}, fmt.Errorf("marshal guestd.json: %w", err)
+	}
+
 	overlays := append([]OverlaySpec(nil), req.Overlays...)
-	modeMarker := fmt.Sprintf(`{"mode":"guestd","read_only_disks":%v}`, roDisks)
 	overlays = append(overlays, OverlaySpec{
 		ISOPath:    "shoal/guestd.json",
-		InlineText: modeMarker,
+		InlineText: string(bootCfgJSON),
 	})
 
 	comp, err := k.ComposeISO(ctx, ComposeISORequest{
@@ -820,14 +901,22 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		return GuestBootLiveResult{}, err
 	}
 
-	// Open SOL before triggering host reset so no early GUEST_READY banner is missed.
-	sess, err := k.ensureSOLSession(ctx, jobCopy, req.SerialTarget)
-	if err != nil {
-		return GuestBootLiveResult{}, err
+	if guestTransport == GuestTransportSOL {
+		// Open SOL before triggering host reset so no early GUEST_READY banner is missed.
+		sess, err := k.ensureSOLSession(ctx, jobCopy, req.SerialTarget)
+		if err != nil {
+			return GuestBootLiveResult{}, err
+		}
+		sess.mu.Lock()
+		sess.guestReady = false
+		sess.mu.Unlock()
+		transport = &solGuestTransport{
+			k:            k,
+			job:          jobCopy,
+			serialTarget: req.SerialTarget,
+			sess:         sess,
+		}
 	}
-	sess.mu.Lock()
-	sess.guestReady = false
-	sess.mu.Unlock()
 
 	bmc, err := k.openJobBMC(ctx, jobCopy)
 	if err != nil {
@@ -849,35 +938,111 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 	}
 	_ = bmc.Close(context.Background())
 
-	hello, err := k.waitForGuestReady(ctx, sess, jobCopy, req.SerialTarget)
+	hello, err := transport.WaitReady(ctx)
 	if err != nil {
 		return GuestBootLiveResult{}, err
 	}
-	if len(hello.HardwareTags) > 0 {
-		k.mu.Lock()
-		if live, ok := k.jobs[req.JobID]; ok {
-			existing := make(map[string]bool, len(live.FingerprintTags))
-			for _, t := range live.FingerprintTags {
-				existing[strings.ToLower(t)] = true
-			}
-			added := false
-			for _, t := range hello.HardwareTags {
-				lt := strings.ToLower(strings.TrimSpace(t))
-				if lt != "" && !existing[lt] {
-					live.FingerprintTags = append(live.FingerprintTags, lt)
-					existing[lt] = true
-					added = true
-				}
-			}
-			if added {
-				live.UpdatedAt = time.Now().UTC()
-				_ = k.persistJobLocked(live)
-			}
-		}
-		k.mu.Unlock()
-	}
+	k.mergeJobHardwareTags(req.JobID, hello.HardwareTags)
 	return GuestBootLiveResult{
 		Mount:     comp.Mount,
+		Hello:     hello,
+		LatestSeq: k.events.LatestSeq(),
+	}, nil
+}
+
+func (k *Kernel) guestBootLiveIPXE(
+	ctx context.Context,
+	req GuestBootLiveRequest,
+	jobCopy AgentJob,
+	roDisks bool,
+	netCfg *agent.GuestNetConfig,
+	devRec models.DeviceIdentity,
+	hasDev bool,
+) (GuestBootLiveResult, error) {
+	bmc, err := k.openJobBMC(ctx, jobCopy)
+	if err != nil {
+		return GuestBootLiveResult{}, fmt.Errorf("%w: %v", ErrHardware, err)
+	}
+	sys, err := bmc.GetSystem(ctx, jobCopy.SystemID)
+	if err != nil {
+		_ = bmc.Close(context.Background())
+		return GuestBootLiveResult{}, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+	}
+
+	smbiosUUID := strings.ToLower(strings.TrimSpace(devRec.SMBIOSUUID))
+	macs := append([]string(nil), devRec.MACs...)
+	if smbiosUUID == "" || len(macs) == 0 {
+		probedUUID, probedMACs := probeSystemIdentity(ctx, bmc, sys)
+		updated := false
+		if smbiosUUID == "" && probedUUID != "" {
+			smbiosUUID = probedUUID
+			devRec.SMBIOSUUID = probedUUID
+			updated = true
+		}
+		if len(macs) == 0 && len(probedMACs) > 0 {
+			macs = probedMACs
+			devRec.MACs = probedMACs
+			updated = true
+		}
+		if updated && hasDev && k.dir != nil {
+			_, _ = k.dir.UpsertDevice(ctx, devRec)
+		}
+	}
+	if smbiosUUID == "" && len(macs) == 0 {
+		_ = bmc.Close(context.Background())
+		return GuestBootLiveResult{}, fmt.Errorf("%w: boot_delivery=ipxe requires at least one MAC address or SMBIOS UUID on device %q", ErrValidation, jobCopy.DeviceID)
+	}
+
+	if _, err := k.guestBroker.MintBootstrap(req.JobID, jobCopy.DeviceID, DefaultGuestBootstrapTTL); err != nil {
+		_ = bmc.Close(context.Background())
+		return GuestBootLiveResult{}, err
+	}
+	if err := k.guestBroker.ArmPXEBoot(req.JobID, PXEBootSpec{
+		MACs:          macs,
+		SMBIOSUUID:    smbiosUUID,
+		ReadOnlyDisks: roDisks,
+		Net:           netCfg,
+	}); err != nil {
+		_ = bmc.Close(context.Background())
+		return GuestBootLiveResult{}, err
+	}
+
+	if err := bmc.SetBootOverrideOncePXE(ctx, sys.ID); err != nil {
+		_ = bmc.Close(context.Background())
+		return GuestBootLiveResult{}, fmt.Errorf("%w: set PXE boot override: %v", ErrHardware, err)
+	}
+
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: jobCopy.DeviceID,
+		JobID:    req.JobID,
+		Source:   "guest",
+		Type:     "guest.pxe_boot_armed",
+		Summary:  fmt.Sprintf("armed one-time PXE boot for device %s", jobCopy.DeviceID),
+		Data: map[string]any{
+			"macs":        macs,
+			"smbios_uuid": smbiosUUID,
+			"ro_disks":    roDisks,
+		},
+	})
+
+	if err := bmc.Power(ctx, sys.ID, "On"); err != nil {
+		if err2 := bmc.Power(ctx, sys.ID, "ForceRestart"); err2 != nil {
+			_ = bmc.Close(context.Background())
+			return GuestBootLiveResult{}, fmt.Errorf("%w: power on/restart: %v", ErrHardware, err)
+		}
+	}
+	_ = bmc.Close(context.Background())
+
+	transport := &httpGuestTransport{
+		broker: k.guestBroker,
+		jobID:  req.JobID,
+	}
+	hello, err := transport.WaitReady(ctx)
+	if err != nil {
+		return GuestBootLiveResult{}, err
+	}
+	k.mergeJobHardwareTags(req.JobID, hello.HardwareTags)
+	return GuestBootLiveResult{
 		Hello:     hello,
 		LatestSeq: k.events.LatestSeq(),
 	}, nil
@@ -968,9 +1133,22 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		defer k.clearFlashLockIfMatch(context.Background(), jobID, jobCopy.DeviceID, "inband:guest.exec")
 	}
 
-	sess, err := k.ensureSOLSession(ctx, jobCopy, serialTarget)
+	transport, err := k.guestTransportForJob(ctx, jobCopy, serialTarget)
 	if err != nil {
 		return agent.GuestRPCResponse{}, 0, err
+	}
+
+	// Ensure any operator-referenced non-secret blob:// URI in this RPC is pinned
+	// to jobID so shoal-guestd can fetch it via GET /v1/guest/blobs/{blob_id}.
+	for _, ref := range []string{req.Source, req.ContainerTar} {
+		if strings.HasPrefix(ref, "blob://") {
+			blobID := strings.TrimSpace(strings.TrimPrefix(ref, "blob://"))
+			if blobID != "" {
+				if res, rerr := k.blobs.Resolve(blobID); rerr == nil && !res.Meta.EphemeralRAM {
+					k.blobs.Pin(jobID, blobID)
+				}
+			}
+		}
 	}
 
 	req.ID = "rpc_" + randToken(5)
@@ -980,10 +1158,10 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		Source:   "guest",
 		Type:     "guest.rpc_started",
 		Summary:  fmt.Sprintf("guest.%s (%s) started", method, summarizeGuestReq(req)),
-		Data:     map[string]any{"req_id": req.ID, "method": method},
+		Data:     map[string]any{"req_id": req.ID, "method": method, "transport": transport.Name()},
 	})
 
-	resp, err := k.sendGuestRPCOnSession(ctx, sess, req)
+	resp, err := transport.CallRPC(ctx, req)
 	if err != nil {
 		return agent.GuestRPCResponse{}, k.events.LatestSeq(), err
 	}

@@ -942,6 +942,15 @@ func cmdGuest(args []string) int {
 		apiURL, tok, _ := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		bootDelivery := fs.String("boot-delivery", "", "boot delivery mode: virtual_media (default) | ipxe")
+		guestTransport := fs.String("guest-transport", "", "guest transport: sol (default) | http")
+		netMode := fs.String("net-mode", "", "guest transit NIC mode: dhcp | static")
+		netIP := fs.String("net-ip", "", "static IP CIDR (e.g. 10.20.30.40/24)")
+		netGW := fs.String("net-gw", "", "optional static default gateway")
+		netDNS := fs.String("net-dns", "", "optional comma-separated DNS servers")
+		netIface := fs.String("net-iface", "", "optional transit NIC interface name")
+		netMAC := fs.String("net-mac", "", "optional transit NIC MAC address")
+		netVLAN := fs.Int("net-vlan", 0, "optional 802.1Q VLAN ID (1..4094)")
 		timeout := fs.Duration("timeout", 5*time.Minute, "boot wait timeout")
 		var overlays repeatFlag
 		fs.Var(&overlays, "overlay", "repeatable <iso_path>=<blob_id|@inline_text>")
@@ -953,11 +962,39 @@ func cmdGuest(args []string) int {
 			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
 			return 2
 		}
+		var netCfg *agent.GuestNetConfig
+		if *netMode != "" || *netIP != "" || *netGW != "" || *netDNS != "" || *netIface != "" || *netMAC != "" || *netVLAN != 0 {
+			netCfg = &agent.GuestNetConfig{
+				Mode:      strings.TrimSpace(*netMode),
+				Address:   strings.TrimSpace(*netIP),
+				Gateway:   strings.TrimSpace(*netGW),
+				Interface: strings.TrimSpace(*netIface),
+				MAC:       strings.TrimSpace(*netMAC),
+				VLAN:      *netVLAN,
+			}
+			if netCfg.Mode == "" && netCfg.Address != "" {
+				netCfg.Mode = "static"
+			}
+			if strings.TrimSpace(*netDNS) != "" {
+				for _, d := range strings.Split(*netDNS, ",") {
+					if td := strings.TrimSpace(d); td != "" {
+						netCfg.DNS = append(netCfg.DNS, td)
+					}
+				}
+			}
+			if verr := agent.ValidateGuestNetConfig(netCfg); verr != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", verr.Error())
+				return 2
+			}
+		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/boot-live", primitives.GuestBootLiveRequest{
-			Overlays:     specs,
-			SerialTarget: *serialTarget,
-			TimeoutStr:   timeout.String(),
+			Overlays:       specs,
+			SerialTarget:   *serialTarget,
+			BootDelivery:   strings.TrimSpace(*bootDelivery),
+			GuestTransport: strings.TrimSpace(*guestTransport),
+			Net:            netCfg,
+			TimeoutStr:     timeout.String(),
 		})
 
 	case "exec":

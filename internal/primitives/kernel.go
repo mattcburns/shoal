@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
@@ -64,6 +65,8 @@ type KernelOptions struct {
 	VirtualISOs        ReadObservedVirtualISORegistrar
 	ImagePuller        ImagePuller
 	ISOBaseURL         string // e.g. "http://192.168.1.10:8088/iso"
+	GuestBaseURL       string // externally reachable base URL dialed by in-band shoal-guestd
+	GuestCASHA256      string // optional lowercase 64-hex SHA-256 cert/CA pin for HTTPS guest transport
 	HTTPListenAddr     string // fallback for local bmc_url generation when ISOBaseURL empty
 	LiveImageDir       string
 	SerialTransport    string // "redfish_sol" (default) | "tcp_sol"
@@ -126,6 +129,8 @@ type Kernel struct {
 	virtualISOs     ReadObservedVirtualISORegistrar
 	imagePuller     ImagePuller
 	isoBaseURL      string
+	guestBaseURL    string
+	guestCASHA256   string
 	httpAddr        string
 	liveImgDir      string
 	serialTransport string
@@ -142,6 +147,7 @@ type Kernel struct {
 	jobs         map[string]*AgentJob // jobID -> AgentJob
 	deviceLeases map[string]string    // deviceID -> active jobID
 	solSessions  map[string]*jobSOLSession
+	guestBroker  *GuestBroker
 	verifiers    map[string]VerifierProvider
 }
 
@@ -211,6 +217,8 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		virtualISOs:     opts.VirtualISOs,
 		imagePuller:     opts.ImagePuller,
 		isoBaseURL:      strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
+		guestBaseURL:    strings.TrimRight(strings.TrimSpace(opts.GuestBaseURL), "/"),
+		guestCASHA256:   strings.ToLower(strings.TrimSpace(opts.GuestCASHA256)),
 		httpAddr:        strings.TrimSpace(opts.HTTPListenAddr),
 		liveImgDir:      strings.TrimSpace(opts.LiveImageDir),
 		serialTransport: strings.TrimSpace(opts.SerialTransport),
@@ -226,11 +234,34 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		solSessions:     make(map[string]*jobSOLSession),
 		verifiers:       make(map[string]VerifierProvider),
 	}
+	k.guestBroker = NewGuestBroker(func(ctx context.Context, jobID, deviceID string, hello agent.GuestHello) {
+		k.recordGuestReady(ctx, jobID, deviceID, GuestTransportHTTP, hello)
+	})
 	if jobsDir != "" {
 		k.loadJobs()
 	}
 	k.RegisterVerifier(&kvmOCRVerifier{k: k})
 	return k, nil
+}
+
+// GuestBroker returns the Kernel's in-memory HTTP guest session broker.
+func (k *Kernel) GuestBroker() *GuestBroker {
+	return k.guestBroker
+}
+
+// GuestBaseURL returns the configured base URL that in-band shoal-guestd dials.
+func (k *Kernel) GuestBaseURL() string {
+	return k.guestBaseURL
+}
+
+// GuestCASHA256 returns the configured SHA-256 certificate pin for HTTPS guest transport.
+func (k *Kernel) GuestCASHA256() string {
+	return k.guestCASHA256
+}
+
+// LiveImageDir returns the configured SHOAL_LIVE_IMAGE_DIR path (may be empty).
+func (k *Kernel) LiveImageDir() string {
+	return k.liveImgDir
 }
 
 // RegisterVerifier registers an additional VerifierProvider (architectural seam for
@@ -1468,6 +1499,26 @@ func (k *Kernel) BlobExpose(jobID, blobID, filename string) (string, blobstore.E
 	return k.buildISOURL(exp.RelPath), exp, nil
 }
 
+// ResolveGuestBlob resolves a blob for an authenticated HTTP shoal-guestd session
+// bound to jobID. Blobs must be explicitly pinned to jobID, and ephemeral RAM
+// secret blobs must be strictly owned by jobID so cross-job isolation holds.
+func (k *Kernel) ResolveGuestBlob(jobID, blobID string) (blobstore.ResolvedSource, error) {
+	if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+		return blobstore.ResolvedSource{}, err
+	}
+	if !k.blobs.IsPinnedBy(jobID, blobID) {
+		return blobstore.ResolvedSource{}, fmt.Errorf("%w: blob %q is not pinned to job %q", ErrPolicyBlocked, blobID, jobID)
+	}
+	res, err := k.blobs.Resolve(blobID)
+	if err != nil {
+		return blobstore.ResolvedSource{}, fmt.Errorf("%w: %v", ErrNotFound, err)
+	}
+	if res.Meta.EphemeralRAM && res.Meta.JobID != jobID {
+		return blobstore.ResolvedSource{}, fmt.Errorf("%w: ephemeral blob %q is not owned by job %q", ErrPolicyBlocked, blobID, jobID)
+	}
+	return res, nil
+}
+
 // ComposeISO synthesizes a zero-copy VirtualISO in RAM and mounts it on /iso/mounts/<id>.iso.
 func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ ComposeISOResult, retErr error) {
 	sp := k.startSpan(req.JobID, "media.compose_iso", "INTERNAL", map[string]string{"shoal.base": req.Base})
@@ -2311,6 +2362,9 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 	if sess != nil {
 		sess.close()
 	}
+	if k.guestBroker != nil {
+		k.guestBroker.RevokeJob(jobID)
+	}
 	if k.virtualISOs != nil {
 		for _, m := range mounts {
 			k.virtualISOs.Unregister(m.RelPath)
@@ -2366,6 +2420,61 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 		}
 	}
 	return tags, detectedSys
+}
+
+// probeSystemIdentity extracts SMBIOS UUID and EthernetInterfaces MACs from a live
+// Redfish BMC (best-effort) so BYO-iPXE boot matching works even if the operator
+// did not pre-register MACs/UUID in the device directory.
+func probeSystemIdentity(ctx context.Context, bmc redfish.BMC, sys redfish.SystemInfo) (smbiosUUID string, macs []string) {
+	smbiosUUID = strings.ToLower(strings.TrimSpace(sys.UUID))
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok || strings.TrimSpace(sys.ODataID) == "" {
+		return smbiosUUID, nil
+	}
+	ethCollURI := strings.TrimRight(sys.ODataID, "/") + "/EthernetInterfaces"
+	res, err := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: "GET", Path: ethCollURI})
+	if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 || res.BodyJSON == nil {
+		return smbiosUUID, nil
+	}
+	rawColl, err := json.Marshal(res.BodyJSON)
+	if err != nil {
+		return smbiosUUID, nil
+	}
+	var coll struct {
+		Members []struct {
+			ODataID string `json:"@odata.id"`
+		} `json:"Members"`
+	}
+	if json.Unmarshal(rawColl, &coll) != nil {
+		return smbiosUUID, nil
+	}
+	seen := map[string]struct{}{}
+	for i, m := range coll.Members {
+		if i >= 16 || strings.TrimSpace(m.ODataID) == "" {
+			break
+		}
+		mRes, merr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: "GET", Path: m.ODataID})
+		if merr != nil || mRes.StatusCode < 200 || mRes.StatusCode >= 300 || mRes.BodyJSON == nil {
+			continue
+		}
+		rawNIC, err := json.Marshal(mRes.BodyJSON)
+		if err != nil {
+			continue
+		}
+		var nic struct {
+			MACAddress string `json:"MACAddress"`
+		}
+		if json.Unmarshal(rawNIC, &nic) != nil {
+			continue
+		}
+		if norm, nerr := agent.NormalizeMAC(nic.MACAddress); nerr == nil {
+			if _, dup := seen[norm]; !dup {
+				seen[norm] = struct{}{}
+				macs = append(macs, norm)
+			}
+		}
+	}
+	return smbiosUUID, macs
 }
 
 func (k *Kernel) openJobBMC(ctx context.Context, j AgentJob) (redfish.BMC, error) {

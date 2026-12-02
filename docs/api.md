@@ -128,3 +128,29 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
   ```bash
   shoal mcp -api http://127.0.0.1:8088 -token "$SHOAL_API_TOKEN"
   ```
+
+---
+
+## In-Band HTTP Guest Transport (`/v1/guest/*`) & BYO-iPXE (`/v1/boot/*`)
+
+`shoal serve` supports optional native TLS (`SHOAL_TLS_CERT_FILE`, `SHOAL_TLS_KEY_FILE`, or `-tls-cert` / `-tls-key`), explicit guest reachability URL (`SHOAL_GUEST_URL`), and pinned TLS verification (`SHOAL_GUEST_CA_SHA256`, auto-derived from `SHOAL_TLS_CERT_FILE` when unset).
+
+### Guest Transport Endpoints (`/v1/guest/*`)
+
+Exempt from operator `SHOAL_API_TOKEN` and authenticated strictly by ephemeral in-memory per-job guest tokens (`gtok_` bootstrap / `gsess_` session, never persisted or logged):
+
+- **`POST /v1/guest/ready`** (`Authorization: Bearer gtok_...`) — Exchanges a single-use bootstrap token + `GuestHello` JSON for an in-memory `{"session_token": "gsess_..."}` and immediately burns `gtok_`.
+- **`GET /v1/guest/poll?wait=25s`** (`Authorization: Bearer gsess_...`) — Long-polls (clamped `1s`–`30s`) for the next `GuestRPCRequest` JSON (`200`), idle timeout (`204 No Content`), or revoked/ended job (`401`).
+- **`POST /v1/guest/rpc/{id}/result`** (`Authorization: Bearer gsess_...`) — Submits the `GuestRPCResponse` JSON for in-flight RPC `{id}`.
+- **`GET /v1/guest/blobs/{blob_id}`** (`Authorization: Bearer gsess_...`) — Streams a job-pinned blob from `blobstore` with full HTTP `Range` / `Content-Length` support (used by `blob://<blob_id>` in `guest.stream-image` and `guest.exec` `container_tar`). Cross-job and unpinned blob requests return `403`.
+
+### Bring-Your-Own-Netboot Endpoints (`/v1/boot/*`)
+
+Exempt from operator `SHOAL_API_TOKEN` so host iPXE firmware can chain without static credentials:
+
+- **`GET /v1/boot/ipxe?mac=<mac>&uuid=<uuid>`** — Returns a dynamic `#!ipxe` script booting `shoal-live` with a single-use `shoal.token=gtok_...` when an active leased job is armed for that MAC or SMBIOS UUID; otherwise returns `#!ipxe\nexit\n` (`Cache-Control: no-store`).
+- **`GET /v1/boot/kernel`**, **`GET /v1/boot/initrd`**, **`GET /v1/boot/squashfs`** — Serves `vmlinuz`, `initrd.gz`, and `filesystem.squashfs` from `SHOAL_LIVE_IMAGE_DIR` (resolving symlinks, with `Range` support).
+
+### `POST /v1/agent/jobs/{id}/guest/boot-live` Transport & Network Fields
+
+`guest.boot-live` accepts optional `boot_delivery` (`"virtual_media"` default | `"ipxe"`), `guest_transport` (`"sol"` default | `"http"`), and `net` (`mode`: `"dhcp"` | `"static"`, `address` CIDR, `gateway`, `dns`, `interface`, `mac`, `vlan` 1–4094). Devices registered via `POST /v1/devices` may also carry default `smbios_uuid`, `macs`, and `guest_net` fields.

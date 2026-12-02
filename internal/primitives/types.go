@@ -23,6 +23,13 @@ var (
 	ErrTimeout       = errors.New("timeout")          // HTTP 504, CLI exit 5
 	ErrHardware      = errors.New("hardware_error")   // HTTP 502, CLI exit 6
 	ErrDraining      = errors.New("draining")         // HTTP 503, CLI exit 6
+	ErrUnauthorized  = errors.New("unauthorized")     // HTTP 401
+)
+
+// GuestTransport names identify how Shoal communicates with in-band shoal-guestd.
+const (
+	GuestTransportSOL  = "sol"
+	GuestTransportHTTP = "http"
 )
 
 // ControlTransport identifies how Shoal reaches a target machine.
@@ -161,6 +168,7 @@ type AgentJob struct {
 	ID                      string                  `json:"job_id"`
 	DeviceID                string                  `json:"device_id"`
 	Transport               ControlTransport        `json:"transport"`
+	GuestTransport          string                  `json:"guest_transport,omitempty"` // "sol" (default) | "http"
 	BMCEndpoint             string                  `json:"bmc_endpoint"`
 	SystemID                string                  `json:"system_id,omitempty"`
 	SerialTarget            string                  `json:"serial_target,omitempty"`

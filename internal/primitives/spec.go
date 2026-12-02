@@ -295,10 +295,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:         "guest.boot-live",
 			Group:        "guest",
-			CLI:          "shoal guest boot-live -job <job_id> [-overlay <iso_path>=<blob_id|@text>...] [-serial-target <host:port>] [-timeout 5m] [-json]",
+			CLI:          "shoal guest boot-live -job <job_id> [-boot-delivery virtual_media|ipxe] [-guest-transport sol|http] [-net-mode dhcp|static] [-net-ip <cidr>] [-net-gw <ip>] [-net-dns <ip,...>] [-net-iface <if>] [-net-mac <mac>] [-net-vlan <id>] [-overlay <iso_path>=<blob_id|@text>...] [-serial-target <host:port>] [-timeout 5m] [-json]",
 			HTTPMethod:   "POST",
 			HTTPPath:     "/v1/agent/jobs/{id}/guest/boot-live",
-			Summary:      "Compose a shoal-live VirtualISO, mount it, reboot the server, and block until shoal-guestd emits GUEST_READY over SOL.",
+			Summary:      "Boot shoal-live via Virtual Media or BYO-iPXE and block until shoal-guestd is ready over SOL or in-band HTTPS.",
 			Capabilities: []string{"allow_disruptive"},
 		},
 		{

@@ -490,13 +490,22 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		bootDelivery, _ := strField("boot_delivery")
+		guestTransport, _ := strField("guest_transport")
+		netCfg, err := r.resolveGuestNet(ctx, st.With["net"], params, vars)
+		if err != nil {
+			return nil, err
+		}
 		timeout := durField("timeout", 3*time.Minute)
 		bctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		res, err := r.Kernel.GuestBootLive(bctx, primitives.GuestBootLiveRequest{
-			JobID:        jobID,
-			Overlays:     overlays,
-			SerialTarget: serialTarget,
+			JobID:          jobID,
+			Overlays:       overlays,
+			SerialTarget:   serialTarget,
+			BootDelivery:   bootDelivery,
+			GuestTransport: guestTransport,
+			Net:            netCfg,
 		})
 		if err != nil {
 			return nil, err
@@ -748,6 +757,72 @@ func (r *Runner) resolveStringSlice(ctx context.Context, raw any, params, vars m
 		out = append(out, s)
 	}
 	return out, nil
+}
+
+func (r *Runner) resolveGuestNet(ctx context.Context, raw any, params, vars map[string]string) (*agent.GuestNetConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	nm, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: guest.boot-live net must be an object", primitives.ErrValidation)
+	}
+	strVal := func(key string) (string, error) {
+		v, ok := nm[key]
+		if !ok || v == nil {
+			return "", nil
+		}
+		return r.interpolate(ctx, fmt.Sprint(v), params, vars)
+	}
+	var nc agent.GuestNetConfig
+	var err error
+	if nc.Mode, err = strVal("mode"); err != nil {
+		return nil, err
+	}
+	if nc.Address, err = strVal("address"); err != nil {
+		return nil, err
+	}
+	if nc.Gateway, err = strVal("gateway"); err != nil {
+		return nil, err
+	}
+	if nc.Interface, err = strVal("interface"); err != nil {
+		return nil, err
+	}
+	if nc.MAC, err = strVal("mac"); err != nil {
+		return nil, err
+	}
+	if rawDNS, ok := nm["dns"]; ok && rawDNS != nil {
+		dns, derr := r.resolveStringSlice(ctx, rawDNS, params, vars)
+		if derr != nil {
+			return nil, derr
+		}
+		nc.DNS = dns
+	}
+	if rawVLAN, ok := nm["vlan"]; ok && rawVLAN != nil {
+		switch v := rawVLAN.(type) {
+		case float64:
+			nc.VLAN = int(v)
+		case int:
+			nc.VLAN = v
+		default:
+			s, serr := r.interpolate(ctx, fmt.Sprint(v), params, vars)
+			if serr != nil {
+				return nil, serr
+			}
+			s = strings.TrimSpace(s)
+			if s != "" {
+				parsed, perr := strconv.Atoi(s)
+				if perr != nil {
+					return nil, fmt.Errorf("%w: invalid net.vlan %q: %v", primitives.ErrValidation, s, perr)
+				}
+				nc.VLAN = parsed
+			}
+		}
+	}
+	if verr := agent.ValidateGuestNetConfig(&nc); verr != nil {
+		return nil, fmt.Errorf("%w: %v", primitives.ErrValidation, verr)
+	}
+	return &nc, nil
 }
 
 func (r *Runner) interpolate(ctx context.Context, input string, params, vars map[string]string) (string, error) {

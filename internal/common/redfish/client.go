@@ -27,6 +27,7 @@ const (
 	bootTargetCd    = "Cd"
 	bootTargetUsbCd = "UsbCd"
 	bootTargetHdd   = "Hdd"
+	bootTargetPxe   = "Pxe"
 )
 
 // client is the hand-written-HTTP-backed BMC implementation.
@@ -364,6 +365,25 @@ func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) err
 			}
 		}
 		return fmt.Errorf("redfish: set boot override: %w", err)
+	}
+	return nil
+}
+
+// SetBootOverrideOncePXE sets one-time PXE network boot (idempotent).
+func (c *client) SetBootOverrideOncePXE(ctx context.Context, systemID string) error {
+	sys, err := c.computerSystem(systemID)
+	if err != nil {
+		return err
+	}
+	cur, err := c.GetBoot(ctx, systemID)
+	if err != nil {
+		return err
+	}
+	if cur.OverrideEnabled == bootOverrideOnce && strings.EqualFold(cur.OverrideTarget, bootTargetPxe) {
+		return nil
+	}
+	if err := c.setBoot(sys, bootOverrideOnce, bootTargetPxe); err != nil {
+		return fmt.Errorf("redfish: set pxe boot override: %w", err)
 	}
 	return nil
 }

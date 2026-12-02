@@ -29,6 +29,8 @@ func TestLoadDefaults(t *testing.T) {
 		"SHOAL_VAULT_PREFIX", "SHOAL_VAULT_NAMESPACE", "SHOAL_VAULT_CA_FILE",
 		"SHOAL_EVENT_RETENTION_DAYS", "SHOAL_TELEMETRY_RETENTION_DAYS",
 		"SHOAL_MCP_ENABLED", "SHOAL_MCP_ALLOWED_ORIGINS",
+		"SHOAL_TLS_CERT_FILE", "SHOAL_TLS_KEY_FILE",
+		"SHOAL_GUEST_URL", "SHOAL_GUEST_CA_SHA256",
 	} {
 		t.Setenv(k, "")
 	}
@@ -75,6 +77,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.MCPDisabled || len(c.MCPAllowedOrigins) != 0 {
 		t.Fatalf("mcp defaults disabled=%v origins=%v", c.MCPDisabled, c.MCPAllowedOrigins)
+	}
+	if c.TLSCertFile != "" || c.TLSKeyFile != "" || c.GuestURL != "" || c.GuestCASHA256 != "" {
+		t.Fatalf("tls/guest defaults cert=%q key=%q url=%q pin=%q", c.TLSCertFile, c.TLSKeyFile, c.GuestURL, c.GuestCASHA256)
 	}
 }
 

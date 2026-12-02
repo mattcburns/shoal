@@ -126,7 +126,23 @@ func (f *Fake) SetBootOverrideOnceCD(_ context.Context, systemID string) error {
 	if systemID == "" {
 		systemID = "1"
 	}
+	if f.Boot == nil {
+		f.Boot = map[string]BootInfo{}
+	}
 	f.Boot[systemID] = BootInfo{OverrideEnabled: "Once", OverrideTarget: "Cd"}
+	return nil
+}
+
+func (f *Fake) SetBootOverrideOncePXE(_ context.Context, systemID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if systemID == "" {
+		systemID = "1"
+	}
+	if f.Boot == nil {
+		f.Boot = map[string]BootInfo{}
+	}
+	f.Boot[systemID] = BootInfo{OverrideEnabled: "Once", OverrideTarget: "Pxe"}
 	return nil
 }
 

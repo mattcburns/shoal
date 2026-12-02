@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"io"
@@ -144,14 +145,41 @@ func cmdServe(args []string) int {
 	fs.SetOutput(os.Stderr)
 	addr := fs.String("addr", cfg.HTTPAddr, "HTTP listen address")
 	isoDir := fs.String("iso-dir", cfg.ISODir, "optional directory of ISO/media files to serve at /iso/")
+	tlsCertFile := fs.String("tls-cert", cfg.TLSCertFile, "optional PEM TLS certificate file to enable HTTPS")
+	tlsKeyFile := fs.String("tls-key", cfg.TLSKeyFile, "optional PEM TLS private key file to enable HTTPS")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	cfg.HTTPAddr = *addr
 	cfg.ISODir = *isoDir
+	cfg.TLSCertFile = strings.TrimSpace(*tlsCertFile)
+	cfg.TLSKeyFile = strings.TrimSpace(*tlsKeyFile)
+	if (cfg.TLSCertFile != "") != (cfg.TLSKeyFile != "") {
+		fmt.Fprintln(os.Stderr, "config: SHOAL_TLS_CERT_FILE/-tls-cert and SHOAL_TLS_KEY_FILE/-tls-key must both be set")
+		return 1
+	}
 
 	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
+
+	var tlsCfg *tls.Config
+	if cfg.TLSCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			log.Error("failed to load TLS certificate/key", "cert_file", cfg.TLSCertFile, "err", err.Error())
+			return 1
+		}
+		tlsCfg = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		}
+	}
+	guestCASHA256, err := config.ResolveGuestCASHA256(cfg)
+	if err != nil {
+		log.Error("failed to resolve guest TLS pin", "err", err.Error())
+		return 1
+	}
+	guestBaseURL := config.ResolveGuestBaseURL(cfg)
 
 	srvAPI := api.New(cfg, log).WithVersion(Version)
 	if cfg.PprofEnabled {
@@ -246,6 +274,8 @@ func cmdServe(args []string) int {
 		VirtualISOs:        virtISOs,
 		ImagePuller:        imgPuller,
 		ISOBaseURL:         cfg.ISOBaseURL,
+		GuestBaseURL:       guestBaseURL,
+		GuestCASHA256:      guestCASHA256,
 		HTTPListenAddr:     cfg.HTTPAddr,
 		LiveImageDir:       cfg.LiveImageDir,
 		SerialTransport:    cfg.SerialTransport,
@@ -383,12 +413,18 @@ func cmdServe(args []string) int {
 	httpSrv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           topMux,
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "version", Version)
+		if tlsCfg != nil {
+			log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "tls", true, "guest_url", guestBaseURL, "guest_ca_sha256", guestCASHA256, "version", Version)
+			errCh <- httpSrv.ListenAndServeTLS("", "")
+			return
+		}
+		log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "tls", false, "version", Version)
 		errCh <- httpSrv.ListenAndServe()
 	}()
 

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/redact"
 )
 
@@ -176,6 +177,9 @@ func Validate(pkg Package) []string {
 
 		// Inspect step.With for template refs, companion file refs, and raw secrets.
 		errs = append(errs, inspectWithMap(loc, st.With, s.Params, definedVars, pkg.Files)...)
+		if st.Primitive == "guest.boot-live" {
+			errs = append(errs, validateGuestBootLiveWith(loc, st.With)...)
+		}
 
 		// Register variables produced by this step for subsequent steps.
 		for varName, expr := range st.Register {
@@ -250,6 +254,104 @@ func inspectWithMap(loc string, m map[string]any, params map[string]ParamSpec, d
 	}
 	for k, val := range m {
 		walk(k, val)
+	}
+	return errs
+}
+
+func validateGuestBootLiveWith(loc string, w map[string]any) []string {
+	if len(w) == 0 {
+		return nil
+	}
+	var errs []string
+	if rawBD, ok := w["boot_delivery"]; ok && rawBD != nil {
+		s, ok := rawBD.(string)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: boot_delivery must be a string", loc))
+		} else if trimmed := strings.ToLower(strings.TrimSpace(s)); trimmed != "" && !templateRe.MatchString(trimmed) {
+			if trimmed != "virtual_media" && trimmed != "ipxe" {
+				errs = append(errs, fmt.Sprintf("%s: invalid boot_delivery %q (want virtual_media or ipxe)", loc, s))
+			}
+		}
+	}
+	if rawGT, ok := w["guest_transport"]; ok && rawGT != nil {
+		s, ok := rawGT.(string)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: guest_transport must be a string", loc))
+		} else if trimmed := strings.ToLower(strings.TrimSpace(s)); trimmed != "" && !templateRe.MatchString(trimmed) {
+			if trimmed != "sol" && trimmed != "http" {
+				errs = append(errs, fmt.Sprintf("%s: invalid guest_transport %q (want sol or http)", loc, s))
+			}
+		}
+	}
+	if rawNet, ok := w["net"]; ok && rawNet != nil {
+		nm, ok := rawNet.(map[string]any)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: net must be an object", loc))
+			return errs
+		}
+		var nc agent.GuestNetConfig
+		hasTemplate := false
+		if v, ok := nm["mode"].(string); ok {
+			if templateRe.MatchString(v) {
+				hasTemplate = true
+			} else {
+				nc.Mode = v
+			}
+		}
+		if v, ok := nm["address"].(string); ok {
+			if templateRe.MatchString(v) {
+				hasTemplate = true
+			} else {
+				nc.Address = v
+			}
+		}
+		if v, ok := nm["gateway"].(string); ok {
+			if !templateRe.MatchString(v) {
+				nc.Gateway = v
+			}
+		}
+		if v, ok := nm["interface"].(string); ok {
+			if !templateRe.MatchString(v) {
+				nc.Interface = v
+			}
+		}
+		if v, ok := nm["mac"].(string); ok {
+			if !templateRe.MatchString(v) {
+				nc.MAC = v
+			}
+		}
+		if rawDNS, ok := nm["dns"]; ok && rawDNS != nil {
+			if arr, ok := rawDNS.([]any); ok {
+				for _, elem := range arr {
+					if s, ok := elem.(string); ok && !templateRe.MatchString(s) {
+						nc.DNS = append(nc.DNS, s)
+					}
+				}
+			} else {
+				errs = append(errs, fmt.Sprintf("%s: net.dns must be an array of strings", loc))
+			}
+		}
+		if rawVLAN, ok := nm["vlan"]; ok && rawVLAN != nil {
+			switch v := rawVLAN.(type) {
+			case float64:
+				nc.VLAN = int(v)
+			case int:
+				nc.VLAN = v
+			case string:
+				if !templateRe.MatchString(v) {
+					errs = append(errs, fmt.Sprintf("%s: net.vlan must be an integer or template", loc))
+				}
+			default:
+				errs = append(errs, fmt.Sprintf("%s: net.vlan must be an integer", loc))
+			}
+		}
+		// Only require address on static mode at static-check time if address isn't templated.
+		if hasTemplate && strings.EqualFold(strings.TrimSpace(nc.Mode), "static") && nc.Address == "" {
+			nc.Address = "192.0.2.1/24"
+		}
+		if verr := agent.ValidateGuestNetConfig(&nc); verr != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", loc, verr))
+		}
 	}
 	return errs
 }
