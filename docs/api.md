@@ -5,6 +5,7 @@
 | Path Prefix | Purpose | Auth (`SHOAL_API_TOKEN`) |
 |---|---|---|
 | `/v1/*` | JSON API (Primitives Kernel, Events, Devices, Discovery, Observe) | Optional `Authorization: Bearer <token>` |
+| `/`, `/ui/*` | Embedded zero-build Web UI (`GET /{$}`, `GET /ui/config.json`, static ES modules/CSS; opt-out via `SHOAL_UI_ENABLED=false`) | **Open** (UI prompts for `SHOAL_API_TOKEN` in `sessionStorage` when `/v1/*` returns `401`) |
 | `/iso/*` | Built-in HTTP ISO, `VirtualISO`, and capability-blob server (`GET`/`HEAD`/`Range`) | **Open** (so BMCs can mount Redfish Virtual Media directly) |
 | `/healthz`, `/readyz`, `/metrics` | Liveness, readiness, Prometheus-style counters | Open |
 

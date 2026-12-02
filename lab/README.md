@@ -70,8 +70,6 @@ flowchart TB
 lab/
 ├── README.md                              # This operator & developer guide
 ├── bootstrap.sh                           # Installs ansible-core + pinned Galaxy collections on Ubuntu 24.04
-├── demo-ui/
-│   └── shoal-demo-ui.py                   # Optional loopback-only Mission Control demo UI (127.0.0.1:8090)
 └── ansible/
     ├── ansible.cfg                        # Local defaults, YAML output, SSH pipelining
     ├── requirements.yml                   # Pinned: ansible.posix, community.general, community.docker
@@ -84,8 +82,7 @@ lab/
     ├── playbooks/
     │   ├── reset-nodes.yml                # Fast (~2s) wipe of VM qcow2 disks + UEFI NVRAM vars
     │   ├── rebuild-shoal.yml              # Rebuild shoal + content-hashed live-image + symlink swap
-    │   ├── smoke-test.yml                 # Unit + Redfish integration + live UEFI KVM E2E smoke test
-    │   ├── demo-ui.yml                    # Optional: start/stop loopback Mission Control UI (:8090)
+    │   ├── smoke-test.yml                 # Unit + UI + Redfish integration + live UEFI KVM E2E smoke test
     │   ├── inject-fault.yml               # Optional: inject broken /etc/fstab (emergency mode on SOL)
     │   └── teardown.yml                   # Stop services and undefine VMs (optional data purge)
     └── roles/
@@ -242,13 +239,12 @@ ssh -N -o ServerAliveInterval=30 \
 
 | Service | Host Bind Address | Default Credentials | Role in Lab |
 |---|---|---|---|
-| **`shoal-lab.service`** (`systemd`) | `192.168.124.1:8088` | Open *(or set `SHOAL_API_TOKEN`)* | Runs `shoal serve` (`/v1/*`, `/iso/*`, `VirtualISO`) |
+| **`shoal-lab.service`** (`systemd`) | `192.168.124.1:8088` | Open *(or set `SHOAL_API_TOKEN`)* | Runs `shoal serve` (Embedded Web UI `/`, `/v1/*`, `/mcp`, `/iso/*`, `VirtualISO`) |
 | **`shoal-sol-mux.service`** (`systemd`) | `127.0.0.1:4401..4405`, `:4414` | Loopback only | Always-on BMC SOL multiplexer bridging TCP `tcp_sol` to QEMU UNIX UART sockets across `PowerState=Off`, `ForceRestart`, and `PowerCycle` |
 | **`sushy-tools`** (Docker) | `127.0.0.1:8001`<br>`192.168.124.1:8001` | `admin` / `shoal-lab-password` | DMTF Redfish BMC emulator driving `libvirtd` Virtual Media, Boot Override & Power |
 | **`oci-registry`** (`registry:2` TLS) | `127.0.0.1:5000` | None *(TLS trusted via `/etc/docker/certs.d` + `SHOAL_OCI_INSECURE=true`)* | Hosts Tier-1 hardware action containers (seeded with `127.0.0.1:5000/shoal/mock-hw-tool:1.0`) |
 | **`s3-store`** (`seaweedfs` S3, enabled by default) | `127.0.0.1:9000` (S3)<br>`127.0.0.1:9001` (Filer UI) | `shoaladmin` / `shoal-minio-password` | Bucket `shoal-artifacts` + `/usr/local/bin/shoal-s3-tool` for S3 SigV4 presigned URLs & `ETag` `ArtifactRef` caching |
 | **`otel-lgtm`** (Docker, enabled by default) | `127.0.0.1:4318` (OTLP/HTTP)<br>`127.0.0.1:3000` (Grafana) | `admin` / `admin` | OpenTelemetry Collector + Tempo + Prometheus + Loki + Grafana |
-| **`shoal-demo-ui.service`** (`systemd`, optional, off by default) | `127.0.0.1:8090` | Loopback only | Zero-dependency Mission Control web UI (live jobs, W3C trace waterfall, causal events, one-click inspect & fault injection) |
 
 ---
 
@@ -301,19 +297,15 @@ Runs 3 layers sequentially:
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 ```
 
-### Optional: Mission Control Demo UI (`demo-ui.yml`)
-Starts a zero-dependency, loopback-only web UI (`shoal-demo-ui.service` on `127.0.0.1:8090`) that visualizes live jobs, W3C trace waterfalls, causal events, built-in seed scripts, and the Guidance Store, plus one-click **Run Live Hardware Inspect** and **Inject Broken fstab** actions:
+### Embedded Web UI & Demo / Fault Injection (`http://192.168.124.1:8088/`)
+`shoal-lab.service` serves Shoal's zero-build embedded Web UI directly on `:8088` with `SHOAL_UI_DEMO_ENABLED=true` and the Layer 2 `fault-broken-fstab` Operator Script pre-seeded in `{{ lab_shoal_data_dir }}/scripts/`:
 
 ```bash
-# Enable and start (or pass -e lab_enable_demo_ui=true to site.yml):
-ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/demo-ui.yml
-
 # Access from your workstation over SSH:
-ssh -N -L 8090:127.0.0.1:8090 <lab-host>   # open http://localhost:8090
-
-# Stop and disable:
-ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/demo-ui.yml -e demo_ui_state=stopped
+ssh -N -L 8088:192.168.124.1:8088 <lab-host>   # open http://localhost:8088/
 ```
+
+Use `#/fleet` for fleet health, `#/jobs` for live SOL + W3C trace waterfalls, `#/library` for one-click script execution, and `#/demo` for opt-in fault injection. Both `rebuild-shoal.yml` and `smoke-test.yml` verify the embedded Web UI shell, CSP headers, `/ui/config.json`, and diagnostic endpoints automatically.
 
 ### Optional: Inject Broken `/etc/fstab` Fault (`inject-fault.yml`)
 Prepares a realistic AI-agent rescue scenario on a target node (default `shoal-uefi-2`): provisions Ubuntu 24.04 if the disk is blank, appends a non-existent UUID mount (`x-systemd.device-timeout=5s`) to `/etc/fstab`, ejects media, and reboots the VM so systemd drops into **Emergency Mode** on Serial-over-LAN:

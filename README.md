@@ -61,9 +61,7 @@ Shoal bridges that gap with a **Bare-Metal Capability Kernel** designed around t
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu 24.04 KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, SeaweedFS S3, and OTel/Grafana)
 - **[Architecture & Design Docs](docs/design/)** —
-  - *Implemented:* [Single-Foundation Kernel, Script Store & Bundles](docs/design/primitives-foundation-and-playbooks.md), [Zero-Copy OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BIOS/RAID Config](docs/design/firmware-and-config.md), [Resilience & Crash Recovery](docs/design/resilience-and-failure-modes.md), [Service Self-Observability (W3C OTLP & Prometheus)](docs/design/app-observability.md)
-  - *Next Up:* [External-First Secrets & State Hygiene](docs/design/storage-and-secrets.md), [Streamable HTTP MCP Interface (`/mcp`)](docs/design/mcp-interface.md)
-  - *Exploratory:* [In-Band HTTP Guest Transport & BYO-iPXE](docs/design/inband-http-transport.md)
+  - *Implemented:* [Single-Foundation Kernel, Script Store & Bundles](docs/design/primitives-foundation-and-playbooks.md), [Zero-Copy OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BIOS/RAID Config](docs/design/firmware-and-config.md), [Resilience & Crash Recovery](docs/design/resilience-and-failure-modes.md), [Service Self-Observability (W3C OTLP & Prometheus)](docs/design/app-observability.md), [External-First Secrets & State Hygiene](docs/design/storage-and-secrets.md), [Streamable HTTP MCP Interface (`/mcp`)](docs/design/mcp-interface.md), [In-Band HTTP Guest Transport & BYO-iPXE](docs/design/inband-http-transport.md), [Embedded Zero-Build Web UI](docs/design/embedded-web-ui.md)
 
 ---
 
@@ -114,6 +112,7 @@ Shoal compiles as a single `CGO_ENABLED=0` binary for **Linux, macOS, and Window
 | **Immutable Bundle Overlay** | `shoal bundle list \| export \| import \| sync \| remove`<br>`/v1/agent/bundles*` | Distributes verified scripts and hardware quirks across `shoal serve` instances as unextracted, secret-scrubbed `.tar.gz` bundles indexed in RAM behind a 3-layer SemVer overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtin`). |
 | **Discover & Observe** | `shoal discover probe \| ingest \| confirm`<br>`shoal observe status \| poll \| ocr \| power`<br>`/v1/discover/*`, `/v1/devices/*` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI vision rack-photo ingest, background Redfish polling (SEL edge events routed to `eventlog`, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol`, and KVM failure-screen OCR. |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, zero-copy `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`) with graceful drain (`/readyz`, `/v1/admin/drain`). |
+| **Embedded Web UI** | `http://<shoal-host>:8088/`<br>`SHOAL_UI_ENABLED`, `SHOAL_UI_READONLY`, `SHOAL_UI_DEMO_ENABLED` | Zero-build, air-gap-safe demo & diagnostics console embedded via `//go:embed`: Fleet Overview, Live Job Inspector (PlanLedger, ANSI SOL console + interactive send bar, W3C trace waterfall), Device Diagnostics (sensors/firmware/power), Library + Script Runner, Live Events, and opt-in Demo/Fault Injection pane. |
 
 ---
 

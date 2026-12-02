@@ -14,6 +14,7 @@ Shoal is an **AI-native bare-metal management platform and capability kernel** s
   - `internal/primitives/guidance/` — Vendor/model guidance store + `.feedback.json` sidecars.
 - `internal/agent/` — `shoal-guestd` RPC protocol (`GuestHello`, `GuestRPCRequest`, `GuestRPCResponse`) and sysfs hardware tag discovery.
 - `internal/api/` — HTTP server, auth middleware, REST endpoints, `/iso/*` Range & VirtualISO server, `/metrics`, `/readyz`, `/v1/admin/drain`.
+- `internal/ui/` — Zero-build embedded Web UI (`//go:embed all:assets`) served at `/` and `/ui/*` (Fleet Overview, Live Job Inspector with SOL + W3C Trace Waterfall, Device Diagnostics, Library/Script Runner, Events, and opt-in Demo/Fault Injection pane).
 - `internal/cli/` — CLI command handlers mirroring `/v1/*`.
 - `internal/discover/` — Live Redfish BMC probing and deterministic ingestion pipeline.
 - `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), and status aggregator.
@@ -81,3 +82,4 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` per-ref `<ref>.enc`), `redfish.rotate-password`, and JSONL retention pruning.
   - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (17 curated tools + 4 resource templates) and `shoal mcp` stdio bridge.
   - `inband-http-transport.md` — Optional native TLS, in-band HTTPS `shoal-guestd` transport (`/v1/guest/*`, `blob://` streaming, static/DHCP/VLAN `GuestNetConfig`), and BYO-iPXE netboot (`/v1/boot/*`).
+  - `embedded-web-ui.md` — Zero-build embedded Web UI (`internal/ui/`, `GET /{$}` & `/ui/*`, `SHOAL_UI_ENABLED`, `SHOAL_UI_READONLY`, `SHOAL_UI_DEMO_ENABLED`).
