@@ -1,13 +1,97 @@
-// Incremental SOL Console Viewer + on-demand BMC screenshot capture.
+// Incremental SOL Console Viewer with safe ANSI SGR color rendering,
+// on-demand BMC screenshot capture, and interactive SOL send bar.
 
 import { el, clear } from "../dom.js";
 import { apiFetch, fetchBlobURL } from "../api.js";
 import { showToast } from "./modal.js";
 
-// Strip ANSI CSI/OSC escape sequences for clean monospace display in Phase 1.
-const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
-function stripAnsi(s) {
-  return String(s || "").replace(ANSI_RE, "").replace(/\r\n/g, "\n");
+const QUICK_KEYS = [
+  { key: "ENTER", label: "Enter" },
+  { key: "CTRL_C", label: "Ctrl+C" },
+  { key: "ESC", label: "Esc" },
+  { key: "TAB", label: "Tab" },
+  { key: "F2", label: "F2" },
+  { key: "F12", label: "F12" },
+];
+
+const ANSI_FG = {
+  30: "#64748b",
+  31: "#f87171",
+  32: "#4ade80",
+  33: "#facc15",
+  34: "#60a5fa",
+  35: "#c084fc",
+  36: "#22d3ee",
+  37: "#e2e8f0",
+  90: "#94a3b8",
+  91: "#fca5a5",
+  92: "#86efac",
+  93: "#fde047",
+  94: "#93c5fd",
+  95: "#d8b4fe",
+  96: "#67e8f9",
+  97: "#ffffff",
+};
+
+// Strip non-SGR escape sequences (cursor movement, OSC titles, etc.) while keeping \x1b[...m.
+const NON_SGR_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-ln-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+const SGR_TOKEN_RE = /\x1b\[([0-9;]*)m/g;
+
+function renderAnsiInto(pre, rawText) {
+  clear(pre);
+  const cleaned = String(rawText || "").replace(NON_SGR_RE, "").replace(/\r\n/g, "\n");
+  const frag = document.createDocumentFragment();
+
+  let fg = null;
+  let bold = false;
+  let dim = false;
+  let lastIdx = 0;
+
+  SGR_TOKEN_RE.lastIndex = 0;
+  let match;
+  while ((match = SGR_TOKEN_RE.exec(cleaned)) !== null) {
+    if (match.index > lastIdx) {
+      appendStyledRun(frag, cleaned.slice(lastIdx, match.index), fg, bold, dim);
+    }
+    const codes = match[1] ? match[1].split(";").map((n) => parseInt(n, 10)) : [0];
+    for (const c of codes) {
+      if (Number.isNaN(c) || c === 0) {
+        fg = null;
+        bold = false;
+        dim = false;
+      } else if (c === 1) {
+        bold = true;
+      } else if (c === 2) {
+        dim = true;
+      } else if (c === 22) {
+        bold = false;
+        dim = false;
+      } else if (c === 39) {
+        fg = null;
+      } else if (ANSI_FG[c]) {
+        fg = ANSI_FG[c];
+      }
+    }
+    lastIdx = SGR_TOKEN_RE.lastIndex;
+  }
+
+  if (lastIdx < cleaned.length) {
+    appendStyledRun(frag, cleaned.slice(lastIdx), fg, bold, dim);
+  }
+  pre.appendChild(frag);
+}
+
+function appendStyledRun(frag, text, fg, bold, dim) {
+  if (!fg && !bold && !dim) {
+    frag.appendChild(document.createTextNode(text));
+    return;
+  }
+  const span = document.createElement("span");
+  if (fg) span.style.color = fg;
+  if (bold) span.style.fontWeight = "600";
+  if (dim) span.style.opacity = "0.68";
+  span.textContent = text;
+  frag.appendChild(span);
 }
 
 export function createConsoleViewer(container, { jobId, isActive, readOnly }) {
@@ -78,6 +162,59 @@ export function createConsoleViewer(container, { jobId, isActive, readOnly }) {
     },
   });
 
+  // Interactive SOL send bar (active jobs only, hidden in read-only mode)
+  const sendBar = el("div", { className: `console-send-bar${(!isActive || readOnly) ? " hidden" : ""}` });
+  const sendInput = el("input", {
+    className: "input mono",
+    type: "text",
+    placeholder: "Send line to SOL (Enter submits with newline)…",
+    style: "flex:1;min-width:180px;",
+  });
+
+  async function sendPayload(body) {
+    try {
+      await apiFetch(`/v1/agent/jobs/${encodeURIComponent(jobId)}/console/send`, {
+        method: "POST",
+        body,
+      });
+      setTimeout(pollOnce, 250);
+    } catch (err) {
+      showToast(`SOL send failed: ${err.message}`, "err");
+    }
+  }
+
+  const sendForm = el(
+    "form",
+    {
+      className: "console-send-form",
+      onSubmit: async (e) => {
+        e.preventDefault();
+        const text = sendInput.value;
+        sendInput.value = "";
+        await sendPayload(text ? { text: text + "\n" } : { key: "ENTER" });
+      },
+    },
+    sendInput,
+    el("button", { className: "btn btn-sm btn-primary", type: "submit", text: "Send" })
+  );
+
+  const keyRow = el(
+    "div",
+    { className: "toolbar" },
+    ...QUICK_KEYS.map((k) =>
+      el("button", {
+        className: "btn btn-sm btn-ghost mono",
+        type: "button",
+        text: k.label,
+        title: `Send ${k.key} over SOL`,
+        onClick: () => sendPayload({ key: k.key }),
+      })
+    )
+  );
+
+  sendBar.appendChild(sendForm);
+  sendBar.appendChild(keyRow);
+
   const header = el(
     "div",
     { className: "panel-header" },
@@ -85,7 +222,7 @@ export function createConsoleViewer(container, { jobId, isActive, readOnly }) {
     el("div", { className: "toolbar" }, pinBtn, !readOnly ? shotBtn : null)
   );
 
-  container.appendChild(el("div", { className: "panel" }, header, pre, shotWrap));
+  container.appendChild(el("div", { className: "panel" }, header, pre, sendBar, shotWrap));
 
   async function pollOnce() {
     if (stopped) return;
@@ -104,13 +241,11 @@ export function createConsoleViewer(container, { jobId, isActive, readOnly }) {
           offset = res.next_offset;
         }
         if (res.text) {
-          const clean = stripAnsi(res.text);
-          buffer = buffer ? buffer + clean : clean;
-          // Keep buffer bounded (~200 KB) so long boots stay snappy.
+          buffer = buffer ? buffer + res.text : res.text;
           if (buffer.length > 200000) {
             buffer = buffer.slice(buffer.length - 160000);
           }
-          pre.textContent = buffer;
+          renderAnsiInto(pre, buffer);
           if (pinned) {
             pre.scrollTop = pre.scrollHeight;
           }
@@ -136,6 +271,7 @@ export function createConsoleViewer(container, { jobId, isActive, readOnly }) {
   return {
     refresh: pollOnce,
     setActive(active) {
+      sendBar.classList.toggle("hidden", !active || Boolean(readOnly));
       if (!active && timer) {
         clearInterval(timer);
         timer = null;

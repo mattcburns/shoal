@@ -1,6 +1,6 @@
 # Design: Embedded Zero-Build Web UI (Demo & Diagnostics Console)
 
-**Status:** Proposed  
+**Status:** Implemented  
 **Related:** [../api.md](../api.md), [app-observability.md](./app-observability.md), [mcp-interface.md](./mcp-interface.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
 **Scope:** Embedding a lightweight, zero-build, air-gap-safe web UI directly into `shoal serve` via `//go:embed` for live demos (including watching AI agents drive Shoal over `/mcp`) and quick bare-metal diagnostics, while keeping `go.mod` dependency-free and `CGO_ENABLED=0` cross-platform builds intact.
 

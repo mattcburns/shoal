@@ -97,3 +97,48 @@ export function showConfirmModal({ title, description, confirmLabel = "Confirm",
   root.appendChild(card);
   root.classList.remove("hidden");
 }
+
+export function showShortcutsModal({ demoEnabled = false }) {
+  const root = modalRoot();
+  if (!root) return;
+  clear(root);
+
+  const rows = [
+    ["g f", "Go to Fleet Overview"],
+    ["g j", "Go to Jobs"],
+    ["g l", "Go to Library"],
+    ["g e", "Go to Live Events"],
+  ];
+  if (demoEnabled) {
+    rows.push(["g d", "Go to Demo & Fault Injection"]);
+  }
+  rows.push(["?", "Show keyboard shortcuts"], ["Esc", "Close modal"]);
+
+  const tbody = el(
+    "tbody",
+    null,
+    ...rows.map(([keys, desc]) =>
+      el(
+        "tr",
+        null,
+        el("td", null, ...keys.split(" ").map((k, i) => [i > 0 ? " " : null, el("span", { className: "kbd", text: k })])),
+        el("td", { text: desc })
+      )
+    )
+  );
+
+  root.appendChild(
+    el(
+      "div",
+      { className: "modal-card" },
+      el("h2", { className: "modal-title", text: "Keyboard Shortcuts" }),
+      el("table", null, tbody),
+      el(
+        "div",
+        { className: "modal-actions" },
+        el("button", { className: "btn btn-primary", type: "button", text: "Close", onClick: closeModal })
+      )
+    )
+  );
+  root.classList.remove("hidden");
+}
