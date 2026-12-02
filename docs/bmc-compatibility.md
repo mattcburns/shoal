@@ -6,7 +6,7 @@ Shoal talks to bare-metal BMCs using a hand-written, stdlib-based Redfish client
 
 ## Vendor Support Matrix
 
-| Vendor / BMC | Redfish Discovery, Poll, Power, Virtual Media | One-Time CD Boot | SOL (`redfish_sol` attach order) | Console Screenshot (`observe ocr`) | Single-CD Compatibility |
+| Vendor / BMC | Redfish Discovery, Poll, Power, Virtual Media | One-Time CD Boot | SOL (`redfish_sol` attach order) | Console Screenshot (`console screenshot`) | Single-CD Compatibility |
 |---|---|---|---|---|---|
 | **Dell iDRAC 9+** | Native Redfish | Dell OEM `ServerBoot.1.FirstBootDevice=VCD-DVD` + `BootOnce` (avoids slow LC BIOS jobs), fallback to standard PATCH | WS SOL → SSH (`console com2` / `connect`) → IPMI 2.0 SOL | Dell OEM `ExportServerScreenShot` | Dual-CD supported; zero-copy single-ISO also works |
 | **HPE iLO 5 / 6** | Native Redfish *(requires iLO Advanced license for Virtual Media & VSP)* | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | SSH (`vsp` / `start /system1/oemhp_vsp1`, clean `ESC (` detach) → IPMI 2.0 SOL | Use `-file` | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |

@@ -18,13 +18,7 @@ type Config struct {
 	HTTPAddr                  string
 	LogLevel                  string
 	LogFormat                 string // "json" (default) | "text"
-	DataDir                   string // optional root directory for local file stores (devices, jobs, events, blobs, knowledge, telemetry, secrets, fewshot, oci-cache)
-	AIProvider                string
-	AIModel                   string
-	AIVisionModel             string // optional; CompleteVision
-	OllamaURL                 string
-	CloudAIBaseURL            string
-	CloudAIAPIKey             string
+	DataDir                   string // optional root directory for local file stores (devices, jobs, events, blobs, knowledge, telemetry, secrets, oci-cache)
 	RedfishAuthMode           string
 	RedfishTLSMode            string
 	RedfishCAFile             string
@@ -63,7 +57,6 @@ type Config struct {
 	JobsDir                   string
 	TelemetryDir              string
 	SerialTransport           string // default serial transport ("redfish_sol" | "tcp_sol")
-	FewShotDir                string // append-only learned few-shot JSONL storage
 	DeviceStoreDir            string // local file-backed device directory store
 	EventsDir                 string // segmented causal event log store
 	BlobsDir                  string // content-addressed blob & artifact store
@@ -116,12 +109,6 @@ func Load() (Config, error) {
 		LogLevel:            strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:           strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:             dataDir,
-		AIProvider:          strings.ToLower(envOr("SHOAL_AI_PROVIDER", "")),
-		AIModel:             os.Getenv("SHOAL_AI_MODEL"),
-		AIVisionModel:       os.Getenv("SHOAL_AI_VISION_MODEL"),
-		OllamaURL:           os.Getenv("SHOAL_OLLAMA_URL"),
-		CloudAIBaseURL:      os.Getenv("SHOAL_CLOUD_AI_BASE_URL"),
-		CloudAIAPIKey:       os.Getenv("SHOAL_CLOUD_AI_API_KEY"),
 		RedfishAuthMode:     strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
 		RedfishTLSMode:      strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:       os.Getenv("SHOAL_REDFISH_CA_FILE"),
@@ -142,7 +129,6 @@ func Load() (Config, error) {
 		JobsDir:             sub("SHOAL_JOBS_DIR", "jobs"),
 		TelemetryDir:        sub("SHOAL_TELEMETRY_DIR", "telemetry"),
 		SerialTransport:     strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
-		FewShotDir:          sub("SHOAL_FEWSHOT_DIR", "fewshot"),
 		DeviceStoreDir:      sub("SHOAL_DEVICE_STORE_DIR", "devices"),
 		EventsDir:           sub("SHOAL_EVENTS_DIR", "events"),
 		BlobsDir:            sub("SHOAL_BLOBS_DIR", "blobs"),
@@ -275,13 +261,6 @@ func (c Config) validateBasics() error {
 	case "encrypted_file", "vault", "exec":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_SECRETS_BACKEND %q", c.SecretsBackend)
-	}
-	if c.AIProvider != "" {
-		switch c.AIProvider {
-		case "ollama", "cloud":
-		default:
-			return fmt.Errorf("config: invalid SHOAL_AI_PROVIDER %q", c.AIProvider)
-		}
 	}
 	if (c.TLSCertFile != "") != (c.TLSKeyFile != "") {
 		return fmt.Errorf("config: SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE must both be set")

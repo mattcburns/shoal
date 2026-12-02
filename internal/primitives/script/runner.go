@@ -479,7 +479,7 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		return map[string]any{"bytes": n, "latest_seq": seq}, nil
 
 	case "console.screenshot":
-		res, err := r.Kernel.ConsoleScreenshot(ctx, jobID, redfish.ScreenshotCurrent, boolField("run_ocr", false))
+		res, err := r.Kernel.ConsoleScreenshot(ctx, jobID, redfish.ScreenshotCurrent)
 		if err != nil {
 			return nil, err
 		}

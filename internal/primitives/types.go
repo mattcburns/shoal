@@ -50,7 +50,6 @@ const (
 	SchemeOOBBMCHygiene  = "oob.bmc_hygiene"
 	SchemeOOBRedfish     = "oob.redfish"
 	SchemeOOBSOL         = "oob.sol"
-	SchemeOOBKVM         = "oob.kvm"
 	SchemeOOBInbandGuest = "oob.inband_guest"
 
 	// Reserved future workload-network verification schemes (architectural seam):

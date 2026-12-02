@@ -914,14 +914,12 @@ func cmdConsole(args []string) int {
 		apiURL, tok, _ := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		kind := fs.String("kind", "current", "current | last_crash")
-		runOCR := fs.Bool("ocr", false, "run vision OCR analysis on captured frame")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/screenshot", map[string]any{
-			"kind":    *kind,
-			"run_ocr": *runOCR,
+			"kind": *kind,
 		})
 
 	default:
@@ -1234,20 +1232,12 @@ func cmdVerify(args []string) int {
 		fs.SetOutput(os.Stderr)
 		apiURL, tok, _ := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
-		scheme := fs.String("scheme", "", "verifier scheme (oob.sol default, or oob.kvm when -kvm-ocr is set)")
+		scheme := fs.String("scheme", "", "verifier scheme (oob.sol default)")
 		solPat := fs.String("sol-pattern", "", "regex matched against SOL markers/console events")
-		kvmOCR := fs.String("kvm-ocr", "", "regex matched against BMC KVM screenshot vision OCR")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		effScheme := strings.TrimSpace(*scheme)
-		params := map[string]any{}
-		if *kvmOCR != "" {
-			if effScheme == "" {
-				effScheme = primitives.SchemeOOBKVM
-			}
-			params["kvm_ocr_pattern"] = *kvmOCR
-		}
 		if effScheme == "" {
 			effScheme = primitives.SchemeOOBSOL
 		}
@@ -1255,7 +1245,6 @@ func cmdVerify(args []string) int {
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/boot-evidence", map[string]any{
 			"scheme":      effScheme,
 			"sol_pattern": *solPat,
-			"params":      params,
 		})
 
 	default:

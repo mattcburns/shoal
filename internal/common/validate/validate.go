@@ -3,7 +3,7 @@
 // Package validate implements hand-rolled domain validation (no third-party schema lib).
 //
 // Only genuinely cross-domain validators live here: NormalizedAsset/FieldConfidence/
-// NormalizationResult/NormalizedEvent are consumed by internal/discover, internal/core/reconcile,
+// NormalizationResult/NormalizedEvent are consumed by internal/discover and internal/observe.
 // and internal/common/telemetry alike, so no single domain package owns them without
 // creating a dependency in the wrong direction. Domain-specific validators live in
 // internal/discover, internal/primitives, and internal/api.

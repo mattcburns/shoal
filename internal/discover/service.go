@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package discover owns hybrid asset ingestion (deterministic + AI + directory).
+// Package discover owns deterministic asset ingestion (Redfish/CSV -> secrets -> directory).
 package discover
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
-	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/validate"
-	"github.com/mattcburns/shoal/internal/core/fewshot"
-	"github.com/mattcburns/shoal/internal/core/reconcile"
 	"github.com/mattcburns/shoal/internal/discover/adapters"
 	"github.com/mattcburns/shoal/internal/discover/gate"
 	"github.com/mattcburns/shoal/internal/discover/merge"
@@ -29,36 +25,26 @@ type IngestResult struct {
 	Asset       models.NormalizedAsset   `json:"asset"`
 	Confidences []models.FieldConfidence `json:"confidences"`
 	NeedsReview bool                     `json:"needs_review"`
-	UsedAI      bool                     `json:"used_ai"`
 }
 
-// Service runs the hybrid pipeline.
+// Service runs the deterministic discovery pipeline.
 type Service struct {
-	Log        *slog.Logger
-	Adapters   []adapters.Adapter
-	Reconciler reconcile.Reconciler
-	Secrets    secrets.Backend
-	Directory  directory.Store
-	FewShot    fewshot.Store // optional; required for Confirm
+	Log       *slog.Logger
+	Adapters  []adapters.Adapter
+	Secrets   secrets.Backend
+	Directory directory.Store
 }
 
 // New constructs a Service with default adapters.
-func New(log *slog.Logger, rec reconcile.Reconciler, sec secrets.Backend, dir directory.Store) *Service {
-	return NewWithFewShot(log, rec, sec, dir, nil)
-}
-
-// NewWithFewShot constructs a Service with an optional learned few-shot store.
-func NewWithFewShot(log *slog.Logger, rec reconcile.Reconciler, sec secrets.Backend, dir directory.Store, fs fewshot.Store) *Service {
+func New(log *slog.Logger, sec secrets.Backend, dir directory.Store) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Service{
-		Log:        log,
-		Adapters:   []adapters.Adapter{adapters.RedfishAdapter{}, adapters.CSVAdapter{}},
-		Reconciler: rec,
-		Secrets:    sec,
-		Directory:  dir,
-		FewShot:    fs,
+		Log:       log,
+		Adapters:  []adapters.Adapter{adapters.RedfishAdapter{}, adapters.CSVAdapter{}},
+		Secrets:   sec,
+		Directory: dir,
 	}
 }
 
@@ -94,17 +80,12 @@ func (s *Service) Probe(ctx context.Context, bmc redfish.BMC, systemID, bmcIP, u
 	})
 }
 
-// Ingest runs deterministic → gate → optional AI → merge → secrets → directory.
+// Ingest runs deterministic adapter → gate → secrets → directory.
 func (s *Service) Ingest(ctx context.Context, in models.RawAssetInput) (IngestResult, error) {
 	if err := RawAssetInput(in); err != nil {
 		return IngestResult{}, err
 	}
 	kind := strings.ToLower(in.Kind)
-
-	// Photo path: no deterministic adapter.
-	if kind == "photo" {
-		return s.ingestPhoto(ctx, in)
-	}
 
 	var partial adapters.Partial
 	var parsed bool
@@ -124,71 +105,16 @@ func (s *Service) Ingest(ctx context.Context, in models.RawAssetInput) (IngestRe
 		return IngestResult{}, fmt.Errorf("discover: no adapter for kind %q", in.Kind)
 	}
 
-	usedAI := false
-	var result models.NormalizationResult
-	if gate.Accept(partial) {
-		result = merge.Results(partial, nil)
-		s.Log.Info("discover deterministic accept", "serial", result.Asset.Serial)
-	} else {
-		if s.Reconciler == nil {
-			return IngestResult{}, fmt.Errorf("discover: AI required but reconciler not configured")
-		}
-		redacted := redact.Map(in.RedfishJSON)
-		if kind == "csv" {
-			// lift csv into map for redaction surface
-			m := map[string]any{}
-			for k, v := range in.CSVRow {
-				m[k] = v
-			}
-			redacted = redact.Map(m)
-		}
-		aiRes, err := s.Reconciler.ReconcileAsset(ctx, reconcile.ReconcileAssetInput{
-			RedactedRaw:    redacted,
-			Partial:        &partial.Asset,
-			PartialSources: partial.Confidences,
-		})
-		if err != nil {
-			return IngestResult{}, err
-		}
-		usedAI = true
-		result = merge.Results(partial, &aiRes)
-		s.Log.Info("discover ai reconcile", "serial", result.Asset.Serial, "needs_review", result.NeedsReview)
+	result := merge.Results(partial, nil)
+	if !gate.Accept(partial) {
+		result.NeedsReview = true
 	}
+	s.Log.Info("discover deterministic ingest", "serial", result.Asset.Serial, "needs_review", result.NeedsReview)
 
-	return s.finalize(ctx, in, result, usedAI)
+	return s.finalize(ctx, in, result)
 }
 
-func (s *Service) ingestPhoto(ctx context.Context, in models.RawAssetInput) (IngestResult, error) {
-	if s.Reconciler == nil {
-		return IngestResult{}, fmt.Errorf("discover: photo path requires AI reconciler")
-	}
-	raw, err := base64.StdEncoding.DecodeString(in.PhotoBase64)
-	if err != nil {
-		raw, err = base64.RawStdEncoding.DecodeString(in.PhotoBase64)
-		if err != nil {
-			return IngestResult{}, fmt.Errorf("discover: photo_base64: %w", err)
-		}
-	}
-	if len(raw) > 4<<20 {
-		return IngestResult{}, fmt.Errorf("discover: photo exceeds 4 MiB")
-	}
-	media := "image/jpeg"
-	if len(raw) >= 8 && string(raw[1:4]) == "PNG" {
-		media = "image/png"
-	}
-	aiRes, err := s.Reconciler.ReconcileAssetPhoto(ctx, reconcile.ReconcilePhotoInput{
-		Image:     raw,
-		MediaType: media,
-		BMCIP:     in.BMCIP,
-	})
-	if err != nil {
-		return IngestResult{}, err
-	}
-	result := merge.Results(adapters.Partial{}, &aiRes)
-	return s.finalize(ctx, in, result, true)
-}
-
-func (s *Service) finalize(ctx context.Context, in models.RawAssetInput, result models.NormalizationResult, usedAI bool) (IngestResult, error) {
+func (s *Service) finalize(ctx context.Context, in models.RawAssetInput, result models.NormalizationResult) (IngestResult, error) {
 	// Stash BMC credentials if provided.
 	if in.BMCUsername != "" || in.BMCPassword != "" {
 		if s.Secrets == nil {
@@ -235,7 +161,6 @@ func (s *Service) finalize(ctx context.Context, in models.RawAssetInput, result 
 		Asset:       result.Asset,
 		Confidences: result.Confidences,
 		NeedsReview: result.NeedsReview,
-		UsedAI:      usedAI,
 	}, nil
 }
 

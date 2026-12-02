@@ -25,10 +25,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/core/ai"
-	"github.com/mattcburns/shoal/internal/core/fewshot"
-	"github.com/mattcburns/shoal/internal/core/ocr"
-	"github.com/mattcburns/shoal/internal/core/reconcile"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
@@ -203,34 +199,10 @@ func cmdServe(args []string) int {
 	ctx, stop := notifyContext(context.Background())
 	defer stop()
 
-	// Discover + optional AI / few-shot learning.
-	var fsStore fewshot.Store
-	var rec reconcile.Reconciler
-	var ocrSvc *ocr.Service
-	if cfg.FewShotDir != "" {
-		if st, err := fewshot.NewFileStore(cfg.FewShotDir); err != nil {
-			log.Warn("fewshot store unavailable", "err", err.Error())
-		} else {
-			fsStore = st
-			log.Info("fewshot learning enabled", "dir", cfg.FewShotDir)
-		}
-	}
-	if llm, err := ai.NewFromConfig(cfg); err != nil {
-		log.Warn("ai client not configured", "err", err.Error())
-	} else if llm != nil {
-		r, err := reconcile.NewWithFewShot(llm, log, fsStore)
-		if err != nil {
-			log.Warn("reconciler init failed", "err", err.Error())
-		} else {
-			rec = r
-		}
-		if o, oerr := ocr.New(llm, log); oerr == nil {
-			ocrSvc = o
-		}
-	}
-	disc := discover.NewWithFewShot(log, rec, secretBackend, dirStore, fsStore)
+	// Deterministic discovery service.
+	disc := discover.New(log, secretBackend, dirStore)
 	srvAPI.WithDiscover(disc)
-	log.Info("discover API enabled", "ai", rec != nil)
+	log.Info("discover API enabled")
 
 	virtISOs := api.NewVirtualISORegistry()
 	imgPuller := openImagePuller(cfg)
@@ -270,7 +242,6 @@ func cmdServe(args []string) int {
 		Secrets:            secretBackend,
 		Directory:          dirStore,
 		NewBMC:             redfish.NewBMC,
-		OCRService:         ocrSvc,
 		VirtualISOs:        virtISOs,
 		ImagePuller:        imgPuller,
 		ISOBaseURL:         cfg.ISOBaseURL,
@@ -376,9 +347,6 @@ func cmdServe(args []string) int {
 			poller.Watching = primKernel
 		}
 		poller.EventLog = evStore
-		if rec != nil {
-			poller.Events = rec
-		}
 		seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend)
 		go func() {
 			ticker := time.NewTicker(30 * time.Second)

@@ -287,10 +287,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "console.screenshot",
 			Group:      "console",
-			CLI:        "shoal console screenshot -job <job_id> [-kind <current|last_crash>] [-ocr] [-json]",
+			CLI:        "shoal console screenshot -job <job_id> [-kind <current|last_crash>] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/console/screenshot",
-			Summary:    "Capture a BMC virtual KVM frame into blobstore (and optionally run vision OCR when serial is silent).",
+			Summary:    "Capture a BMC virtual KVM frame into blobstore.",
 		},
 		{
 			Name:         "guest.boot-live",
@@ -372,10 +372,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "verify.boot-evidence",
 			Group:      "verify",
-			CLI:        "shoal verify boot-evidence -job <job_id> [-sol-pattern <regex>] [-kvm-ocr <regex>] [-json]",
+			CLI:        "shoal verify boot-evidence -job <job_id> [-sol-pattern <regex>] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/verify/boot-evidence",
-			Summary:    "Verify out-of-band target OS boot evidence via SOL console markers/banners and/or BMC KVM screenshot vision OCR (with VerifierProvider seam for future network probes).",
+			Summary:    "Verify out-of-band target OS boot evidence via SOL console markers/banners (with VerifierProvider seam for custom probes).",
 		},
 		{
 			Name:       "guidance.match",

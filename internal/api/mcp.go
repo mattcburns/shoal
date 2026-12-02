@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,15 +66,25 @@ type mcpTool struct {
 	handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
-type mcpTextContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+type mcpContentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// mcpImageToolResponse lets an MCP tool handler return both structured JSON
+// metadata (text + structuredContent) and a raw MCP image content block.
+type mcpImageToolResponse struct {
+	Metadata any
+	Data     []byte
+	MimeType string
 }
 
 type mcpCallToolResult struct {
-	Content           []mcpTextContent `json:"content"`
-	StructuredContent any              `json:"structuredContent,omitempty"`
-	IsError           bool             `json:"isError"`
+	Content           []mcpContentBlock `json:"content"`
+	StructuredContent any               `json:"structuredContent,omitempty"`
+	IsError           bool              `json:"isError"`
 }
 
 type mcpResource struct {
@@ -298,6 +309,33 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 
+	if imgRes, ok := res.(mcpImageToolResponse); ok {
+		redacted := mcpRedactValue(imgRes.Metadata)
+		compact, err := json.Marshal(redacted)
+		if err != nil {
+			writeJSONRPCResult(w, req.ID, mcpErrorResult("internal_error", "encode tool result: "+err.Error()))
+			return
+		}
+		blocks := []mcpContentBlock{{Type: "text", Text: string(compact)}}
+		if len(imgRes.Data) > 0 {
+			mt := strings.TrimSpace(imgRes.MimeType)
+			if mt == "" {
+				mt = "image/png"
+			}
+			blocks = append(blocks, mcpContentBlock{
+				Type:     "image",
+				Data:     base64.StdEncoding.EncodeToString(imgRes.Data),
+				MimeType: mt,
+			})
+		}
+		writeJSONRPCResult(w, req.ID, mcpCallToolResult{
+			Content:           blocks,
+			StructuredContent: redacted,
+			IsError:           false,
+		})
+		return
+	}
+
 	redacted := mcpRedactValue(res)
 	compact, err := json.Marshal(redacted)
 	if err != nil {
@@ -305,7 +343,7 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 	writeJSONRPCResult(w, req.ID, mcpCallToolResult{
-		Content:           []mcpTextContent{{Type: "text", Text: string(compact)}},
+		Content:           []mcpContentBlock{{Type: "text", Text: string(compact)}},
 		StructuredContent: redacted,
 		IsError:           false,
 	})
@@ -318,7 +356,7 @@ func mcpErrorResult(code, msg string) mcpCallToolResult {
 	}
 	compact, _ := json.Marshal(obj)
 	return mcpCallToolResult{
-		Content:           []mcpTextContent{{Type: "text", Text: string(compact)}},
+		Content:           []mcpContentBlock{{Type: "text", Text: string(compact)}},
 		StructuredContent: obj,
 		IsError:           true,
 	}

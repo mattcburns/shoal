@@ -227,7 +227,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal console read -job <id> [-since-offset <B>] [-tail <N>]` | `GET /v1/agent/jobs/{id}/console/read` | Read ANSI-sanitized SOL output (`next_offset` cursor for incremental polling). |
 | `shoal console expect -job <id> -pattern <re>... [-error-pattern <re>...] [-stall-timeout 2m] [-timeout 5m]` | `POST /v1/agent/jobs/{id}/console/expect` | Block until regex matches live SOL output or error/stall triggers. |
 | `shoal console send -job <id> [-text "..." \| -key ENTER\|ESC\|F1..F12\|CTRL_C...]` | `POST /v1/agent/jobs/{id}/console/send` | Send raw text or VT100/ANSI key sequences over full-duplex SOL. |
-| `shoal console screenshot -job <id> [-kind current\|last_crash] [-ocr]` | `POST /v1/agent/jobs/{id}/console/screenshot` | Capture BMC KVM frame into `blobstore` with optional AI vision OCR analysis. |
+| `shoal console screenshot -job <id> [-kind current\|last_crash]` | `POST /v1/agent/jobs/{id}/console/screenshot` | Capture raw BMC KVM frame into `blobstore`. |
 
 ### 4.7 `verify` & `guidance` — OOB Verification Receipts & Knowledge Store
 | CLI Command | HTTP Endpoint | Summary |
@@ -235,7 +235,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal verify bmc-hygiene -job <id>` | `POST /v1/agent/jobs/{id}/verify/bmc-hygiene` | **Required before `job complete`:** Assert `VirtualMedia` ejected, `BootSourceOverride` cleared, and 0 critical SEL alerts (`oob.bmc_hygiene`). |
 | `shoal verify redfish -job <id> -path <uri> -expect <dot.path=val>...` | `POST /v1/agent/jobs/{id}/verify/redfish` | Assert live Redfish JSON fields (`oob.redfish`). |
 | `shoal verify inband -job <id> -check <kind:path[:expect]>...` | `POST /v1/agent/jobs/{id}/verify/inband` | Pre-reboot guest checks (`oob.inband_guest`): `gpt_or_mbr`, `partlabel_exists`, `file_exists`, `file_sha256`, `file_contains`, `json_valid`, `cmd_zero`. |
-| `shoal verify boot-evidence -job <id> [-sol-pattern <re>] [-kvm-ocr <re>]` | `POST /v1/agent/jobs/{id}/verify/boot-evidence` | Assert installed OS booted via SOL pattern (`oob.sol`) or BMC KVM screenshot OCR (`oob.kvm`). |
+| `shoal verify boot-evidence -job <id> [-sol-pattern <re>]` | `POST /v1/agent/jobs/{id}/verify/boot-evidence` | Assert installed OS booted via SOL pattern (`oob.sol`). |
 | `shoal guidance match -job <id>` / `shoal guidance search [-query "..."] [-tags ...]` / `shoal guidance get -id <id>` | `GET /v1/agent/jobs/{id}/guidance`<br>`GET /v1/agent/guidance[/{id}]` | Match or search Markdown quirks & runbooks in `$SHOAL_DATA_DIR/knowledge/`. |
 | `shoal guidance save -job <id> -kind <quirk\|runbook> -id <slug> [-title "..."] -tags <csv> [-body "..." \| -file <p> \| -stdin]` | `POST /v1/agent/guidance` | Save secret-redacted quirk or verification-gated runbook. |
 | `shoal guidance feedback -id <id> [-job <id>] -outcome <helped\|outdated> [-note "..."]` | `POST /v1/agent/guidance/{id}/feedback` | Increment `verified_count` (`helped`) or mark guidance `outdated`. |

@@ -15,7 +15,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/core/reconcile"
 )
 
 // Default idle vs watch-elevated intervals (serve overrides from SHOAL_POLL_*).
@@ -44,11 +43,9 @@ type WatchChecker interface {
 
 // Poller reads SEL/sensors via Redfish and writes telemetry.
 type Poller struct {
-	Log    *slog.Logger
-	Store  telemetry.Store
-	NewBMC redfish.Factory
-	// Events is optional Core reconciler; when nil, deterministic normalizeSELEntry is used.
-	Events   reconcile.Reconciler
+	Log      *slog.Logger
+	Store    telemetry.Store
+	NewBMC   redfish.Factory
 	EventLog eventlog.Store
 	Watching WatchChecker
 
@@ -452,27 +449,7 @@ func invalidatePollSecret(t Target) {
 	inv.Invalidate(ref)
 }
 
-func (p *Poller) normalizeSEL(ctx context.Context, deviceID string, e redfish.SELEntry) (models.NormalizedEvent, error) {
-	if p.Events != nil {
-		raw := map[string]any{
-			"severity":    e.Severity,
-			"entry_type":  e.EntryType,
-			"sensor_type": e.SensorType,
-			"log_service": e.LogService,
-			"odata_id":    e.ODataID,
-		}
-		msg := e.Message
-		if msg == "" {
-			msg = e.ID
-		}
-		return p.Events.ReconcileEvent(ctx, models.RawEventInput{
-			DeviceID:  deviceID,
-			Source:    "sel",
-			Timestamp: e.Created,
-			Message:   msg,
-			Raw:       raw,
-		})
-	}
+func (p *Poller) normalizeSEL(_ context.Context, deviceID string, e redfish.SELEntry) (models.NormalizedEvent, error) {
 	return normalizeSELEntry(deviceID, e), nil
 }
 

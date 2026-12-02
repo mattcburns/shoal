@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
-// registerMCPTools registers the 16 curated MCP tools defined in Appendix A.
+// registerMCPTools registers the 17 curated MCP tools.
 func (s *Server) registerMCPTools() {
 	overlayItemSchema := map[string]any{
 		"type": "object",
@@ -361,6 +362,22 @@ func (s *Server) registerMCPTools() {
 			"additionalProperties": false,
 		},
 		handler: s.mcpVerify,
+	})
+
+	// 17. console_screenshot
+	s.registerMCPTool(mcpTool{
+		Name:        "console_screenshot",
+		Description: "Capture a raw BMC virtual KVM screenshot into blobstore and return both metadata and the raw PNG/JPEG image block.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"job_id": map[string]any{"type": "string"},
+				"kind":   map[string]any{"type": "string", "enum": []string{"current", "last_crash"}},
+			},
+			"required":             []string{"job_id"},
+			"additionalProperties": false,
+		},
+		handler: s.mcpConsoleScreenshot,
 	})
 }
 
@@ -988,4 +1005,37 @@ func (s *Server) mcpVerify(ctx context.Context, args map[string]any) (any, error
 	default:
 		return nil, fmt.Errorf("%w: unknown verify action %q", primitives.ErrValidation, action)
 	}
+}
+
+func (s *Server) mcpConsoleScreenshot(ctx context.Context, args map[string]any) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("primitives kernel not configured")
+	}
+	jobID := mcpStr(args, "job_id")
+	kind := redfish.ScreenshotKind(mcpStr(args, "kind"))
+	res, err := s.primitives.ConsoleScreenshot(ctx, jobID, kind)
+	if err != nil {
+		return nil, err
+	}
+	var imgBytes []byte
+	if res.Blob.ID != "" {
+		src, rerr := s.primitives.Blobs().Resolve(res.Blob.ID)
+		if rerr != nil {
+			return nil, fmt.Errorf("resolve screenshot blob: %w", rerr)
+		}
+		if len(src.RAMData) > 0 {
+			imgBytes = src.RAMData
+		} else if src.DiskPath != "" {
+			b, rerr := os.ReadFile(src.DiskPath)
+			if rerr != nil {
+				return nil, fmt.Errorf("read screenshot blob: %w", rerr)
+			}
+			imgBytes = b
+		}
+	}
+	return mcpImageToolResponse{
+		Metadata: res,
+		Data:     imgBytes,
+		MimeType: res.MediaType,
+	}, nil
 }

@@ -32,7 +32,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/seediso"
-	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -61,7 +60,6 @@ type KernelOptions struct {
 	NewBMC             redfish.Factory
 	ProbeLogin         func(ctx context.Context, cfg redfish.Config, accountURI string) error
 	NewSOLTransport    func(models.WatchSession) sol.Transport
-	OCRService         *ocr.Service
 	VirtualISOs        ReadObservedVirtualISORegistrar
 	ImagePuller        ImagePuller
 	ISOBaseURL         string // e.g. "http://192.168.1.10:8088/iso"
@@ -125,7 +123,6 @@ type Kernel struct {
 	probeLogin      func(ctx context.Context, cfg redfish.Config, accountURI string) error
 	rotateBackoffs  []time.Duration
 	newSOLTransport func(models.WatchSession) sol.Transport
-	ocrSvc          *ocr.Service
 	virtualISOs     ReadObservedVirtualISORegistrar
 	imagePuller     ImagePuller
 	isoBaseURL      string
@@ -213,7 +210,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		probeLogin:      probeLogin,
 		rotateBackoffs:  defaultRotateBackoffs,
 		newSOLTransport: opts.NewSOLTransport,
-		ocrSvc:          opts.OCRService,
 		virtualISOs:     opts.VirtualISOs,
 		imagePuller:     opts.ImagePuller,
 		isoBaseURL:      strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
@@ -240,7 +236,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if jobsDir != "" {
 		k.loadJobs()
 	}
-	k.RegisterVerifier(&kvmOCRVerifier{k: k})
 	return k, nil
 }
 

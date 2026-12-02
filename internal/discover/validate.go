@@ -20,10 +20,6 @@ func RawAssetInput(in models.RawAssetInput) error {
 		if len(in.CSVRow) == 0 {
 			return fmt.Errorf("validate: csv_row payload is required")
 		}
-	case "photo":
-		if strings.TrimSpace(in.PhotoBase64) == "" {
-			return fmt.Errorf("validate: photo_base64 payload is required")
-		}
 	default:
 		return fmt.Errorf("validate: unknown raw asset kind %q", in.Kind)
 	}

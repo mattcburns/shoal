@@ -15,11 +15,10 @@ Shoal is an **AI-native bare-metal management platform and capability kernel** s
 - `internal/agent/` — `shoal-guestd` RPC protocol (`GuestHello`, `GuestRPCRequest`, `GuestRPCResponse`) and sysfs hardware tag discovery.
 - `internal/api/` — HTTP server, auth middleware, REST endpoints, `/iso/*` Range & VirtualISO server, `/metrics`, `/readyz`, `/v1/admin/drain`.
 - `internal/cli/` — CLI command handlers mirroring `/v1/*`.
-- `internal/discover/` — Live Redfish BMC probing, deterministic/AI ingestion, and confirmation pipeline.
-- `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), status aggregator, and KVM screenshot OCR.
-- `internal/core/` — Optional AI provider clients (`ai/`: Ollama / OpenAI-compatible), `fewshot`, `ocr`, and `reconcile`.
+- `internal/discover/` — Live Redfish BMC probing and deterministic ingestion pipeline.
+- `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), and status aggregator.
 - `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `validate`.
-- `prompts/` — Embedded AI prompts, few-shot seeds, and JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
+- `prompts/` — Embedded JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
 - `live-image/` — `shoal-live` ISO build assets.
 - `packaging/` & `scripts/install.sh` — `systemd` unit (`shoal.service`), environment template, and release installer script.
 - `lab/ansible/` — Local KVM + `sushy-tools` + `otel-lgtm` test lab.
@@ -80,5 +79,5 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
   - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `redfish.push-firmware`, `wait-task`, `Bios/Settings`, `redfish.rotate-password`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows.
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` per-ref `<ref>.enc`), `redfish.rotate-password`, and JSONL retention pruning.
-  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 curated tools + 4 resource templates) and `shoal mcp` stdio bridge.
+  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (17 curated tools + 4 resource templates) and `shoal mcp` stdio bridge.
   - `inband-http-transport.md` — Optional native TLS, in-band HTTPS `shoal-guestd` transport (`/v1/guest/*`, `blob://` streaming, static/DHCP/VLAN `GuestNetConfig`), and BYO-iPXE netboot (`/v1/boot/*`).

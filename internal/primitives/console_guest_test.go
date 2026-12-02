@@ -137,7 +137,7 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 	}
 
 	// 4. ConsoleScreenshot stores PNG in blobstore!
-	shotRes, err := kern.ConsoleScreenshot(ctx, jobID, redfish.ScreenshotCurrent, false)
+	shotRes, err := kern.ConsoleScreenshot(ctx, jobID, redfish.ScreenshotCurrent)
 	if err != nil || shotRes.Blob.ID == "" {
 		t.Fatalf("ConsoleScreenshot failed: %+v err=%v", shotRes, err)
 	}

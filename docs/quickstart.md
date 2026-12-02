@@ -188,30 +188,3 @@ curl -s http://localhost:8088/v1/agent/jobs/<job_id>/trace
 
 ### Testing Without Physical Hardware (`lab/`)
 If you have an Ubuntu 24.04 KVM server, see **[lab/README.md](../lab/README.md)** to converge a 5-node UEFI/Secure Boot/NVMe/SCSI KVM + `sushy-tools` + local OCI/S3/OTel bare-metal testbed via Ansible (`-serial-target 127.0.0.1:4401`), including **Windows PowerShell SSH port-forwarding** and native `shoal.exe` examples.
-
----
-
-## 6. Optional: Enable AI Asset Reconciliation & Failure-Screen OCR
-
-All AI features use pure-Go `net/http` clients (no external SDKs):
-
-**Local Ollama:**
-```bash
-export SHOAL_AI_PROVIDER=ollama
-export SHOAL_OLLAMA_URL=http://localhost:11434
-export SHOAL_AI_MODEL=llama3.2:3b
-export SHOAL_AI_VISION_MODEL=llama3.2-vision:11b
-```
-
-**Cloud OpenAI-compatible:**
-```bash
-export SHOAL_AI_PROVIDER=cloud
-export SHOAL_CLOUD_AI_BASE_URL=https://api.openai.com/v1
-export SHOAL_CLOUD_AI_API_KEY=sk-...
-export SHOAL_AI_MODEL=gpt-4o-mini
-export SHOAL_AI_VISION_MODEL=gpt-4o
-```
-
-Once configured, you can run:
-- `shoal discover ingest -kind photo -file rack-label.jpg` (vision asset ingest)
-- `shoal observe ocr -device-id <id> -bmc-url https://...` or `shoal console screenshot -job <job_id> -ocr` (Redfish screenshot capture + failure-screen OCR)

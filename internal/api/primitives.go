@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +56,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
 
 	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
+	s.mux.HandleFunc("GET /v1/agent/blobs/{id}", s.handleAgentBlobGet)
 	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
 	s.mux.HandleFunc("POST /v1/agent/blobs/fetch", s.handleAgentBlobFetch)
 	s.mux.HandleFunc("POST /v1/agent/blobs/pull-oci", s.handleAgentBlobPullOCI)
@@ -533,6 +537,49 @@ func (s *Server) handleAgentBlobList(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) handleAgentBlobGet(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "blob id is required", "code": "validation_error"})
+		return
+	}
+	src, err := k.Blobs().Resolve(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
+		return
+	}
+	if src.Meta.EphemeralRAM {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "ephemeral/secret RAM blobs cannot be downloaded over REST",
+			"code":  "policy_blocked",
+		})
+		return
+	}
+	f, err := os.Open(src.DiskPath)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "blob backing file unavailable", "code": "not_found"})
+		return
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "stat blob: " + err.Error(), "code": "internal_error"})
+		return
+	}
+	ct := mime.TypeByExtension(filepath.Ext(src.Meta.Filename))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, src.Meta.Filename, st.ModTime(), f)
+}
+
 func (s *Server) handleAgentBlobPut(w http.ResponseWriter, r *http.Request) {
 	k := s.requireKernel(w)
 	if k == nil {
@@ -815,11 +862,10 @@ func (s *Server) handleAgentConsoleScreenshot(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		Kind   string `json:"kind"`
-		RunOCR bool   `json:"run_ocr"`
+		Kind string `json:"kind"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	res, err := k.ConsoleScreenshot(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind), body.RunOCR)
+	res, err := k.ConsoleScreenshot(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind))
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

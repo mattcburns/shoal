@@ -3,7 +3,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -354,7 +356,7 @@ func newFullMCPTestEnv(t *testing.T, bmcURL, initPass string) (*Server, *primiti
 	return srv, k, bs, ts
 }
 
-func TestMCPToolsListExact16AndNoPasswordFields(t *testing.T) {
+func TestMCPToolsListExact17AndNoPasswordFields(t *testing.T) {
 	bmc, _ := newFakeRedfishBMC(t, "InitialBMCPass!99")
 	_, _, _, ts := newFullMCPTestEnv(t, bmc.URL, "InitialBMCPass!99")
 
@@ -385,6 +387,7 @@ func TestMCPToolsListExact16AndNoPasswordFields(t *testing.T) {
 		"guest_boot_live",
 		"guest_rpc",
 		"verify",
+		"console_screenshot",
 	}
 	if len(out.Result.Tools) != len(wantTools) {
 		t.Fatalf("tools/list count = %d, want %d", len(out.Result.Tools), len(wantTools))
@@ -702,4 +705,143 @@ func TestMCPToolsRedfishAll4ActionsBlobMediaGuestAndVerifyValidation(t *testing.
 		t.Fatalf("job_cancel = %+v", cancelRes)
 	}
 	_ = time.Second
+}
+
+func TestMCPConsoleScreenshotAndBlobDownload(t *testing.T) {
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+		0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+		0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+
+	fakeBMC := redfish.NewFake()
+	fakeBMC.Screenshot = &redfish.Screenshot{
+		Vendor:    redfish.VendorDell,
+		MediaType: "image/png",
+		Image:     tinyPNG,
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := directory.NewMemory()
+	_, _ = dir.UpsertDevice(context.Background(), models.DeviceIdentity{
+		ID:             "shot-node",
+		Name:           "shot-node",
+		Serial:         "SN-SHOT",
+		BMCIP:          "10.0.0.55",
+		LifecycleState: models.StateManageable,
+	})
+	bs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("blobstore.New: %v", err)
+	}
+	kern, err := primitives.NewKernel(primitives.KernelOptions{
+		Log:       log,
+		JobsDir:   t.TempDir(),
+		Events:    eventlog.NewMemoryStore(64),
+		Blobs:     bs,
+		Directory: dir,
+		NewBMC:    func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewKernel: %v", err)
+	}
+
+	srv := New(config.Config{}, log)
+	srv.WithDirectory(dir).WithPrimitives(kern)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Start a job via MCP.
+	startRes, _ := callMCPTool(t, ts.URL, "job_start", map[string]any{
+		"device_id":    "shot-node",
+		"bmc_endpoint": "https://10.0.0.55",
+		"intent":       "inspect screen",
+	})
+	if startRes.IsError {
+		t.Fatalf("job_start: %+v", startRes)
+	}
+	jobID := startRes.StructuredContent.(map[string]any)["job"].(map[string]any)["job_id"].(string)
+
+	// Call MCP console_screenshot and verify text + image blocks.
+	shotRes, _ := callMCPTool(t, ts.URL, "console_screenshot", map[string]any{
+		"job_id": jobID,
+		"kind":   "current",
+	})
+	if shotRes.IsError {
+		t.Fatalf("console_screenshot error: %+v", shotRes)
+	}
+	if len(shotRes.Content) != 2 {
+		t.Fatalf("expected 2 content blocks (text + image), got %d: %+v", len(shotRes.Content), shotRes.Content)
+	}
+	if shotRes.Content[0].Type != "text" {
+		t.Fatalf("content[0].type = %q, want text", shotRes.Content[0].Type)
+	}
+	if shotRes.Content[1].Type != "image" || shotRes.Content[1].MimeType != "image/png" {
+		t.Fatalf("content[1] = %+v, want image/png", shotRes.Content[1])
+	}
+	decoded, err := base64.StdEncoding.DecodeString(shotRes.Content[1].Data)
+	if err != nil {
+		t.Fatalf("decode image base64: %v", err)
+	}
+	if !bytes.Equal(decoded, tinyPNG) {
+		t.Fatalf("decoded PNG mismatch: got %d bytes, want %d", len(decoded), len(tinyPNG))
+	}
+
+	blobID := shotRes.StructuredContent.(map[string]any)["blob"].(map[string]any)["blob_id"].(string)
+
+	// Download the same screenshot blob over REST GET /v1/agent/blobs/{id}.
+	resp, err := http.Get(ts.URL + "/v1/agent/blobs/" + blobID)
+	if err != nil {
+		t.Fatalf("GET blob: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET blob status = %d, want 200 (body=%s)", resp.StatusCode, string(gotBytes))
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/png") {
+		t.Fatalf("Content-Type = %q, want image/png", ct)
+	}
+	if !bytes.Equal(gotBytes, tinyPNG) {
+		t.Fatalf("REST blob bytes mismatch: got %d bytes, want %d", len(gotBytes), len(tinyPNG))
+	}
+
+	// Secret RAM blobs must be rejected with 403 Forbidden.
+	secretMeta, err := bs.Put(context.Background(), blobstore.PutRequest{
+		JobID:    jobID,
+		Filename: "secret.txt",
+		Data:     []byte("top-secret-value"),
+		Secret:   true,
+	})
+	if err != nil {
+		t.Fatalf("Put secret blob: %v", err)
+	}
+	sResp, err := http.Get(ts.URL + "/v1/agent/blobs/" + secretMeta.ID)
+	if err != nil {
+		t.Fatalf("GET secret blob: %v", err)
+	}
+	sBody, _ := io.ReadAll(sResp.Body)
+	_ = sResp.Body.Close()
+	if sResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET secret blob status = %d, want 403 (body=%s)", sResp.StatusCode, string(sBody))
+	}
+	if strings.Contains(string(sBody), "top-secret-value") {
+		t.Fatalf("secret leaked in response body")
+	}
+
+	// Unknown blob returns 404.
+	nfResp, err := http.Get(ts.URL + "/v1/agent/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")
+	if err != nil {
+		t.Fatalf("GET unknown blob: %v", err)
+	}
+	_ = nfResp.Body.Close()
+	if nfResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET unknown blob status = %d, want 404", nfResp.StatusCode)
+	}
 }
