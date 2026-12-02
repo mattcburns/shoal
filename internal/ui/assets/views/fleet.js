@@ -261,7 +261,11 @@ export function mountFleet(container, _params, ctx) {
           el(
             "td",
             null,
-            el("div", { style: "font-weight:600;", text: d.name || d.id || "—" }),
+            el("a", {
+              href: `#/devices/${encodeURIComponent(idKey)}`,
+              style: "font-weight:600;",
+              text: d.name || d.id || "—",
+            }),
             el("div", { className: "muted mono", text: d.serial || d.id || "" })
           ),
           el(

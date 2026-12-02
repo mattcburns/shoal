@@ -96,12 +96,6 @@ lab_shoal_http_addr: "{{ lab_shoal_http_ip }}:{{ lab_shoal_http_port }}"
 lab_shoal_iso_base_url: "http://{{ lab_shoal_http_ip }}:{{ lab_shoal_http_port }}/iso"
 lab_live_image_flavor: containers   # containers (Debian glibc + podman) | slim
 
-# Optional: Loopback-only Mission Control Demo UI (`shoal-demo-ui.service`)
-# Enable via `-e lab_enable_demo_ui=true` or `lab/ansible/playbooks/demo-ui.yml`.
-lab_enable_demo_ui: false
-lab_demo_ui_bind_ip: 127.0.0.1
-lab_demo_ui_port: 8090
-
 # --- 6. Seeded Test Media & Mock OCI Hardware Action --------------------------
 # Enabled by default so vendor ISO overlays (media.compose-iso) and live-image
 # streaming (guest.boot-live, guest.stream-image, >4 GiB ISO9660 Level 3

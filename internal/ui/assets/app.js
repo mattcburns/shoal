@@ -5,7 +5,10 @@ import { eventStream } from "./events.js";
 import { showTokenModal, showToast } from "./components/modal.js";
 import { mountFleet } from "./views/fleet.js";
 import { mountJobsList, mountJobDetail } from "./views/job.js";
+import { mountDeviceDetail } from "./views/device.js";
+import { mountLibrary } from "./views/library.js";
 import { mountEvents } from "./views/events.js";
+import { mountDemo } from "./views/demo.js";
 
 const state = {
   config: { version: "dev", auth_required: false, readonly: false, demo_enabled: false },
@@ -32,14 +35,23 @@ function parseRoute() {
   if (parts.length === 0 || parts[0] === "fleet") {
     return { nav: "fleet", mount: mountFleet, params: {} };
   }
+  if (parts[0] === "devices" && parts[1]) {
+    return { nav: "fleet", mount: mountDeviceDetail, params: { id: decodeURIComponent(parts[1]) } };
+  }
   if (parts[0] === "jobs" && parts[1]) {
     return { nav: "jobs", mount: mountJobDetail, params: { id: decodeURIComponent(parts[1]) } };
   }
   if (parts[0] === "jobs") {
     return { nav: "jobs", mount: mountJobsList, params: {} };
   }
+  if (parts[0] === "library") {
+    return { nav: "library", mount: mountLibrary, params: {} };
+  }
   if (parts[0] === "events") {
     return { nav: "events", mount: mountEvents, params: {} };
+  }
+  if (parts[0] === "demo") {
+    return { nav: "demo", mount: mountDemo, params: {} };
   }
   return { nav: "fleet", mount: mountFleet, params: {} };
 }
@@ -106,6 +118,9 @@ async function init() {
 
   const roEl = document.getElementById("readonly-badge");
   if (roEl) roEl.classList.toggle("hidden", !state.config.readonly);
+
+  const demoNav = document.getElementById("demo-nav-link");
+  if (demoNav) demoNav.classList.toggle("hidden", !(state.config.demo_enabled && !state.config.readonly));
 
   const lockBtn = document.getElementById("lock-btn");
   if (lockBtn) {

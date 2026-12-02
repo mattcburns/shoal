@@ -55,7 +55,18 @@ func TestMountServesShellConfigAndAssets(t *testing.T) {
 	}
 
 	// Static ES modules & CSS are served under /ui/.
-	for _, asset := range []string{"/ui/app.js", "/ui/styles.css", "/ui/api.js", "/ui/events.js", "/ui/views/fleet.js", "/ui/views/job.js", "/ui/views/events.js"} {
+	for _, asset := range []string{
+		"/ui/app.js",
+		"/ui/styles.css",
+		"/ui/api.js",
+		"/ui/events.js",
+		"/ui/views/fleet.js",
+		"/ui/views/job.js",
+		"/ui/views/device.js",
+		"/ui/views/library.js",
+		"/ui/views/events.js",
+		"/ui/views/demo.js",
+	} {
 		rr = httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, asset, nil))
 		if rr.Code != http.StatusOK {

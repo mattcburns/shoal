@@ -1,0 +1,77 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "fault-broken-fstab",
+  "version": "1.0.0",
+  "title": "Inject Broken /etc/fstab (Systemd Emergency Mode)",
+  "description": "Ensures Ubuntu 24.04 is installed on the target node (streaming it from the local cloud image if blank), appends a non-existent UUID mount to /etc/fstab with x-systemd.device-timeout=5s, ejects VirtualMedia, and reboots into systemd emergency mode on SOL for AI agent rescue demos.",
+  "tags": ["fault-injection", "demo", "os:ubuntu", "rescue"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "image_src": {
+      "type": "string",
+      "default": "ubuntu-24.04-cloudimg-amd64.raw.gz",
+      "description": "Local ISO dir filename or URL of Ubuntu 24.04 cloud raw.gz image."
+    },
+    "hostname": {
+      "type": "string",
+      "default": "shoal-fault-node",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "Hostname written to NoCloud CIDATA if provisioning a blank disk."
+    }
+  },
+  "steps": [
+    {
+      "id": "fetch-os",
+      "title": "Resolve Ubuntu 24.04 cloud image artifact",
+      "primitive": "blob.fetch",
+      "with": { "source": "{{param.image_src}}" },
+      "register": { "os_blob": "$.blob.blob_id" }
+    },
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-guestd with Ubuntu image overlay",
+      "primitive": "guest.boot-live",
+      "with": {
+        "overlays": [
+          { "iso_path": "images/os.raw.gz", "blob_id": "{{var.os_blob}}" }
+        ],
+        "timeout": "3m"
+      }
+    },
+    {
+      "id": "inject-fstab",
+      "title": "Ensure Ubuntu rootfs exists and inject broken /etc/fstab UUID",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": [
+          "-ceu",
+          "TARGET_DISK=$(lsblk -dnbo PATH,TYPE | awk '$2==\"disk\"{print $1}' | head -n1); ROOT_PART=$(blkid -L cloudimg-rootfs 2>/dev/null || true); if [ -z \"$ROOT_PART\" ]; then gzip -dc /cdrom/images/os.raw.gz | dd of=\"$TARGET_DISK\" bs=4M conv=fsync status=none; sgdisk -e \"$TARGET_DISK\"; sgdisk -n 0:-32M:0 -t 0:0700 -c 0:CIDATA \"$TARGET_DISK\"; partprobe \"$TARGET_DISK\" || true; sleep 1; CIDATA_PART=$(lsblk -dnpo PATH,PARTLABEL \"$TARGET_DISK\" | awk '$2==\"CIDATA\"{print $1}' | tail -n1); mkfs.vfat -F 32 -n CIDATA \"$CIDATA_PART\"; mkdir -p /mnt/cidata; mount \"$CIDATA_PART\" /mnt/cidata; printf 'instance-id: %s-01\\nlocal-hostname: %s\\n' '{{param.hostname}}' '{{param.hostname}}' >/mnt/cidata/meta-data; printf '#cloud-config\\nssh_pwauth: false\\n' >/mnt/cidata/user-data; printf 'version: 2\\nethernets:\\n  all-nics:\\n    match:\\n      name: \"en*\"\\n    dhcp4: true\\n    optional: true\\n' >/mnt/cidata/network-config; sync; umount /mnt/cidata; ROOT_PART=$(blkid -L cloudimg-rootfs); fi; mkdir -p /mnt/target; mount \"$ROOT_PART\" /mnt/target; grep -q 'deadbeef-dead-beef-dead-beefdeadbeef' /mnt/target/etc/fstab || printf '\\n# Shoal lab fault injection\\nUUID=deadbeef-dead-beef-dead-beefdeadbeef /mnt/broken-data ext4 defaults,x-systemd.device-timeout=5s 0 2\\n' >>/mnt/target/etc/fstab; sync; umount /mnt/target; sync"
+        ]
+      }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "host-restart",
+      "title": "Reboot host into systemd emergency mode",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceRestart" }
+    },
+    {
+      "id": "verify-hygiene",
+      "title": "Verify BMC VirtualMedia & boot hygiene",
+      "primitive": "verify.bmc-hygiene",
+      "with": {}
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}
