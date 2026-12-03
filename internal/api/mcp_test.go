@@ -357,14 +357,15 @@ func TestMCPResources(t *testing.T) {
 		}
 	}
 
-	// 2. resources/list includes seeded scripts, guidance, and primitives.
+	// 2. resources/list includes guide, seeded scripts, guidance, and primitives.
 	_, body = postMCP(t, ts.URL, `{"jsonrpc":"2.0","id":2,"method":"resources/list"}`, nil)
-	if !strings.Contains(string(body), "shoal://primitives/blob.pull-oci") || !strings.Contains(string(body), "shoal://guidance/"+savedG.ID) {
+	if !strings.Contains(string(body), "shoal://guide") || !strings.Contains(string(body), "shoal://primitives/blob.pull-oci") || !strings.Contains(string(body), "shoal://guidance/"+savedG.ID) {
 		t.Fatalf("resources/list missing expected entries: %s", string(body))
 	}
 
-	// 3. resources/read for each of the 4 URI schemes (including blob.pull-oci).
+	// 3. resources/read for guide and each of the 4 URI schemes (including blob.pull-oci).
 	for _, uri := range []string{
+		"shoal://guide",
 		"shoal://scripts/inspect-hardware",
 		"shoal://guidance/" + savedG.ID,
 		"shoal://jobs/" + jobRes.Job.ID + "/trace",

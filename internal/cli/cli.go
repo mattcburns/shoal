@@ -45,6 +45,8 @@ func Run(args []string) int {
 	switch args[0] {
 	case "version":
 		return cmdVersion(os.Stdout)
+	case "guide":
+		return cmdGuide(args[1:])
 	case "serve":
 		return cmdServe(args[1:])
 	case "discover":
@@ -97,9 +99,10 @@ Usage:
 
 Commands:
   version    Print version and exit
-  serve      Run the HTTP API (/v1/*) and built-in ISO/VirtualISO server (/iso/)
+  guide      Print the built-in AI agent operator guide & mental model (-live for fleet snapshot)
+  serve      Run the HTTP API (/v1/*), Web UI (/), MCP (/mcp), and ISO/VirtualISO server (/iso/)
   discover   Assets: probe | ingest | confirm
-  observe    Monitoring: status | poll | ocr | power
+  observe    Monitoring: status | poll | power
 
 Primitives Kernel (CLI -> shoal serve):
   primitives Self-discovery: list | describe <name>

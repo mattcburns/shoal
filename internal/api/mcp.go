@@ -19,6 +19,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/script"
+	"github.com/mattcburns/shoal/prompts"
 )
 
 const (
@@ -588,7 +589,13 @@ func (s *Server) handleMCPResourceTemplatesList(w http.ResponseWriter, req jsonr
 }
 
 func (s *Server) handleMCPResourcesList(w http.ResponseWriter, req jsonrpcRequest) {
-	resources := make([]mcpResource, 0, 32)
+	resources := make([]mcpResource, 0, 33)
+	resources = append(resources, mcpResource{
+		URI:         "shoal://guide",
+		Name:        "Shoal Operator & AI Agent Guide",
+		Description: "Concise operational mental model, safety rules, CLI/workflow patterns, and error exit codes for operating Shoal.",
+		MimeType:    "text/markdown",
+	})
 	if s.scriptStore != nil {
 		for _, sc := range s.scriptStore.List("") {
 			resources = append(resources, mcpResource{
@@ -631,6 +638,11 @@ func (s *Server) handleMCPResourcesRead(w http.ResponseWriter, req jsonrpcReques
 	uri := strings.TrimSpace(params.URI)
 
 	switch {
+	case uri == "shoal://guide":
+		writeJSONRPCResult(w, req.ID, map[string]any{
+			"contents": []mcpResourceContent{{URI: uri, MimeType: "text/markdown", Text: prompts.AgentGuide()}},
+		})
+
 	case strings.HasPrefix(uri, "shoal://scripts/"):
 		id := strings.TrimPrefix(uri, "shoal://scripts/")
 		if id == "" || s.scriptStore == nil {

@@ -182,6 +182,10 @@ shoal script run \
 
 #### Mode B: Interactive AI Agent Onboarding ("0 → 1" Hardware Discovery)
 ```bash
+# 0. Give any AI agent (Claude Code, Gemini CLI, Codex) full operational context in one command
+shoal guide            # offline operational mental model, safety rails, and CLI patterns
+shoal guide -live      # also appends live server status, devices, active jobs, and scripts
+
 # 1. Self-discover available primitives & schemas
 shoal primitives list
 shoal primitives describe guest.boot-live
