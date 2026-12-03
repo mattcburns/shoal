@@ -151,7 +151,20 @@ docker run -d --name shoal --restart unless-stopped \
   ghcr.io/mattcburns/shoal:latest
 ```
 
-### 4. Two Ways to Drive Shoal
+### 4. Uninstall
+
+```bash
+# CLI only (Linux / macOS)
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sh -s -- --uninstall
+
+# Linux server (stops/disables shoal.service and removes binary + unit; preserves /etc/shoal and /var/lib/shoal)
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --uninstall
+
+# Full purge (also removes /etc/shoal, /var/lib/shoal, and the shoal system user)
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --uninstall --purge
+```
+
+### 5. Two Ways to Drive Shoal
 
 #### Mode A: Run a Built-In Operator Script (Zero-LLM Deterministic Fast Path)
 ```bash

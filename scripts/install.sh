@@ -6,12 +6,16 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --server
+#   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --uninstall [--purge]
 #
 # Options:
 #   --version <vX.Y.Z>  Install a specific release tag (default: latest)
 #   --bin-dir <path>    Destination for the shoal binary (default: /usr/local/bin or ~/.local/bin)
 #   --server            Also download shoal-live-image-amd64.tar.gz into /var/lib/shoal/live-image
 #                       and install the systemd unit (/etc/systemd/system/shoal.service) on Linux
+#   --uninstall         Stop/disable shoal.service (if present) and remove the shoal binary and unit file
+#                       (preserves /etc/shoal and /var/lib/shoal unless --purge is also passed)
+#   --purge             With --uninstall: also remove /etc/shoal, /var/lib/shoal, and the shoal system user
 
 set -eu
 
@@ -19,6 +23,8 @@ REPO="mattcburns/shoal"
 VERSION="latest"
 BIN_DIR=""
 INSTALL_SERVER=0
+UNINSTALL=0
+PURGE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -34,8 +40,16 @@ while [ $# -gt 0 ]; do
       INSTALL_SERVER=1
       shift
       ;;
+    --uninstall)
+      UNINSTALL=1
+      shift
+      ;;
+    --purge)
+      PURGE=1
+      shift
+      ;;
     -h|--help)
-      sed -n '3,16p' "$0"
+      sed -n '3,18p' "$0"
       exit 0
       ;;
     *)
@@ -44,6 +58,57 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$UNINSTALL" -eq 1 ]; then
+  if [ -z "$BIN_DIR" ]; then
+    if [ -f /usr/local/bin/shoal ]; then
+      BIN_DIR="/usr/local/bin"
+    elif [ -f "${HOME}/.local/bin/shoal" ]; then
+      BIN_DIR="${HOME}/.local/bin"
+    else
+      BIN_DIR="/usr/local/bin"
+    fi
+  fi
+
+  if [ -f /etc/systemd/system/shoal.service ]; then
+    if [ "$(id -u)" -ne 0 ]; then
+      echo "Error: removing /etc/systemd/system/shoal.service requires root (run with sudo)" >&2
+      exit 1
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl disable --now shoal 2>/dev/null || true
+    fi
+    rm -f /etc/systemd/system/shoal.service
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload
+    fi
+    echo "Removed /etc/systemd/system/shoal.service"
+  fi
+
+  if [ -f "${BIN_DIR}/shoal" ]; then
+    rm -f "${BIN_DIR}/shoal"
+    echo "Removed ${BIN_DIR}/shoal"
+  else
+    echo "No shoal binary found at ${BIN_DIR}/shoal"
+  fi
+
+  if [ "$PURGE" -eq 1 ]; then
+    if [ "$(id -u)" -ne 0 ]; then
+      echo "Error: --purge requires root (run with sudo)" >&2
+      exit 1
+    fi
+    rm -rf /etc/shoal /var/lib/shoal
+    if id -u shoal >/dev/null 2>&1; then
+      userdel shoal 2>/dev/null || deluser shoal 2>/dev/null || true
+    fi
+    echo "Purged /etc/shoal, /var/lib/shoal, and the shoal system user"
+  elif [ -d /etc/shoal ] || [ -d /var/lib/shoal ]; then
+    echo "Preserved /etc/shoal and /var/lib/shoal (re-run with --uninstall --purge to remove all config and state)"
+  fi
+
+  echo "Shoal uninstalled."
+  exit 0
+fi
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
