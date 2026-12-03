@@ -36,21 +36,10 @@ type primClient struct {
 }
 
 func addCommonPrimFlags(fs *flag.FlagSet) (*string, *string, *bool) {
-	defURL := strings.TrimSpace(os.Getenv("SHOAL_API_URL"))
-	if defURL == "" {
-		addr := strings.TrimSpace(os.Getenv("SHOAL_HTTP_ADDR"))
-		if addr == "" {
-			defURL = "http://localhost:8088"
-		} else if strings.HasPrefix(addr, ":") {
-			defURL = "http://localhost" + addr
-		} else if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
-			defURL = addr
-		} else {
-			defURL = "http://" + addr
-		}
-	}
-	apiURL := fs.String("api", defURL, "Shoal daemon base URL (or SHOAL_API_URL)")
-	token := fs.String("token", os.Getenv("SHOAL_API_TOKEN"), "API Bearer token (or SHOAL_API_TOKEN)")
+	defURL := resolveDefaultAPIURL()
+	defTok, _ := resolveDefaultAPIToken()
+	apiURL := fs.String("api", defURL, "Shoal daemon base URL (or SHOAL_API_URL / ~/.shoal/api_url)")
+	token := fs.String("token", defTok, "API Bearer token (or SHOAL_API_TOKEN / SHOAL_API_TOKEN_FILE / ~/.shoal/token)")
 	asJSON := fs.Bool("json", true, "emit structured JSON output")
 	return apiURL, token, asJSON
 }

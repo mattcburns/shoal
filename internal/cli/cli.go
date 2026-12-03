@@ -45,6 +45,8 @@ func Run(args []string) int {
 	switch args[0] {
 	case "version":
 		return cmdVersion(os.Stdout)
+	case "auth":
+		return cmdAuth(args[1:])
 	case "guide":
 		return cmdGuide(args[1:])
 	case "serve":
@@ -99,6 +101,7 @@ Usage:
 
 Commands:
   version    Print version and exit
+  auth       Client API auth: login | status | logout (~/.shoal/token & api_url)
   guide      Print the built-in AI agent operator guide & mental model (-live for fleet snapshot)
   serve      Run the HTTP API (/v1/*), Web UI (/), MCP (/mcp), and ISO/VirtualISO server (/iso/)
   discover   Assets: probe | ingest | confirm

@@ -124,6 +124,9 @@ Shoal compiles as a single `CGO_ENABLED=0` binary for **Linux, macOS, and Window
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sh
 shoal version
+# Optional: save your server URL & API token once (~/.shoal/token, 0600) so CLI & AI agents authenticate automatically
+shoal auth login -api http://<shoal-host>:8088
+shoal auth status
 ```
 
 *(Windows amd64 `.zip` and Linux/macOS `.tar.gz` archives are also available on the [Releases](https://github.com/mattcburns/shoal/releases) page.)*

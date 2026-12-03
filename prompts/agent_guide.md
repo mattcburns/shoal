@@ -27,7 +27,7 @@ You are operating **Shoal**, an AI-native bare-metal management platform and cap
 
 ## 3. Core CLI Workflows
 
-Most commands target `shoal serve` via `SHOAL_API_URL` (default `http://localhost:8088`, or `-api <url>`) and optional `SHOAL_API_TOKEN` (`-token <tok>`), and emit structured JSON by default.
+Most commands target `shoal serve` via `SHOAL_API_URL` (or `~/.shoal/api_url`, default `http://localhost:8088`, or `-api <url>`) and optional `SHOAL_API_TOKEN` (or `SHOAL_API_TOKEN_FILE`, `~/.shoal/token`, or `-token <tok>`), and emit structured JSON by default. If you get `401 Unauthorized`, ask the operator to run `shoal auth login` (or check `shoal auth status`)—never ask the operator to paste the token into chat.
 
 ### Self-Discovery & Fleet Triage
 ```bash

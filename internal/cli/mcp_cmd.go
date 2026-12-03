@@ -19,12 +19,10 @@ import (
 func cmdMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	defAPI := strings.TrimSpace(os.Getenv("SHOAL_API_URL"))
-	if defAPI == "" {
-		defAPI = "http://127.0.0.1:8088"
-	}
-	apiURL := fs.String("api", defAPI, "shoal serve base URL (env: SHOAL_API_URL)")
-	token := fs.String("token", os.Getenv("SHOAL_API_TOKEN"), "Bearer token (env: SHOAL_API_TOKEN)")
+	defAPI := resolveDefaultAPIURL()
+	defTok, _ := resolveDefaultAPIToken()
+	apiURL := fs.String("api", defAPI, "shoal serve base URL (env: SHOAL_API_URL or ~/.shoal/api_url)")
+	token := fs.String("token", defTok, "Bearer token (env: SHOAL_API_TOKEN, SHOAL_API_TOKEN_FILE, or ~/.shoal/token)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
