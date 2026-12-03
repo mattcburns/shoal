@@ -73,19 +73,19 @@ Shoal compiles as a single `CGO_ENABLED=0` binary for **Linux, macOS, and Window
 ┌──────────────────────────────────────────────────────────────────────────┐
 │  cmd/shoal  (Linux / macOS / Windows — single CGO_ENABLED=0 binary)      │
 │                                                                          │
-│  AI Agents & CLI (`shoal ...`)    REST API (`/v1/*`)    ISO (`/iso/*`)   │
+│  AI Agents & CLI (`shoal ...`)  REST (`/v1/*`)  MCP (`/mcp`)  Web UI (`/`)│
 │                                                                          │
 │  ┌──────────────────────────────┐  ┌────────────────┐  ┌──────────────┐  │
 │  │      Primitives Kernel       │  │  Script Runner │  │   Discover   │  │
 │  │ Leases · Safety Gates · Plan │  │  & 3-Layer     │  │   & Observe  │  │
 │  │ Blobs · Zero-Copy VirtualISO │  │  .tar.gz       │  │ SEL/Sensors  │  │
-│  │ Guest SOL RPC · OOB Verify   │  │  Bundle Store  │  │ KVM Vision   │  │
+│  │ Guest SOL/HTTP · OOB Verify  │  │  Bundle Store  │  │ Screenshots  │  │
 │  └──────────────┬───────────────┘  └───────┬────────┘  └──────┬───────┘  │
 │                 └──────────────────────────┼──────────────────┘          │
 │                                            ▼                             │
 │  Causal Event Ring + Local Stores (~/.shoal/)   Pure-Go Redfish/WS/IPMI  │
 │  devices · jobs · events · blobs · knowledge    Pure-Go OCI v2 (`ocipull`)│
-│  scripts · bundles · telemetry · W3C traces     Core AI (Ollama/OpenAI)  │
+│  scripts · bundles · telemetry · W3C traces     Secrets (Vault/Exec/AES) │
 └────────────────────────────────────────────┬─────────────────────────────┘
                                              │ Redfish Virtual Media + SOL
                                              ▼
@@ -110,7 +110,8 @@ Shoal compiles as a single `CGO_ENABLED=0` binary for **Linux, macOS, and Window
 | **Guidance Store (Agent Memory)** | `shoal guidance list \| show \| match \| save \| feedback`<br>`/v1/agent/guidance*` | Hardware-indexed Markdown quirks and runbooks (`~/.shoal/knowledge/`) automatically matched at job start against Redfish vendor/model and in-band PCI storage/NIC tags (`hardware_tags`), with confidence & staleness tracking (`.feedback.json`). |
 | **Operator Scripts & OS Seeds** | `shoal script schema \| list \| show \| validate \| save \| run \| delete`<br>`/v1/agent/scripts*` | Pure-Go deterministic runner for schema-validated `script.json` + `files/` playbooks (zero LLM cost at scale, `-on-error pause` live agent handoff). Ships with embedded Layer 0 seed packs: `deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, and `deprovision-wipe`. |
 | **Immutable Bundle Overlay** | `shoal bundle list \| export \| import \| sync \| remove`<br>`/v1/agent/bundles*` | Distributes verified scripts and hardware quirks across `shoal serve` instances as unextracted, secret-scrubbed `.tar.gz` bundles indexed in RAM behind a 3-layer SemVer overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtin`). |
-| **Discover & Observe** | `shoal discover probe \| ingest \| confirm`<br>`shoal observe status \| poll \| ocr \| power`<br>`/v1/discover/*`, `/v1/devices/*` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI vision rack-photo ingest, background Redfish polling (SEL edge events routed to `eventlog`, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol`, and KVM failure-screen OCR. |
+| **Discover & Observe** | `shoal discover probe \| ingest \| confirm`<br>`shoal observe status \| poll \| power`<br>`/v1/discover/*`, `/v1/devices/*` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, background Redfish polling (SEL edge events routed to `eventlog`, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol`, and raw BMC KVM screenshot capture over REST & MCP. |
+| **Streamable HTTP MCP** | `POST /mcp`, `shoal mcp` | Pure-Go Model Context Protocol server exposing 17 curated bare-metal tools and 4 on-demand resources for remote AI agents, plus a local stdio-to-HTTP bridge (`shoal mcp`). |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, zero-copy `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`) with graceful drain (`/readyz`, `/v1/admin/drain`). |
 | **Embedded Web UI** | `http://<shoal-host>:8088/`<br>`SHOAL_UI_ENABLED`, `SHOAL_UI_READONLY`, `SHOAL_UI_DEMO_ENABLED` | Zero-build, air-gap-safe demo & diagnostics console embedded via `//go:embed`: Fleet Overview, Live Job Inspector (PlanLedger, ANSI SOL console + interactive send bar, W3C trace waterfall), Device Diagnostics (sensors/firmware/power), Library + Script Runner, Live Events, and opt-in Demo/Fault Injection pane. |
 
@@ -121,7 +122,7 @@ Shoal compiles as a single `CGO_ENABLED=0` binary for **Linux, macOS, and Window
 ### 1. Install CLI (Linux / macOS)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sh
 shoal version
 ```
 
@@ -132,10 +133,11 @@ shoal version
 Installs `shoal`, downloads and extracts `shoal-live-image-amd64.tar.gz` into `/var/lib/shoal/live-image`, and installs `shoal.service` + `/etc/shoal/shoal.env`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sudo sh -s -- --server
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --server
 sudo $EDITOR /etc/shoal/shoal.env   # set SHOAL_ISO_BASE_URL and SHOAL_API_TOKEN
 sudo systemctl enable --now shoal
 curl -fsS http://127.0.0.1:8088/readyz
+# Open the embedded Web UI at http://<host>:8088/
 ```
 
 ### 3. Run via Docker (GHCR)
@@ -196,10 +198,15 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `scripts`, `bundles`, `telemetry`, `secrets`, `fewshot`, and `oci-cache`. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `scripts`, `bundles`, `telemetry`, `secrets`, and `oci-cache`. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
+| `SHOAL_TLS_CERT_FILE` / `SHOAL_TLS_KEY_FILE` | *(empty)* | Optional native TLS cert and key for `shoal serve` (both must be set together). |
+| `SHOAL_GUEST_URL` / `SHOAL_GUEST_CA_SHA256` | *(derived)* | Externally reachable URL and optional 64-hex SHA-256 cert pin for in-band HTTP/HTTPS `shoal-guestd` transport. |
 | `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI commands (`job`, `script`, `bundle`, `events`, `redfish`, `guest`, etc.). |
-| `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*`. Does **not** gate `/iso/`. |
+| `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*`, `/mcp`, and `/debug/pprof/*`. Does **not** gate `/`, `/ui/*`, `/iso/*`, `/v1/boot/*`, or `/v1/guest/*`. |
+| `SHOAL_UI_ENABLED` / `SHOAL_UI_READONLY` / `SHOAL_UI_DEMO_ENABLED` | `true` / `false` / `false` | Controls the embedded zero-build Web UI (`/`, `/ui/*`), read-only demo mode, and opt-in `#/demo` fault-injection pane. |
+| `SHOAL_MCP_ENABLED` / `SHOAL_MCP_ALLOWED_ORIGINS` | `true` / *(empty)* | Enable/disable `POST /mcp` and optional `Origin` allowlist. |
+| `SHOAL_SECRETS_BACKEND` | `encrypted_file` | BMC credential backend: `encrypted_file` (AES-256-GCM), `vault` (HashiCorp Vault KV v2), or `exec` (external helper binary). |
 | `SHOAL_ISO_DIR` | *(empty)* | Local directory served at `/iso/` by `shoal serve` (also `-iso-dir`). |
 | `SHOAL_LIVE_IMAGE_DIR` | *(empty)* | Extracted `shoal-live-image-amd64.tar.gz` directory. Enables **zero-copy single-ISO VirtualISOs** for every single-CD BMC with 0 duplicated disk storage. |
 | `SHOAL_ISO_BASE_URL` | *(empty)* | Public BMC-reachable HTTP prefix for Virtual Media (e.g. `http://192.168.1.10:8088/iso`). |
@@ -222,11 +229,8 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_TRACE_RING_SIZE` | `200` | Number of completed job trace waterfalls kept in the always-on in-memory trace ring (`GET /v1/agent/jobs/{id}/trace`). |
 | `SHOAL_DRAIN_TIMEOUT` | `30m` | Maximum wait for active jobs and `/iso/mounts/*` streams to finish on `SIGTERM` or `POST /v1/admin/drain`. |
 | `SHOAL_PPROF_ENABLED` | `false` | Mount `/debug/pprof/*` behind `SHOAL_API_TOKEN` auth when `true`. |
+| `SHOAL_EVENT_RETENTION_DAYS` / `SHOAL_TELEMETRY_RETENTION_DAYS` | `30` / `14` | Retention age in days for pruning closed eventlog and telemetry JSONL files (`0` disables). |
 | `SHOAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
-| `SHOAL_AI_PROVIDER` | *(empty)* | Optional built-in AI provider for discovery/OCR: `ollama` or `cloud` (OpenAI-compatible). |
-| `SHOAL_AI_MODEL` / `SHOAL_AI_VISION_MODEL` | *(empty)* | Text and optional vision model names. |
-| `SHOAL_OLLAMA_URL` | *(empty)* | Ollama base URL (e.g. `http://localhost:11434`). |
-| `SHOAL_CLOUD_AI_BASE_URL` / `SHOAL_CLOUD_AI_API_KEY` | *(empty)* | OpenAI-compatible endpoint URL and API key. |
 
 ---
 
@@ -256,14 +260,14 @@ cmd/
   shoal-agent/            # Static Linux shoal-guestd SOL JSON-RPC responder entrypoint
 internal/
   agent/                  # shoal-guestd SOL JSON-RPC server, sysfs PCI hardware tags, SHOAL|1|... markers, PodmanRunner
-  api/                    # Stdlib net/http JSON API + /v1/agent/* primitives/scripts/bundles + /iso/* VirtualISO server
-  cli/                    # Flag-based CLI subcommands & self-describing Primitives Kernel / Script / Bundle clients
+  api/                    # Stdlib net/http JSON API + /v1/agent/* + /v1/guest/* + /v1/boot/* + /mcp + /iso/*
+  ui/                     # Zero-build embedded Web UI (//go:embed all:assets) served at / and /ui/*
+  cli/                    # Flag-based CLI subcommands & self-describing Primitives Kernel / Script / Bundle / MCP clients
   common/                 # blobstore (CAS + LRU), config, directory, eventlog (segmented JSONL + reactive wait),
                           # models, observability (pure-Go W3C tracer + OTLP), ocipull, redact, redfish (+ ipmi & raw),
-                          # secrets, seediso (ISO9660 + El Torito + Level 3 VirtualISO overlays), telemetry, validate
-  core/                   # ai (Ollama/OpenAI), fewshot, ocr, reconcile
-  discover/               # Hybrid discovery pipeline, live Redfish probe, adapters, gate, merge
-  observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
+                          # secrets (Vault/exec/AES-256-GCM), seediso (ISO9660 + El Torito + Level 3 VirtualISO), telemetry, validate
+  discover/               # Deterministic Redfish BMC probe & ingestion pipeline
+  observe/                # Status aggregator, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
   primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL console/guest RPC, OOB verifiers,
                           # guidance/ store, script/ (Layer 0/1/2 store, validator, runner, seeds/), bundle/ (.tar.gz overlay)
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle

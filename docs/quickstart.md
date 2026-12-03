@@ -11,7 +11,6 @@ Shoal supports two complementary ways to manage physical servers:
 - **Go 1.24+** (`go version`)
 - No Postgres, NetBox, nginx, Docker, or Linux host tools are required to develop, test, or run `shoal` and `shoal-agent`.
 - *(Optional)* Docker Buildx or GitHub Actions to build the bootable `shoal-live-image-amd64.tar.gz` bundle.
-- *(Optional)* Ollama or an OpenAI-compatible API key for AI asset reconciliation and KVM failure-screen OCR.
 
 ---
 
@@ -45,11 +44,13 @@ go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 ```
 
 Endpoints now live:
+- **Embedded Web UI:** `http://localhost:8088/` (Fleet Overview, Live Job Inspector with SOL + W3C Trace Waterfall, Device Diagnostics, Library/Script Runner, Live Events)
 - **Health / Readiness / Metrics:** `http://localhost:8088/healthz`, `http://localhost:8088/readyz`, `http://localhost:8088/metrics`
 - **Primitives & JSON API:** `http://localhost:8088/v1/primitives`, `http://localhost:8088/v1/agent/jobs`, `http://localhost:8088/v1/devices`, etc.
+- **Streamable HTTP MCP:** `POST http://localhost:8088/mcp` (or `shoal mcp -api http://localhost:8088` for stdio MCP clients)
 - **Built-in HTTP ISO & VirtualISO Server:** `http://localhost:8088/iso/` (returns JSON listing; individual files and composed VirtualISOs support `HEAD` and `Range` `206 Partial Content` for Redfish Virtual Media)
 
-> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*`. `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly.
+> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*` and `/mcp`. The Web UI at `/` prompts for the token in `sessionStorage`, and `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly.
 
 ---
 

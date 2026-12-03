@@ -4,8 +4,8 @@
 # Shoal installer for Linux and macOS.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sudo sh -s -- --server
+#   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --server
 #
 # Options:
 #   --version <vX.Y.Z>  Install a specific release tag (default: latest)
@@ -172,8 +172,9 @@ Next steps:
   1. Edit /etc/shoal/shoal.env (set SHOAL_ISO_BASE_URL to this host's BMC-reachable IP and set SHOAL_API_TOKEN)
   2. Start the service:
        sudo systemctl enable --now shoal
-  3. Check status:
+  3. Check status and open the embedded Web UI:
        sudo systemctl status shoal
        curl -fsS http://127.0.0.1:8088/readyz
+       # Web UI: http://<this-host>:8088/
 EOF
 fi
