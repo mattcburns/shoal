@@ -14,6 +14,7 @@ import (
 
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
@@ -383,4 +384,50 @@ func TestDeviceFirmwareUpstreamError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/firmware", nil)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
+}
+
+func TestDeviceLookupByNameResolvesCanonicalID(t *testing.T) {
+	ctx := context.Background()
+	dir := directory.NewMemory()
+	canonID, err := dir.UpsertDevice(ctx, models.DeviceIdentity{
+		Name:   "rack1-node-01",
+		Serial: "SN-9999",
+		BMCIP:  "192.168.10.50",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonID == "rack1-node-01" {
+		t.Fatalf("expected canonical ID distinct from name for test coverage, got %q", canonID)
+	}
+
+	telem := telemetry.NewMemory()
+	now := time.Now().UTC()
+	_ = telem.WritePower(ctx, telemetry.PowerReading{DeviceID: canonID, TS: now, PowerState: "On"})
+	_ = telem.WriteSensor(ctx, telemetry.SensorReading{DeviceID: canonID, TS: now, Sensor: "Inlet Temp", Value: telemetry.SensorValue(24.5), Unit: "C"})
+	_ = telem.WriteFirmware(ctx, telemetry.FirmwareComponent{DeviceID: canonID, TS: now, ID: "BIOS", Name: "System BIOS", Version: "2.19.0"})
+	_ = telem.WriteEvent(ctx, models.NormalizedEvent{DeviceID: canonID, Timestamp: now, EventType: "sel", Severity: "info", Message: "boot ok"})
+
+	obs := observe.New(nil, nil, telem, nil)
+	s := api.New(config.Config{}, nil).WithDirectory(dir).WithObserve(obs)
+
+	// Lookup by Name must resolve to canonID across status, sensors, firmware, and events.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/v1/devices/rack1-node-01/status", `"power_state":"On"`},
+		{"/v1/devices/rack1-node-01/sensors", `"Inlet Temp"`},
+		{"/v1/devices/rack1-node-01/firmware", `"2.19.0"`},
+		{"/v1/devices/rack1-node-01/events", `"boot ok"`},
+	} {
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", tc.path, rr.Code, rr.Body.String())
+		}
+		if !strings.Contains(rr.Body.String(), tc.want) {
+			t.Fatalf("GET %s missing %s in body=%s", tc.path, tc.want, rr.Body.String())
+		}
+	}
 }

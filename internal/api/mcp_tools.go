@@ -649,7 +649,7 @@ func (s *Server) mcpDeviceEnroll(ctx context.Context, args map[string]any) (any,
 }
 
 func (s *Server) mcpDeviceSetState(ctx context.Context, args map[string]any) (any, error) {
-	devID := mcpStr(args, "device_id")
+	devID := s.resolveDeviceID(ctx, mcpStr(args, "device_id"))
 	state := mcpStr(args, "state")
 	var maintPtr *bool
 	if v, ok := args["maintenance_mode"].(bool); ok {
@@ -1231,7 +1231,7 @@ func (s *Server) mcpDeviceTelemetry(ctx context.Context, args map[string]any) (a
 	if s.observe == nil {
 		return nil, fmt.Errorf("%w: observe service not configured", primitives.ErrHardware)
 	}
-	devID := mcpStr(args, "device_id")
+	devID := s.resolveDeviceID(ctx, mcpStr(args, "device_id"))
 	kind := strings.ToLower(mcpStr(args, "kind"))
 	limit := mcpInt(args, "limit", 50)
 	if limit <= 0 || limit > maxListLimit {

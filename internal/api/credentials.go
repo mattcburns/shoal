@@ -50,7 +50,7 @@ func (s *Server) handleDeviceCredentialsGet(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "credentials store not configured"})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
@@ -68,7 +68,7 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "credentials store not configured"})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return

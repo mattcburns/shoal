@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,6 +34,20 @@ func parseLimit(r *http.Request, def, max int) int {
 	return limit
 }
 
+// resolveDeviceID maps a caller-supplied device ID, Name, or Serial to its
+// canonical directory ID when a directory store is configured. Falls back to
+// the trimmed input when no directory is attached or the key is unregistered.
+func (s *Server) resolveDeviceID(ctx context.Context, raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" || s.directory == nil {
+		return id
+	}
+	if resolved, err := s.directory.ResolveDeviceID(ctx, id); err == nil && strings.TrimSpace(resolved) != "" {
+		return resolved
+	}
+	return id
+}
+
 func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 	if s.observe == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -40,7 +55,7 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
@@ -60,7 +75,7 @@ func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
@@ -97,7 +112,7 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
@@ -129,7 +144,7 @@ func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
@@ -166,7 +181,7 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return

@@ -173,7 +173,7 @@ func (s *Server) handleEventsSince(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	res, err := k.Events().Since(r.Context(), eventlog.SinceFilter{
 		JobID:    q.Get("job_id"),
-		DeviceID: q.Get("device_id"),
+		DeviceID: s.resolveDeviceID(r.Context(), q.Get("device_id")),
 		AfterSeq: afterSeq,
 		Types:    parseCSVQuery(q.Get("types")),
 		Limit:    limit,
@@ -204,7 +204,7 @@ func (s *Server) handleEventsWait(w http.ResponseWriter, r *http.Request) {
 
 	res, err := k.Events().Wait(ctx, eventlog.WaitFilter{
 		JobID:    q.Get("job_id"),
-		DeviceID: q.Get("device_id"),
+		DeviceID: s.resolveDeviceID(r.Context(), q.Get("device_id")),
 		AfterSeq: afterSeq,
 		Types:    parseCSVQuery(q.Get("types")),
 		Until:    parseCSVQuery(q.Get("until")),
@@ -233,7 +233,7 @@ func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	evs, err := k.Events().History(r.Context(), eventlog.HistoryFilter{
-		DeviceID: q.Get("device_id"),
+		DeviceID: s.resolveDeviceID(r.Context(), q.Get("device_id")),
 		JobID:    q.Get("job_id"),
 		Since:    since,
 		Types:    parseCSVQuery(q.Get("types")),
@@ -254,7 +254,7 @@ func (s *Server) handleAgentJobList(w http.ResponseWriter, r *http.Request) {
 	if k == nil {
 		return
 	}
-	devID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+	devID := s.resolveDeviceID(r.Context(), r.URL.Query().Get("device_id"))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jobs":       k.ListJobs(devID),
 		"latest_seq": k.Events().LatestSeq(),

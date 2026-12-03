@@ -44,7 +44,7 @@ func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	id := r.PathValue("id")
+	id := s.resolveDeviceID(r.Context(), r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
