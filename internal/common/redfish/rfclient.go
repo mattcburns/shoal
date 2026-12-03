@@ -242,6 +242,19 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode == http.StatusUnauthorized
 }
 
+// IsUnsupported reports whether err unwraps to a Redfish HTTP 404 (Not Found)
+// or 501 (Not Implemented) for an optional BMC resource.
+func IsUnsupported(err error) bool {
+	var httpErr *rfHTTPError
+	return errors.As(err, &httpErr) && httpErr != nil &&
+		(httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusNotImplemented)
+}
+
+// UnsupportedErrorForTest returns a synthetic HTTP 404 Redfish error for tests.
+func UnsupportedErrorForTest() error {
+	return &rfHTTPError{Method: http.MethodGet, URL: "/redfish/v1/UpdateService/FirmwareInventory", StatusCode: http.StatusNotFound}
+}
+
 // fetchOne GETs a single resource link and decodes it into T. An empty link
 // (resource not present on this BMC) yields (nil, nil), matching gofish's
 // pattern of returning a nil resource without error when the parent's link

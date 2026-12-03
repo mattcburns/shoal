@@ -142,6 +142,7 @@ type Result struct {
 	SensorsWritten  int
 	FirmwareWritten int
 	PowerState      string
+	Warnings        []string
 }
 
 // PollOnce runs a single SEL+sensor+firmware+power poll for one target (deduped SEL writes).
@@ -286,10 +287,7 @@ func (p *Poller) pollCycle(ctx context.Context, t Target) (Result, error) {
 			name = s.Kind
 		}
 		if name == "" {
-			failN++
-			if firstFail == nil {
-				firstFail = fmt.Errorf("sensor sample missing name")
-			}
+			p.Log.Debug("poll skipping unnamed sensor sample", "device_id", t.DeviceID)
 			continue
 		}
 		row := telemetry.SensorReading{
@@ -319,10 +317,7 @@ func (p *Poller) pollCycle(ctx context.Context, t Target) (Result, error) {
 			id = strings.TrimSpace(fw.Name)
 		}
 		if id == "" {
-			failN++
-			if firstFail == nil {
-				firstFail = fmt.Errorf("firmware item missing id")
-			}
+			p.Log.Debug("poll skipping unnamed firmware item", "device_id", t.DeviceID)
 			continue
 		}
 		row := telemetry.FirmwareComponent{
@@ -389,6 +384,18 @@ func (p *Poller) pollCycle(ctx context.Context, t Target) (Result, error) {
 		"sensor_seen", len(samples),
 		"firmware_seen", len(fwItems),
 	)
+	if selErr != nil && redfish.IsUnsupported(selErr) {
+		out.Warnings = append(out.Warnings, "sel unsupported on BMC (HTTP 404/501)")
+		selErr = nil
+	}
+	if sensErr != nil && redfish.IsUnsupported(sensErr) {
+		out.Warnings = append(out.Warnings, "sensors unsupported on BMC (HTTP 404/501)")
+		sensErr = nil
+	}
+	if fwErr != nil && redfish.IsUnsupported(fwErr) {
+		out.Warnings = append(out.Warnings, "firmware inventory unsupported on BMC (HTTP 404/501)")
+		fwErr = nil
+	}
 	if selErr != nil {
 		return out, fmt.Errorf("poll: list sel: %w", selErr)
 	}

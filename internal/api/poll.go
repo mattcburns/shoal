@@ -20,11 +20,12 @@ type DevicePollRequest struct {
 
 // DevicePollResult is the on-demand poll outcome. Password is never included.
 type DevicePollResult struct {
-	DeviceID        string `json:"device_id"`
-	SELNew          int    `json:"sel_new"`
-	SensorsWritten  int    `json:"sensors_written"`
-	FirmwareWritten int    `json:"firmware_written"`
-	PowerState      string `json:"power_state,omitempty"`
+	DeviceID        string   `json:"device_id"`
+	SELNew          int      `json:"sel_new"`
+	SensorsWritten  int      `json:"sensors_written"`
+	FirmwareWritten int      `json:"firmware_written"`
+	PowerState      string   `json:"power_state,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 // DevicePoll runs one Redfish SEL+sensor poll into telemetry.

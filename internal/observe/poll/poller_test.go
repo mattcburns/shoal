@@ -141,6 +141,32 @@ func TestPollOnceSurfacesWriteFailures(t *testing.T) {
 	}
 }
 
+func TestPollOnceTreatsUnsupportedOptionalCollectionsAsWarnings(t *testing.T) {
+	store := telemetry.NewMemory()
+	fake := redfish.NewFake()
+	fake.ListSELErr = redfish.UnsupportedErrorForTest()
+	fake.ListFirmwareErr = redfish.UnsupportedErrorForTest()
+	fake.Sensors = []redfish.SensorSample{
+		{Name: "Inlet", Reading: 23.0, Units: "C", HasReading: true},
+		{Name: "", Kind: ""}, // unnamed sensor should be skipped without failing poll
+	}
+	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) { return fake, nil })
+
+	got, err := p.PollOnce(context.Background(), poll.Target{
+		DeviceID: "dev-opt",
+		BMC:      redfish.Config{BaseURL: "http://fake"},
+	})
+	if err != nil {
+		t.Fatalf("expected nil error on 404/501 optional collections, got %v", err)
+	}
+	if got.SensorsWritten != 1 {
+		t.Fatalf("sensors_written=%d, want 1", got.SensorsWritten)
+	}
+	if len(got.Warnings) != 2 {
+		t.Fatalf("expected 2 warnings, got %v", got.Warnings)
+	}
+}
+
 func TestIntervalElevatedWhenWatching(t *testing.T) {
 	p := poll.New(nil, telemetry.NewMemory(), nil)
 	p.IdleInterval = time.Minute

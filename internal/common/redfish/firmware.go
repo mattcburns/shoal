@@ -22,7 +22,10 @@ func (c *client) ListFirmware(_ context.Context) ([]FirmwareComponent, error) {
 	}
 	items, err := fetchCollection[rfSoftwareInventory](api, us.FirmwareInventory.ODataID)
 	if err != nil {
-		return nil, fmt.Errorf("redfish: firmware inventory: %w", err)
+		if !IsUnsupported(err) {
+			return nil, fmt.Errorf("redfish: firmware inventory: %w", err)
+		}
+		items = nil
 	}
 	if len(items) == 0 {
 		sw, swErr := fetchCollection[rfSoftwareInventory](api, us.SoftwareInventory.ODataID)

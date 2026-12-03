@@ -55,6 +55,7 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 		SensorsWritten:  res.SensorsWritten,
 		FirmwareWritten: res.FirmwareWritten,
 		PowerState:      res.PowerState,
+		Warnings:        res.Warnings,
 	}
 	if err != nil {
 		return out, err
