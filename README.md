@@ -110,8 +110,8 @@ Shoal compiles as a single `CGO_ENABLED=0` binary for **Linux, macOS, and Window
 | **Guidance Store (Agent Memory)** | `shoal guidance list \| show \| match \| save \| feedback`<br>`/v1/agent/guidance*` | Hardware-indexed Markdown quirks and runbooks (`~/.shoal/knowledge/`) automatically matched at job start against Redfish vendor/model and in-band PCI storage/NIC tags (`hardware_tags`), with confidence & staleness tracking (`.feedback.json`). |
 | **Operator Scripts & OS Seeds** | `shoal script schema \| list \| show \| validate \| save \| run \| delete`<br>`/v1/agent/scripts*` | Pure-Go deterministic runner for schema-validated `script.json` + `files/` playbooks (zero LLM cost at scale, `-on-error pause` live agent handoff). Ships with embedded Layer 0 seed packs: `deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, and `deprovision-wipe`. |
 | **Immutable Bundle Overlay** | `shoal bundle list \| export \| import \| sync \| remove`<br>`/v1/agent/bundles*` | Distributes verified scripts and hardware quirks across `shoal serve` instances as unextracted, secret-scrubbed `.tar.gz` bundles indexed in RAM behind a 3-layer SemVer overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtin`). |
-| **Discover & Observe** | `shoal discover probe \| ingest \| confirm`<br>`shoal observe status \| poll \| power`<br>`/v1/discover/*`, `/v1/devices/*` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, background Redfish polling (SEL edge events routed to `eventlog`, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol`, and raw BMC KVM screenshot capture over REST & MCP. |
-| **Streamable HTTP MCP** | `POST /mcp`, `shoal mcp` | Pure-Go Model Context Protocol server exposing 17 curated bare-metal tools and 4 on-demand resources for remote AI agents, plus a local stdio-to-HTTP bridge (`shoal mcp`). |
+| **Device Directory & Observe** | `shoal device list \| enroll \| state \| credentials \| status \| sensors \| firmware \| poll \| power`<br>`shoal discover probe \| ingest`<br>`/v1/discover/*`, `/v1/devices/*` | Enroll and manage bare-metal nodes on `shoal serve` (with custom names, resting states, maintenance mode, and server-side BMC credentials), background Redfish polling (SEL edge events routed to `eventlog`, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol`, and raw BMC KVM screenshot capture over REST & MCP. |
+| **Streamable HTTP MCP** | `POST /mcp`, `shoal mcp` | Pure-Go Model Context Protocol server exposing 22 curated bare-metal tools and 5 on-demand resources (including `shoal://guide`) for remote AI agents, plus a local stdio-to-HTTP bridge (`shoal mcp`). |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, zero-copy `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`) with graceful drain (`/readyz`, `/v1/admin/drain`). |
 | **Embedded Web UI** | `http://<shoal-host>:8088/`<br>`SHOAL_UI_ENABLED`, `SHOAL_UI_READONLY`, `SHOAL_UI_DEMO_ENABLED` | Zero-build, air-gap-safe demo & diagnostics console embedded via `//go:embed`: Fleet Overview, Live Job Inspector (PlanLedger, ANSI SOL console + interactive send bar, W3C trace waterfall), Device Diagnostics (sensors/firmware/power), Library + Script Runner, Live Events, and opt-in Demo/Fault Injection pane. |
 
@@ -141,6 +141,12 @@ sudo $EDITOR /etc/shoal/shoal.env   # set SHOAL_ISO_BASE_URL and SHOAL_API_TOKEN
 sudo systemctl enable --now shoal
 curl -fsS http://127.0.0.1:8088/readyz
 # Open the embedded Web UI at http://<host>:8088/
+```
+
+To **upgrade** an existing `--server` installation (preserves `/etc/shoal/shoal.env` and `/var/lib/shoal`):
+```bash
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/master/scripts/install.sh | sudo sh -s -- --server
+sudo systemctl restart shoal
 ```
 
 ### 3. Run via Docker (GHCR)
@@ -189,7 +195,8 @@ shoal script run \
 shoal guide            # offline operational mental model, safety rails, and CLI patterns
 shoal guide -live      # also appends live server status, devices, active jobs, and scripts
 
-# 1. Self-discover available primitives & schemas
+# 1. Enroll a server (or list existing ones) and self-discover primitives
+shoal device enroll -name node-1 -bmc-ip 192.168.1.50 -bmc-user root -bmc-pass-file ./bmc.pass
 shoal primitives list
 shoal primitives describe guest.boot-live
 
@@ -222,8 +229,8 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_TLS_CERT_FILE` / `SHOAL_TLS_KEY_FILE` | *(empty)* | Optional native TLS cert and key for `shoal serve` (both must be set together). |
 | `SHOAL_GUEST_URL` / `SHOAL_GUEST_CA_SHA256` | *(derived)* | Externally reachable URL and optional 64-hex SHA-256 cert pin for in-band HTTP/HTTPS `shoal-guestd` transport. |
-| `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI commands (`job`, `script`, `bundle`, `events`, `redfish`, `guest`, etc.). |
-| `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*`, `/mcp`, and `/debug/pprof/*`. Does **not** gate `/`, `/ui/*`, `/iso/*`, `/v1/boot/*`, or `/v1/guest/*`. |
+| `SHOAL_API_URL` | *(derived from `~/.shoal/api_url` or `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI commands (`device`, `job`, `script`, `bundle`, `events`, `redfish`, `guest`, `mcp`, etc.). |
+| `SHOAL_API_TOKEN` / `SHOAL_API_TOKEN_FILE` | *(empty; CLI falls back to `~/.shoal/token`)* | Optional Bearer token protecting `/v1/*`, `/mcp`, and `/debug/pprof/*`. Does **not** gate `/`, `/ui/*`, `/iso/*`, `/v1/boot/*`, or `/v1/guest/*`. Use `shoal auth login` to save `~/.shoal/token` (`0600`) once. |
 | `SHOAL_UI_ENABLED` / `SHOAL_UI_READONLY` / `SHOAL_UI_DEMO_ENABLED` | `true` / `false` / `false` | Controls the embedded zero-build Web UI (`/`, `/ui/*`), read-only demo mode, and opt-in `#/demo` fault-injection pane. |
 | `SHOAL_MCP_ENABLED` / `SHOAL_MCP_ALLOWED_ORIGINS` | `true` / *(empty)* | Enable/disable `POST /mcp` and optional `Origin` allowlist. |
 | `SHOAL_SECRETS_BACKEND` | `encrypted_file` | BMC credential backend: `encrypted_file` (AES-256-GCM), `vault` (HashiCorp Vault KV v2), or `exec` (external helper binary). |
