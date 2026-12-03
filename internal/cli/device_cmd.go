@@ -21,7 +21,7 @@ func cmdDevice(args []string) int {
 
 func runDevice(args []string, out, errOut io.Writer) int {
 	if len(args) < 1 {
-		fmt.Fprintln(errOut, "usage: shoal device <list|enroll|state|credentials> [flags]")
+		fmt.Fprintln(errOut, "usage: shoal device <list|enroll|state|credentials|status|sensors|firmware|events|jobs|poll|power> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -33,8 +33,22 @@ func runDevice(args []string, out, errOut io.Writer) int {
 		return runDeviceState(args[1:], out, errOut)
 	case "credentials", "creds":
 		return runDeviceCredentials(args[1:], out, errOut)
+	case "status":
+		return runDeviceGetSubresource("status", args[1:], out, errOut)
+	case "sensors":
+		return runDeviceGetSubresource("sensors", args[1:], out, errOut)
+	case "firmware":
+		return runDeviceGetSubresource("firmware", args[1:], out, errOut)
+	case "events":
+		return runDeviceGetSubresource("events", args[1:], out, errOut)
+	case "jobs":
+		return runDeviceGetSubresource("jobs", args[1:], out, errOut)
+	case "poll":
+		return runDevicePoll(args[1:], out, errOut)
+	case "power":
+		return runDevicePower(args[1:], out, errOut)
 	default:
-		fmt.Fprintf(errOut, "unknown device subcommand %q (expected: list, enroll, state, credentials)\n", args[0])
+		fmt.Fprintf(errOut, "unknown device subcommand %q (expected: list, enroll, state, credentials, status, sensors, firmware, events, jobs, poll, power)\n", args[0])
 		return 2
 	}
 }
@@ -233,4 +247,136 @@ func runDeviceCredentials(args []string, out, errOut io.Writer) int {
 		"bmc_ip":   strings.TrimSpace(*bmcIP),
 	}
 	return newDevicePrimClient(*apiURL, *token, out, errOut).doJSON(http.MethodPut, path, body)
+}
+
+func runDeviceGetSubresource(sub string, args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("device "+sub, flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	apiURL, token, _ := addCommonPrimFlags(fs)
+	devID := fs.String("device", "", "device ID or name (required)")
+	limit := fs.Int("limit", 0, "optional max entries to return")
+	since := fs.String("since", "", "optional RFC3339 lower bound (for events/sensors)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*devID) == "" {
+		fmt.Fprintf(errOut, "device %s requires -device\n", sub)
+		return 2
+	}
+	q := url.Values{}
+	if *limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", *limit))
+	}
+	if s := strings.TrimSpace(*since); s != "" {
+		q.Set("since", s)
+	}
+	path := "/v1/devices/" + url.PathEscape(strings.TrimSpace(*devID)) + "/" + sub
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return newDevicePrimClient(*apiURL, *token, out, errOut).doJSON(http.MethodGet, path, nil)
+}
+
+func runDevicePoll(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("device poll", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	apiURL, token, _ := addCommonPrimFlags(fs)
+	devID := fs.String("device", "", "device ID or name (required)")
+	bmcEndpoint := fs.String("bmc-endpoint", "", "optional BMC endpoint override")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*devID) == "" {
+		fmt.Fprintln(errOut, "device poll requires -device")
+		return 2
+	}
+	body := map[string]any{}
+	if ep := strings.TrimSpace(*bmcEndpoint); ep != "" {
+		body["bmc_endpoint"] = ep
+	}
+	return newDevicePrimClient(*apiURL, *token, out, errOut).doJSON(
+		http.MethodPost,
+		"/v1/devices/"+url.PathEscape(strings.TrimSpace(*devID))+"/poll",
+		body,
+	)
+}
+
+func runDevicePower(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("device power", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	apiURL, token, _ := addCommonPrimFlags(fs)
+	devID := fs.String("device", "", "device ID or name (required)")
+	resetType := fs.String("reset-type", "", "On | ForceOff | ForceRestart | GracefulRestart | GracefulShutdown (required)")
+	bmcEndpoint := fs.String("bmc-endpoint", "", "optional BMC endpoint override")
+	systemID := fs.String("system-id", "", "optional Redfish system ID")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*devID) == "" || strings.TrimSpace(*resetType) == "" {
+		fmt.Fprintln(errOut, "device power requires -device and -reset-type")
+		return 2
+	}
+	body := map[string]any{
+		"reset_type": strings.TrimSpace(*resetType),
+	}
+	if ep := strings.TrimSpace(*bmcEndpoint); ep != "" {
+		body["bmc_endpoint"] = ep
+	}
+	if sid := strings.TrimSpace(*systemID); sid != "" {
+		body["system_id"] = sid
+	}
+	return newDevicePrimClient(*apiURL, *token, out, errOut).doJSON(
+		http.MethodPost,
+		"/v1/devices/"+url.PathEscape(strings.TrimSpace(*devID))+"/power",
+		body,
+	)
+}
+
+func downloadBlob(apiURL, token, blobID, outFile string, out, errOut io.Writer) int {
+	base := strings.TrimRight(strings.TrimSpace(apiURL), "/")
+	req, err := http.NewRequest(http.MethodGet, base+"/v1/agent/blobs/"+url.PathEscape(blobID), nil)
+	if err != nil {
+		fmt.Fprintf(errOut, "blob get: %v\n", err)
+		return 2
+	}
+	if tok := strings.TrimSpace(token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hc := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := hc.Do(req)
+	if err != nil {
+		fmt.Fprintf(errOut, "blob get: %v\n", err)
+		return 6
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		fmt.Fprintf(errOut, "blob get HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		return mapStatusToExitCode(resp.StatusCode)
+	}
+	if outFile == "" {
+		if _, err := io.Copy(out, resp.Body); err != nil {
+			fmt.Fprintf(errOut, "blob get write stdout: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	f, err := os.Create(outFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "blob get create %s: %v\n", outFile, err)
+		return 1
+	}
+	n, cpErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if cpErr != nil {
+		fmt.Fprintf(errOut, "blob get write %s: %v\n", outFile, cpErr)
+		return 1
+	}
+	if closeErr != nil {
+		fmt.Fprintf(errOut, "blob get close %s: %v\n", outFile, closeErr)
+		return 1
+	}
+	b, _ := json.MarshalIndent(map[string]any{"blob_id": blobID, "path": outFile, "bytes": n}, "", "  ")
+	fmt.Fprintln(out, string(b))
+	return 0
 }

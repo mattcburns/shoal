@@ -104,3 +104,49 @@ func TestRunDeviceEnrollListStateAndCredentials(t *testing.T) {
 		t.Fatalf("credentials code=%d out=%s err=%s", code, out.String(), errOut.String())
 	}
 }
+
+func TestRunDeviceTelemetryPowerAndDownloadBlob(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/devices/n1/status":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_id": "n1", "power_state": "On"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/devices/n1/sensors":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_id": "n1", "sensors": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/devices/n1/poll":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_id": "n1", "polled": true})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/devices/n1/power":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_id": "n1", "reset_type": "ForceRestart"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/agent/blobs/b1":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("raw-blob-bytes"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	var out, errOut bytes.Buffer
+	if code := runDevice([]string{"status", "-api", ts.URL, "-device", "n1"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), `"On"`) {
+		t.Fatalf("status code=%d out=%s err=%s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	if code := runDevice([]string{"sensors", "-api", ts.URL, "-device", "n1"}, &out, &errOut); code != 0 {
+		t.Fatalf("sensors code=%d err=%s", code, errOut.String())
+	}
+	out.Reset()
+	if code := runDevice([]string{"poll", "-api", ts.URL, "-device", "n1"}, &out, &errOut); code != 0 {
+		t.Fatalf("poll code=%d err=%s", code, errOut.String())
+	}
+	out.Reset()
+	if code := runDevice([]string{"power", "-api", ts.URL, "-device", "n1", "-reset-type", "ForceRestart"}, &out, &errOut); code != 0 {
+		t.Fatalf("power code=%d err=%s", code, errOut.String())
+	}
+	out.Reset()
+	if code := downloadBlob(ts.URL, "", "b1", "", &out, &errOut); code != 0 || out.String() != "raw-blob-bytes" {
+		t.Fatalf("downloadBlob code=%d out=%q err=%s", code, out.String(), errOut.String())
+	}
+}

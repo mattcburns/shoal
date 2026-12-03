@@ -389,6 +389,10 @@ func TestMCPToolsListExact17AndNoPasswordFields(t *testing.T) {
 		"guest_rpc",
 		"verify",
 		"console_screenshot",
+		"console_read",
+		"console_send",
+		"guidance_save",
+		"device_telemetry",
 	}
 	if len(out.Result.Tools) != len(wantTools) {
 		t.Fatalf("tools/list count = %d, want %d", len(out.Result.Tools), len(wantTools))

@@ -242,6 +242,21 @@ func cmdAgentJob(args []string) int {
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
 		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID), nil)
 
+	case "trace":
+		fs := flag.NewFlagSet("job trace", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*jobID) == "" {
+			fmt.Fprintln(os.Stderr, "job trace requires -job")
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Second)
+		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(strings.TrimSpace(*jobID))+"/trace", nil)
+
 	case "list":
 		fs := flag.NewFlagSet("job list", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
@@ -596,7 +611,7 @@ func cmdRedfish(args []string) int {
 
 func cmdBlob(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|get|put|fetch|pull-oci|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -609,6 +624,21 @@ func cmdBlob(args []string) int {
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
 		return c.doJSON(http.MethodGet, "/v1/agent/blobs", nil)
+
+	case "get":
+		fs := flag.NewFlagSet("blob get", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok, _ := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "blob ID")
+		outFile := fs.String("out", "", "optional output file path (defaults to stdout)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "blob get requires -id")
+			return 2
+		}
+		return downloadBlob(*apiURL, *tok, strings.TrimSpace(*id), strings.TrimSpace(*outFile), os.Stdout, os.Stderr)
 
 	case "put":
 		fs := flag.NewFlagSet("blob put", flag.ContinueOnError)

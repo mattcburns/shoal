@@ -15,6 +15,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/guidance"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
@@ -400,6 +401,79 @@ func (s *Server) registerMCPTools() {
 			"additionalProperties": false,
 		},
 		handler: s.mcpConsoleScreenshot,
+	})
+
+	// 19. console_read
+	s.registerMCPTool(mcpTool{
+		Name:        "console_read",
+		Description: "Read buffered Serial-over-LAN (SOL) output from an active job's console session.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"job_id":        map[string]any{"type": "string"},
+				"since_offset":  map[string]any{"type": "integer"},
+				"tail":          map[string]any{"type": "integer"},
+				"serial_target": map[string]any{"type": "string"},
+			},
+			"required":             []string{"job_id"},
+			"additionalProperties": false,
+		},
+		handler: s.mcpConsoleRead,
+	})
+
+	// 20. console_send
+	s.registerMCPTool(mcpTool{
+		Name:        "console_send",
+		Description: "Send text or a named key (ENTER, ESC, TAB, F1..F12, UP, DOWN, CTRL_C, CTRL_ALT_DEL) to an active job's SOL console (requires allow_disruptive).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"job_id":        map[string]any{"type": "string"},
+				"text":          map[string]any{"type": "string"},
+				"key":           map[string]any{"type": "string"},
+				"serial_target": map[string]any{"type": "string"},
+			},
+			"required":             []string{"job_id"},
+			"additionalProperties": false,
+		},
+		handler: s.mcpConsoleSend,
+	})
+
+	// 21. guidance_save
+	s.registerMCPTool(mcpTool{
+		Name:        "guidance_save",
+		Description: "Save a hardware quirk or verified runbook to the Guidance Store so future jobs receive it automatically on Turn 0.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":     map[string]any{"type": "string"},
+				"kind":   map[string]any{"type": "string", "enum": []string{"quirk", "runbook"}},
+				"title":  map[string]any{"type": "string"},
+				"tags":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"body":   map[string]any{"type": "string"},
+				"job_id": map[string]any{"type": "string"},
+			},
+			"required":             []string{"id", "kind", "title", "body"},
+			"additionalProperties": false,
+		},
+		handler: s.mcpGuidanceSave,
+	})
+
+	// 22. device_telemetry
+	s.registerMCPTool(mcpTool{
+		Name:        "device_telemetry",
+		Description: "Query a device's observed status, sensors, firmware inventory, or recent events without opening a job lease.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"device_id": map[string]any{"type": "string"},
+				"kind":      map[string]any{"type": "string", "enum": []string{"status", "sensors", "firmware", "events"}},
+				"limit":     map[string]any{"type": "integer"},
+			},
+			"required":             []string{"device_id", "kind"},
+			"additionalProperties": false,
+		},
+		handler: s.mcpDeviceTelemetry,
 	})
 }
 
@@ -1096,4 +1170,95 @@ func (s *Server) mcpConsoleScreenshot(ctx context.Context, args map[string]any) 
 		Data:     imgBytes,
 		MimeType: res.MediaType,
 	}, nil
+}
+
+func (s *Server) mcpConsoleRead(ctx context.Context, args map[string]any) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("primitives kernel not configured")
+	}
+	return s.primitives.ConsoleRead(
+		ctx,
+		mcpStr(args, "job_id"),
+		mcpInt(args, "since_offset", 0),
+		mcpInt(args, "tail", 200),
+		mcpStr(args, "serial_target"),
+	)
+}
+
+func (s *Server) mcpConsoleSend(ctx context.Context, args map[string]any) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("primitives kernel not configured")
+	}
+	rawText, _ := args["text"].(string)
+	n, seq, err := s.primitives.ConsoleSend(
+		ctx,
+		mcpStr(args, "job_id"),
+		rawText,
+		mcpStr(args, "key"),
+		mcpStr(args, "serial_target"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"bytes_written": n, "latest_seq": seq}, nil
+}
+
+func (s *Server) mcpGuidanceSave(ctx context.Context, args map[string]any) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("primitives kernel not configured")
+	}
+	tags, err := mcpStringSlice(args, "tags")
+	if err != nil {
+		return nil, fmt.Errorf("%w: tags: %v", primitives.ErrValidation, err)
+	}
+	saved, err := s.primitives.SaveGuidance(ctx, mcpStr(args, "job_id"), guidance.Entry{
+		ID:    mcpStr(args, "id"),
+		Kind:  mcpStr(args, "kind"),
+		Title: mcpStr(args, "title"),
+		Tags:  tags,
+		Body:  mcpStr(args, "body"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"guidance":   saved,
+		"latest_seq": s.primitives.Events().LatestSeq(),
+	}, nil
+}
+
+func (s *Server) mcpDeviceTelemetry(ctx context.Context, args map[string]any) (any, error) {
+	if s.observe == nil {
+		return nil, fmt.Errorf("%w: observe service not configured", primitives.ErrHardware)
+	}
+	devID := mcpStr(args, "device_id")
+	kind := strings.ToLower(mcpStr(args, "kind"))
+	limit := mcpInt(args, "limit", 50)
+	if limit <= 0 || limit > maxListLimit {
+		limit = maxListLimit
+	}
+	switch kind {
+	case "status":
+		return s.observe.Status(ctx, devID)
+	case "sensors":
+		rows, err := s.observe.ListSensors(ctx, devID, time.Time{}, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", primitives.ErrHardware, err)
+		}
+		return map[string]any{"device_id": devID, "sensors": rows}, nil
+	case "firmware":
+		rows, err := s.observe.ListFirmware(ctx, devID, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", primitives.ErrHardware, err)
+		}
+		return map[string]any{"device_id": devID, "firmware": rows}, nil
+	case "events":
+		rows, err := s.observe.ListEvents(ctx, devID, time.Time{}, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", primitives.ErrHardware, err)
+		}
+		return map[string]any{"device_id": devID, "events": rows}, nil
+	default:
+		return nil, fmt.Errorf("%w: unknown device_telemetry kind %q", primitives.ErrValidation, kind)
+	}
 }

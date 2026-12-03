@@ -35,13 +35,16 @@ shoal device list                          # list enrolled servers on shoal serv
 shoal device enroll -name node-01 -bmc-ip 192.168.1.50 [-serial SN123] [-vendor Dell] [-model R750]
 shoal device state -device node-01 -state available [-maintenance true]
 shoal device credentials -device node-01   # check credential_ref / has_password (never prints password)
+shoal device status -device node-01        # power state, lifecycle, active job (via shoal serve)
+shoal device sensors -device node-01       # thermal/fan/power sensor readings
+shoal device firmware -device node-01      # BMC/BIOS/NIC firmware inventory
+shoal device poll -device node-01          # trigger live BMC telemetry poll on shoal serve
+shoal device power -device node-01 -reset-type ForceRestart
 shoal primitives list                      # list all kernel primitives
 shoal primitives describe guest.boot-live  # full flags, gates, and examples
 shoal script list                          # list Layer 0/1/2 operator scripts
 shoal script show -id <script_id>          # inspect parameters and steps
 shoal job list                             # active and recent kernel jobs
-shoal observe status -device-id <id>       # power state, lifecycle, recent events
-shoal observe poll -device-id <id>         # refresh sensors, firmware, SEL, power
 ```
 
 ### Deterministic Fast-Path (Scripts)
@@ -76,8 +79,9 @@ shoal job complete -job <job_id> -summary "<what was done and verified>"
 shoal events history -device <id> -limit 50
 shoal events wait -job <job_id> -after-seq <N> -until guest.ready -timeout 2m
 shoal job status -job <job_id>
-# W3C timing waterfall: GET /v1/agent/jobs/<job_id>/trace
-# Embedded Web UI:      http://<shoal-host>:8088/
+shoal job trace -job <job_id>              # W3C timing waterfall spans
+shoal blob get -id <blob_id> -out ./file   # download non-secret blob (e.g. screenshot)
+# Embedded Web UI: http://<shoal-host>:8088/
 ```
 
 ---

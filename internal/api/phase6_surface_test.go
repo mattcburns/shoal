@@ -97,9 +97,9 @@ func TestRESTAndMCPGuestBootLiveValidationAndToolCount(t *testing.T) {
 		t.Fatalf("REST invalid net CIDR: want 400, got %d (%s)", rr.Code, rr.Body.String())
 	}
 
-	// 2. MCP tools/list exposes exactly 18 curated tools, and guest_boot_live schema has boot_delivery/guest_transport/net.
-	if len(srv.mcpTools) != 18 {
-		t.Fatalf("expected exactly 18 curated MCP tools, got %d", len(srv.mcpTools))
+	// 2. MCP tools/list exposes exactly 22 curated tools, and guest_boot_live schema has boot_delivery/guest_transport/net.
+	if len(srv.mcpTools) != 22 {
+		t.Fatalf("expected exactly 22 curated MCP tools, got %d", len(srv.mcpTools))
 	}
 	tool, ok := srv.mcpToolsByName["guest_boot_live"]
 	if !ok {

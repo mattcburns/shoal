@@ -105,18 +105,18 @@ Commands:
   version    Print version and exit
   auth       Client API auth: login | status | logout (~/.shoal/token & api_url)
   guide      Print the built-in AI agent operator guide & mental model (-live for fleet snapshot)
-  device     Device directory (CLI -> shoal serve): list | enroll | state | credentials
+  device     Device directory & telemetry (CLI -> shoal serve): list | enroll | state | credentials | status | sensors | firmware | events | jobs | poll | power
   serve      Run the HTTP API (/v1/*), Web UI (/), MCP (/mcp), and ISO/VirtualISO server (/iso/)
-  discover   Assets: probe | ingest | confirm
-  observe    Monitoring: status | poll | power
+  discover   Local BMC discovery: probe | ingest
+  observe    Local-disk monitoring: status | poll | power
 
 Primitives Kernel (CLI -> shoal serve):
   primitives Self-discovery: list | describe <name>
-  job        Device lease & receipt: start | status | list | complete | cancel
+  job        Device lease & receipt: start | status | trace | list | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
   redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password
-  blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
+  blob       Artifact & secret store: list | get | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
   guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
