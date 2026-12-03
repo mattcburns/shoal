@@ -50,13 +50,27 @@ Endpoints now live:
 - **Streamable HTTP MCP:** `POST http://localhost:8088/mcp` (or `shoal mcp -api http://localhost:8088` for stdio MCP clients)
 - **Built-in HTTP ISO & VirtualISO Server:** `http://localhost:8088/iso/` (returns JSON listing; individual files and composed VirtualISOs support `HEAD` and `Range` `206 Partial Content` for Redfish Virtual Media)
 
-> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*` and `/mcp`. The Web UI at `/` prompts for the token in `sessionStorage`, and `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly.
+> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*` and `/mcp`. The Web UI at `/` prompts for the token in `sessionStorage`, `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly, and CLI / AI agent users can save credentials once via `shoal auth login -api http://localhost:8088` (stored in `~/.shoal/token` `0600`) and verify with `shoal auth status`.
 
 ---
 
-## 3. Discover a Bare-Metal Node
+## 3. Enroll or Discover a Bare-Metal Node
 
-### Option A: Probe a live BMC over Redfish
+### Option A: Enroll directly on `shoal serve` (Recommended for CLI & AI Agents)
+```bash
+shoal device enroll \
+  -name node-1 \
+  -bmc-ip 192.168.1.100 \
+  -vendor Dell \
+  -model "PowerEdge R750" \
+  -bmc-user root \
+  -bmc-pass-file ./bmc.pass
+
+shoal device list
+```
+This registers the server in `shoal serve`'s directory store with your chosen `-name` and stores BMC credentials server-side in the configured secrets backend (never written to device records or logs).
+
+### Option B: Probe a live BMC over Redfish (local directory)
 ```bash
 go run ./cmd/shoal discover probe \
   -bmc-url https://192.168.1.100 \
@@ -67,7 +81,7 @@ This queries the BMC's Redfish `ComputerSystem`, stashes credentials in the loca
 
 > For self-signed BMC certificates in a lab, set `SHOAL_REDFISH_TLS_MODE=insecure` (or `custom_ca` with `SHOAL_REDFISH_CA_FILE`).
 
-### Option B: Ingest a Redfish JSON dump or CSV file
+### Option C: Ingest a Redfish JSON dump or CSV file
 ```bash
 go run ./cmd/shoal discover ingest \
   -kind redfish_json \
@@ -77,33 +91,22 @@ go run ./cmd/shoal discover ingest \
 
 ---
 
-## 4. Monitor a Node (Observe)
+## 4. Monitor & Control a Node
 
-Poll SEL events, thermal/power sensors, firmware inventory, and power state on demand:
+Poll SEL events, thermal/power sensors, firmware inventory, and power state via `shoal serve`:
 
 ```bash
-go run ./cmd/shoal observe poll \
-  -device-id <device-id> \
-  -bmc-url https://192.168.1.100 \
-  -bmc-user root \
-  -bmc-pass "your-bmc-password"
+shoal device poll -device node-1
+shoal device status -device node-1
+shoal device sensors -device node-1
+shoal device firmware -device node-1
 ```
 
-Check aggregated status (and recent events):
+Control host power or resting lifecycle / maintenance state directly:
 
 ```bash
-go run ./cmd/shoal observe status -device-id <device-id> -events 10
-```
-
-Control host power directly:
-
-```bash
-go run ./cmd/shoal observe power \
-  -device-id <device-id> \
-  -bmc-url https://192.168.1.100 \
-  -bmc-user root \
-  -bmc-pass "your-bmc-password" \
-  -reset-type ForceRestart
+shoal device power -device node-1 -reset-type ForceRestart
+shoal device state -device node-1 -state available -maintenance false
 ```
 
 When `shoal serve` is running, the background poller automatically polls registered devices and devices with active job leases (elevating poll frequency during active jobs).
@@ -157,6 +160,9 @@ shoal script run \
 Any CLI-capable AI agent (such as Claude Code, Gemini CLI, or Codex) or operator can drive full bare-metal onboarding and OS provisioning step-by-step over Redfish Virtual Media + SOL (see **[docs/primitives-kernel.md](primitives-kernel.md)**):
 
 ```bash
+# 0. Give any AI agent the full operational mental model & live fleet snapshot
+shoal guide -live
+
 # 1. Inspect available primitives & schemas offline or against shoal serve
 shoal primitives list
 shoal primitives describe guest.boot-live
@@ -184,7 +190,7 @@ shoal verify bmc-hygiene -job <job_id>
 shoal job complete -job <job_id> -summary "Provisioned edge-01"
 
 # 5. Inspect the job's end-to-end W3C timing trace waterfall
-curl -s http://localhost:8088/v1/agent/jobs/<job_id>/trace
+shoal job trace -job <job_id>
 ```
 
 ### Testing Without Physical Hardware (`lab/`)

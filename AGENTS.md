@@ -47,6 +47,8 @@ Shoal is an **AI-native bare-metal management platform and capability kernel** s
 5. **Clean Cutover & Autonomous Single-Site Core:**
    - Prefer clean cutovers over carrying legacy migration shims unless explicitly requested.
    - Keep Shoal focused as a self-contained single-site capability kernel; multi-site federation/control-plane concerns belong in external consumers of `/v1/*`, `/v1/events/since`, and `/mcp`.
+6. **Documentation as Definition of Done:**
+   - Any change to CLI commands/flags, HTTP API endpoints, MCP tools/resources, `SHOAL_*` config vars, or install/upgrade workflows is **not complete** until the relevant user-facing docs (`README.md`, `docs/quickstart.md`, `docs/api.md`, `prompts/agent_guide.md`, `packaging/systemd/shoal.env.example`, and `docs/design/`) are updated in sync.
 
 ---
 
@@ -80,6 +82,6 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
   - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `redfish.push-firmware`, `wait-task`, `Bios/Settings`, `redfish.rotate-password`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows.
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` per-ref `<ref>.enc`), `redfish.rotate-password`, and JSONL retention pruning.
-  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (17 curated tools + 4 resource templates) and `shoal mcp` stdio bridge.
+  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (22 curated tools + 5 resources) and `shoal mcp` stdio bridge.
   - `inband-http-transport.md` — Optional native TLS, in-band HTTPS `shoal-guestd` transport (`/v1/guest/*`, `blob://` streaming, static/DHCP/VLAN `GuestNetConfig`), and BYO-iPXE netboot (`/v1/boot/*`).
   - `embedded-web-ui.md` — Zero-build embedded Web UI (`internal/ui/`, `GET /{$}` & `/ui/*`, `SHOAL_UI_ENABLED`, `SHOAL_UI_READONLY`, `SHOAL_UI_DEMO_ENABLED`).
