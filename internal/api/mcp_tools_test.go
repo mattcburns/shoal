@@ -372,6 +372,7 @@ func TestMCPToolsListExact17AndNoPasswordFields(t *testing.T) {
 
 	wantTools := []string{
 		"device_list",
+		"device_enroll",
 		"device_set_state",
 		"script_list",
 		"script_run",

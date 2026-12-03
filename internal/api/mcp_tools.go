@@ -12,6 +12,7 @@ import (
 
 	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/script"
@@ -45,7 +46,28 @@ func (s *Server) registerMCPTools() {
 		handler: s.mcpDeviceList,
 	})
 
-	// 2. device_set_state
+	// 2. device_enroll
+	s.registerMCPTool(mcpTool{
+		Name:        "device_enroll",
+		Description: "Enroll (register) a bare-metal server in the device directory with a custom name, serial, BMC IP, and optional hardware identity metadata (never accepts plaintext BMC passwords).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":           map[string]any{"type": "string"},
+				"serial":         map[string]any{"type": "string"},
+				"vendor":         map[string]any{"type": "string"},
+				"model":          map[string]any{"type": "string"},
+				"bmc_ip":         map[string]any{"type": "string"},
+				"credential_ref": map[string]any{"type": "string"},
+				"smbios_uuid":    map[string]any{"type": "string"},
+				"macs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			},
+			"additionalProperties": false,
+		},
+		handler: s.mcpDeviceEnroll,
+	})
+
+	// 3. device_set_state
 	s.registerMCPTool(mcpTool{
 		Name:        "device_set_state",
 		Description: "Update a device's resting lifecycle state (enroll|manageable|available|active|rescue) and/or maintenance_mode.",
@@ -514,6 +536,42 @@ func (s *Server) mcpDeviceList(ctx context.Context, args map[string]any) (any, e
 		})
 	}
 	return map[string]any{"devices": out}, nil
+}
+
+func (s *Server) mcpDeviceEnroll(ctx context.Context, args map[string]any) (any, error) {
+	if s.directory == nil {
+		return nil, fmt.Errorf("%w: device directory not configured", primitives.ErrHardware)
+	}
+	name := mcpStr(args, "name")
+	serial := mcpStr(args, "serial")
+	if err := validateCreateDevice(name, serial); err != nil {
+		return nil, fmt.Errorf("%w: %v", primitives.ErrValidation, err)
+	}
+	macs, err := mcpStringSlice(args, "macs")
+	if err != nil {
+		return nil, fmt.Errorf("%w: macs: %v", primitives.ErrValidation, err)
+	}
+	d := models.DeviceIdentity{
+		Name:           name,
+		Serial:         serial,
+		Vendor:         mcpStr(args, "vendor"),
+		Model:          mcpStr(args, "model"),
+		BMCIP:          mcpStr(args, "bmc_ip"),
+		CredentialRef:  mcpStr(args, "credential_ref"),
+		SMBIOSUUID:     mcpStr(args, "smbios_uuid"),
+		MACs:           macs,
+		LifecycleState: models.StateDiscovered,
+	}
+	id, err := s.directory.UpsertDevice(ctx, d)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", primitives.ErrHardware, err)
+	}
+	if stored, gerr := s.directory.GetDevice(ctx, id); gerr == nil {
+		d = stored
+	} else {
+		d.ID = id
+	}
+	return map[string]any{"device": d}, nil
 }
 
 func (s *Server) mcpDeviceSetState(ctx context.Context, args map[string]any) (any, error) {

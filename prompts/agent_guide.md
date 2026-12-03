@@ -29,8 +29,12 @@ You are operating **Shoal**, an AI-native bare-metal management platform and cap
 
 Most commands target `shoal serve` via `SHOAL_API_URL` (or `~/.shoal/api_url`, default `http://localhost:8088`, or `-api <url>`) and optional `SHOAL_API_TOKEN` (or `SHOAL_API_TOKEN_FILE`, `~/.shoal/token`, or `-token <tok>`), and emit structured JSON by default. If you get `401 Unauthorized`, ask the operator to run `shoal auth login` (or check `shoal auth status`)—never ask the operator to paste the token into chat.
 
-### Self-Discovery & Fleet Triage
+### Self-Discovery, Enrollment & Fleet Triage
 ```bash
+shoal device list                          # list enrolled servers on shoal serve
+shoal device enroll -name node-01 -bmc-ip 192.168.1.50 [-serial SN123] [-vendor Dell] [-model R750]
+shoal device state -device node-01 -state available [-maintenance true]
+shoal device credentials -device node-01   # check credential_ref / has_password (never prints password)
 shoal primitives list                      # list all kernel primitives
 shoal primitives describe guest.boot-live  # full flags, gates, and examples
 shoal script list                          # list Layer 0/1/2 operator scripts

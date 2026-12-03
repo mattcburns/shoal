@@ -49,6 +49,8 @@ func Run(args []string) int {
 		return cmdAuth(args[1:])
 	case "guide":
 		return cmdGuide(args[1:])
+	case "device", "devices":
+		return cmdDevice(args[1:])
 	case "serve":
 		return cmdServe(args[1:])
 	case "discover":
@@ -103,6 +105,7 @@ Commands:
   version    Print version and exit
   auth       Client API auth: login | status | logout (~/.shoal/token & api_url)
   guide      Print the built-in AI agent operator guide & mental model (-live for fleet snapshot)
+  device     Device directory (CLI -> shoal serve): list | enroll | state | credentials
   serve      Run the HTTP API (/v1/*), Web UI (/), MCP (/mcp), and ISO/VirtualISO server (/iso/)
   discover   Assets: probe | ingest | confirm
   observe    Monitoring: status | poll | power
