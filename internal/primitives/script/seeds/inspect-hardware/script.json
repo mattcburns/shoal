@@ -1,0 +1,29 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "inspect-hardware",
+  "version": "1.0.0",
+  "title": "Read-Only Redfish Hardware & BMC Hygiene Inspection",
+  "description": "Safely inspects Redfish Systems, Managers, VirtualMedia, and BMC hygiene without altering host power or storage.",
+  "tags": ["lifecycle:inspect", "transport:oob_bmc", "read-only"],
+  "capabilities": {
+    "allow_disruptive": false,
+    "allow_destructive": false
+  },
+  "params": {},
+  "steps": [
+    {
+      "id": "redfish-map",
+      "title": "Discover Redfish BMC topology and capabilities",
+      "primitive": "redfish.map",
+      "with": {}
+    },
+    {
+      "id": "verify-hygiene",
+      "title": "Verify BMC VirtualMedia and boot override hygiene",
+      "primitive": "verify.bmc-hygiene",
+      "with": {}
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}

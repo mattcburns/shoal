@@ -1,0 +1,143 @@
+---
+# Day-2 Playbook: End-to-End Multi-Layer Smoke Test Suite
+# Exercises:
+#   1. Pure-Go `go vet ./...` and `go test ./...`
+#   2. Live Redfish + libvirt `-tags=integration` suite against `sushy-tools`
+#   3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E provisioning:
+#      - Lease job (`shoal job start`)
+#      - Pull local TLS OCI hardware container (`shoal blob pull-oci`) + stage OS image (`shoal blob fetch`)
+#      - Boot zero-copy VirtualISO over Redfish Virtual Media (`shoal guest boot-live`)
+#      - Execute air-gapped Podman hardware container over chunked SOL RPC (`shoal guest exec`)
+#      - Read `/shoal/work/vars.json` (`shoal guest get-file`) & stream `.raw.gz` image (`shoal guest stream-image`)
+#      - Run deterministic in-band & OOB BMC hygiene verifications (`shoal verify inband`, `shoal media eject`, `shoal verify bmc-hygiene`)
+#      - Issue signed `VerificationReceipt` (`shoal job complete`)
+#
+# Usage:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
+
+- name: Reset shoal-uefi-1 to factory-blank before smoke testing
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+
+- name: Run Shoal unit, Redfish integration, and live Primitives Kernel KVM E2E smoke tests
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    smoke_node: shoal-uefi-1
+    smoke_serial_port: 4401
+
+  tasks:
+    - name: "Layer 1: Run go vet and unit tests across entire repository"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ shoal_repo_dir }}"
+        cmd: |
+          set -euo pipefail
+          export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+          go vet ./...
+          go test ./...
+      changed_when: false
+
+    - name: Verify shoal-lab.service healthz readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: "Layer 2: Run Redfish + sushy-tools integration test suite"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ shoal_repo_dir }}"
+        cmd: |
+          set -euo pipefail
+          export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+          export SHOAL_BMC_URL="http://127.0.0.1:{{ lab_bmc_port }}"
+          export SHOAL_BMC_USERNAME="{{ lab_bmc_user }}"
+          export SHOAL_BMC_PASSWORD="{{ lab_bmc_password }}"
+          export SHOAL_ISO_URL="{{ lab_shoal_iso_base_url }}/shoal-live-amd64.iso"
+          export SHOAL_SYSTEM_NAME="{{ smoke_node }}"
+          go test ./internal/common/redfish -tags=integration -count=1 -v
+      environment:
+        SHOAL_BMC_PASSWORD: "{{ lab_bmc_password }}"
+      changed_when: false
+
+    - name: "Layer 3: Run live Primitives Kernel + shoal-guestd SOL RPC E2E job"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+
+          START_JSON="$(shoal job start \
+            -device "{{ smoke_node }}" \
+            -system-id "{{ smoke_node }}" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -serial-target "{{ lab_serial_bind_ip }}:{{ smoke_serial_port }}" \
+            -intent "Automated lab Primitives Kernel E2E smoke test" \
+            -allow-disruptive \
+            -allow-destructive)"
+          JOB_ID="$(echo "$START_JSON" | jq -r '.job.job_id')"
+          if [[ -z "$JOB_ID" || "$JOB_ID" == "null" ]]; then
+            echo "Failed to lease job: $START_JSON" >&2
+            exit 1
+          fi
+          trap 'shoal job cancel -job "$JOB_ID" -reason "smoke-test cleanup" >/dev/null 2>&1 || true' EXIT
+          echo "Leased job: $JOB_ID"
+
+          OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image "{{ lab_mock_oci_image }}" | jq -r '.blob.blob_id')"
+          IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source sparse-64m-test.raw.gz | jq -r '.blob.blob_id')"
+          echo "Staged blobs: oci=$OCI_BLOB image=$IMG_BLOB"
+
+          BOOT_JSON="$(shoal guest boot-live \
+            -job "$JOB_ID" \
+            -overlay "oci/mock_hw_tool.tar=${OCI_BLOB}" \
+            -overlay "images/smoke.raw.gz=${IMG_BLOB}" \
+            -timeout 3m)"
+          echo "shoal-guestd ready: $(echo "$BOOT_JSON" | jq -c '.hello')"
+
+          EXEC_JSON="$(shoal guest exec \
+            -job "$JOB_ID" \
+            -container /cdrom/oci/mock_hw_tool.tar \
+            -- /usr/local/bin/mock-hw-tool)"
+          echo "$EXEC_JSON" | jq -e '.response.ok == true and .response.exit_code == 0' >/dev/null
+
+          VARS_B64="$(shoal guest get-file -job "$JOB_ID" -path /shoal/work/vars.json | jq -r '.response.content_base64')"
+          DETECTED_DISK="$(echo "$VARS_B64" | base64 -d | jq -r '.DETECTED_DISK')"
+          if [[ -z "$DETECTED_DISK" || "$DETECTED_DISK" == "null" ]]; then
+            echo "mock-hw-tool did not report DETECTED_DISK" >&2
+            exit 1
+          fi
+          echo "Detected target disk via OCI container: $DETECTED_DISK"
+
+          STREAM_JSON="$(shoal guest stream-image \
+            -job "$JOB_ID" \
+            -src /cdrom/images/smoke.raw.gz \
+            -dst "$DETECTED_DISK")"
+          BYTES_WRITTEN="$(echo "$STREAM_JSON" | jq -r '.response.bytes_written')"
+          echo "Streamed compressed image to $DETECTED_DISK ($BYTES_WRITTEN bytes)"
+
+          INBAND_JSON="$(shoal verify inband \
+            -job "$JOB_ID" \
+            -check "file_exists:/shoal/work/vars.json" \
+            -check "json_valid:/shoal/work/vars.json")"
+          echo "$INBAND_JSON" | jq -e '.assertion.passed == true' >/dev/null
+
+          shoal media eject -job "$JOB_ID" >/dev/null
+
+          HYGIENE_JSON="$(shoal verify bmc-hygiene -job "$JOB_ID")"
+          echo "$HYGIENE_JSON" | jq -e '.assertion.passed == true' >/dev/null
+
+          COMPLETE_JSON="$(shoal job complete -job "$JOB_ID" -summary "Primitives Kernel E2E smoke test passed")"
+          echo "$COMPLETE_JSON" | jq -e '.state == "completed" and .receipt != null' >/dev/null
+          trap - EXIT
+          echo "Completed job $JOB_ID with VerificationReceipt ($(echo "$COMPLETE_JSON" | jq -r '.receipt.assertions | length') assertions)"
+      register: e2e_result
+      changed_when: false
+
+    - name: Print Primitives E2E smoke summary
+      ansible.builtin.debug:
+        var: e2e_result.stdout_lines

@@ -1,0 +1,60 @@
+# Managed by Ansible (role: lab_services)
+# All host ports bind strictly to 127.0.0.1 or {{ lab_airgap_bridge_ip }} (never 0.0.0.0).
+services:
+  sushy-tools:
+    image: quay.io/metal3-io/sushy-tools:latest
+    container_name: shoal-sushy-tools
+    volumes:
+      - ./sushy-conf.py:/root/sushy/conf.py:ro
+      - ./auth.htpasswd:/root/sushy/auth.htpasswd:ro
+      - /var/run/libvirt:/var/run/libvirt
+      - {{ lab_libvirt_images_dir }}:{{ lab_libvirt_images_dir }}
+    ports:
+      - "127.0.0.1:{{ lab_bmc_port }}:{{ lab_bmc_port }}"
+      - "{{ lab_airgap_bridge_ip }}:{{ lab_bmc_port }}:{{ lab_bmc_port }}"
+    restart: unless-stopped
+
+  oci-registry:
+    image: registry:2
+    container_name: shoal-oci-registry
+    environment:
+      REGISTRY_HTTP_ADDR: 0.0.0.0:5000
+      REGISTRY_HTTP_TLS_CERTIFICATE: /certs/registry.crt
+      REGISTRY_HTTP_TLS_KEY: /certs/registry.key
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - ./registry-data:/var/lib/registry
+      - {{ lab_certs_dir }}:/certs:ro
+    ports:
+      - "{{ lab_registry_bind_ip }}:{{ lab_registry_port }}:5000"
+    restart: unless-stopped
+
+{% if lab_enable_minio | bool %}
+  s3-store:
+    image: chrislusf/seaweedfs:latest
+    container_name: shoal-s3-store
+    command: >-
+      server -dir=/data
+      -s3 -s3.port=9000 -s3.config=/etc/seaweedfs/s3.json
+      -filer -filer.port=9001
+    volumes:
+      - ./minio-data:/data
+      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+    ports:
+      - "{{ lab_minio_bind_ip }}:{{ lab_minio_api_port }}:9000"
+      - "{{ lab_minio_bind_ip }}:{{ lab_minio_console_port }}:9001"
+    restart: unless-stopped
+{% endif %}
+
+{% if lab_enable_observability | bool %}
+  otel-lgtm:
+    image: grafana/otel-lgtm:latest
+    container_name: shoal-otel-lgtm
+    extra_hosts:
+      - "shoal-host:{{ lab_airgap_bridge_ip }}"
+    ports:
+      - "{{ lab_otel_bind_ip }}:{{ lab_grafana_port }}:3000"
+      - "{{ lab_otel_bind_ip }}:{{ lab_otel_grpc_port }}:4317"
+      - "{{ lab_otel_bind_ip }}:{{ lab_otel_http_port }}:4318"
+    restart: unless-stopped
+{% endif %}

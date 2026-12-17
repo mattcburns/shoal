@@ -1,0 +1,59 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "deprovision-wipe",
+  "version": "1.0.0",
+  "title": "Deprovision Server and Wipe All Local Disk Partition Tables",
+  "description": "Boots shoal-live over VirtualMedia + SOL, zaps GPT/MBR and filesystem signatures on all non-loop block disks, ejects media, and verifies BMC hygiene.",
+  "tags": ["lifecycle:deprovision", "transport:oob_bmc", "destructive"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true
+  },
+  "params": {
+    "power_off": {
+      "type": "boolean",
+      "default": true,
+      "description": "Power off the host after wiping disks and ejecting media."
+    }
+  },
+  "steps": [
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-live RAM-disk",
+      "primitive": "guest.boot-live",
+      "with": { "timeout": "3m" }
+    },
+    {
+      "id": "wipe-disks",
+      "title": "Wipe GPT/MBR and filesystem signatures on all local disks",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": [
+          "-ceu",
+          "for d in $(lsblk -dnbo PATH,TYPE | awk '$2==\"disk\"{print $1}'); do wipefs -a \"$d\" || true; sgdisk --zap-all \"$d\" || dd if=/dev/zero of=\"$d\" bs=1M count=8 conv=fsync; done; sync"
+        ]
+      }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "power-off",
+      "title": "Power off deprovisioned server",
+      "primitive": "redfish.power",
+      "with": { "reset_type": "ForceOff" }
+    },
+    {
+      "id": "verify-hygiene",
+      "title": "Verify BMC hygiene receipt",
+      "primitive": "verify.bmc-hygiene",
+      "with": {}
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}

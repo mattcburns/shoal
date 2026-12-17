@@ -1,0 +1,15 @@
+---
+# Copy this file to `lab/ansible/inventory/hosts.yml` (gitignored) to converge
+# or reset your remote Ubuntu 24.04 KVM server over SSH from macOS, Linux, or WSL:
+#   cp lab/ansible/inventory/remote.example.yml lab/ansible/inventory/hosts.yml
+#   ansible-playbook -i lab/ansible/inventory/hosts.yml lab/ansible/site.yml
+all:
+  hosts:
+    shoaldev:
+      ansible_host: shoaldev.mattcburns.dev
+      ansible_user: root
+      ansible_port: 22
+      # Path where the shoal git repository is checked out on the remote server:
+      shoal_repo_dir: /root/shoal
+      # Optional: sync your local working tree to shoal_repo_dir during rebuilds
+      shoal_sync_local_repo: false

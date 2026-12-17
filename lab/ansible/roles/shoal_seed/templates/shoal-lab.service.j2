@@ -1,0 +1,16 @@
+# Managed by Ansible (role: shoal_seed)
+[Unit]
+Description=Shoal Bare-Metal Lifecycle Control Plane (Lab)
+After=network-online.target libvirtd.service docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shoal/lab.env
+ExecStart=/usr/local/bin/shoal serve -addr {{ lab_shoal_http_addr }} -iso-dir {{ lab_iso_dir }}
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=1800
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,43 @@
+---
+# Day-2 Playbook: Stop lab services and destroy virtual bare-metal VMs
+# (Preserves /srv/shoal-lab cached OS images unless `-e purge_lab_data=true`.)
+#
+# Usage:
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/teardown.yml
+
+- name: Tear down Shoal KVM lab VMs and companion containers
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Stop shoal-lab.service if present
+      ansible.builtin.systemd:
+        name: shoal-lab
+        state: stopped
+      failed_when: false
+
+    - name: Destroy and undefine all lab_nodes VMs
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          virsh destroy "{{ item.name }}" >/dev/null 2>&1 || true
+          virsh undefine --nvram "{{ item.name }}" >/dev/null 2>&1 || virsh undefine "{{ item.name }}" >/dev/null 2>&1 || true
+      loop: "{{ lab_nodes }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+
+    - name: Stop companion Docker Compose stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ lab_services_dir }}"
+        state: absent
+      failed_when: false
+
+    - name: Optionally wipe transient Shoal data stores when purge_lab_data=true
+      ansible.builtin.file:
+        path: "{{ lab_shoal_data_dir }}"
+        state: absent
+      when: purge_lab_data | default(false) | bool

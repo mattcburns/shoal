@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "shoal://schemas/bundle_manifest.v1.json",
+  "title": "Shoal Content Bundle Manifest (v1)",
+  "description": "Manifest embedded at manifest.json inside an immutable .tar.gz Shoal content bundle containing scripts and guidance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "version", "exported_at", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "shoal://schemas/bundle_manifest.v1.json"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "shoal_min_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "exported_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "description": {
+      "type": "string"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "id", "version", "path", "sha256"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["script", "quirk", "runbook"]
+          },
+          "id": { "type": "string", "minLength": 1 },
+          "version": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+        }
+      }
+    }
+  }
+}

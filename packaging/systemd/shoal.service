@@ -1,0 +1,29 @@
+[Unit]
+Description=Shoal Bare-Metal Lifecycle Kernel
+Documentation=https://github.com/mattcburns/shoal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shoal
+Group=shoal
+EnvironmentFile=-/etc/shoal/shoal.env
+ExecStart=/usr/local/bin/shoal serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+StateDirectory=shoal
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/shoal
+
+# Basic hardening (compatible with OOB Redfish/IPMI/SOL and local state)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/shoal
+
+[Install]
+WantedBy=multi-user.target

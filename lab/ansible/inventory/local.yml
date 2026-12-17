@@ -1,0 +1,9 @@
+---
+# Run Ansible directly on the Ubuntu 24.04 KVM server itself:
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml
+all:
+  hosts:
+    shoal-lab-local:
+      ansible_connection: local
+      ansible_host: 127.0.0.1
+      shoal_repo_dir: "{{ (inventory_dir ~ '/../../..') | realpath }}"

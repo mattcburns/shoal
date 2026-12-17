@@ -1,0 +1,100 @@
+---
+# Day-2 Playbook: Reset virtual bare-metal nodes to factory-blank state (~2s).
+# Powers off VMs, ejects any mounted Virtual Media, recreates blank qcow2 disks,
+# and resets writable OVMF UEFI / SecureBoot NVRAM vars (clearing prior OS boot
+# entries).
+#
+# Usage:
+#   # Reset all lab_nodes:
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml
+#
+#   # Reset specific node(s) only (comma-separated):
+#   ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml \
+#     -e target_nodes=shoal-uefi-1,shoal-hw-1
+
+- name: Factory-reset Shoal virtual bare-metal KVM nodes
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    selected_node_names: >-
+      {{ (target_nodes.split(',') | map('trim') | list)
+         if (target_nodes is defined and (target_nodes | string | length > 0))
+         else (lab_nodes | map(attribute='name') | list) }}
+    nodes_to_reset: >-
+      {{ lab_nodes | selectattr('name', 'in', selected_node_names) | list }}
+
+  tasks:
+    - name: Verify at least one matching node was selected
+      ansible.builtin.assert:
+        that:
+          - nodes_to_reset | length > 0
+        fail_msg: >-
+          No matching nodes found for target_nodes={{ target_nodes | default('') }}.
+          Available nodes: {{ lab_nodes | map(attribute='name') | join(', ') }}
+
+    - name: Force-stop and undefine selected VMs (including NVRAM) before recreating disks
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          virsh destroy "{{ item.name }}" >/dev/null 2>&1 || true
+          virsh undefine --nvram "{{ item.name }}" >/dev/null 2>&1 || virsh undefine "{{ item.name }}" >/dev/null 2>&1 || true
+      loop: "{{ nodes_to_reset }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+
+    - name: Recreate clean blank qcow2 disks for selected VMs
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          DISK="{{ lab_libvirt_images_dir }}/{{ item.0.name }}-{{ item.1.name }}.qcow2"
+          rm -f "$DISK"
+          qemu-img create -f qcow2 "$DISK" "{{ item.1.size }}" >/dev/null
+      loop: "{{ nodes_to_reset | subelements('disks') }}"
+      loop_control:
+        label: "{{ item.0.name }}-{{ item.1.name }} ({{ item.1.size }})"
+      changed_when: true
+
+    - name: Reset writable OVMF UEFI / SecureBoot NVRAM vars from clean template
+      ansible.builtin.copy:
+        src: >-
+          {{ '/usr/share/OVMF/OVMF_VARS_4M.ms.fd'
+             if item.firmware == 'uefi-secboot'
+             else '/usr/share/OVMF/OVMF_VARS_4M.fd' }}
+        dest: "{{ lab_libvirt_nvram_dir }}/{{ item.name }}_VARS.fd"
+        remote_src: true
+        force: true
+        mode: "0644"
+      when: item.firmware in ['uefi', 'uefi-secboot']
+      loop: "{{ nodes_to_reset }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.firmware }})"
+
+    - name: Re-render and define clean libvirt domain XMLs
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/libvirt_infra/templates/vm-node.xml.j2"
+        dest: "{{ lab_root_dir }}/libvirt/{{ node.name }}.xml"
+        mode: "0644"
+      loop: "{{ nodes_to_reset }}"
+      loop_control:
+        loop_var: node
+        label: "{{ node.name }}"
+
+    - name: Register clean VM definitions in libvirt
+      ansible.builtin.command:
+        cmd: "virsh define {{ lab_root_dir }}/libvirt/{{ item.name }}.xml"
+      loop: "{{ nodes_to_reset }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+
+    - name: Refresh shoal-pool in libvirt
+      ansible.builtin.command:
+        cmd: virsh pool-refresh shoal-pool
+      changed_when: false

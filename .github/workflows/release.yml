@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string for dry-run build (e.g. v0.1.0-rc1)"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release-binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run vet and tests
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build cross-platform release archives
+        shell: bash
+        env:
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.version || 'dev' }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VER_CLEAN="${VERSION#v}"
+          LDFLAGS="-s -w -X github.com/mattcburns/shoal/internal/cli.Version=${VERSION}"
+
+          targets=(
+            "linux amd64 tar.gz"
+            "linux arm64 tar.gz"
+            "darwin amd64 tar.gz"
+            "darwin arm64 tar.gz"
+            "windows amd64 zip"
+          )
+
+          for entry in "${targets[@]}"; do
+            read -r goos goarch ext <<< "$entry"
+            bin="shoal"
+            if [ "$goos" = "windows" ]; then
+              bin="shoal.exe"
+            fi
+
+            stage="$(mktemp -d)"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags "$LDFLAGS" -o "$stage/$bin" ./cmd/shoal
+            cp LICENSE NOTICE README.md "$stage/"
+
+            archive="shoal_${VER_CLEAN}_${goos}_${goarch}.${ext}"
+            if [ "$ext" = "tar.gz" ]; then
+              tar -C "$stage" -czf "dist/$archive" "$bin" LICENSE NOTICE README.md
+            else
+              (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/$archive" "$bin" LICENSE NOTICE README.md)
+            fi
+            rm -rf "$stage"
+          done
+
+          (cd dist && sha256sum shoal_* > shoal-SHA256SUMS)
+          ls -lh dist/
+          cat dist/shoal-SHA256SUMS
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shoal-binaries
+          path: dist/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/shoal_*.tar.gz
+            dist/shoal_*.zip
+            dist/shoal-SHA256SUMS
+
+  release-docker:
+    needs: release-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push multi-arch container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
