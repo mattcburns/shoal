@@ -8,6 +8,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
 	"go/scanner"
 	"go/token"
 	"io/fs"
@@ -101,6 +103,7 @@ func auditRepo(root string) ([]violation, error) {
 				return readErr
 			}
 			violations = append(violations, auditGoSource(rel, src)...)
+			violations = append(violations, auditGoSecurity(rel, src)...)
 		}
 		return nil
 	})
@@ -282,6 +285,87 @@ func auditGoMod(data []byte) []violation {
 		}
 	}
 
+	return violations
+}
+
+func auditGoSecurity(rel string, src []byte) []violation {
+	slashRel := filepath.ToSlash(rel)
+	if strings.HasSuffix(slashRel, "_test.go") {
+		return nil
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, src, 0)
+	if err != nil {
+		return nil
+	}
+	inAPI := strings.HasPrefix(slashRel, "internal/api/")
+	httpAliases := map[string]bool{}
+	osAliases := map[string]bool{}
+	for _, imp := range file.Imports {
+		pkgPath := strings.Trim(imp.Path.Value, `"`)
+		name := ""
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		switch pkgPath {
+		case "net/http":
+			if name == "" {
+				httpAliases["http"] = true
+			} else if name != "_" && name != "." {
+				httpAliases[name] = true
+			}
+		case "os":
+			if name == "" {
+				osAliases["os"] = true
+			} else if name != "_" && name != "." {
+				osAliases[name] = true
+			}
+		}
+	}
+
+	bannedHTTP := map[string]bool{
+		"DefaultClient": true,
+		"Get":           true,
+		"Post":          true,
+		"PostForm":      true,
+		"Head":          true,
+	}
+	bannedOS := map[string]bool{
+		"Open":      true,
+		"Create":    true,
+		"ReadFile":  true,
+		"WriteFile": true,
+	}
+
+	var violations []violation
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		pos := fset.Position(sel.Pos())
+		if httpAliases[ident.Name] && bannedHTTP[sel.Sel.Name] {
+			violations = append(violations, violation{
+				file:   rel,
+				line:   pos.Line,
+				col:    pos.Column,
+				reason: fmt.Sprintf("disallowed %s.%s in production code (use explicit *http.Client with Timeout)", ident.Name, sel.Sel.Name),
+			})
+		}
+		if inAPI && osAliases[ident.Name] && bannedOS[sel.Sel.Name] {
+			violations = append(violations, violation{
+				file:   rel,
+				line:   pos.Line,
+				col:    pos.Column,
+				reason: fmt.Sprintf("disallowed %s.%s in internal/api (use os.OpenRoot or a store)", ident.Name, sel.Sel.Name),
+			})
+		}
+		return true
+	})
 	return violations
 }
 

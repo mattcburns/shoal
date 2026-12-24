@@ -71,7 +71,7 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 
 	stream, err := bmc.OpenSOL(ctx, t.SystemID)
 	if err != nil {
-		_ = bmc.Close(context.Background())
+		_ = bmc.Close(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("sol: redfish transport: open sol: %w", err)
 	}
 	slog.Info("sol watch attached", "sol_kind", string(stream.Kind), "vendor", string(stream.Vendor))

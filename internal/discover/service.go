@@ -64,7 +64,7 @@ func (s *Service) Probe(ctx context.Context, bmc redfish.BMC, systemID, bmcIP, u
 	if err := bmc.Open(ctx); err != nil {
 		return IngestResult{}, fmt.Errorf("discover: bmc open: %w", err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	sys, err := bmc.GetSystem(ctx, systemID)
 	if err != nil {

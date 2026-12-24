@@ -265,6 +265,7 @@ func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []stri
 				wsBase+"/console/sol",
 			)
 		}
+	case VendorHPE, VendorUnknown:
 	}
 	return out
 }

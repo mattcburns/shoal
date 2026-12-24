@@ -136,3 +136,30 @@ func TestAuditRepoPassesOnSelf(t *testing.T) {
 		t.Fatalf("expected 0 violations, got %v", vs)
 	}
 }
+
+func TestAuditGoSecurity(t *testing.T) {
+	badHTTP := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport \"net/http\"\n\nvar c = http.DefaultClient\n"
+	if vs := auditGoSecurity("internal/foo/bar.go", []byte(badHTTP)); len(vs) != 1 || !strings.Contains(vs[0].reason, "DefaultClient") {
+		t.Fatalf("expected DefaultClient violation, got %v", vs)
+	}
+
+	okHTTPTest := badHTTP
+	if vs := auditGoSecurity("internal/foo/bar_test.go", []byte(okHTTPTest)); len(vs) != 0 {
+		t.Fatalf("expected test file to be allowed, got %v", vs)
+	}
+
+	badHTTPGet := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport \"net/http\"\n\nfunc f() { _, _ = http.Get(\"https://example.com\") }\n"
+	if vs := auditGoSecurity("internal/foo/bar.go", []byte(badHTTPGet)); len(vs) != 1 || !strings.Contains(vs[0].reason, "http.Get") {
+		t.Fatalf("expected http.Get violation, got %v", vs)
+	}
+
+	badAPIOS := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage api\n\nimport \"os\"\n\nfunc f() { _, _ = os.Open(\"x\") }\n"
+	if vs := auditGoSecurity("internal/api/iso.go", []byte(badAPIOS)); len(vs) != 1 || !strings.Contains(vs[0].reason, "os.Open") {
+		t.Fatalf("expected os.Open violation in internal/api, got %v", vs)
+	}
+
+	okAPIOSRoot := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage api\n\nimport \"os\"\n\nfunc f() { _, _ = os.OpenRoot(\".\") }\n"
+	if vs := auditGoSecurity("internal/api/iso.go", []byte(okAPIOSRoot)); len(vs) != 0 {
+		t.Fatalf("expected os.OpenRoot to be allowed, got %v", vs)
+	}
+}

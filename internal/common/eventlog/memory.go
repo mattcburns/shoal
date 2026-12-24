@@ -221,7 +221,7 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 		case <-ctx.Done():
 			err := ctx.Err()
 			if errors.Is(err, context.DeadlineExceeded) {
-				snap, _ := m.Since(context.Background(), SinceFilter{
+				snap, _ := m.Since(context.WithoutCancel(ctx), SinceFilter{
 					JobID:    f.JobID,
 					DeviceID: f.DeviceID,
 					AfterSeq: f.AfterSeq,

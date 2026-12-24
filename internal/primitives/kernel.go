@@ -364,7 +364,7 @@ func (k *Kernel) cleanupJobBMC(ctx context.Context, j AgentJob) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 	sys, err := bmc.GetSystem(cctx, j.SystemID)
 	if err != nil {
 		return err
@@ -406,7 +406,7 @@ func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
 		if serr == nil {
 			serr = bmc.CleanupMediaAndBoot(cctx, sys.ID)
 		}
-		_ = bmc.Close(context.Background())
+		_ = bmc.Close(context.WithoutCancel(cctx))
 		cancel()
 		if serr == nil {
 			k.clearCleanupPending(ctx, dev.ID)
@@ -832,7 +832,7 @@ func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.Resource
 	if err != nil {
 		return redfish.ResourceMap{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	rc, ok := bmc.(redfish.RawClient)
 	if !ok {
@@ -879,7 +879,7 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	if err != nil {
 		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	rc, ok := bmc.(redfish.RawClient)
 	if !ok {
@@ -1064,7 +1064,7 @@ func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (
 	if err != nil {
 		return redfish.RawHTTPResponse{}, err
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 	rc, ok := bmc.(redfish.RawClient)
 	if !ok {
 		return redfish.RawHTTPResponse{}, fmt.Errorf("BMC client lacks RawClient")
@@ -1339,8 +1339,9 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 		mountID:    mountID,
 		totalBytes: viso.Size(),
 	}
+	mountCtx := context.WithoutCancel(ctx)
 	k.virtualISOs.RegisterObserved(relPath, viso, func(offset int64, n int) {
-		k.onMountBytesRead(tracker, offset, n)
+		k.onMountBytesRead(mountCtx, tracker, offset, n)
 	})
 
 	mount := MountedVirtualISO{
@@ -1383,13 +1384,13 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 	}, nil
 }
 
-func (k *Kernel) onMountBytesRead(tr *mountTracker, offset int64, n int) {
+func (k *Kernel) onMountBytesRead(ctx context.Context, tr *mountTracker, offset int64, n int) {
 	if n <= 0 {
 		return
 	}
 	totalServed := tr.served.Add(int64(n))
 	if tr.firstSeen.CompareAndSwap(false, true) {
-		_, _ = k.events.Append(context.Background(), eventlog.Event{
+		_, _ = k.events.Append(ctx, eventlog.Event{
 			DeviceID: tr.deviceID,
 			JobID:    tr.jobID,
 			Source:   "media",
@@ -1404,7 +1405,7 @@ func (k *Kernel) onMountBytesRead(tr *mountTracker, offset int64, n int) {
 		if bucket >= 25 {
 			prev := tr.lastBucket.Load()
 			if bucket > prev && tr.lastBucket.CompareAndSwap(prev, bucket) {
-				_, _ = k.events.Append(context.Background(), eventlog.Event{
+				_, _ = k.events.Append(ctx, eventlog.Event{
 					DeviceID: tr.deviceID,
 					JobID:    tr.jobID,
 					Source:   "media",
@@ -1453,7 +1454,7 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	sys, err := bmc.GetSystem(ctx, jobCopy.SystemID)
 	if err != nil {
@@ -1515,7 +1516,7 @@ func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	sys, err := bmc.GetSystem(ctx, j.SystemID)
 	if err != nil {
@@ -1546,7 +1547,7 @@ func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ Verifica
 	if err != nil {
 		return VerificationAssertion{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	sys, err := bmc.GetSystem(ctx, j.SystemID)
 	if err != nil {
@@ -1972,7 +1973,7 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 	if err != nil {
 		return nil, wantSysID
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	detectedSys = wantSysID
 	if rc, ok := bmc.(redfish.RawClient); ok {

@@ -5,7 +5,6 @@ package observe_test
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"testing"
 	"time"
@@ -39,7 +38,7 @@ func TestOCRFailureScreenFilePersistsEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := telemetry.NewMemory()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	svc := observe.New(log, nil, store, nil)
 	out, err := svc.OCRFailureScreen(context.Background(), ocrSvc, observe.OCRInput{
 		DeviceID:  "dev-ocr-1",
@@ -73,7 +72,7 @@ func TestOCRFailureScreenRedfishCaptureDebug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := observe.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, telemetry.NewMemory(), nil)
+	svc := observe.New(slog.New(slog.DiscardHandler), nil, telemetry.NewMemory(), nil)
 	out, err := svc.OCRFailureScreen(context.Background(), ocrSvc, observe.OCRInput{
 		DeviceID: "d1",
 		BMC:      f,

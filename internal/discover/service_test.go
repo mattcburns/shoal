@@ -5,7 +5,6 @@ package discover_test
 import (
 	"context"
 	"encoding/base64"
-	"io"
 	"log/slog"
 	"testing"
 
@@ -21,7 +20,7 @@ import (
 func TestIngestDeterministic(t *testing.T) {
 	dir := directory.NewMemory()
 	sec := secrets.NewMemory()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	svc := discover.New(log, nil, sec, dir)
 	got, err := svc.Ingest(context.Background(), models.RawAssetInput{
 		Kind: "redfish_json",

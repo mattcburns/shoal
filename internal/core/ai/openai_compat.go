@@ -134,7 +134,7 @@ func (c *OpenAICompat) chat(ctx context.Context, model string, msgs []oaiMessage
 
 	client := c.HTTP
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 2 * time.Minute}
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {

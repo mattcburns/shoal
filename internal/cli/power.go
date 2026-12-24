@@ -36,7 +36,7 @@ func (d devicePower) Power(ctx context.Context, deviceID string, req api.DeviceP
 	if err := bmc.Open(ctx); err != nil {
 		return api.DevicePowerResult{}, fmt.Errorf("bmc open: %w", err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	if err := bmc.Reset(ctx, req.SystemID, req.ResetType); err != nil {
 		return api.DevicePowerResult{}, err

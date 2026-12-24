@@ -144,7 +144,7 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 	if err := bmc.Open(ctx); err != nil {
 		return Result{}, fmt.Errorf("poll: open: %w", err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	maxSEL := p.SELMaxEntries
 	if maxSEL <= 0 {

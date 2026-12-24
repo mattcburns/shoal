@@ -122,7 +122,7 @@ func (o *Ollama) generate(ctx context.Context, model, prompt string, images []st
 	httpReq.Header.Set("Content-Type", "application/json")
 	client := o.HTTP
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 2 * time.Minute}
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -190,7 +190,7 @@ func (o *Ollama) chat(ctx context.Context, model, system, user string, images []
 
 	client := o.HTTP
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 2 * time.Minute}
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {

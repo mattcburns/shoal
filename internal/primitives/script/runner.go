@@ -109,7 +109,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 					StepsRun:   stepsRun,
 				}, nil
 			}
-			_, _ = r.Kernel.CancelJob(context.Background(), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
+			_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
 			return RunResult{
 				JobID:      jobID,
 				ScriptID:   pkg.Script.ID,

@@ -9,12 +9,15 @@ linters:
     - asciicheck
     - bidichk
     - bodyclose
+    - contextcheck
     - copyloopvar
     - durationcheck
     - errcheck
     - errorlint
+    - exhaustive
     - exptostd
     - fatcontext
+    - gocheckcompilerdirectives
     - gocritic
     - gosec
     - govet
@@ -25,13 +28,16 @@ linters:
     - modernize
     - nilerr
     - noctx
+    - reassign
     - revive
+    - sloglint
     - staticcheck
     - thelper
     - unconvert
     - unparam
     - unused
     - usetesting
+    - wastedassign
   settings:
     errcheck:
       check-type-assertions: true
@@ -61,6 +67,8 @@ linters:
     gosec:
       excludes:
         - G304
+    exhaustive:
+      default-signifies-exhaustive: true
     revive:
       rules:
         - name: blank-imports

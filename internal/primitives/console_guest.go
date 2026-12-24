@@ -213,7 +213,7 @@ func (s *jobSOLSession) writeBytes(p []byte) (int, error) {
 	return wt.Write(p)
 }
 
-func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
+func (k *Kernel) ingestSOLLine(runCtx context.Context, sess *jobSOLSession, rawLine string) {
 	now := time.Now().UTC()
 	clean := StripANSI(rawLine)
 	mk, isMarker := sol.ParseLine(clean)
@@ -248,7 +248,7 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 			sess.guestHello = hello
 			sess.broadcastLocked()
 			sess.mu.Unlock()
-			_, _ = k.events.Append(context.Background(), eventlog.Event{
+			_, _ = k.events.Append(runCtx, eventlog.Event{
 				DeviceID: sess.deviceID,
 				JobID:    sess.jobID,
 				Source:   "guest",
@@ -321,7 +321,7 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 			case "WARN":
 				sev = eventlog.SeverityWarn
 			}
-			_, _ = k.events.Append(context.Background(), eventlog.Event{
+			_, _ = k.events.Append(runCtx, eventlog.Event{
 				DeviceID: sess.deviceID,
 				JobID:    sess.jobID,
 				Source:   "console",
@@ -398,7 +398,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		tr = factory(ws)
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	lineCh, err := tr.Open(runCtx, target)
 	if err != nil {
 		cancel()
@@ -453,7 +453,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 					})
 					return
 				}
-				k.ingestSOLLine(sess, ln)
+				k.ingestSOLLine(runCtx, sess, ln)
 			}
 		}
 	}()
@@ -710,7 +710,7 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 	if err != nil {
 		return ConsoleScreenshotResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	sys, err := bmc.GetSystem(ctx, j.SystemID)
 	if err != nil {
@@ -822,16 +822,16 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 	}
 	sys, err := bmc.GetSystem(ctx, jobCopy.SystemID)
 	if err != nil {
-		_ = bmc.Close(context.Background())
+		_ = bmc.Close(context.WithoutCancel(ctx))
 		return GuestBootLiveResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	if err := bmc.Power(ctx, sys.ID, "On"); err != nil {
 		if err2 := bmc.Power(ctx, sys.ID, "ForceRestart"); err2 != nil {
-			_ = bmc.Close(context.Background())
+			_ = bmc.Close(context.WithoutCancel(ctx))
 			return GuestBootLiveResult{}, fmt.Errorf("%w: power on/restart: %w", ErrHardware, err)
 		}
 	}
-	_ = bmc.Close(context.Background())
+	_ = bmc.Close(context.WithoutCancel(ctx))
 
 	hello, err := k.waitForGuestReady(ctx, sess, jobCopy, req.SerialTarget)
 	if err != nil {
@@ -946,7 +946,7 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 			Summary:  "engaged anti-bricking flash_lock during in-band guest firmware flash",
 			Data:     map[string]any{"flash_lock": true},
 		})
-		defer k.clearFlashLockIfMatch(context.Background(), jobID, jobCopy.DeviceID, "inband:guest.exec")
+		defer k.clearFlashLockIfMatch(context.WithoutCancel(ctx), jobID, jobCopy.DeviceID, "inband:guest.exec")
 	}
 
 	sess, err := k.ensureSOLSession(ctx, jobCopy, serialTarget)

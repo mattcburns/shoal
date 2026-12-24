@@ -181,7 +181,13 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 						if res, exp, ok := bs.LookupExposure(parts[0], parts[1]); ok {
 							w.Header().Set("Content-Type", "application/octet-stream")
 							if res.DiskPath != "" {
-								f, err := os.Open(res.DiskPath)
+								blobRoot, err := os.OpenRoot(filepath.Dir(res.DiskPath))
+								if err != nil {
+									http.NotFound(w, r)
+									return
+								}
+								defer func() { _ = blobRoot.Close() }()
+								f, err := blobRoot.Open(filepath.Base(res.DiskPath))
 								if err != nil {
 									http.NotFound(w, r)
 									return
