@@ -12,7 +12,8 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[HTTP API Reference](docs/api.md)** — `/v1/*` JSON endpoints and `/iso/*` Range & `VirtualISO` server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu 24.04 KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, SeaweedFS S3, and OTel/Grafana)
-- **[Architecture & Design Docs](docs/design/)** — [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), and [Service Self-Observability](docs/design/app-observability.md)
+- **[Architecture & Design Docs](docs/design/)** — [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), [Service Self-Observability](docs/design/app-observability.md), and [Storage & Secrets](docs/design/storage-and-secrets.md)
+- **[Security Policy](SECURITY.md)** — Vulnerability reporting, supported versions, and artifact attestation verification (`gh attestation verify`)
 
 ---
 
@@ -61,7 +62,7 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 
 | Domain | CLI / Surface | What It Does |
 |---|---|---|
-| **Primitives Kernel** | `shoal primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| guidance`<br>`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*` | Self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), segmented causal event log, and Markdown `~/.shoal/knowledge/` guidance store. |
+| **Primitives Kernel** | `shoal primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| guidance \| script \| bundle \| secrets`<br>`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*` | Self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), segmented causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, and encrypted secret rekeying. |
 | **Discover** | `shoal discover probe \| ingest \| confirm`<br>`POST /v1/discover/ingest`, `/confirm` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI fallback & photo vision ingest, local JSONL few-shot learning loop. |
 | **Observe** | `shoal observe status \| poll \| ocr \| power`<br>`GET /v1/devices/{id}/status\|events\|jobs\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), host power control, Redfish screenshot capture + vision OCR. |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`). |
@@ -136,6 +137,14 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_REDFISH_AUTH_MODE` | `basic` | `basic` or `session`. |
 | `SHOAL_REDFISH_TLS_MODE` | `off` | `off`, `insecure`, or `custom_ca` (requires `SHOAL_REDFISH_CA_FILE`). |
 | `SHOAL_REDFISH_CA_FILE` | *(empty)* | PEM CA bundle when `SHOAL_REDFISH_TLS_MODE=custom_ca`. |
+| `SHOAL_SECRETS_BACKEND` | `encrypted_file` | Secret store backend: `encrypted_file` (AES-256-GCM), `vault` (KV v2), or `exec` (external helper). |
+| `SHOAL_SECRETS_KEY` / `SHOAL_SECRETS_KEY_FILE` | *(auto `master.key`)* | 32-byte hex/base64 encryption key (or file path) for `encrypted_file`; set `SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY=true` to refuse auto-generation. |
+| `SHOAL_VAULT_ADDR` | *(empty)* | Vault / OpenBao base URL when `SHOAL_SECRETS_BACKEND=vault` (with `SHOAL_VAULT_TOKEN`, `SHOAL_VAULT_TOKEN_FILE`, or AppRole `ROLE_ID`+`SECRET_ID`). |
+| `SHOAL_TLS_PQC_MODE` / `SHOAL_BMC_TLS_PQC_MODE` | `hybrid` | TLS key-exchange policy for non-BMC / BMC outbound peers: `hybrid` (TLS 1.2+ with Go 1.26 ML-KEM hybrid default) or `strict_pq` (TLS 1.3 + ML-KEM hybrid only). |
+| `SHOAL_TLS_CERT_FILE` / `SHOAL_TLS_KEY_FILE` / `SHOAL_TLS_CLIENT_CA_FILE` | *(empty)* | Native TLS 1.3 listener (and optional mTLS client CA) for `shoal serve`. |
+| `SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT` / `SHOAL_BMC_SSH_STRICT_HOST_KEY` | *(empty)* / `false` | Pin BMC SSH SOL host key (`SHA256:...`); strict mode fails closed when unpinned. |
+| `SHOAL_BMC_SSH_REQUIRE_PQ_KEX` | `false` | Restrict BMC SSH SOL key exchange exclusively to `mlkem768x25519-sha256`. |
+| `SHOAL_EVENT_RETENTION_DAYS` / `SHOAL_TELEMETRY_RETENTION_DAYS` | `30` / `14` | Daily retention pruning for closed `events/` segments and `telemetry/` JSONL files (`0` disables). |
 | `SHOAL_BMC_USERNAME` / `SHOAL_BMC_PASSWORD` | *(empty)* | Optional default BMC credentials when not stored per-device. |
 | `SHOAL_POLL_IDLE_INTERVAL` | `5m` | Background SEL/sensor/firmware/power poll interval. |
 | `SHOAL_POLL_WATCH_INTERVAL` | `30s` | Elevated poll interval while an active job lease is open on a device. |
@@ -176,8 +185,9 @@ internal/
   api/                    # Stdlib net/http JSON API + /v1/agent/* primitives + /iso/* Range & VirtualISO server
   cli/                    # Flag-based CLI subcommands & self-describing Primitives Kernel clients
   common/                 # blobstore, config, directory, eventlog (segmented JSONL + reactive wait), models,
-                          # ocipull, redact, redfish (+ ipmi & raw client), secrets, seediso (ISO9660 + VirtualISO overlays),
-                          # telemetry, validate
+                          # observability (pure-Go W3C tracer + OTLP), ocipull, redact, redfish (+ ipmi & raw client),
+                          # secrets (encrypted_file/vault/exec/cached), seediso (ISO9660 + VirtualISO overlays),
+                          # telemetry, tlsutil (PQC-aware TLS + handshake telemetry), validate
   core/                   # ai (Ollama/OpenAI), fewshot, ocr, reconcile
   discover/               # Hybrid discovery pipeline, live Redfish probe, adapters, gate, merge
   observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
@@ -185,7 +195,8 @@ internal/
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
 lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
 prompts/                  # Embedded AI prompts, JSON schemas, and few-shot seeds
-.github/workflows/        # CI (Ubuntu + Windows matrix) and Live Image release workflow
+scripts/repoaudit/        # Zero-dependency AST, SPDX, go.mod, crypto/PQC, and Windows-filename CI gate
+.github/workflows/        # CI, CodeQL, OpenSSF Scorecard, release, and live-image workflows
 docs/                     # Quickstart, Primitives Kernel, Live Image, API, BMC Compatibility, and Design guides
 ```
 
