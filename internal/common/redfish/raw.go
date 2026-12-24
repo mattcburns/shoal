@@ -428,6 +428,41 @@ func (f *Fake) RawRequest(_ context.Context, req RawHTTPRequest) (RawHTTPRespons
 				"PercentComplete": float64(100),
 			},
 		}, nil
+	case method == http.MethodGet && subPath == "/redfish/v1/AccountService/Accounts":
+		return RawHTTPResponse{
+			StatusCode: http.StatusOK,
+			BodyJSON: map[string]any{
+				"@odata.id": "/redfish/v1/AccountService/Accounts",
+				"Members": []any{
+					map[string]any{"@odata.id": "/redfish/v1/AccountService/Accounts/1"},
+				},
+			},
+		}, nil
+	case method == http.MethodGet && subPath == "/redfish/v1/AccountService/Accounts/1":
+		return RawHTTPResponse{
+			StatusCode: http.StatusOK,
+			ETag:       `W/"acct-1"`,
+			BodyJSON: map[string]any{
+				"@odata.id": "/redfish/v1/AccountService/Accounts/1",
+				"Id":        "1",
+				"UserName":  "root",
+			},
+		}, nil
+	case method == http.MethodPatch && subPath == "/redfish/v1/AccountService/Accounts/1":
+		var body struct {
+			Password string `json:"Password"`
+		}
+		if err := json.Unmarshal(req.Body, &body); err != nil {
+			return RawHTTPResponse{StatusCode: http.StatusBadRequest}, nil
+		}
+		f.AccountPassword = body.Password
+		return RawHTTPResponse{
+			StatusCode: http.StatusOK,
+			BodyJSON: map[string]any{
+				"@odata.id": "/redfish/v1/AccountService/Accounts/1",
+				"UserName":  "root",
+			},
+		}, nil
 	default:
 		return RawHTTPResponse{
 			StatusCode: http.StatusOK,

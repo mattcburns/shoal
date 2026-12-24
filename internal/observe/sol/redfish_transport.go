@@ -14,11 +14,13 @@ import (
 )
 
 type RedfishTransport struct {
-	NewBMC   redfish.Factory
-	AuthMode string
-	TLSMode  string
-	CAFile   string
-	SystemID string
+	NewBMC                redfish.Factory
+	AuthMode              string
+	TLSMode               string
+	CAFile                string
+	SSHHostKeyFingerprint string
+	SSHStrictHostKey      bool
+	SystemID              string
 
 	Secrets       secrets.Backend
 	CredentialRef string
@@ -55,12 +57,14 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 	}
 
 	bmc, err := t.NewBMC(redfish.Config{
-		BaseURL:  target,
-		Username: cred.Username,
-		Password: cred.Password,
-		AuthMode: t.AuthMode,
-		TLSMode:  t.TLSMode,
-		CAFile:   t.CAFile,
+		BaseURL:               target,
+		Username:              cred.Username,
+		Password:              cred.Password,
+		AuthMode:              t.AuthMode,
+		TLSMode:               t.TLSMode,
+		CAFile:                t.CAFile,
+		SSHHostKeyFingerprint: t.SSHHostKeyFingerprint,
+		SSHStrictHostKey:      t.SSHStrictHostKey,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sol: redfish transport: new bmc: %w", err)

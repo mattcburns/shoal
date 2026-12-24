@@ -25,12 +25,14 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 		DeviceID: deviceID,
 		SystemID: req.SystemID,
 		BMC: redfish.Config{
-			BaseURL:  req.BMCEndpoint,
-			Username: req.BMCUsername,
-			Password: req.BMCPassword,
-			AuthMode: d.cfg.RedfishAuthMode,
-			TLSMode:  d.cfg.RedfishTLSMode,
-			CAFile:   d.cfg.RedfishCAFile,
+			BaseURL:               req.BMCEndpoint,
+			Username:              req.BMCUsername,
+			Password:              req.BMCPassword,
+			AuthMode:              d.cfg.RedfishAuthMode,
+			TLSMode:               d.cfg.RedfishTLSMode,
+			CAFile:                d.cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
 		},
 	}
 	_ = d.p.SetTarget(t)

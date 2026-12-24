@@ -1,6 +1,6 @@
 # Security & Code Quality Roadmap
 
-Status: **Phase 0 complete (branch `Linting-Refactor`) — Phases 1–5 planned**
+Status: **Phases 0–5 complete (PR #1, branch `Linting-Refactor`)**
 
 This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, and runtime hardening across `shoal` (`github.com/mattcburns/shoal`). Check off items as PRs land, and promote new CI checks into GitHub Repository Ruleset `#30434241` (`Protect default branch (CI Hard Gates)`) on `~DEFAULT_BRANCH` (`master`) once they are green.
 
@@ -15,7 +15,7 @@ This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, 
 | **Phase 2** | Deeper Go Static Analysis & Test Hardening | Complete (PR #1) | `-shuffle=on`, coverage, `sloglint`, `contextcheck`, `exhaustive`, `gocheckcompilerdirectives`, `wastedassign`, `reassign`, `deadcode` (report), `repoaudit` security rules |
 | **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Complete (PR #1) | 11 fuzz targets, `go test -fuzz`, CI `Fuzz Smoke` job |
 | **Phase 4** | Release Integrity, Container Scanning & Posture | Complete (PR #1) | `trivy`, `actions/attest-build-provenance`, `syft`/`sbom-action` SBOMs, OpenSSF Scorecard |
-| **Phase 5** | Runtime & Application Security Hardening | Planned | Encrypted secrets at rest (`storage-and-secrets.md`), opt-in BMC SSH host key pinning / TOFU |
+| **Phase 5** | Runtime & Application Security Hardening | Complete (PR #1) | Encrypted secrets at rest (`encrypted_file`/`vault`/`exec`/`cached`), `redfish.rotate-password`, strict BMC SSH host key pinning |
 
 ---
 
@@ -67,7 +67,7 @@ Goal: lock down the GitHub repository, workflows, dependencies, shell scripts, a
   - [x] `hadolint` — lints `Dockerfile` and `live-image/Dockerfile`.
 
 ### Promotion & Verification
-- [ ] Add green Phase 1 jobs (`CodeQL`, workflow/shell/Dockerfile checks, `gitleaks`) as required checks in Ruleset `#30434241`.
+- [x] Add green Phase 1 jobs (`CodeQL`, workflow/shell/Dockerfile checks, `gitleaks`) as required checks in Ruleset `#30434241`. _(11 required checks active: `Repo Audit & Hygiene`, `Lint & Static Analysis`, `Vulnerability Scan`, `Test Linux (Race)`, `Test Windows`, `Cross-Compile (CGO_ENABLED=0)`, `Security & Config Hygiene`, `Analyze (go)`, `Analyze (actions)`, `Fuzz Smoke`, `Container & Config Scan`.)_
 
 ---
 
@@ -99,7 +99,7 @@ Enable in `.golangci.yml` and fix all surfaced findings cleanly (no `//nolint` o
   - [x] Keep `scripts/repoaudit` passing with zero prose comments and zero third-party dependencies.
 
 ### Promotion & Verification
-- [ ] Verify locally and in CI:
+- [x] Verify locally and in CI:
   ```bash
   go run ./scripts/repoaudit
   golangci-lint fmt --diff
@@ -145,13 +145,13 @@ Goal: produce verifiable, attested release artifacts and continuously monitor OS
 
 Goal: close remaining runtime security gaps in the Shoal codebase itself.
 
-- [ ] **Encrypt secrets at rest & external backends** (see `docs/design/storage-and-secrets.md`):
-  - Replace plaintext JSON storage in `internal/common/secrets/file.go` (`0o600`) with the `encrypted_file` (AES-256-GCM), `vault`, and `exec` `secrets.Backend` implementations.
-  - Add `redfish.rotate-password` helper primitive and ensure secret handles remain opaque (`secret_ref`) across logs, API responses, and receipts.
+- [x] **Encrypt secrets at rest & external backends** (see `docs/design/storage-and-secrets.md`):
+  - [x] Replace plaintext JSON storage in `internal/common/secrets/file.go` (`0o600`) with `encrypted_file` (AES-256-GCM + `AAD=ref` + `os.OpenRoot`), `vault` (pure-stdlib KV v2 with token/token_file/AppRole), `exec` (stdin/stdout JSON helper with exit 78 -> `ErrReadOnly`), and `cached` (TTL RAM cache wrapper).
+  - [x] Add `redfish.rotate-password` helper primitive and ensure secret handles remain opaque (`secret_ref`) across logs, API responses, and receipts.
 - [x] **Opt-in BMC SSH host key pinning / TOFU** in `internal/common/redfish/sol_ssh.go`:
   - [x] Add configurable `SSHHostKeyFingerprint` (`SHA256:...`) verification using constant-time compare and debug-step fingerprint logging; removed `G106` exclusion from `.golangci.yml`.
-  - [ ] Wire `SSHHostKeyFingerprint` into daemon config / device credentials and add optional strict fail-closed mode when unpinned.
-- [ ] Re-audit `.golangci.yml` exclusions quarterly and remove any exclusion no longer strictly required.
+  - [x] Wire `SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT` and `SHOAL_BMC_SSH_STRICT_HOST_KEY` into daemon config, primitives kernel, SOL transport, poller, and CLI commands (strict fail-closed mode when unpinned).
+- [x] Re-audit `.golangci.yml` exclusions (removed `internal/common/secrets/file.go` `G117` exclusion; added narrow `internal/common/secrets/exec.go` `G204` exclusion for the operator-configured helper command).
 
 ---
 

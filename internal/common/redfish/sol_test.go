@@ -975,4 +975,14 @@ func TestSSHHostKeyCallbackPinning(t *testing.T) {
 	if err := mismatch.sshHostKeyCallback(noopAdd)("127.0.0.1:22", nil, pub); err == nil {
 		t.Fatal("mismatched fingerprint must be rejected")
 	}
+
+	strictUnpinned := &client{cfg: Config{SSHStrictHostKey: true}}
+	if err := strictUnpinned.sshHostKeyCallback(noopAdd)("127.0.0.1:22", nil, pub); err == nil {
+		t.Fatal("strict mode must reject unpinned host key")
+	}
+
+	strictPinned := &client{cfg: Config{SSHStrictHostKey: true, SSHHostKeyFingerprint: wantFP}}
+	if err := strictPinned.sshHostKeyCallback(noopAdd)("127.0.0.1:22", nil, pub); err != nil {
+		t.Fatalf("strict mode rejected matching pinned key: %v", err)
+	}
 }

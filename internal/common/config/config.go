@@ -12,51 +12,68 @@ import (
 )
 
 type Config struct {
-	HTTPAddr             string
-	LogLevel             string
-	LogFormat            string
-	DataDir              string
-	AIProvider           string
-	AIModel              string
-	AIVisionModel        string
-	OllamaURL            string
-	CloudAIBaseURL       string
-	CloudAIAPIKey        string
-	RedfishAuthMode      string
-	RedfishTLSMode       string
-	RedfishCAFile        string
-	BMCUsername          string
-	BMCPassword          string
-	ISOBaseURL           string
-	ISODir               string
-	LiveImageDir         string
-	ISODebugDir          string
-	OCICacheDir          string
-	OCIUsername          string
-	OCIPassword          string
-	OCIInsecure          bool
-	ArtifactCacheMaxGB   int64
-	ArtifactAllowedHosts []string
-	ArtifactUser         string
-	ArtifactPass         string
-	ArtifactBearerToken  string
-	ArtifactCAFile       string
-	SecretsDir           string
-	JobsDir              string
-	TelemetryDir         string
-	SerialTransport      string
-	FewShotDir           string
-	DeviceStoreDir       string
-	EventsDir            string
-	BlobsDir             string
-	KnowledgeDir         string
-	APIToken             string
-	DrainTimeout         time.Duration
-	OTLPEndpoint         string
-	TraceRingSize        int
-	PprofEnabled         bool
-	PollIdleInterval     time.Duration
-	PollWatchInterval    time.Duration
+	HTTPAddr                  string
+	LogLevel                  string
+	LogFormat                 string
+	DataDir                   string
+	AIProvider                string
+	AIModel                   string
+	AIVisionModel             string
+	OllamaURL                 string
+	CloudAIBaseURL            string
+	CloudAIAPIKey             string
+	RedfishAuthMode           string
+	RedfishTLSMode            string
+	RedfishCAFile             string
+	BMCUsername               string
+	BMCPassword               string
+	BMCSSHHostKeyFingerprint  string
+	BMCSSHStrictHostKey       bool
+	ISOBaseURL                string
+	ISODir                    string
+	LiveImageDir              string
+	ISODebugDir               string
+	OCICacheDir               string
+	OCIUsername               string
+	OCIPassword               string
+	OCIInsecure               bool
+	ArtifactCacheMaxGB        int64
+	ArtifactAllowedHosts      []string
+	ArtifactUser              string
+	ArtifactPass              string
+	ArtifactBearerToken       string
+	ArtifactCAFile            string
+	SecretsDir                string
+	SecretsBackend            string
+	SecretsKey                string
+	SecretsKeyFile            string
+	SecretsRequireExternalKey bool
+	SecretsCmd                string
+	SecretsCacheTTL           time.Duration
+	VaultAddr                 string
+	VaultToken                string
+	VaultTokenFile            string
+	VaultRoleID               string
+	VaultSecretID             string
+	VaultMount                string
+	VaultPrefix               string
+	VaultNamespace            string
+	VaultCAFile               string
+	JobsDir                   string
+	TelemetryDir              string
+	SerialTransport           string
+	FewShotDir                string
+	DeviceStoreDir            string
+	EventsDir                 string
+	BlobsDir                  string
+	KnowledgeDir              string
+	APIToken                  string
+	DrainTimeout              time.Duration
+	OTLPEndpoint              string
+	TraceRingSize             int
+	PprofEnabled              bool
+	PollIdleInterval          time.Duration
+	PollWatchInterval         time.Duration
 }
 
 func Load() (Config, error) {
@@ -72,44 +89,59 @@ func Load() (Config, error) {
 	}
 
 	c := Config{
-		HTTPAddr:            envOr("SHOAL_HTTP_ADDR", ":8088"),
-		LogLevel:            strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
-		LogFormat:           strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
-		DataDir:             dataDir,
-		AIProvider:          strings.ToLower(envOr("SHOAL_AI_PROVIDER", "")),
-		AIModel:             os.Getenv("SHOAL_AI_MODEL"),
-		AIVisionModel:       os.Getenv("SHOAL_AI_VISION_MODEL"),
-		OllamaURL:           os.Getenv("SHOAL_OLLAMA_URL"),
-		CloudAIBaseURL:      os.Getenv("SHOAL_CLOUD_AI_BASE_URL"),
-		CloudAIAPIKey:       os.Getenv("SHOAL_CLOUD_AI_API_KEY"),
-		RedfishAuthMode:     strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
-		RedfishTLSMode:      strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
-		RedfishCAFile:       os.Getenv("SHOAL_REDFISH_CA_FILE"),
-		BMCUsername:         os.Getenv("SHOAL_BMC_USERNAME"),
-		BMCPassword:         os.Getenv("SHOAL_BMC_PASSWORD"),
-		ISOBaseURL:          os.Getenv("SHOAL_ISO_BASE_URL"),
-		ISODir:              strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
-		LiveImageDir:        strings.TrimSpace(os.Getenv("SHOAL_LIVE_IMAGE_DIR")),
-		ISODebugDir:         strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
-		OCICacheDir:         sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
-		OCIUsername:         os.Getenv("SHOAL_OCI_USERNAME"),
-		OCIPassword:         os.Getenv("SHOAL_OCI_PASSWORD"),
-		ArtifactUser:        os.Getenv("SHOAL_ARTIFACT_USER"),
-		ArtifactPass:        os.Getenv("SHOAL_ARTIFACT_PASS"),
-		ArtifactBearerToken: os.Getenv("SHOAL_ARTIFACT_BEARER_TOKEN"),
-		ArtifactCAFile:      strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_CA_FILE")),
-		SecretsDir:          sub("SHOAL_SECRETS_DIR", "secrets"),
-		JobsDir:             sub("SHOAL_JOBS_DIR", "jobs"),
-		TelemetryDir:        sub("SHOAL_TELEMETRY_DIR", "telemetry"),
-		SerialTransport:     strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
-		FewShotDir:          sub("SHOAL_FEWSHOT_DIR", "fewshot"),
-		DeviceStoreDir:      sub("SHOAL_DEVICE_STORE_DIR", "devices"),
-		EventsDir:           sub("SHOAL_EVENTS_DIR", "events"),
-		BlobsDir:            sub("SHOAL_BLOBS_DIR", "blobs"),
-		KnowledgeDir:        sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
-		APIToken:            os.Getenv("SHOAL_API_TOKEN"),
-		OTLPEndpoint:        strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
-		TraceRingSize:       200,
+		HTTPAddr:                 envOr("SHOAL_HTTP_ADDR", ":8088"),
+		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
+		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
+		DataDir:                  dataDir,
+		AIProvider:               strings.ToLower(envOr("SHOAL_AI_PROVIDER", "")),
+		AIModel:                  os.Getenv("SHOAL_AI_MODEL"),
+		AIVisionModel:            os.Getenv("SHOAL_AI_VISION_MODEL"),
+		OllamaURL:                os.Getenv("SHOAL_OLLAMA_URL"),
+		CloudAIBaseURL:           os.Getenv("SHOAL_CLOUD_AI_BASE_URL"),
+		CloudAIAPIKey:            os.Getenv("SHOAL_CLOUD_AI_API_KEY"),
+		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
+		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
+		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),
+		BMCUsername:              os.Getenv("SHOAL_BMC_USERNAME"),
+		BMCPassword:              os.Getenv("SHOAL_BMC_PASSWORD"),
+		BMCSSHHostKeyFingerprint: strings.TrimSpace(os.Getenv("SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT")),
+		ISOBaseURL:               os.Getenv("SHOAL_ISO_BASE_URL"),
+		ISODir:                   strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
+		LiveImageDir:             strings.TrimSpace(os.Getenv("SHOAL_LIVE_IMAGE_DIR")),
+		ISODebugDir:              strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
+		OCICacheDir:              sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
+		OCIUsername:              os.Getenv("SHOAL_OCI_USERNAME"),
+		OCIPassword:              os.Getenv("SHOAL_OCI_PASSWORD"),
+		ArtifactUser:             os.Getenv("SHOAL_ARTIFACT_USER"),
+		ArtifactPass:             os.Getenv("SHOAL_ARTIFACT_PASS"),
+		ArtifactBearerToken:      os.Getenv("SHOAL_ARTIFACT_BEARER_TOKEN"),
+		ArtifactCAFile:           strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_CA_FILE")),
+		SecretsDir:               sub("SHOAL_SECRETS_DIR", "secrets"),
+		SecretsBackend:           strings.ToLower(envOr("SHOAL_SECRETS_BACKEND", "encrypted_file")),
+		SecretsKey:               strings.TrimSpace(os.Getenv("SHOAL_SECRETS_KEY")),
+		SecretsKeyFile:           strings.TrimSpace(os.Getenv("SHOAL_SECRETS_KEY_FILE")),
+		SecretsCmd:               strings.TrimSpace(os.Getenv("SHOAL_SECRETS_CMD")),
+		SecretsCacheTTL:          60 * time.Second,
+		VaultAddr:                strings.TrimSpace(os.Getenv("SHOAL_VAULT_ADDR")),
+		VaultToken:               strings.TrimSpace(os.Getenv("SHOAL_VAULT_TOKEN")),
+		VaultTokenFile:           strings.TrimSpace(os.Getenv("SHOAL_VAULT_TOKEN_FILE")),
+		VaultRoleID:              strings.TrimSpace(os.Getenv("SHOAL_VAULT_ROLE_ID")),
+		VaultSecretID:            strings.TrimSpace(os.Getenv("SHOAL_VAULT_SECRET_ID")),
+		VaultMount:               strings.TrimSpace(envOr("SHOAL_VAULT_MOUNT", "secret")),
+		VaultPrefix:              strings.TrimSpace(envOr("SHOAL_VAULT_PREFIX", "shoal/bmc")),
+		VaultNamespace:           strings.TrimSpace(os.Getenv("SHOAL_VAULT_NAMESPACE")),
+		VaultCAFile:              strings.TrimSpace(os.Getenv("SHOAL_VAULT_CA_FILE")),
+		JobsDir:                  sub("SHOAL_JOBS_DIR", "jobs"),
+		TelemetryDir:             sub("SHOAL_TELEMETRY_DIR", "telemetry"),
+		SerialTransport:          strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
+		FewShotDir:               sub("SHOAL_FEWSHOT_DIR", "fewshot"),
+		DeviceStoreDir:           sub("SHOAL_DEVICE_STORE_DIR", "devices"),
+		EventsDir:                sub("SHOAL_EVENTS_DIR", "events"),
+		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
+		KnowledgeDir:             sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
+		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
+		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
+		TraceRingSize:            200,
 	}
 	if rawHosts := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_ALLOWED_HOSTS")); rawHosts != "" {
 		for h := range strings.SplitSeq(rawHosts, ",") {
@@ -162,6 +194,30 @@ func Load() (Config, error) {
 		}
 		c.OCIInsecure = b
 	}
+	if v := os.Getenv("SHOAL_BMC_SSH_STRICT_HOST_KEY"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_BMC_SSH_STRICT_HOST_KEY: %w", err)
+		}
+		c.BMCSSHStrictHostKey = b
+	}
+	if v := os.Getenv("SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY: %w", err)
+		}
+		c.SecretsRequireExternalKey = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_SECRETS_CACHE_TTL")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_SECRETS_CACHE_TTL: %w", err)
+		}
+		if d < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_SECRETS_CACHE_TTL must be >= 0")
+		}
+		c.SecretsCacheTTL = d
+	}
 
 	if err := c.validateBasics(); err != nil {
 		return Config{}, err
@@ -187,6 +243,17 @@ func (c Config) validateBasics() error {
 	}
 	if c.RedfishTLSMode == "custom_ca" && c.RedfishCAFile == "" {
 		return fmt.Errorf("config: SHOAL_REDFISH_CA_FILE required when TLS mode is custom_ca")
+	}
+	switch c.SecretsBackend {
+	case "encrypted_file", "vault", "exec":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_SECRETS_BACKEND %q", c.SecretsBackend)
+	}
+	if c.SecretsBackend == "vault" && c.VaultAddr == "" {
+		return fmt.Errorf("config: SHOAL_VAULT_ADDR required when SHOAL_SECRETS_BACKEND is vault")
+	}
+	if c.SecretsBackend == "exec" && c.SecretsCmd == "" {
+		return fmt.Errorf("config: SHOAL_SECRETS_CMD required when SHOAL_SECRETS_BACKEND is exec")
 	}
 	switch c.SerialTransport {
 	case "redfish_sol", "tcp_sol":

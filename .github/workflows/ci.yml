@@ -201,6 +201,7 @@ jobs:
           go test -run='^$' -fuzz='^FuzzParseAndValidateBundle$' -fuzztime=5s ./internal/primitives/bundle
           go test -run='^$' -fuzz='^FuzzParseAndValidateScript$' -fuzztime=5s ./internal/primitives/script
           go test -run='^$' -fuzz='^FuzzRedact$' -fuzztime=5s ./internal/common/redact
+          go test -run='^$' -fuzz='^FuzzDecodeEncryptedBlob$' -fuzztime=5s ./internal/common/secrets
 
   container-scan:
     name: Container & Config Scan

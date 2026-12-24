@@ -8,7 +8,10 @@ import (
 	"fmt"
 )
 
-var ErrNotFound = errors.New("secrets: credential not found")
+var (
+	ErrNotFound = errors.New("secrets: credential not found")
+	ErrReadOnly = errors.New("secrets: backend is read-only")
+)
 
 type Credential struct {
 	Username string

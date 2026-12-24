@@ -71,12 +71,14 @@ func cmdDiscoverProbe(args []string) int {
 		}
 	}
 	bmc, err := redfish.NewBMC(redfish.Config{
-		BaseURL:  *bmcURL,
-		Username: *bmcUser,
-		Password: *bmcPass,
-		AuthMode: cfg.RedfishAuthMode,
-		TLSMode:  cfg.RedfishTLSMode,
-		CAFile:   cfg.RedfishCAFile,
+		BaseURL:               *bmcURL,
+		Username:              *bmcUser,
+		Password:              *bmcPass,
+		AuthMode:              cfg.RedfishAuthMode,
+		TLSMode:               cfg.RedfishTLSMode,
+		CAFile:                cfg.RedfishCAFile,
+		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
@@ -290,7 +292,11 @@ func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service
 		log.Warn("device directory unavailable", "err", err.Error())
 		dirStore = nil
 	}
-	return discover.NewWithFewShot(log, rec, openSecrets(cfg), dirStore, fsStore), nil
+	sec, err := openSecrets(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	return discover.NewWithFewShot(log, rec, sec, dirStore, fsStore), nil
 }
 
 func parseCSVRow(raw []byte) (map[string]string, error) {

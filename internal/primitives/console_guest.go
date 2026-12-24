@@ -389,11 +389,13 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		tr = k.newSOLTransport(ws)
 	} else {
 		factory := sol.NewTransportFactory(sol.RedfishSOLConfig{
-			NewBMC:   k.newBMC,
-			Secrets:  k.secrets,
-			AuthMode: k.authMode,
-			TLSMode:  k.tlsMode,
-			CAFile:   k.caFile,
+			NewBMC:                k.newBMC,
+			Secrets:               k.secrets,
+			AuthMode:              k.authMode,
+			TLSMode:               k.tlsMode,
+			CAFile:                k.caFile,
+			SSHHostKeyFingerprint: k.sshHostKeyFP,
+			SSHStrictHostKey:      k.sshStrictKey,
 		})
 		tr = factory(ws)
 	}

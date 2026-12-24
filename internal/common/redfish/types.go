@@ -12,6 +12,7 @@ type Config struct {
 	TLSMode               string
 	CAFile                string
 	SSHHostKeyFingerprint string
+	SSHStrictHostKey      bool
 	MaxConcurrent         int
 	RequestTimeout        time.Duration
 }

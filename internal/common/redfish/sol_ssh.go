@@ -339,6 +339,10 @@ func (c *client) sshHostKeyCallback(add func(CaptureDebugStep)) ssh.HostKeyCallb
 			add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: true, Message: "host key fingerprint verified: " + got})
 			return nil
 		}
+		if c.cfg.SSHStrictHostKey {
+			add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: false, Message: "host key fingerprint required in strict mode (observed " + got + ")"})
+			return fmt.Errorf("redfish: ssh host key fingerprint required in strict mode (observed %s)", got)
+		}
 		add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: true, Message: "host key fingerprint observed (unpinned): " + got})
 		return nil
 	}

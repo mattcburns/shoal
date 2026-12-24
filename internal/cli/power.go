@@ -23,12 +23,14 @@ func (d devicePower) Power(ctx context.Context, deviceID string, req api.DeviceP
 		newBMC = redfish.NewBMC
 	}
 	bmc, err := newBMC(redfish.Config{
-		BaseURL:  req.BMCEndpoint,
-		Username: req.BMCUsername,
-		Password: req.BMCPassword,
-		AuthMode: d.cfg.RedfishAuthMode,
-		TLSMode:  d.cfg.RedfishTLSMode,
-		CAFile:   d.cfg.RedfishCAFile,
+		BaseURL:               req.BMCEndpoint,
+		Username:              req.BMCUsername,
+		Password:              req.BMCPassword,
+		AuthMode:              d.cfg.RedfishAuthMode,
+		TLSMode:               d.cfg.RedfishTLSMode,
+		CAFile:                d.cfg.RedfishCAFile,
+		SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
+		SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
 	})
 	if err != nil {
 		return api.DevicePowerResult{}, fmt.Errorf("bmc: %w", err)

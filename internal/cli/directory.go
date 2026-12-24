@@ -53,15 +53,53 @@ func openTelemetryStore(cfg config.Config) (telemetry.Store, error) {
 	return telemetry.NewFileStore(dir)
 }
 
-func openSecrets(cfg config.Config) secrets.Backend {
-	dir := cfg.SecretsDir
-	if dir == "" {
-		dir = defaultDataSubdir("secrets")
+func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
+	backend := cfg.SecretsBackend
+	if backend == "" {
+		backend = "encrypted_file"
 	}
-	if fb, err := secrets.NewFile(dir); err == nil {
-		return fb
+	switch backend {
+	case "encrypted_file":
+		dir := cfg.SecretsDir
+		if dir == "" {
+			dir = defaultDataSubdir("secrets")
+		}
+		return secrets.NewEncryptedFile(secrets.EncryptedFileOptions{
+			Dir:                dir,
+			Key:                cfg.SecretsKey,
+			KeyFile:            cfg.SecretsKeyFile,
+			RequireExternalKey: cfg.SecretsRequireExternalKey,
+			Logger:             log,
+		})
+	case "vault":
+		v, err := secrets.NewVault(secrets.VaultOptions{
+			Addr:      cfg.VaultAddr,
+			Token:     cfg.VaultToken,
+			TokenFile: cfg.VaultTokenFile,
+			RoleID:    cfg.VaultRoleID,
+			SecretID:  cfg.VaultSecretID,
+			Mount:     cfg.VaultMount,
+			Prefix:    cfg.VaultPrefix,
+			Namespace: cfg.VaultNamespace,
+			CAFile:    cfg.VaultCAFile,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return secrets.NewCached(v, cfg.SecretsCacheTTL), nil
+	case "exec":
+		cmd, args, err := secrets.ParseExecCommand(cfg.SecretsCmd)
+		if err != nil {
+			return nil, err
+		}
+		e, err := secrets.NewExec(secrets.ExecOptions{Command: cmd, Args: args})
+		if err != nil {
+			return nil, err
+		}
+		return secrets.NewCached(e, cfg.SecretsCacheTTL), nil
+	default:
+		return nil, fmt.Errorf("secrets: unsupported backend %q", backend)
 	}
-	return secrets.NewMemory()
 }
 
 func openImagePuller(cfg config.Config) primitives.ImagePuller {

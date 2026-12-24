@@ -156,6 +156,15 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Poll a Redfish Task inside the daemon until terminal completion (tolerating BMC self-reboots) and release flash_lock when finished.",
 		},
 		{
+			Name:         "redfish.rotate-password",
+			Group:        "redfish",
+			CLI:          "shoal redfish rotate-password -job <job_id> [-generate | -from-secret <blob_id>] [-username <user>] [-account-uri </redfish/...>] [-length 24] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/jobs/{id}/redfish/rotate-password",
+			Summary:      "Rotate a BMC AccountService account password and atomically persist the updated credential to the configured secrets backend.",
+			Capabilities: []string{"allow_credential_mutation"},
+		},
+		{
 			Name:       "blob.put",
 			Group:      "blob",
 			CLI:        "shoal blob put -job <job_id> -name <filename> [-data <text> | -file <path> | -stdin] [-secret] [-json]",

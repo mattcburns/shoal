@@ -472,7 +472,7 @@ func cmdPlan(args []string) int {
 
 func cmdRedfish(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -541,8 +541,30 @@ func cmdRedfish(args []string) int {
 			"timeout":             timeout.String(),
 		})
 
+	case "rotate-password":
+		fs := flag.NewFlagSet("redfish rotate-password", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		generate := fs.Bool("generate", false, "generate a random BMC password")
+		fromSecret := fs.String("from-secret", "", "ephemeral secret blob ID containing the new password")
+		username := fs.String("username", "", "optional BMC account username override")
+		accountURI := fs.String("account-uri", "", "optional explicit Redfish Account URI")
+		length := fs.Int("length", 24, "generated password length (16-64)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/rotate-password", map[string]any{
+			"generate":         *generate,
+			"from_secret_blob": *fromSecret,
+			"username":         *username,
+			"account_uri":      *accountURI,
+			"length":           *length,
+		})
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
 		return 2
 	}
 }

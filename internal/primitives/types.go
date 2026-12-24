@@ -167,3 +167,19 @@ type StartJobResult struct {
 	MatchedGuidance []guidance.Entry `json:"matched_guidance"`
 	LatestSeq       uint64           `json:"latest_seq"`
 }
+
+type RedfishRotatePasswordRequest struct {
+	Username       string `json:"username,omitempty"`
+	AccountURI     string `json:"account_uri,omitempty"`
+	FromSecretBlob string `json:"from_secret_blob,omitempty"`
+	Generate       bool   `json:"generate,omitempty"`
+	Length         int    `json:"length,omitempty"`
+}
+
+type RedfishRotatePasswordResult struct {
+	AccountURI    string `json:"account_uri"`
+	Username      string `json:"username"`
+	CredentialRef string `json:"credential_ref"`
+	StatusCode    int    `json:"status_code"`
+	LatestSeq     uint64 `json:"latest_seq"`
+}

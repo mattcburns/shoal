@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,29 +46,31 @@ type ReadObservedVirtualISORegistrar interface {
 }
 
 type KernelOptions struct {
-	Log                *slog.Logger
-	JobsDir            string
-	Events             eventlog.Store
-	Blobs              *blobstore.Store
-	Guidance           *guidance.Store
-	Secrets            secrets.Backend
-	Directory          directory.Store
-	NewBMC             redfish.Factory
-	NewSOLTransport    func(models.WatchSession) sol.Transport
-	OCRService         *ocr.Service
-	VirtualISOs        ReadObservedVirtualISORegistrar
-	ImagePuller        ImagePuller
-	ISOBaseURL         string
-	HTTPListenAddr     string
-	LiveImageDir       string
-	SerialTransport    string
-	SOLLinePace        time.Duration
-	AuthMode           string
-	TLSMode            string
-	CAFile             string
-	DefaultBMCUsername string
-	DefaultBMCPassword string
-	Tracer             *observability.Tracer
+	Log                   *slog.Logger
+	JobsDir               string
+	Events                eventlog.Store
+	Blobs                 *blobstore.Store
+	Guidance              *guidance.Store
+	Secrets               secrets.Backend
+	Directory             directory.Store
+	NewBMC                redfish.Factory
+	NewSOLTransport       func(models.WatchSession) sol.Transport
+	OCRService            *ocr.Service
+	VirtualISOs           ReadObservedVirtualISORegistrar
+	ImagePuller           ImagePuller
+	ISOBaseURL            string
+	HTTPListenAddr        string
+	LiveImageDir          string
+	SerialTransport       string
+	SOLLinePace           time.Duration
+	AuthMode              string
+	TLSMode               string
+	CAFile                string
+	SSHHostKeyFingerprint string
+	SSHStrictHostKey      bool
+	DefaultBMCUsername    string
+	DefaultBMCPassword    string
+	Tracer                *observability.Tracer
 }
 
 type OverlaySpec struct {
@@ -120,6 +123,8 @@ type Kernel struct {
 	authMode        string
 	tlsMode         string
 	caFile          string
+	sshHostKeyFP    string
+	sshStrictKey    bool
 	defBMCUser      string
 	defBMCPass      string
 	tracer          *observability.Tracer
@@ -198,6 +203,8 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		authMode:        auth,
 		tlsMode:         tlsMode,
 		caFile:          opts.CAFile,
+		sshHostKeyFP:    opts.SSHHostKeyFingerprint,
+		sshStrictKey:    opts.SSHStrictHostKey,
 		defBMCUser:      opts.DefaultBMCUsername,
 		defBMCPass:      opts.DefaultBMCPassword,
 		tracer:          tracer,
@@ -1070,6 +1077,234 @@ func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (
 		return redfish.RawHTTPResponse{}, fmt.Errorf("BMC client lacks RawClient")
 	}
 	return rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
+}
+
+func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req RedfishRotatePasswordRequest) (RedfishRotatePasswordResult, error) {
+	j, err := k.getActiveOrPausedJob(jobID)
+	if err != nil {
+		return RedfishRotatePasswordResult{}, err
+	}
+	if !j.AllowCredentialMutation {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: password rotation requires allow_credential_mutation", ErrPolicyBlocked)
+	}
+	if k.secrets == nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: secrets backend not configured", ErrValidation)
+	}
+	credRef := strings.TrimSpace(j.CredentialRef)
+	if credRef == "" {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: job has no credential_ref", ErrValidation)
+	}
+	if err := secrets.ValidateRef(credRef); err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+
+	blobID := strings.TrimSpace(req.FromSecretBlob)
+	if req.Generate == (blobID != "") {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: specify exactly one of generate or from_secret_blob", ErrValidation)
+	}
+
+	var newPass string
+	if req.Generate {
+		newPass, err = generateBMCPassword(req.Length)
+		if err != nil {
+			return RedfishRotatePasswordResult{}, err
+		}
+	} else {
+		res, rerr := k.blobs.Resolve(blobID)
+		if rerr != nil {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: secret blob %q: %w", ErrNotFound, blobID, rerr)
+		}
+		var data []byte
+		if len(res.RAMData) > 0 {
+			data = res.RAMData
+		} else if res.DiskPath != "" {
+			data, rerr = os.ReadFile(res.DiskPath)
+			if rerr != nil {
+				return RedfishRotatePasswordResult{}, fmt.Errorf("%w: read secret blob: %w", ErrValidation, rerr)
+			}
+		}
+		newPass = strings.TrimRight(string(data), "\r\n")
+		if newPass == "" {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: secret blob %q is empty", ErrValidation, blobID)
+		}
+	}
+
+	targetUser := strings.TrimSpace(req.Username)
+	if targetUser == "" {
+		if existing, gerr := k.secrets.Get(ctx, credRef); gerr == nil {
+			targetUser = strings.TrimSpace(existing.Username)
+		}
+	}
+	if targetUser == "" {
+		targetUser = strings.TrimSpace(k.defBMCUser)
+	}
+	if targetUser == "" {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: unable to determine BMC username to rotate", ErrValidation)
+	}
+
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
+
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: BMC client lacks RawClient", ErrHardware)
+	}
+
+	accountURI, etag, err := resolveAccountURI(ctx, rc, req.AccountURI, targetUser)
+	if err != nil {
+		return RedfishRotatePasswordResult{}, err
+	}
+
+	payload, err := json.Marshal(map[string]string{"Password": newPass})
+	if err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("marshal password payload: %w", err)
+	}
+	patchReq := redfish.RawHTTPRequest{
+		Method: http.MethodPatch,
+		Path:   accountURI,
+		Body:   payload,
+	}
+	if etag != "" {
+		patchReq.Headers = map[string]string{"If-Match": etag}
+	}
+	resp, err := rc.RawRequest(ctx, patchReq)
+	if err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: patch account %s: %w", ErrHardware, accountURI, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: patch account %s returned HTTP %d", ErrHardware, accountURI, resp.StatusCode)
+	}
+
+	if err := k.secrets.Put(ctx, credRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("persist rotated credential: %w", err)
+	}
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: j.DeviceID,
+		JobID:    jobID,
+		Source:   "redfish",
+		Type:     "redfish.password_rotated",
+		Severity: eventlog.SeverityInfo,
+		Summary:  fmt.Sprintf("rotated BMC password for account %s", targetUser),
+		Data: map[string]any{
+			"account_uri":    accountURI,
+			"username":       targetUser,
+			"credential_ref": credRef,
+		},
+	})
+	return RedfishRotatePasswordResult{
+		AccountURI:    accountURI,
+		Username:      targetUser,
+		CredentialRef: credRef,
+		StatusCode:    resp.StatusCode,
+		LatestSeq:     ev.Seq,
+	}, nil
+}
+
+func resolveAccountURI(ctx context.Context, rc redfish.RawClient, explicitURI, targetUser string) (accountURI, etag string, err error) {
+	if uri := strings.TrimSpace(explicitURI); uri != "" {
+		if !strings.HasPrefix(uri, "/redfish/") || !strings.Contains(strings.ToLower(uri), "/accountservice") {
+			return "", "", fmt.Errorf("%w: account_uri %q must start with /redfish/ and target /AccountService", ErrValidation, uri)
+		}
+		getResp, err := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: uri})
+		if err != nil {
+			return "", "", fmt.Errorf("%w: get account %s: %w", ErrHardware, uri, err)
+		}
+		if getResp.StatusCode == http.StatusNotFound {
+			return "", "", fmt.Errorf("%w: account %s not found", ErrNotFound, uri)
+		}
+		return uri, getResp.ETag, nil
+	}
+
+	listResp, err := rc.RawRequest(ctx, redfish.RawHTTPRequest{
+		Method: http.MethodGet,
+		Path:   "/redfish/v1/AccountService/Accounts",
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("%w: list accounts: %w", ErrHardware, err)
+	}
+	if listResp.StatusCode < 200 || listResp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("%w: list accounts returned HTTP %d", ErrHardware, listResp.StatusCode)
+	}
+	bodyMap, ok := listResp.BodyJSON.(map[string]any)
+	if !ok {
+		return "", "", fmt.Errorf("%w: invalid accounts collection response", ErrHardware)
+	}
+	members, _ := bodyMap["Members"].([]any)
+	for _, raw := range members {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		uri, _ := m["@odata.id"].(string)
+		if !strings.HasPrefix(uri, "/redfish/") {
+			continue
+		}
+		acctResp, err := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: uri})
+		if err != nil || acctResp.StatusCode < 200 || acctResp.StatusCode >= 300 {
+			continue
+		}
+		acctMap, ok := acctResp.BodyJSON.(map[string]any)
+		if !ok {
+			continue
+		}
+		un, _ := acctMap["UserName"].(string)
+		if strings.EqualFold(strings.TrimSpace(un), targetUser) {
+			return uri, acctResp.ETag, nil
+		}
+	}
+	return "", "", fmt.Errorf("%w: Redfish account for user %q not found", ErrNotFound, targetUser)
+}
+
+func generateBMCPassword(length int) (string, error) {
+	if length <= 0 {
+		length = 24
+	}
+	if length < 16 || length > 64 {
+		return "", fmt.Errorf("%w: password length must be between 16 and 64", ErrValidation)
+	}
+	const (
+		upper   = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		lower   = "abcdefghijklmnopqrstuvwxyz"
+		digits  = "0123456789"
+		symbols = "!@#%^-_=+"
+		all     = upper + lower + digits + symbols
+	)
+	classes := []string{upper, lower, digits, symbols}
+	buf := make([]byte, length)
+	for i, cls := range classes {
+		ch, err := randChar(cls)
+		if err != nil {
+			return "", err
+		}
+		buf[i] = ch
+	}
+	for i := len(classes); i < length; i++ {
+		ch, err := randChar(all)
+		if err != nil {
+			return "", err
+		}
+		buf[i] = ch
+	}
+	for i := len(buf) - 1; i > 0; i-- {
+		j, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return "", fmt.Errorf("generate password: %w", err)
+		}
+		buf[i], buf[j.Int64()] = buf[j.Int64()], buf[i]
+	}
+	return string(buf), nil
+}
+
+func randChar(alphabet string) (byte, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+	if err != nil {
+		return 0, fmt.Errorf("generate password: %w", err)
+	}
+	return alphabet[n.Int64()], nil
 }
 
 func isTerminalRedfishTaskState(st string) bool {
@@ -2026,13 +2261,15 @@ func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfi
 		}
 	}
 	bmc, err := k.newBMC(redfish.Config{
-		BaseURL:       bmcURL,
-		Username:      user,
-		Password:      pass,
-		AuthMode:      k.authMode,
-		TLSMode:       k.tlsMode,
-		CAFile:        k.caFile,
-		MaxConcurrent: 1,
+		BaseURL:               bmcURL,
+		Username:              user,
+		Password:              pass,
+		AuthMode:              k.authMode,
+		TLSMode:               k.tlsMode,
+		CAFile:                k.caFile,
+		SSHHostKeyFingerprint: k.sshHostKeyFP,
+		SSHStrictHostKey:      k.sshStrictKey,
+		MaxConcurrent:         1,
 	})
 	if err != nil {
 		return nil, err

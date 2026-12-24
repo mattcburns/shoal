@@ -119,10 +119,10 @@ linters:
         linters:
           - gosec
         text: "G204"
-      - path: internal/common/secrets/file\.go
+      - path: internal/common/secrets/exec\.go
         linters:
           - gosec
-        text: "G117"
+        text: "G204"
       - path: internal/observe/sol/transport\.go
         linters:
           - gosec

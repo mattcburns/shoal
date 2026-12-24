@@ -153,7 +153,11 @@ func cmdServe(args []string) int {
 		srvAPI.WithPprof()
 		log.Warn("pprof debug endpoints enabled at /debug/pprof/")
 	}
-	secretBackend := openSecrets(cfg)
+	secretBackend, err := openSecrets(cfg, log)
+	if err != nil {
+		log.Error("secrets backend unavailable", "backend", cfg.SecretsBackend, "err", err.Error())
+		return 1
+	}
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
 		log.Warn("device directory unavailable", "err", err.Error())
@@ -224,28 +228,30 @@ func cmdServe(args []string) int {
 		log.Info("OTLP trace exporter enabled", "endpoint", cfg.OTLPEndpoint, "ring_size", cfg.TraceRingSize)
 	}
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
-		Log:                log,
-		JobsDir:            jobsDir(cfg),
-		Events:             evStore,
-		Blobs:              blobStore,
-		Guidance:           guidStore,
-		Secrets:            secretBackend,
-		Directory:          dirStore,
-		NewBMC:             redfish.NewBMC,
-		OCRService:         ocrSvc,
-		VirtualISOs:        virtISOs,
-		ImagePuller:        imgPuller,
-		ISOBaseURL:         cfg.ISOBaseURL,
-		HTTPListenAddr:     cfg.HTTPAddr,
-		LiveImageDir:       cfg.LiveImageDir,
-		SerialTransport:    cfg.SerialTransport,
-		SOLLinePace:        5 * time.Millisecond,
-		AuthMode:           cfg.RedfishAuthMode,
-		TLSMode:            cfg.RedfishTLSMode,
-		CAFile:             cfg.RedfishCAFile,
-		DefaultBMCUsername: cfg.BMCUsername,
-		DefaultBMCPassword: cfg.BMCPassword,
-		Tracer:             tracer,
+		Log:                   log,
+		JobsDir:               jobsDir(cfg),
+		Events:                evStore,
+		Blobs:                 blobStore,
+		Guidance:              guidStore,
+		Secrets:               secretBackend,
+		Directory:             dirStore,
+		NewBMC:                redfish.NewBMC,
+		OCRService:            ocrSvc,
+		VirtualISOs:           virtISOs,
+		ImagePuller:           imgPuller,
+		ISOBaseURL:            cfg.ISOBaseURL,
+		HTTPListenAddr:        cfg.HTTPAddr,
+		LiveImageDir:          cfg.LiveImageDir,
+		SerialTransport:       cfg.SerialTransport,
+		SOLLinePace:           5 * time.Millisecond,
+		AuthMode:              cfg.RedfishAuthMode,
+		TLSMode:               cfg.RedfishTLSMode,
+		CAFile:                cfg.RedfishCAFile,
+		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+		DefaultBMCUsername:    cfg.BMCUsername,
+		DefaultBMCPassword:    cfg.BMCPassword,
+		Tracer:                tracer,
 	})
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
@@ -430,12 +436,14 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 				_ = p.SetTarget(poll.Target{
 					DeviceID: id,
 					BMC: redfish.Config{
-						BaseURL:  bmcURL,
-						Username: user,
-						Password: pass,
-						AuthMode: cfg.RedfishAuthMode,
-						TLSMode:  cfg.RedfishTLSMode,
-						CAFile:   cfg.RedfishCAFile,
+						BaseURL:               bmcURL,
+						Username:              user,
+						Password:              pass,
+						AuthMode:              cfg.RedfishAuthMode,
+						TLSMode:               cfg.RedfishTLSMode,
+						CAFile:                cfg.RedfishCAFile,
+						SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+						SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 					},
 				})
 			}
@@ -452,12 +460,14 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 				DeviceID: j.DeviceID,
 				SystemID: j.SystemID,
 				BMC: redfish.Config{
-					BaseURL:  j.BMCEndpoint,
-					Username: user,
-					Password: pass,
-					AuthMode: cfg.RedfishAuthMode,
-					TLSMode:  cfg.RedfishTLSMode,
-					CAFile:   cfg.RedfishCAFile,
+					BaseURL:               j.BMCEndpoint,
+					Username:              user,
+					Password:              pass,
+					AuthMode:              cfg.RedfishAuthMode,
+					TLSMode:               cfg.RedfishTLSMode,
+					CAFile:                cfg.RedfishCAFile,
+					SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+					SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 				},
 			})
 		}

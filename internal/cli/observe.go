@@ -94,12 +94,14 @@ func cmdObserveStatus(args []string) int {
 
 	if *bmcURL != "" {
 		bmc, err := redfish.NewBMC(redfish.Config{
-			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
-			AuthMode: cfg.RedfishAuthMode,
-			TLSMode:  cfg.RedfishTLSMode,
-			CAFile:   cfg.RedfishCAFile,
+			BaseURL:               *bmcURL,
+			Username:              *bmcUser,
+			Password:              *bmcPass,
+			AuthMode:              cfg.RedfishAuthMode,
+			TLSMode:               cfg.RedfishTLSMode,
+			CAFile:                cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
@@ -174,12 +176,14 @@ func cmdObservePoll(args []string) int {
 		DeviceID: *deviceID,
 		SystemID: *systemID,
 		BMC: redfish.Config{
-			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
-			AuthMode: cfg.RedfishAuthMode,
-			TLSMode:  cfg.RedfishTLSMode,
-			CAFile:   cfg.RedfishCAFile,
+			BaseURL:               *bmcURL,
+			Username:              *bmcUser,
+			Password:              *bmcPass,
+			AuthMode:              cfg.RedfishAuthMode,
+			TLSMode:               cfg.RedfishTLSMode,
+			CAFile:                cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 		},
 	})
 	out := map[string]any{
@@ -276,12 +280,14 @@ func cmdObserveOCR(args []string) int {
 	}
 	if *bmcURL != "" && len(in.Image) == 0 {
 		bmc, err := redfish.NewBMC(redfish.Config{
-			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
-			AuthMode: cfg.RedfishAuthMode,
-			TLSMode:  cfg.RedfishTLSMode,
-			CAFile:   cfg.RedfishCAFile,
+			BaseURL:               *bmcURL,
+			Username:              *bmcUser,
+			Password:              *bmcPass,
+			AuthMode:              cfg.RedfishAuthMode,
+			TLSMode:               cfg.RedfishTLSMode,
+			CAFile:                cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)

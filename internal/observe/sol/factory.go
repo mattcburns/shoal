@@ -11,11 +11,13 @@ import (
 )
 
 type RedfishSOLConfig struct {
-	NewBMC   redfish.Factory
-	Secrets  secrets.Backend
-	AuthMode string
-	TLSMode  string
-	CAFile   string
+	NewBMC                redfish.Factory
+	Secrets               secrets.Backend
+	AuthMode              string
+	TLSMode               string
+	CAFile                string
+	SSHHostKeyFingerprint string
+	SSHStrictHostKey      bool
 }
 
 func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Transport {
@@ -23,13 +25,15 @@ func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Trans
 		switch session.Transport {
 		case "redfish_sol", "":
 			return &RedfishTransport{
-				NewBMC:        rfCfg.NewBMC,
-				AuthMode:      rfCfg.AuthMode,
-				TLSMode:       rfCfg.TLSMode,
-				CAFile:        rfCfg.CAFile,
-				SystemID:      session.RedfishSystemID,
-				Secrets:       rfCfg.Secrets,
-				CredentialRef: session.CredentialRef,
+				NewBMC:                rfCfg.NewBMC,
+				AuthMode:              rfCfg.AuthMode,
+				TLSMode:               rfCfg.TLSMode,
+				CAFile:                rfCfg.CAFile,
+				SSHHostKeyFingerprint: rfCfg.SSHHostKeyFingerprint,
+				SSHStrictHostKey:      rfCfg.SSHStrictHostKey,
+				SystemID:              session.RedfishSystemID,
+				Secrets:               rfCfg.Secrets,
+				CredentialRef:         session.CredentialRef,
 			}
 		case "tcp_sol":
 			return &TCPTransport{}
