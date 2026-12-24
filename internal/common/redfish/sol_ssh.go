@@ -4,6 +4,7 @@ package redfish
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -196,7 +197,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 				return answers, nil
 			}),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: c.sshHostKeyCallback(add),
 		Timeout:         10 * time.Second,
 	}
 
@@ -324,6 +325,23 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 		Vendor:     vendor,
 		Kind:       SOLConnectSSH,
 	}, nil
+}
+
+func (c *client) sshHostKeyCallback(add func(CaptureDebugStep)) ssh.HostKeyCallback {
+	want := strings.TrimSpace(c.cfg.SSHHostKeyFingerprint)
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		got := ssh.FingerprintSHA256(key)
+		if want != "" {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+				add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: false, Message: "host key fingerprint mismatch: got " + got})
+				return fmt.Errorf("redfish: ssh host key fingerprint mismatch (got %s, want %s)", got, want)
+			}
+			add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: true, Message: "host key fingerprint verified: " + got})
+			return nil
+		}
+		add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: true, Message: "host key fingerprint observed (unpinned): " + got})
+		return nil
+	}
 }
 
 func sshHost(base string) (string, error) {

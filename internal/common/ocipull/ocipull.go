@@ -483,6 +483,9 @@ func (c *Client) fetchBearerToken(ctx context.Context, challenge string) (string
 	if err != nil {
 		return "", err
 	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("ocipull: invalid bearer realm URL %q", realm)
+	}
 	q := u.Query()
 	if svc := params["service"]; svc != "" {
 		q.Set("service", svc)

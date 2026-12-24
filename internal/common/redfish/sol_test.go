@@ -947,3 +947,32 @@ func TestOpenSOL_DellSSH_CloseWritesDetach(t *testing.T) {
 		t.Fatalf("Close stdin = %q, want it to contain Dell detach \\r\\x1c.", got)
 	}
 }
+
+func TestSSHHostKeyCallbackPinning(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := signer.PublicKey()
+	wantFP := ssh.FingerprintSHA256(pub)
+	noopAdd := func(CaptureDebugStep) {}
+
+	unpinned := &client{cfg: Config{}}
+	if err := unpinned.sshHostKeyCallback(noopAdd)("127.0.0.1:22", nil, pub); err != nil {
+		t.Fatalf("unpinned callback failed: %v", err)
+	}
+
+	match := &client{cfg: Config{SSHHostKeyFingerprint: wantFP}}
+	if err := match.sshHostKeyCallback(noopAdd)("127.0.0.1:22", nil, pub); err != nil {
+		t.Fatalf("matching fingerprint rejected: %v", err)
+	}
+
+	mismatch := &client{cfg: Config{SSHHostKeyFingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
+	if err := mismatch.sshHostKeyCallback(noopAdd)("127.0.0.1:22", nil, pub); err == nil {
+		t.Fatal("mismatched fingerprint must be rejected")
+	}
+}

@@ -107,10 +107,6 @@ linters:
         linters:
           - gosec
         text: "G402"
-      - path: internal/common/redfish/sol_ssh\.go
-        linters:
-          - gosec
-        text: "G106"
       - path: internal/agent/(guestd|container)\.go
         linters:
           - gosec

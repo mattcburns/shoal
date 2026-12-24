@@ -5,14 +5,15 @@ package redfish
 import "time"
 
 type Config struct {
-	BaseURL        string
-	Username       string
-	Password       string
-	AuthMode       string
-	TLSMode        string
-	CAFile         string
-	MaxConcurrent  int
-	RequestTimeout time.Duration
+	BaseURL               string
+	Username              string
+	Password              string
+	AuthMode              string
+	TLSMode               string
+	CAFile                string
+	SSHHostKeyFingerprint string
+	MaxConcurrent         int
+	RequestTimeout        time.Duration
 }
 
 type ServiceRoot struct {

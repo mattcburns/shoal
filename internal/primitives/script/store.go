@@ -290,35 +290,64 @@ func (s *Store) Save(pkg Package) (Package, error) {
 		return Package{}, fmt.Errorf("%w: %s", ErrValidation, strings.Join(errs, "; "))
 	}
 
-	targetDir := filepath.Join(s.dir, pkg.Script.ID)
-	tmpDir := filepath.Join(s.dir, ".tmp-"+pkg.Script.ID)
-	_ = os.RemoveAll(tmpDir)
-	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+	id := pkg.Script.ID
+	if !slugRe.MatchString(id) {
+		return Package{}, fmt.Errorf("%w: invalid script id %q", ErrValidation, id)
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return Package{}, err
+	}
+	defer func() { _ = root.Close() }()
+
+	tmpName := ".tmp-" + id
+	_ = root.RemoveAll(tmpName)
+	if err := root.MkdirAll(tmpName, 0o750); err != nil {
+		return Package{}, err
+	}
+	tmpRoot, err := root.OpenRoot(tmpName)
+	if err != nil {
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
 	raw, err := json.MarshalIndent(pkg.Script, "", "  ")
 	if err != nil {
-		_ = os.RemoveAll(tmpDir)
+		_ = tmpRoot.Close()
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "script.json"), append(raw, '\n'), 0o600); err != nil {
-		_ = os.RemoveAll(tmpDir)
+	if err := tmpRoot.WriteFile("script.json", append(raw, '\n'), 0o600); err != nil {
+		_ = tmpRoot.Close()
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
 	for rel, content := range pkg.Files {
-		dst := filepath.Join(tmpDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return Package{}, err
+		if !isSafeCompanionPath(rel) {
+			_ = tmpRoot.Close()
+			_ = root.RemoveAll(tmpName)
+			return Package{}, fmt.Errorf("%w: unsafe file path %q", ErrValidation, rel)
 		}
-		if err := os.WriteFile(dst, []byte(content), 0o600); err != nil {
-			_ = os.RemoveAll(tmpDir)
+		nativeRel := filepath.FromSlash(rel)
+		if dir := filepath.Dir(nativeRel); dir != "." {
+			if err := tmpRoot.MkdirAll(dir, 0o750); err != nil {
+				_ = tmpRoot.Close()
+				_ = root.RemoveAll(tmpName)
+				return Package{}, err
+			}
+		}
+		if err := tmpRoot.WriteFile(nativeRel, []byte(content), 0o600); err != nil {
+			_ = tmpRoot.Close()
+			_ = root.RemoveAll(tmpName)
 			return Package{}, err
 		}
 	}
-	_ = os.RemoveAll(targetDir)
-	if err := os.Rename(tmpDir, targetDir); err != nil {
-		_ = os.RemoveAll(tmpDir)
+	if err := tmpRoot.Close(); err != nil {
+		_ = root.RemoveAll(tmpName)
+		return Package{}, err
+	}
+	_ = root.RemoveAll(id)
+	if err := root.Rename(tmpName, id); err != nil {
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
 	pkg.Layer = LayerLocal
@@ -332,9 +361,11 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
 	if s.dir != "" {
-		targetDir := filepath.Join(s.dir, id)
-		if _, err := os.Stat(targetDir); err == nil {
-			return os.RemoveAll(targetDir)
+		if root, err := os.OpenRoot(s.dir); err == nil {
+			defer func() { _ = root.Close() }()
+			if _, err := root.Stat(id); err == nil {
+				return root.RemoveAll(id)
+			}
 		}
 	}
 	s.mu.RLock()
