@@ -13,8 +13,8 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -ldflags "-s -w -X github.com/mattcburns/shoal/internal/cli.Version=${VERSION}" \
     -o /out/shoal ./cmd/shoal
 
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata \
+FROM alpine:3.23
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata \
     && adduser -D -u 10001 -h /var/lib/shoal shoal \
     && mkdir -p /var/lib/shoal/live-image /var/lib/shoal/isos \
     && chown -R shoal:shoal /var/lib/shoal
