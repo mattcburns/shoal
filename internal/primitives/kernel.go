@@ -1118,7 +1118,12 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		if len(res.RAMData) > 0 {
 			data = res.RAMData
 		} else if res.DiskPath != "" {
-			data, rerr = os.ReadFile(res.DiskPath)
+			root, oerr := os.OpenRoot(filepath.Dir(res.DiskPath))
+			if oerr != nil {
+				return RedfishRotatePasswordResult{}, fmt.Errorf("%w: open secret blob dir: %w", ErrValidation, oerr)
+			}
+			data, rerr = root.ReadFile(filepath.Base(res.DiskPath))
+			_ = root.Close()
 			if rerr != nil {
 				return RedfishRotatePasswordResult{}, fmt.Errorf("%w: read secret blob: %w", ErrValidation, rerr)
 			}

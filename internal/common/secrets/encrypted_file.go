@@ -142,15 +142,12 @@ func loadOrCreateMasterKey(dir string, log *slog.Logger) ([]byte, error) {
 	}
 	encoded := []byte(hex.EncodeToString(key) + "\n")
 	tmp := masterKeyFilename + ".tmp"
-	if err := root.WriteFile(tmp, encoded, 0o600); err != nil {
+	if err := writeFileModeRoot(root, tmp, encoded, 0o600); err != nil {
 		return nil, fmt.Errorf("secrets: write master key: %w", err)
 	}
 	if err := root.Rename(tmp, masterKeyFilename); err != nil {
 		_ = root.Remove(tmp)
 		return nil, fmt.Errorf("secrets: rename master key: %w", err)
-	}
-	if err := os.Chmod(filepath.Join(dir, masterKeyFilename), 0o600); err != nil {
-		return nil, fmt.Errorf("secrets: chmod master key: %w", err)
 	}
 	if log != nil {
 		log.Warn("generated local secrets master key; set SHOAL_SECRETS_KEY_FILE, vault, or exec backend for production", "path", filepath.Join(dir, masterKeyFilename))
@@ -191,17 +188,32 @@ func (f *EncryptedFile) Put(_ context.Context, ref string, cred Credential) erro
 	defer func() { _ = root.Close() }()
 
 	tmp := name + ".tmp"
-	if err := root.WriteFile(tmp, blob, 0o600); err != nil {
+	if err := writeFileModeRoot(root, tmp, blob, 0o600); err != nil {
 		return fmt.Errorf("secrets: write: %w", err)
 	}
 	if err := root.Rename(tmp, name); err != nil {
 		_ = root.Remove(tmp)
 		return fmt.Errorf("secrets: rename: %w", err)
 	}
-	if err := os.Chmod(filepath.Join(f.dir, name), 0o600); err != nil {
-		return fmt.Errorf("secrets: chmod: %w", err)
-	}
 	return nil
+}
+
+func writeFileModeRoot(root *os.Root, name string, data []byte, mode os.FileMode) error {
+	wf, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := wf.Write(data); err != nil {
+		_ = wf.Close()
+		_ = root.Remove(name)
+		return err
+	}
+	if err := wf.Chmod(mode); err != nil {
+		_ = wf.Close()
+		_ = root.Remove(name)
+		return err
+	}
+	return wf.Close()
 }
 
 func (f *EncryptedFile) Get(_ context.Context, ref string) (Credential, error) {
