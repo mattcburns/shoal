@@ -21,7 +21,7 @@ RUN apk add --no-cache ca-certificates tzdata \
 
 COPY --from=builder /out/shoal /usr/local/bin/shoal
 
-USER shoal
+USER 10001:10001
 WORKDIR /var/lib/shoal
 
 ENV SHOAL_DATA_DIR=/var/lib/shoal \
