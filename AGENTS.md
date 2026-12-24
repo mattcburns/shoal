@@ -18,8 +18,9 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 - `internal/discover/` — Live Redfish BMC probing, deterministic/AI ingestion, and confirmation pipeline.
 - `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), status aggregator, and KVM screenshot OCR.
 - `internal/core/` — Optional AI provider clients (`ai/`: Ollama / OpenAI-compatible), `fewshot`, `ocr`, and `reconcile`.
-- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `validate`.
+- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `tlsutil` (PQC-aware TLS + handshake telemetry), `validate`.
 - `prompts/` — Embedded AI prompts, few-shot seeds, and JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
+- `scripts/repoaudit/` — Zero-dependency AST, SPDX, `go.mod`, crypto/PQC, and Windows-filename CI gate.
 - `live-image/` — `shoal-live` ISO build assets.
 - `packaging/` & `scripts/install.sh` — `systemd` unit (`shoal.service`), environment template, and release installer script.
 - `lab/ansible/` — Local KVM + `sushy-tools` + `otel-lgtm` test lab.
@@ -64,10 +65,12 @@ Run these before finishing any code change:
 go run ./scripts/repoaudit
 golangci-lint fmt --diff
 golangci-lint run ./...
+go run golang.org/x/tools/cmd/deadcode@latest -test ./...
 govulncheck ./...
+go mod tidy -diff
 go vet ./...
-go test -count=1 ./...
-CGO_ENABLED=1 go test -race -count=1 ./... # Linux/CGO hosts
+go test -shuffle=on -count=1 ./...
+CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./... # Linux/CGO hosts
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 ```
 
@@ -89,9 +92,9 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `os-provisioning-recipes.md` — Zero-copy `seediso` VirtualISO overlays, `shoal-guestd` live-image streaming, and Layer 0 seed scripts (`deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`, `inspect-hardware`, `deprovision-wipe`).
   - `resilience-and-failure-modes.md` — Startup orphan recovery (`ReconcileOrphans`), `cleanup_pending` sweeper, `/readyz` & `/v1/admin/drain` graceful drain, `flash_lock`, `blobstore` LRU/free-space/SSRF guards, `eventlog` tail recovery, and SOL `SHOAL_NACK` retransmit.
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
-  - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` and `redfish.rotate-password` helper primitives remain future additions).
+  - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `rotate-password`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` helper primitive remains a future addition).
+  - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, and daily event/telemetry JSONL retention pruning.
 - **Proposed (Next Up):**
-  - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file`), `redfish.rotate-password`, and JSONL retention pruning.
   - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (~16 curated tools + resources) and `shoal mcp` stdio bridge.
 - **Exploratory / Longer-Horizon (Lower Priority):**
   - `inband-http-transport.md` — Optional BYO-iPXE + in-band HTTPS `shoal-guestd` transport. Do not over-complicate near-term work for this; just respect its lightweight guardrails.

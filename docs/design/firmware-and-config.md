@@ -1,6 +1,6 @@
 # Design: Imperative Firmware Updates, BIOS/RAID Configuration & BMC Hygiene
 
-**Status:** Implemented (`redfish.*`, `blob.expose`, `blob.pull-oci` `org.shoal.action.*` labels, `guest.exec -firmware-flash`, `flash_lock`); Optional Helper Primitives (`redfish.push-firmware`, `redfish.rotate-password`) Noted Below  
+**Status:** Implemented (`redfish.*` including `redfish.rotate-password`, `blob.expose`, `blob.pull-oci` `org.shoal.action.*` labels, `guest.exec -firmware-flash`, `flash_lock`); Optional Helper Primitive `redfish.push-firmware` Noted Below  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Defining how out-of-band (Redfish) and in-band (`shoal-guestd` + air-gapped OCI containers + zero-copy `/cdrom/payloads/*`) firmware updates, BIOS tuning, RAID configuration, and BMC credential/service hygiene work cleanly on top of the **Primitives Kernel**, **Guidance Store (`quirks/`)**, and **Script Store (`scripts/`)**.
 
@@ -39,7 +39,7 @@
 
 ### 2.3 Brokered BMC Configuration & Zero-Trust Password Rotation
 - **NTP / Syslog / SSH / SOL Enablement:** `PATCH /redfish/v1/Managers/$MGR/NetworkProtocol` via `shoal redfish request`.
-- **Atomic BMC Account Password Rotation (Planned Helper Primitive `redfish.rotate-password`):**
+- **Atomic BMC Account Password Rotation (Implemented: `redfish.rotate-password`):**
   - Because agents and scripts **never** see plaintext BMC passwords (`secrets.Backend` zero-trust rule), rotating a BMC password requires `-allow-credential-mutation` and runs through a dedicated brokered Kernel call (`shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`) that updates `AccountService/Accounts/{id}` on the BMC **and** atomically persists the new credential into `secrets.Backend` so `shoal serve` never loses access.
 
 ### 2.4 Optional Read-Only Redfish Inventory Cache (`/v1/devices/{id}/*`)

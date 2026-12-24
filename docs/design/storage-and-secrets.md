@@ -1,6 +1,6 @@
 # Design: External-First Secrets Architecture & Local State Hygiene (Zero New Dependencies)
 
-**Status:** Implemented (all 3 phases: zero-dep `secrets.Backend` `encrypted_file`/`vault`/`exec`/`cached` + `shoal secrets rekey`, `redfish.rotate-password`, and automated event/telemetry retention pruning)  
+**Status:** Implemented (`internal/common/secrets` `encrypted_file`/`vault`/`exec`/`cached` + `shoal secrets rekey`, `redfish.rotate-password`, and `eventlog`/`telemetry` retention pruning)  
 **Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md)  
 **Scope:** Keeping Shoal's `go.mod` strictly at zero added dependencies (`golang.org/x/crypto` + `golang.org/x/sys` only) by retaining the atomic JSON / segmented JSONL state stores (adding configurable TTL retention pruning) while moving BMC credentials to an **external-first, zero-passwords-on-disk** `secrets.Backend` (`vault`, `exec`, or AES-256-GCM encrypted local store) in 100% Go standard library.
 
@@ -74,12 +74,12 @@ To ensure long-running standalone `shoal serve` instances never grow `$SHOAL_DAT
 
 ---
 
-## 4. Implementation Plan (Clean Cutover — Zero New `go.mod` Dependencies)
+## 4. Implementation Summary (Completed — Zero New `go.mod` Dependencies)
 
-1. **Phase 1 — Zero-Dep `secrets.Backend` Upgrade (`internal/common/secrets`):**
-   - Implement `secrets.NewEncryptedFile` (AES-256-GCM with `AAD = ref`), `secrets.NewVault` (stdlib HTTP KV v2 client), `secrets.NewExec` (`os/exec` stdin/stdout JSON contract), and `secrets.NewCached` (TTL cache wrapper), replacing the plaintext `secrets.File` store.
-   - Wire `SHOAL_SECRETS_BACKEND` (`encrypted_file` | `vault` | `exec`) and `SHOAL_SECRETS_*` / `SHOAL_VAULT_*` configuration into `internal/common/config` and `internal/cli/cli.go`.
-2. **Phase 2 — Atomic `redfish.rotate-password` Primitive (`internal/primitives`):**
-   - Add `redfish.rotate-password` (`shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`, gated by `-allow-credential-mutation`) that updates the BMC account password via Redfish `AccountService` and atomically writes the new credential to `secrets.Backend`.
-3. **Phase 3 — Event & Telemetry Retention Pruning (`internal/common/eventlog`, `internal/common/telemetry`):**
-   - Add `PruneOlderThan(cutoff time.Time, minKeepSeq uint64)` to `eventlog.FileStore` and `telemetry.FileStore`, invoked periodically from `shoal serve`.
+1. **Zero-Dep `secrets.Backend` Upgrade (`internal/common/secrets`):**
+   - Replaced plaintext `secrets.File` with `secrets.NewEncryptedFile` (AES-256-GCM with `AAD = ref` and `os.OpenRoot`, plus `EncryptedFile.Rekey` and `shoal secrets rekey`), `secrets.NewVault` (stdlib HTTP KV v2 client with token/`token_file`/AppRole), `secrets.NewExec` (`os/exec` stdin/stdout JSON contract with exit `78` → `ErrReadOnly`), and `secrets.NewCached` (TTL RAM cache wrapper).
+   - Wired `SHOAL_SECRETS_BACKEND` (`encrypted_file` | `vault` | `exec`) and `SHOAL_SECRETS_*` / `SHOAL_VAULT_*` configuration into `internal/common/config` and `internal/cli`.
+2. **Atomic `redfish.rotate-password` Primitive (`internal/primitives`):**
+   - Implemented `Kernel.RedfishRotatePassword` (`POST /v1/agent/jobs/{id}/redfish/rotate-password` and `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`, gated by `-allow-credential-mutation`) updating the BMC account password via Redfish `AccountService` and persisting the new credential to `secrets.Backend` with redacted events.
+3. **Event & Telemetry Retention Pruning (`internal/common/eventlog`, `internal/common/telemetry`):**
+   - Implemented `PruneOlderThan` on `eventlog.SegmentedFileStore` (respecting active-job `StartSeq`) and `telemetry.FileStore` (atomic `os.OpenRoot` JSONL rewrites), invoked daily from `shoal serve` via `runRetentionPruner`.

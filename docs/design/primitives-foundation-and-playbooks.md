@@ -32,7 +32,7 @@ flowchart LR
 
 `shoal serve` runs on a **single execution foundation** (`internal/primitives.Kernel` + `/v1/agent/*` + `/v1/events/*`): lease/safety kernel, segmented `eventlog`, CAS/RAM `blobstore`, zero-copy `ComposeVirtualISO` overlays, full-duplex `shoal-guestd` SOL RPC, and `VerificationReceipt` verifiers.
 
-### Next-Milestone Kernel Hardening
+### Fleet Lifecycle & Kernel Hardening
 Every agentic and scripted job shares identical safety, resilience, and observability guarantees:
 
 1. **Fleet Resting States & Maintenance Gate on `Kernel`:**
