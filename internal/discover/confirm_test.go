@@ -63,9 +63,6 @@ func TestConfirmRequiresStore(t *testing.T) {
 func TestConfirmRejectsSecrets(t *testing.T) {
 	st, _ := fewshot.NewFileStore(t.TempDir())
 	svc := discover.NewWithFewShot(nil, nil, secrets.NewMemory(), directory.NewMemory(), st)
-	// redact.Map replaces password with [REDACTED] which is not a sensitive *value* key issue —
-	// ContainsSensitiveKey checks keys; after Map, key still exists with [REDACTED] value.
-	// redact.ContainsSensitiveKey returns true if sensitive keys are present even if redacted.
 	_, err := svc.Confirm(context.Background(), discover.ConfirmRequest{
 		Kind:  "redfish_json",
 		Input: map[string]any{"password": "still-secret"},

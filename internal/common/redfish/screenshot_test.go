@@ -34,7 +34,6 @@ func TestSanitizePreviewRedactsSecrets(t *testing.T) {
 }
 
 func TestParseImagePayloadJPEGMagic(t *testing.T) {
-	// minimal jpeg SOI
 	b := []byte{0xff, 0xd8, 0xff, 0x00, 0x01}
 	img, mt, err := parseImagePayload(b, "")
 	if err != nil || mt != "image/jpeg" || len(img) != 5 {

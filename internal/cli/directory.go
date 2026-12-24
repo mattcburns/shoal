@@ -15,6 +15,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -30,7 +31,6 @@ func defaultDeviceStoreDir() string {
 	return defaultDataSubdir("devices")
 }
 
-// buildDirectory opens the local file-backed device directory store.
 func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error) {
 	dir := cfg.DeviceStoreDir
 	if dir == "" {
@@ -46,27 +46,62 @@ func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error
 	return st, nil
 }
 
-func openTelemetryStore(cfg config.Config) (telemetry.Store, func(), error) {
+func openTelemetryStore(cfg config.Config) (telemetry.Store, error) {
 	dir := cfg.TelemetryDir
 	if dir == "" {
 		dir = defaultDataSubdir("telemetry")
 	}
-	st, err := telemetry.NewFileStore(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	return st, nil, nil
+	return telemetry.NewFileStore(dir)
 }
 
-func openSecrets(cfg config.Config) secrets.Backend {
-	dir := cfg.SecretsDir
-	if dir == "" {
-		dir = defaultDataSubdir("secrets")
+func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
+	backend := cfg.SecretsBackend
+	if backend == "" {
+		backend = "encrypted_file"
 	}
-	if fb, err := secrets.NewFile(dir); err == nil {
-		return fb
+	switch backend {
+	case "encrypted_file":
+		dir := cfg.SecretsDir
+		if dir == "" {
+			dir = defaultDataSubdir("secrets")
+		}
+		return secrets.NewEncryptedFile(secrets.EncryptedFileOptions{
+			Dir:                dir,
+			Key:                cfg.SecretsKey,
+			KeyFile:            cfg.SecretsKeyFile,
+			RequireExternalKey: cfg.SecretsRequireExternalKey,
+			Logger:             log,
+		})
+	case "vault":
+		v, err := secrets.NewVault(secrets.VaultOptions{
+			Addr:       cfg.VaultAddr,
+			Token:      cfg.VaultToken,
+			TokenFile:  cfg.VaultTokenFile,
+			RoleID:     cfg.VaultRoleID,
+			SecretID:   cfg.VaultSecretID,
+			Mount:      cfg.VaultMount,
+			Prefix:     cfg.VaultPrefix,
+			Namespace:  cfg.VaultNamespace,
+			CAFile:     cfg.VaultCAFile,
+			TLSPQCMode: tlsutil.PQCMode(cfg.TLSPQCMode),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return secrets.NewCached(v, cfg.SecretsCacheTTL), nil
+	case "exec":
+		cmd, args, err := secrets.ParseExecCommand(cfg.SecretsCmd)
+		if err != nil {
+			return nil, err
+		}
+		e, err := secrets.NewExec(secrets.ExecOptions{Command: cmd, Args: args})
+		if err != nil {
+			return nil, err
+		}
+		return secrets.NewCached(e, cfg.SecretsCacheTTL), nil
+	default:
+		return nil, fmt.Errorf("secrets: unsupported backend %q", backend)
 	}
-	return secrets.NewMemory()
 }
 
 func openImagePuller(cfg config.Config) primitives.ImagePuller {
@@ -75,10 +110,11 @@ func openImagePuller(cfg config.Config) primitives.ImagePuller {
 		dir = defaultDataSubdir("oci-cache")
 	}
 	c, err := ocipull.New(ocipull.Config{
-		CacheDir: dir,
-		Username: cfg.OCIUsername,
-		Password: cfg.OCIPassword,
-		Insecure: cfg.OCIInsecure,
+		CacheDir:   dir,
+		Username:   cfg.OCIUsername,
+		Password:   cfg.OCIPassword,
+		Insecure:   cfg.OCIInsecure,
+		TLSPQCMode: tlsutil.PQCMode(cfg.TLSPQCMode),
 	})
 	if err != nil {
 		return nil
@@ -108,6 +144,7 @@ func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 		Password:      cfg.ArtifactPass,
 		BearerToken:   cfg.ArtifactBearerToken,
 		CAFile:        cfg.ArtifactCAFile,
+		TLSPQCMode:    tlsutil.PQCMode(cfg.TLSPQCMode),
 	})
 }
 

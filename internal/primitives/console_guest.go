@@ -25,13 +25,11 @@ import (
 )
 
 var (
-	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
 	ansiOSCRe = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	ansiESCRe = regexp.MustCompile(`\x1b[@-_]`)
+	ansiESCRe = regexp.MustCompile(`\x1b[\x40-\x5f]`)
 )
 
-// StripANSI removes VT100/ANSI cursor, color, and OSC sequences and resolves
-// carriage-return line overwrites so BIOS/UEFI TUI output stays readable.
 func StripANSI(s string) string {
 	s = ansiOSCRe.ReplaceAllString(s, "")
 	s = ansiCSIRe.ReplaceAllString(s, "")
@@ -72,7 +70,6 @@ var namedConsoleKeys = map[string]string{
 	"CTRL_ALT_DEL": "\x1b\x5b\x33\x7e",
 }
 
-// ConsoleReadResult returns buffered serial output from a job's SOL session.
 type ConsoleReadResult struct {
 	Text             string  `json:"text"`
 	NextOffset       int     `json:"next_offset"`
@@ -82,7 +79,6 @@ type ConsoleReadResult struct {
 	LatestSeq        uint64  `json:"latest_seq"`
 }
 
-// ConsoleExpectResult describes the outcome of blocking for a console pattern.
 type ConsoleExpectResult struct {
 	Matched        bool   `json:"matched"`
 	MatchedPattern string `json:"matched_pattern,omitempty"`
@@ -95,25 +91,22 @@ type ConsoleExpectResult struct {
 	LatestSeq      uint64 `json:"latest_seq"`
 }
 
-// ConsoleScreenshotResult returns metadata (and optional OCR) for a BMC KVM frame capture.
 type ConsoleScreenshotResult struct {
-	Blob       blobstore.Meta `json:"blob"`
-	Vendor     string         `json:"vendor,omitempty"`
-	MediaType  string         `json:"media_type,omitempty"`
-	OCR        *ocr.Result    `json:"ocr,omitempty"`
-	LatestSeq  uint64         `json:"latest_seq"`
+	Blob      blobstore.Meta `json:"blob"`
+	Vendor    string         `json:"vendor,omitempty"`
+	MediaType string         `json:"media_type,omitempty"`
+	OCR       *ocr.Result    `json:"ocr,omitempty"`
+	LatestSeq uint64         `json:"latest_seq"`
 }
 
-// GuestBootLiveRequest configures `guest.boot_live`.
 type GuestBootLiveRequest struct {
-	JobID          string        `json:"job_id"`
-	Overlays       []OverlaySpec `json:"overlays,omitempty"`
-	SerialTarget   string        `json:"serial_target,omitempty"` // optional host:port for tcp_sol
-	Timeout        time.Duration `json:"-"`
-	TimeoutStr     string        `json:"timeout,omitempty"`
+	JobID        string        `json:"job_id"`
+	Overlays     []OverlaySpec `json:"overlays,omitempty"`
+	SerialTarget string        `json:"serial_target,omitempty"`
+	Timeout      time.Duration `json:"-"`
+	TimeoutStr   string        `json:"timeout,omitempty"`
 }
 
-// GuestBootLiveResult returns the mounted VirtualISO and live guest handshake details.
 type GuestBootLiveResult struct {
 	Mount     MountedVirtualISO `json:"mount"`
 	Hello     agent.GuestHello  `json:"hello"`
@@ -146,12 +139,12 @@ type jobSOLSession struct {
 	guestReady   bool
 	guestHello   agent.GuestHello
 	pendingRPCs  map[string]*pendingGuestRPC
-	rpcMu        sync.Mutex // serializes concurrent CallGuestRPC writes/waits on the single UART
+	rpcMu        sync.Mutex
 	notify       chan struct{}
 	linePace     time.Duration
 }
 
-const maxRAMConsoleBytes = 512 << 10 // retain last 512 KiB clean console text in RAM
+const maxRAMConsoleBytes = 512 << 10
 
 func newJobSOLSession(jobID, deviceID, jobsDir string, pace time.Duration) *jobSOLSession {
 	var rf *os.File
@@ -220,7 +213,7 @@ func (s *jobSOLSession) writeBytes(p []byte) (int, error) {
 	return wt.Write(p)
 }
 
-func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
+func (k *Kernel) ingestSOLLine(runCtx context.Context, sess *jobSOLSession, rawLine string) {
 	now := time.Now().UTC()
 	clean := StripANSI(rawLine)
 	mk, isMarker := sol.ParseLine(clean)
@@ -243,7 +236,6 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 	}
 	sess.mu.Unlock()
 
-	// Check for structured SHOAL|1|... protocol markers.
 	if isMarker {
 		switch mk.Phase {
 		case "GUEST_READY":
@@ -256,7 +248,7 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 			sess.guestHello = hello
 			sess.broadcastLocked()
 			sess.mu.Unlock()
-			_, _ = k.events.Append(context.Background(), eventlog.Event{
+			_, _ = k.events.Append(runCtx, eventlog.Event{
 				DeviceID: sess.deviceID,
 				JobID:    sess.jobID,
 				Source:   "guest",
@@ -294,7 +286,7 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 				}
 				var missing []string
 				ordered := make([]string, total)
-				for i := 0; i < total; i++ {
+				for i := range total {
 					ch, has := p.chunks[i]
 					if !has {
 						missing = append(missing, strconv.Itoa(i))
@@ -304,7 +296,6 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 				}
 				if len(missing) > 0 {
 					sess.mu.Unlock()
-					// Request selective retransmit over full-duplex SOL!
 					_, _ = sess.writeBytes([]byte("SHOAL_NACK|" + reqID + "|" + strings.Join(missing, ",") + "\n"))
 					return
 				}
@@ -322,15 +313,15 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 			}
 		}
 
-		// Standard SHOAL|1|... marker (BOOT, IMAGE_WRITE, FIRSTBOOT_OK, DONE, HEARTBEAT, ERROR).
 		if mk.State != "HEARTBEAT" {
 			sev := eventlog.SeverityInfo
-			if mk.State == "ERROR" {
+			switch mk.State {
+			case "ERROR":
 				sev = eventlog.SeverityError
-			} else if mk.State == "WARN" {
+			case "WARN":
 				sev = eventlog.SeverityWarn
 			}
-			_, _ = k.events.Append(context.Background(), eventlog.Event{
+			_, _ = k.events.Append(runCtx, eventlog.Event{
 				DeviceID: sess.deviceID,
 				JobID:    sess.jobID,
 				Source:   "console",
@@ -352,7 +343,6 @@ func (k *Kernel) ingestSOLLine(sess *jobSOLSession, rawLine string) {
 	sess.mu.Unlock()
 }
 
-// ensureSOLSession opens (or returns the already-connected) SOL multiplexer for an active job.
 func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetOverride string) (*jobSOLSession, error) {
 	k.mu.Lock()
 	if k.solSessions == nil {
@@ -360,10 +350,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 	}
 	sess := k.solSessions[j.ID]
 	if sess == nil {
-		pace := k.solLinePace
-		if pace < 0 {
-			pace = 0
-		}
+		pace := max(k.solLinePace, 0)
 		sess = newJobSOLSession(j.ID, j.DeviceID, k.jobsDir, pace)
 		k.solSessions[j.ID] = sess
 	}
@@ -402,20 +389,24 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		tr = k.newSOLTransport(ws)
 	} else {
 		factory := sol.NewTransportFactory(sol.RedfishSOLConfig{
-			NewBMC:   k.newBMC,
-			Secrets:  k.secrets,
-			AuthMode: k.authMode,
-			TLSMode:  k.tlsMode,
-			CAFile:   k.caFile,
+			NewBMC:                k.newBMC,
+			Secrets:               k.secrets,
+			AuthMode:              k.authMode,
+			TLSMode:               k.tlsMode,
+			TLSPQCMode:            k.tlsPQCMode,
+			CAFile:                k.caFile,
+			SSHHostKeyFingerprint: k.sshHostKeyFP,
+			SSHStrictHostKey:      k.sshStrictKey,
+			SSHRequirePQKEX:       k.sshRequirePQKEX,
 		})
 		tr = factory(ws)
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	lineCh, err := tr.Open(runCtx, target)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("%w: attach SOL (%s %s): %v", ErrHardware, transportKind, target, err)
+		return nil, fmt.Errorf("%w: attach SOL (%s %s): %w", ErrHardware, transportKind, target, err)
 	}
 
 	var rawAct <-chan struct{}
@@ -456,7 +447,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 				sess.mu.Unlock()
 			case ln, ok := <-lineCh:
 				if !ok {
-					_, _ = k.events.Append(context.Background(), eventlog.Event{
+					_, _ = k.events.Append(runCtx, eventlog.Event{
 						DeviceID: j.DeviceID,
 						JobID:    j.ID,
 						Source:   "console",
@@ -466,15 +457,13 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 					})
 					return
 				}
-				k.ingestSOLLine(sess, ln)
+				k.ingestSOLLine(runCtx, sess, ln)
 			}
 		}
 	}()
 	return sess, nil
 }
 
-// ConsoleRead returns ANSI-sanitized serial output from the job's SOL session,
-// attaching on-demand if not yet connected.
 func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tailLines int, serialTarget string) (ConsoleReadResult, error) {
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
@@ -498,13 +487,7 @@ func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tai
 		}
 		text = strings.Join(sess.lines[start:], "\n")
 	} else {
-		off := sinceOffset
-		if off < 0 {
-			off = 0
-		}
-		if off > total {
-			off = total
-		}
+		off := min(max(sinceOffset, 0), total)
 		text = string(sess.cleanBytes[off:])
 	}
 	sess.mu.Unlock()
@@ -523,8 +506,6 @@ func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tai
 	}, nil
 }
 
-// ConsoleExpect blocks until one of patterns (or errorPatterns) matches the SOL console,
-// or until stallTimeout / ctx expires.
 func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (ConsoleExpectResult, error) {
 	if len(patterns) == 0 {
 		return ConsoleExpectResult{}, fmt.Errorf("%w: at least one pattern regex is required", ErrValidation)
@@ -533,7 +514,7 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 	for _, p := range patterns {
 		re, err := regexp.Compile(p)
 		if err != nil {
-			return ConsoleExpectResult{}, fmt.Errorf("%w: invalid pattern %q: %v", ErrValidation, p, err)
+			return ConsoleExpectResult{}, fmt.Errorf("%w: invalid pattern %q: %w", ErrValidation, p, err)
 		}
 		wantRes = append(wantRes, re)
 	}
@@ -541,7 +522,7 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 	for _, p := range errorPatterns {
 		re, err := regexp.Compile(p)
 		if err != nil {
-			return ConsoleExpectResult{}, fmt.Errorf("%w: invalid error_pattern %q: %v", ErrValidation, p, err)
+			return ConsoleExpectResult{}, fmt.Errorf("%w: invalid error_pattern %q: %w", ErrValidation, p, err)
 		}
 		errRes = append(errRes, re)
 	}
@@ -567,48 +548,58 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 		for i := scanIdx; i < nLines; i++ {
 			ln := sess.lines[i]
 			for idx, re := range errRes {
-				if re.MatchString(ln) {
-					tail := tailSlice(sess.lines, 20)
-					sess.mu.Unlock()
-					_, _ = k.events.Append(ctx, eventlog.Event{
-						DeviceID: j.DeviceID,
-						JobID:    jobID,
-						Source:   "console",
-						Type:     "sol.error_pattern_matched",
-						Severity: eventlog.SeverityError,
-						Summary:  fmt.Sprintf("console matched error pattern %q: %s", errorPatterns[idx], ln),
-					})
-					return ConsoleExpectResult{
-						ErrorMatched:   true,
-						MatchedPattern: errorPatterns[idx],
-						MatchedLine:    ln,
-						TailText:       tail,
-						NextOffset:     totalBytes,
-						LatestSeq:      k.events.LatestSeq(),
-					}, nil
+				if !re.MatchString(ln) {
+					continue
 				}
+				matchedPat := ""
+				if idx < len(errorPatterns) {
+					matchedPat = errorPatterns[idx]
+				}
+				tail := tailSlice(sess.lines, 20)
+				sess.mu.Unlock()
+				_, _ = k.events.Append(ctx, eventlog.Event{
+					DeviceID: j.DeviceID,
+					JobID:    jobID,
+					Source:   "console",
+					Type:     "sol.error_pattern_matched",
+					Severity: eventlog.SeverityError,
+					Summary:  fmt.Sprintf("console matched error pattern %q: %s", matchedPat, ln),
+				})
+				return ConsoleExpectResult{
+					ErrorMatched:   true,
+					MatchedPattern: matchedPat,
+					MatchedLine:    ln,
+					TailText:       tail,
+					NextOffset:     totalBytes,
+					LatestSeq:      k.events.LatestSeq(),
+				}, nil
 			}
 			for idx, re := range wantRes {
-				if re.MatchString(ln) {
-					tail := tailSlice(sess.lines, 20)
-					sess.mu.Unlock()
-					_, _ = k.events.Append(ctx, eventlog.Event{
-						DeviceID: j.DeviceID,
-						JobID:    jobID,
-						Source:   "console",
-						Type:     "sol.pattern_matched",
-						Summary:  fmt.Sprintf("console matched %q: %s", patterns[idx], ln),
-						Data:     map[string]any{"pattern": patterns[idx], "line": ln},
-					})
-					return ConsoleExpectResult{
-						Matched:        true,
-						MatchedPattern: patterns[idx],
-						MatchedLine:    ln,
-						TailText:       tail,
-						NextOffset:     totalBytes,
-						LatestSeq:      k.events.LatestSeq(),
-					}, nil
+				if !re.MatchString(ln) {
+					continue
 				}
+				matchedPat := ""
+				if idx < len(patterns) {
+					matchedPat = patterns[idx]
+				}
+				tail := tailSlice(sess.lines, 20)
+				sess.mu.Unlock()
+				_, _ = k.events.Append(ctx, eventlog.Event{
+					DeviceID: j.DeviceID,
+					JobID:    jobID,
+					Source:   "console",
+					Type:     "sol.pattern_matched",
+					Summary:  fmt.Sprintf("console matched %q: %s", matchedPat, ln),
+					Data:     map[string]any{"pattern": matchedPat, "line": ln},
+				})
+				return ConsoleExpectResult{
+					Matched:        true,
+					MatchedPattern: matchedPat,
+					MatchedLine:    ln,
+					TailText:       tail,
+					NextOffset:     totalBytes,
+					LatestSeq:      k.events.LatestSeq(),
+				}, nil
 			}
 		}
 		scanIdx = nLines
@@ -634,18 +625,21 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 		}
 
 		var stallTimer <-chan time.Time
+		var timer *time.Timer
 		if stallTimeout > 0 {
 			rem := stallTimeout - time.Since(lastAct)
 			if rem <= 0 {
 				rem = time.Millisecond
 			}
-			t := time.NewTimer(rem)
-			stallTimer = t.C
-			defer t.Stop()
+			timer = time.NewTimer(rem)
+			stallTimer = timer.C
 		}
 
 		select {
 		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return ConsoleExpectResult{
 				TimedOut:   true,
 				TailText:   tail,
@@ -654,12 +648,14 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 			}, nil
 		case <-stallTimer:
 		case <-ch:
+			if timer != nil {
+				timer.Stop()
+			}
 		}
 	}
 }
 
-// ConsoleSend writes text or a named key sequence over full-duplex SOL.
-func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget string) (int, uint64, error) {
+func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget string) (bytesSent int, latestSeq uint64, err error) {
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -674,15 +670,16 @@ func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget
 	k.mu.Unlock()
 
 	var payload []byte
-	if strings.TrimSpace(key) != "" {
+	switch {
+	case strings.TrimSpace(key) != "":
 		seq, ok := namedConsoleKeys[strings.ToUpper(strings.TrimSpace(key))]
 		if !ok {
 			return 0, 0, fmt.Errorf("%w: unknown key %q (supported: ENTER, ESC, TAB, F1..F12, UP, DOWN, CTRL_C, CTRL_ALT_DEL)", ErrValidation, key)
 		}
 		payload = []byte(seq)
-	} else if text != "" {
+	case text != "":
 		payload = []byte(text)
-	} else {
+	default:
 		return 0, 0, fmt.Errorf("%w: either text or key is required", ErrValidation)
 	}
 
@@ -692,7 +689,7 @@ func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget
 	}
 	n, err := sess.writeBytes(payload)
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: %v", ErrHardware, err)
+		return 0, 0, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: jobCopy.DeviceID,
@@ -705,7 +702,6 @@ func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget
 	return n, ev.Seq, nil
 }
 
-// ConsoleScreenshot captures a BMC virtual KVM frame into blobstore and optionally runs vision OCR.
 func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfish.ScreenshotKind, runOCR bool) (ConsoleScreenshotResult, error) {
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
@@ -716,17 +712,17 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 	}
 	bmc, err := k.openJobBMC(ctx, j)
 	if err != nil {
-		return ConsoleScreenshotResult{}, fmt.Errorf("%w: %v", ErrHardware, err)
+		return ConsoleScreenshotResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	defer func() { _ = bmc.Close(context.Background()) }()
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
 	sys, err := bmc.GetSystem(ctx, j.SystemID)
 	if err != nil {
-		return ConsoleScreenshotResult{}, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+		return ConsoleScreenshotResult{}, fmt.Errorf("%w: get system: %w", ErrHardware, err)
 	}
 	shot, err := bmc.CaptureScreenshot(ctx, sys.ID, kind)
 	if err != nil {
-		return ConsoleScreenshotResult{}, fmt.Errorf("%w: capture screenshot: %v", ErrHardware, err)
+		return ConsoleScreenshotResult{}, fmt.Errorf("%w: capture screenshot: %w", ErrHardware, err)
 	}
 	ext := ".png"
 	if strings.Contains(strings.ToLower(shot.MediaType), "jpeg") || strings.Contains(strings.ToLower(shot.MediaType), "jpg") {
@@ -738,7 +734,7 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 		Data:     shot.Image,
 	})
 	if err != nil {
-		return ConsoleScreenshotResult{}, fmt.Errorf("%w: save screenshot blob: %v", ErrHardware, err)
+		return ConsoleScreenshotResult{}, fmt.Errorf("%w: save screenshot blob: %w", ErrHardware, err)
 	}
 
 	var ocrRes *ocr.Result
@@ -748,7 +744,7 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 		}
 		res, oerr := k.ocrSvc.AnalyzeFailureScreen(ctx, shot.Image, shot.MediaType)
 		if oerr != nil {
-			return ConsoleScreenshotResult{}, fmt.Errorf("%w: vision OCR: %v", ErrHardware, oerr)
+			return ConsoleScreenshotResult{}, fmt.Errorf("%w: vision OCR: %w", ErrHardware, oerr)
 		}
 		ocrRes = &res
 	}
@@ -775,8 +771,6 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 	}, nil
 }
 
-// GuestBootLive composes a shoal-live VirtualISO (with optional extra overlays), mounts it,
-// boots the host into shoal-guestd, and waits for GUEST_READY over SOL.
 func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_ GuestBootLiveResult, retErr error) {
 	sp := k.startSpan(req.JobID, "guest.boot_live", "CLIENT", nil)
 	defer func() { sp.End(retErr) }()
@@ -818,7 +812,6 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		return GuestBootLiveResult{}, err
 	}
 
-	// Open SOL before triggering host reset so no early GUEST_READY banner is missed.
 	sess, err := k.ensureSOLSession(ctx, jobCopy, req.SerialTarget)
 	if err != nil {
 		return GuestBootLiveResult{}, err
@@ -829,23 +822,20 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 
 	bmc, err := k.openJobBMC(ctx, jobCopy)
 	if err != nil {
-		return GuestBootLiveResult{}, fmt.Errorf("%w: %v", ErrHardware, err)
+		return GuestBootLiveResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	sys, err := bmc.GetSystem(ctx, jobCopy.SystemID)
 	if err != nil {
-		_ = bmc.Close(context.Background())
-		return GuestBootLiveResult{}, fmt.Errorf("%w: %v", ErrHardware, err)
+		_ = bmc.Close(context.WithoutCancel(ctx))
+		return GuestBootLiveResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
-	// bmc.Power(..., "On") automatically rewrites On -> ForceRestart when the host
-	// is already powered on, while cleanly powering on cold (PowerState=Off) hosts
-	// where ForceRestart is a no-op or rejected on some BMCs/emulators.
 	if err := bmc.Power(ctx, sys.ID, "On"); err != nil {
 		if err2 := bmc.Power(ctx, sys.ID, "ForceRestart"); err2 != nil {
-			_ = bmc.Close(context.Background())
-			return GuestBootLiveResult{}, fmt.Errorf("%w: power on/restart: %v", ErrHardware, err)
+			_ = bmc.Close(context.WithoutCancel(ctx))
+			return GuestBootLiveResult{}, fmt.Errorf("%w: power on/restart: %w", ErrHardware, err)
 		}
 	}
-	_ = bmc.Close(context.Background())
+	_ = bmc.Close(context.WithoutCancel(ctx))
 
 	hello, err := k.waitForGuestReady(ctx, sess, jobCopy, req.SerialTarget)
 	if err != nil {
@@ -897,7 +887,6 @@ func (k *Kernel) waitForGuestReady(ctx context.Context, sess *jobSOLSession, j A
 		sess.mu.Unlock()
 
 		if !conn {
-			// Transient SOL drop across host UEFI reset: best-effort reconnect.
 			if newSess, err := k.ensureSOLSession(ctx, j, serialTarget); err == nil {
 				sess = newSess
 			}
@@ -907,7 +896,6 @@ func (k *Kernel) waitForGuestReady(ctx context.Context, sess *jobSOLSession, j A
 		case <-ctx.Done():
 			return agent.GuestHello{}, fmt.Errorf("%w: timed out waiting for shoal-guestd GUEST_READY over SOL", ErrTimeout)
 		case <-pingTicker.C:
-			// Also probe via lightweight ping RPC in case GUEST_READY fired during a brief SOL reconnect.
 			pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			if resp, err := k.sendGuestRPCOnSession(pctx, sess, agent.GuestRPCRequest{Method: "ping"}); err == nil && resp.OK && resp.Hello != nil {
 				cancel()
@@ -923,7 +911,6 @@ func (k *Kernel) waitForGuestReady(ctx context.Context, sess *jobSOLSession, j A
 	}
 }
 
-// CallGuestRPC sends a framed JSON-RPC command over SOL to shoal-guestd and returns the verified response.
 func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.GuestRPCRequest, firmwareFlash bool, serialTarget string) (_ agent.GuestRPCResponse, _ uint64, retErr error) {
 	method := strings.ToLower(strings.TrimSpace(req.Method))
 	sp := k.startSpan(jobID, "guest.rpc."+method, "CLIENT", map[string]string{
@@ -963,7 +950,7 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 			Summary:  "engaged anti-bricking flash_lock during in-band guest firmware flash",
 			Data:     map[string]any{"flash_lock": true},
 		})
-		defer k.clearFlashLockIfMatch(context.Background(), jobID, jobCopy.DeviceID, "inband:guest.exec")
+		defer k.clearFlashLockIfMatch(context.WithoutCancel(ctx), jobID, jobCopy.DeviceID, "inband:guest.exec")
 	}
 
 	sess, err := k.ensureSOLSession(ctx, jobCopy, serialTarget)
@@ -986,7 +973,6 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		return agent.GuestRPCResponse{}, k.events.LatestSeq(), err
 	}
 
-	// Offload large stdout (>512 bytes) into blobstore so eventlog stays compact.
 	evData := map[string]any{
 		"req_id":        req.ID,
 		"method":        method,
@@ -1033,7 +1019,7 @@ func (k *Kernel) sendGuestRPCOnSession(ctx context.Context, sess *jobSOLSession,
 	}
 	lines, err := agent.EncodeDownlinkRPC(req)
 	if err != nil {
-		return agent.GuestRPCResponse{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return agent.GuestRPCResponse{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 
 	sess.rpcMu.Lock()
@@ -1057,7 +1043,7 @@ func (k *Kernel) sendGuestRPCOnSession(ctx context.Context, sess *jobSOLSession,
 
 	for _, ln := range lines {
 		if _, err := sess.writeBytes([]byte(ln + "\n")); err != nil {
-			return agent.GuestRPCResponse{}, fmt.Errorf("%w: write SOL RPC: %v", ErrHardware, err)
+			return agent.GuestRPCResponse{}, fmt.Errorf("%w: write SOL RPC: %w", ErrHardware, err)
 		}
 		if pace > 0 {
 			time.Sleep(pace)
@@ -1066,10 +1052,10 @@ func (k *Kernel) sendGuestRPCOnSession(ctx context.Context, sess *jobSOLSession,
 
 	select {
 	case <-ctx.Done():
-		return agent.GuestRPCResponse{}, fmt.Errorf("%w: waiting for guest.%s RPC reply: %v", ErrTimeout, req.Method, ctx.Err())
+		return agent.GuestRPCResponse{}, fmt.Errorf("%w: waiting for guest.%s RPC reply: %w", ErrTimeout, req.Method, ctx.Err())
 	case out := <-waiter.done:
 		if out.err != nil {
-			return agent.GuestRPCResponse{}, fmt.Errorf("%w: %v", ErrHardware, out.err)
+			return agent.GuestRPCResponse{}, fmt.Errorf("%w: %w", ErrHardware, out.err)
 		}
 		return out.resp, nil
 	}
@@ -1088,13 +1074,13 @@ func summarizeGuestReq(r agent.GuestRPCRequest) string {
 	}
 }
 
-func tailSlice(lines []string, max int) string {
+func tailSlice(lines []string, limit int) string {
 	if len(lines) == 0 {
 		return ""
 	}
 	start := 0
-	if len(lines) > max {
-		start = len(lines) - max
+	if len(lines) > limit {
+		start = len(lines) - limit
 	}
 	return strings.Join(lines[start:], "\n")
 }

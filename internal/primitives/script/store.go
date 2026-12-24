@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,35 +26,28 @@ import (
 var builtinSeedsFS embed.FS
 
 var (
-	// ErrNotFound is returned when a script ID does not exist in any layer.
-	ErrNotFound = errors.New("script not found")
-	// ErrBuiltinReadOnly is returned when attempting to delete a Layer 0 seed script.
+	ErrNotFound        = errors.New("script not found")
 	ErrBuiltinReadOnly = errors.New("cannot delete built-in seed script")
-	// ErrValidation is returned when a script fails structural or semantic validation.
-	ErrValidation = errors.New("script validation failed")
+	ErrValidation      = errors.New("script validation failed")
 )
 
-// Store manages Layer 0 (embedded built-in seed scripts), Layer 1 (optional
-// read-only unextracted bundles), and Layer 2 (local writable $SHOAL_DATA_DIR/scripts/).
 type Store struct {
 	dir      string
 	mu       sync.RWMutex
 	builtins map[string]Package
-	overlay  func() map[string]Package // Layer 1 read-only bundles
+	overlay  func() map[string]Package
 }
 
-// SetOverlay attaches a Layer 1 read-only provider (e.g. unextracted bundle store).
 func (s *Store) SetOverlay(fn func() map[string]Package) {
 	s.mu.Lock()
 	s.overlay = fn
 	s.mu.Unlock()
 }
 
-// NewStore constructs a script Store. dir may be empty for read-only/in-memory tests.
 func NewStore(dir string) (*Store, error) {
 	dir = strings.TrimSpace(dir)
 	if dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, fmt.Errorf("script store: mkdir %s: %w", dir, err)
 		}
 	}
@@ -67,7 +61,6 @@ func NewStore(dir string) (*Store, error) {
 	return s, nil
 }
 
-// Schema returns the embedded Draft 2020-12 JSON Schema for script.v1.json.
 func (s *Store) Schema() string {
 	return prompts.ScriptSchema()
 }
@@ -93,9 +86,9 @@ func (s *Store) loadBuiltins() error {
 		files := make(map[string]string)
 		filesRoot := path.Join(seedRoot, "files")
 		if _, ferr := fs.Stat(builtinSeedsFS, filesRoot); ferr == nil {
-			_ = fs.WalkDir(builtinSeedsFS, filesRoot, func(p string, d fs.DirEntry, werr error) error {
+			walkErr := fs.WalkDir(builtinSeedsFS, filesRoot, func(p string, d fs.DirEntry, werr error) error {
 				if werr != nil || d.IsDir() {
-					return nil
+					return werr
 				}
 				b, rerr := fs.ReadFile(builtinSeedsFS, p)
 				if rerr != nil {
@@ -105,6 +98,9 @@ func (s *Store) loadBuiltins() error {
 				files[rel] = string(b)
 				return nil
 			})
+			if walkErr != nil {
+				return fmt.Errorf("script store: walk builtin %s files: %w", ent.Name(), walkErr)
+			}
 		}
 		pkg := Package{
 			Script: sc,
@@ -119,8 +115,6 @@ func (s *Store) loadBuiltins() error {
 	return nil
 }
 
-// List returns summaries of all scripts across Layer 2 (local), Layer 1 (bundle),
-// and Layer 0 (builtin), with higher layers overriding lower layers for the same ID.
 func (s *Store) List(tagFilter string) []Summary {
 	merged := s.mergedPackages()
 	tagFilter = strings.ToLower(strings.TrimSpace(tagFilter))
@@ -145,7 +139,6 @@ func (s *Store) List(tagFilter string) []Summary {
 	return out
 }
 
-// ListPackages returns full merged script packages (used by bundle export).
 func (s *Store) ListPackages() []Package {
 	merged := s.mergedPackages()
 	out := make([]Package, 0, len(merged))
@@ -156,7 +149,6 @@ func (s *Store) ListPackages() []Package {
 	return out
 }
 
-// Match ranks scripts matching a job's hardware fingerprint tags and intent.
 func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Summary {
 	if limit <= 0 {
 		limit = 10
@@ -246,7 +238,6 @@ func (s *Store) mergedPackages() map[string]Package {
 	return merged
 }
 
-// Get resolves a script package by ID (Layer 2 local > Layer 1 bundle > Layer 0 builtin).
 func (s *Store) Get(id string) (Package, error) {
 	id = strings.TrimSpace(id)
 	if !slugRe.MatchString(id) {
@@ -274,7 +265,6 @@ func (s *Store) Get(id string) (Package, error) {
 	return Package{}, fmt.Errorf("%w: %q", ErrNotFound, id)
 }
 
-// Save validates and persists a script package into Layer 2 ($SHOAL_DATA_DIR/scripts/<id>/).
 func (s *Store) Save(pkg Package) (Package, error) {
 	if s.dir == "" {
 		return Package{}, fmt.Errorf("%w: script store directory is not configured", ErrValidation)
@@ -285,7 +275,6 @@ func (s *Store) Save(pkg Package) (Package, error) {
 	if pkg.Script.SchemaVersion == 0 {
 		pkg.Script.SchemaVersion = SchemaVersion
 	}
-	// Populate files_sha256 automatically when companion files are supplied.
 	if len(pkg.Files) > 0 {
 		if pkg.Script.FilesSHA256 == nil {
 			pkg.Script.FilesSHA256 = make(map[string]string, len(pkg.Files))
@@ -301,35 +290,64 @@ func (s *Store) Save(pkg Package) (Package, error) {
 		return Package{}, fmt.Errorf("%w: %s", ErrValidation, strings.Join(errs, "; "))
 	}
 
-	targetDir := filepath.Join(s.dir, pkg.Script.ID)
-	tmpDir := filepath.Join(s.dir, ".tmp-"+pkg.Script.ID)
-	_ = os.RemoveAll(tmpDir)
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+	id := pkg.Script.ID
+	if !slugRe.MatchString(id) {
+		return Package{}, fmt.Errorf("%w: invalid script id %q", ErrValidation, id)
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return Package{}, err
+	}
+	defer func() { _ = root.Close() }()
+
+	tmpName := ".tmp-" + id
+	_ = root.RemoveAll(tmpName)
+	if err := root.MkdirAll(tmpName, 0o750); err != nil {
+		return Package{}, err
+	}
+	tmpRoot, err := root.OpenRoot(tmpName)
+	if err != nil {
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
 	raw, err := json.MarshalIndent(pkg.Script, "", "  ")
 	if err != nil {
-		_ = os.RemoveAll(tmpDir)
+		_ = tmpRoot.Close()
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "script.json"), append(raw, '\n'), 0o644); err != nil {
-		_ = os.RemoveAll(tmpDir)
+	if err := tmpRoot.WriteFile("script.json", append(raw, '\n'), 0o600); err != nil {
+		_ = tmpRoot.Close()
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
 	for rel, content := range pkg.Files {
-		dst := filepath.Join(tmpDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			return Package{}, err
+		if !isSafeCompanionPath(rel) {
+			_ = tmpRoot.Close()
+			_ = root.RemoveAll(tmpName)
+			return Package{}, fmt.Errorf("%w: unsafe file path %q", ErrValidation, rel)
 		}
-		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
-			_ = os.RemoveAll(tmpDir)
+		nativeRel := filepath.FromSlash(rel)
+		if dir := filepath.Dir(nativeRel); dir != "." {
+			if err := tmpRoot.MkdirAll(dir, 0o750); err != nil {
+				_ = tmpRoot.Close()
+				_ = root.RemoveAll(tmpName)
+				return Package{}, err
+			}
+		}
+		if err := tmpRoot.WriteFile(nativeRel, []byte(content), 0o600); err != nil {
+			_ = tmpRoot.Close()
+			_ = root.RemoveAll(tmpName)
 			return Package{}, err
 		}
 	}
-	_ = os.RemoveAll(targetDir)
-	if err := os.Rename(tmpDir, targetDir); err != nil {
-		_ = os.RemoveAll(tmpDir)
+	if err := tmpRoot.Close(); err != nil {
+		_ = root.RemoveAll(tmpName)
+		return Package{}, err
+	}
+	_ = root.RemoveAll(id)
+	if err := root.Rename(tmpName, id); err != nil {
+		_ = root.RemoveAll(tmpName)
 		return Package{}, err
 	}
 	pkg.Layer = LayerLocal
@@ -337,16 +355,17 @@ func (s *Store) Save(pkg Package) (Package, error) {
 	return pkg, nil
 }
 
-// Delete removes a Layer 2 local script override. Built-in Layer 0 scripts cannot be deleted.
 func (s *Store) Delete(id string) error {
 	id = strings.TrimSpace(id)
 	if !slugRe.MatchString(id) {
 		return fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
 	if s.dir != "" {
-		targetDir := filepath.Join(s.dir, id)
-		if _, err := os.Stat(targetDir); err == nil {
-			return os.RemoveAll(targetDir)
+		if root, err := os.OpenRoot(s.dir); err == nil {
+			defer func() { _ = root.Close() }()
+			if _, err := root.Stat(id); err == nil {
+				return root.RemoveAll(id)
+			}
 		}
 	}
 	s.mu.RLock()
@@ -371,20 +390,17 @@ func (s *Store) loadLocal(id string) (Package, error) {
 	}
 	files := make(map[string]string)
 	filesDir := filepath.Join(root, "files")
-	if _, ferr := os.Stat(filesDir); ferr == nil {
-		_ = filepath.WalkDir(filesDir, func(p string, d fs.DirEntry, werr error) error {
+	if osRoot, rerr := os.OpenRoot(filesDir); rerr == nil {
+		defer func() { _ = osRoot.Close() }()
+		_ = fs.WalkDir(osRoot.FS(), ".", func(p string, d fs.DirEntry, werr error) error {
 			if werr != nil || d.IsDir() {
-				return nil
+				return werr
 			}
-			rel, rerr := filepath.Rel(root, p)
-			if rerr != nil {
-				return nil
+			b, readErr := osRoot.ReadFile(p)
+			if readErr != nil {
+				return readErr
 			}
-			b, rerr := os.ReadFile(p)
-			if rerr != nil {
-				return nil
-			}
-			files[filepath.ToSlash(rel)] = string(b)
+			files["files/"+filepath.ToSlash(p)] = string(b)
 			return nil
 		})
 	}
@@ -404,9 +420,7 @@ func clonePackage(p Package) Package {
 	out := p
 	if p.Files != nil {
 		out.Files = make(map[string]string, len(p.Files))
-		for k, v := range p.Files {
-			out.Files[k] = v
-		}
+		maps.Copy(out.Files, p.Files)
 	}
 	return out
 }

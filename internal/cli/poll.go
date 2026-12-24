@@ -25,15 +25,18 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 		DeviceID: deviceID,
 		SystemID: req.SystemID,
 		BMC: redfish.Config{
-			BaseURL:  req.BMCEndpoint,
-			Username: req.BMCUsername,
-			Password: req.BMCPassword,
-			AuthMode: d.cfg.RedfishAuthMode,
-			TLSMode:  d.cfg.RedfishTLSMode,
-			CAFile:   d.cfg.RedfishCAFile,
+			BaseURL:               req.BMCEndpoint,
+			Username:              req.BMCUsername,
+			Password:              req.BMCPassword,
+			AuthMode:              d.cfg.RedfishAuthMode,
+			TLSMode:               d.cfg.RedfishTLSMode,
+			TLSPQCMode:            d.cfg.BMCTLSPQCMode,
+			CAFile:                d.cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       d.cfg.BMCSSHRequirePQKEX,
 		},
 	}
-	// Keep this device on the background interval after an on-demand poll.
 	_ = d.p.SetTarget(t)
 	res, err := d.p.PollOnce(ctx, t)
 	out := api.DevicePollResult{

@@ -10,7 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/core/ocr"
 )
 
-// Minimal 1x1 PNG.
 var tinyPNG = []byte{
 	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
 	0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -64,13 +63,11 @@ func TestValidateResult(t *testing.T) {
 }
 
 func TestHeuristicFromFreeText(t *testing.T) {
-	// Simulate Free-OCR model that returns plain text (no JSON).
 	fake := &ai.Fake{
-		VisionFn: func(req ai.VisionRequest) (ai.CompletionResponse, error) {
+		VisionFn: func(_ ai.VisionRequest) (ai.CompletionResponse, error) {
 			return ai.CompletionResponse{Content: "No bootable device\nInsert boot media", Model: "deepseek-ocr"}, nil
 		},
-		ResponseFn: func(req ai.CompletionRequest) (ai.CompletionResponse, error) {
-			// Force structure pass to fail → heuristic
+		ResponseFn: func(_ ai.CompletionRequest) (ai.CompletionResponse, error) {
 			return ai.CompletionResponse{Content: "not json"}, nil
 		},
 	}

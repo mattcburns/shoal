@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package merge implements Discover hybrid merge + conflict policy.
 package merge
 
 import (
@@ -11,8 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/discover/gate"
 )
 
-// Results merges deterministic partial with optional AI result.
-// Prefer deterministic on conflict; set NeedsReview on conflict or low confidence.
 func Results(partial adapters.Partial, ai *models.NormalizationResult) models.NormalizationResult {
 	out := models.NormalizationResult{
 		Asset:       partial.Asset,
@@ -23,7 +20,6 @@ func Results(partial adapters.Partial, ai *models.NormalizationResult) models.No
 		return out
 	}
 
-	// Start from AI asset, overlay deterministic non-empty fields.
 	merged := ai.Asset
 	conflict := false
 	if partial.Asset.Serial != "" {
@@ -55,7 +51,6 @@ func Results(partial adapters.Partial, ai *models.NormalizationResult) models.No
 	}
 	out.Asset = merged
 
-	// Union confidences: deterministic first, then AI fields not already present.
 	seen := map[string]struct{}{}
 	var confs []models.FieldConfidence
 	for _, fc := range partial.Confidences {

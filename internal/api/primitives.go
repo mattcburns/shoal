@@ -15,11 +15,11 @@ import (
 	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
-// WithPrimitives attaches the agentic capability Kernel to the API server.
 func (s *Server) WithPrimitives(k *primitives.Kernel) *Server {
 	s.primitives = k
 	return s
@@ -47,6 +47,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
 
 	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
 	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
@@ -108,6 +109,8 @@ func writePrimitiveErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, primitives.ErrDraining):
 		w.Header().Set("Retry-After", "30")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "draining"})
+	case errors.Is(err, secrets.ErrReadOnly):
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": err.Error(), "code": "read_only"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
 	}
@@ -119,7 +122,7 @@ func (s *Server) handlePrimitivesList(w http.ResponseWriter, r *http.Request) {
 	if group != "" {
 		filtered := make([]primitives.PrimitiveSpec, 0, len(all))
 		for _, sp := range all {
-			if strings.ToLower(sp.Group) == group {
+			if strings.EqualFold(sp.Group, group) {
 				filtered = append(filtered, sp)
 			}
 		}
@@ -143,7 +146,7 @@ func parseCSVQuery(v string) []string {
 		return nil
 	}
 	var out []string
-	for _, p := range strings.Split(v, ",") {
+	for p := range strings.SplitSeq(v, ",") {
 		if t := strings.TrimSpace(p); t != "" {
 			out = append(out, t)
 		}
@@ -471,6 +474,24 @@ func (s *Server) handleAgentRedfishWaitTask(w http.ResponseWriter, r *http.Reque
 		"task":       taskDoc,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishRotatePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.RedfishRotatePassword(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentBlobList(w http.ResponseWriter, _ *http.Request) {

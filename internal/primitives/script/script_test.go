@@ -45,12 +45,10 @@ func TestStoreBuiltinsAndLocalOverride(t *testing.T) {
 		}
 	}
 
-	// Cannot delete built-in seed script.
 	if err := st.Delete("inspect-hardware"); !errors.Is(err, ErrBuiltinReadOnly) {
 		t.Fatalf("Delete builtin err=%v, want ErrBuiltinReadOnly", err)
 	}
 
-	// Save a Layer 2 local override of inspect-hardware.
 	override, _ := st.Get("inspect-hardware")
 	override.Script.Version = "1.1.0"
 	override.Script.Title = "Custom Hardware Inspect"
@@ -66,7 +64,6 @@ func TestStoreBuiltinsAndLocalOverride(t *testing.T) {
 		t.Fatalf("expected local override v1.1.0, got %+v err=%v", got, err)
 	}
 
-	// Deleting the Layer 2 override restores the Layer 0 builtin.
 	if err := st.Delete("inspect-hardware"); err != nil {
 		t.Fatalf("Delete local override: %v", err)
 	}
@@ -136,7 +133,6 @@ func TestRunnerInspectHardwareAndPauseOnError(t *testing.T) {
 	}
 	runner := &Runner{Store: st, Kernel: k, Secrets: secrets.NewMemory()}
 
-	// 1. Run built-in inspect-hardware end-to-end against fake BMC.
 	res, err := runner.Run(ctx, RunRequest{
 		ScriptID:    "inspect-hardware",
 		DeviceID:    "node-1",
@@ -153,7 +149,6 @@ func TestRunnerInspectHardwareAndPauseOnError(t *testing.T) {
 		t.Fatalf("expected completed job with 2 plan tasks, got %+v err=%v", job, err)
 	}
 
-	// 2. Save a custom script whose second step fails, and verify -on-error pause parks job in awaiting_approval.
 	_, err = st.Save(Package{
 		Script: Script{
 			SchemaVersion: 1,

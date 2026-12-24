@@ -20,7 +20,7 @@ func mustHex(t *testing.T, s string) []byte {
 
 func compactHex(s string) string {
 	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
 		if c != ' ' && c != '\n' && c != '\t' {
 			out = append(out, c)

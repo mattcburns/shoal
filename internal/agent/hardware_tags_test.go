@@ -11,8 +11,6 @@ import (
 
 func TestDiscoverHardwareTags(t *testing.T) {
 	sysRoot := t.TempDir()
-	// Create fake PCI network & storage devices + block devices.
-	// Avoid colons in synthetic directory names so the test works on Windows too.
 	nicDir := filepath.Join(sysRoot, "bus", "pci", "devices", "pci_0000_00_03_0")
 	if err := os.MkdirAll(nicDir, 0o755); err != nil {
 		t.Fatal(err)

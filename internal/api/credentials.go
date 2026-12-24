@@ -5,11 +5,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
-// DeviceCredentialsView is a non-secret view of stored BMC credentials.
 type DeviceCredentialsView struct {
 	DeviceID      string `json:"device_id"`
 	CredentialRef string `json:"credential_ref"`
@@ -18,25 +20,18 @@ type DeviceCredentialsView struct {
 	BMCIP         string `json:"bmc_ip,omitempty"`
 }
 
-// DeviceCredentialsPut updates stored BMC credentials. Password is never returned.
-// Empty password keeps the existing secret when a credential already exists.
 type DeviceCredentialsPut struct {
 	Username string `json:"username"`
 	Password string `json:"password,omitempty"`
 	BMCIP    string `json:"bmc_ip,omitempty"`
 }
 
-// DeviceCredentials stores BMC user/pass in the secrets backend (not NetBox).
 type DeviceCredentials interface {
-	// Get returns a non-secret view. credentialRef, when set, skips NetBox lookup
-	// (plugin already has the custom field; calling NetBox from a Status render can stall).
 	Get(ctx context.Context, deviceID, credentialRef string) (DeviceCredentialsView, error)
 	Put(ctx context.Context, deviceID string, req DeviceCredentialsPut) (DeviceCredentialsView, error)
-	// Resolve returns username/password for power/jobs. Never log the result.
 	Resolve(ctx context.Context, deviceID string) (username, password string, err error)
 }
 
-// WithDeviceCredentials attaches GET/PUT /v1/devices/{id}/credentials.
 func (s *Server) WithDeviceCredentials(c DeviceCredentials) *Server {
 	s.creds = c
 	return s
@@ -81,13 +76,12 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 	}
 	view, err := s.creds.Put(r.Context(), id, req)
 	if err != nil {
+		if errors.Is(err, secrets.ErrReadOnly) {
+			s.log.Warn("device credentials put", "device_id", id, "err", err.Error())
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "secrets backend is read-only"})
+			return
+		}
 		msg := err.Error()
-		// Exact-match (not substring) against the handful of client-facing
-		// messages deviceCreds.Put crafts itself (see internal/cli/credentials.go).
-		// Substring matching here would be unsafe: a wrapped upstream error (e.g.
-		// "netbox: PUT ...: status 400: {\"bmc_ip\":[\"This field is required.\"]}")
-		// could contain "is required" or "not configured" as part of raw response
-		// body text, which must never reach the client verbatim.
 		switch msg {
 		case "username is required", "password is required for new credentials":
 			s.log.Warn("device credentials put", "device_id", id, "err", msg)

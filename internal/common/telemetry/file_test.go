@@ -34,7 +34,7 @@ func TestFileStoreRoundTrip(t *testing.T) {
 		DeviceID: "dev-1",
 		TS:       now,
 		Sensor:   "Inlet Temp",
-		Value:    SensorValue(27.5),
+		Value:    new(27.5),
 		Unit:     "C",
 	}); err != nil {
 		t.Fatalf("WriteSensor: %v", err)
@@ -75,5 +75,41 @@ func TestFileStoreRoundTrip(t *testing.T) {
 	fw, err := s2.ListFirmware(ctx, "dev-1", 10)
 	if err != nil || len(fw) != 1 || fw[0].Version != "2.1.0" {
 		t.Fatalf("ListFirmware after reopen: %v %+v", err, fw)
+	}
+}
+
+func TestFileStorePruneOlderThan(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().UTC().Add(-20 * 24 * time.Hour)
+	newTS := time.Now().UTC().Add(-2 * time.Hour)
+	_ = s.WriteEvent(ctx, models.NormalizedEvent{DeviceID: "d", Timestamp: oldTS, EventType: "sel", Severity: "info", Message: "old"})
+	_ = s.WriteEvent(ctx, models.NormalizedEvent{DeviceID: "d", Timestamp: newTS, EventType: "sel", Severity: "info", Message: "new"})
+	_ = s.WriteSensor(ctx, SensorReading{DeviceID: "d", TS: oldTS, Sensor: "T", Value: new(30.0), Unit: "C"})
+	_ = s.WriteSensor(ctx, SensorReading{DeviceID: "d", TS: newTS, Sensor: "T", Value: new(25.0), Unit: "C"})
+
+	dropped, err := s.PruneOlderThan(time.Now().UTC().Add(-7 * 24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 2 {
+		t.Fatalf("dropped=%d want 2", dropped)
+	}
+
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := s2.ListEvents(ctx, "d", time.Time{}, 10)
+	if len(evs) != 1 || evs[0].Message != "new" {
+		t.Fatalf("expected only new event after prune, got %+v", evs)
+	}
+	sens, _ := s2.ListSensors(ctx, "d", time.Time{}, 10)
+	if len(sens) != 1 || sens[0].Value == nil || *sens[0].Value != 25.0 {
+		t.Fatalf("expected only new sensor after prune, got %+v", sens)
 	}
 }

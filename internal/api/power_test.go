@@ -44,7 +44,7 @@ func TestDevicePowerSuccess(t *testing.T) {
 		ResetType: "On", BMCEndpoint: "https://172.16.21.202",
 	})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -68,7 +68,7 @@ func TestDevicePowerRejectsBadType(t *testing.T) {
 	s := New(config.Config{}, nil).WithDevicePower(&fakePower{})
 	body := []byte(`{"reset_type":"Explode","bmc_endpoint":"https://bmc"}`)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status %d", rr.Code)
@@ -80,7 +80,7 @@ func TestDevicePowerFillsEndpointFromStoredBMCIP(t *testing.T) {
 	fc := &fakeCreds{view: DeviceCredentialsView{BMCIP: "172.16.21.202"}, u: "root", p: "x"}
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc).WithDevicePower(fp)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On"}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On"}`))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -95,7 +95,7 @@ func TestDevicePowerUpstreamError(t *testing.T) {
 	s := New(config.Config{}, nil).WithDevicePower(fp)
 	body, _ := json.Marshal(DevicePowerRequest{ResetType: "On", BMCEndpoint: "https://bmc"})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
@@ -103,7 +103,7 @@ func TestDevicePowerUpstreamError(t *testing.T) {
 func TestDevicePowerUnavailable(t *testing.T) {
 	s := New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rr.Code)

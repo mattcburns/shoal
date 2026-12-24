@@ -424,7 +424,7 @@ ls -lh /srv/shoal-lab/debug/sol/
 
 # Inspect libvirt VMs and Redfish Systems:
 virsh list --all
-curl -s -u admin:shoal-lab-password http://127.0.0.1:8001/redfish/v1/Systems | jq .
+curl -s -u "admin:${LAB_PASS}" http://127.0.0.1:8001/redfish/v1/Systems | jq .
 
 # Inspect companion Docker containers:
 docker compose -f /srv/shoal-lab/services/docker-compose.yml ps

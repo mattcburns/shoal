@@ -40,7 +40,7 @@ func TestFakeListSELAndSensors(t *testing.T) {
 
 func TestFakeListSELMaxEntries(t *testing.T) {
 	f := redfish.NewFake()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		f.SEL = append(f.SEL, redfish.SELEntry{ID: string(rune('a' + i)), Message: "m"})
 	}
 	got, err := f.ListSEL(context.Background(), "", redfish.SELOptions{MaxEntries: 2})
@@ -52,6 +52,6 @@ func TestFakeListSELMaxEntries(t *testing.T) {
 	}
 }
 
-func TestFakeImplementsBMC(t *testing.T) {
+func TestFakeImplementsBMC(_ *testing.T) {
 	var _ redfish.BMC = redfish.NewFake()
 }

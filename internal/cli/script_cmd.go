@@ -37,19 +37,19 @@ func cmdScript(args []string) int {
 	verb, rest := args[0], args[1:]
 	switch verb {
 	case "schema":
-		fs := flag.NewFlagSet("script schema", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		if fs.Parse(rest) != nil {
+		flags := flag.NewFlagSet("script schema", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		if flags.Parse(rest) != nil {
 			return 2
 		}
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/agent/scripts/schema", nil)
 
 	case "list":
-		fs := flag.NewFlagSet("script list", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		tag := fs.String("tag", "", "optional tag filter")
-		matchJob := fs.String("match-job", "", "rank scripts matching an active/completed job's fingerprint tags & intent")
-		if fs.Parse(rest) != nil {
+		flags := flag.NewFlagSet("script list", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		tag := flags.String("tag", "", "optional tag filter")
+		matchJob := flags.String("match-job", "", "rank scripts matching an active/completed job's fingerprint tags & intent")
+		if flags.Parse(rest) != nil {
 			return 2
 		}
 		p := "/v1/agent/scripts"
@@ -61,14 +61,14 @@ func cmdScript(args []string) int {
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, p, nil)
 
 	case "show":
-		fs := flag.NewFlagSet("script show", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "script id")
-		if fs.Parse(rest) != nil {
+		flags := flag.NewFlagSet("script show", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		id := flags.String("id", "", "script id")
+		if flags.Parse(rest) != nil {
 			return 2
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
+		if *id == "" && flags.NArg() > 0 {
+			*id = flags.Arg(0)
 		}
 		if *id == "" {
 			fmt.Fprintln(os.Stderr, "error: -id is required")
@@ -77,15 +77,15 @@ func cmdScript(args []string) int {
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/agent/scripts/"+url.PathEscape(*id), nil)
 
 	case "validate":
-		fs := flag.NewFlagSet("script validate", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		filePath := fs.String("file", "", "path to script.json or script directory containing script.json + files/")
-		localOnly := fs.Bool("local", false, "validate locally without contacting shoal serve")
-		if fs.Parse(rest) != nil {
+		flags := flag.NewFlagSet("script validate", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		filePath := flags.String("file", "", "path to script.json or script directory containing script.json + files/")
+		localOnly := flags.Bool("local", false, "validate locally without contacting shoal serve")
+		if flags.Parse(rest) != nil {
 			return 2
 		}
-		if *filePath == "" && fs.NArg() > 0 {
-			*filePath = fs.Arg(0)
+		if *filePath == "" && flags.NArg() > 0 {
+			*filePath = flags.Arg(0)
 		}
 		pkg, err := loadScriptPackageFromPath(*filePath)
 		if err != nil {
@@ -105,14 +105,14 @@ func cmdScript(args []string) int {
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/agent/scripts/validate", pkg)
 
 	case "save":
-		fs := flag.NewFlagSet("script save", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		filePath := fs.String("file", "", "path to script.json or script directory containing script.json + files/")
-		if fs.Parse(rest) != nil {
+		flags := flag.NewFlagSet("script save", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		filePath := flags.String("file", "", "path to script.json or script directory containing script.json + files/")
+		if flags.Parse(rest) != nil {
 			return 2
 		}
-		if *filePath == "" && fs.NArg() > 0 {
-			*filePath = fs.Arg(0)
+		if *filePath == "" && flags.NArg() > 0 {
+			*filePath = flags.Arg(0)
 		}
 		pkg, err := loadScriptPackageFromPath(*filePath)
 		if err != nil {
@@ -122,14 +122,14 @@ func cmdScript(args []string) int {
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/agent/scripts", pkg)
 
 	case "delete":
-		fs := flag.NewFlagSet("script delete", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "script id to remove from local layer")
-		if fs.Parse(rest) != nil {
+		flags := flag.NewFlagSet("script delete", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		id := flags.String("id", "", "script id to remove from local layer")
+		if flags.Parse(rest) != nil {
 			return 2
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
+		if *id == "" && flags.NArg() > 0 {
+			*id = flags.Arg(0)
 		}
 		if *id == "" {
 			fmt.Fprintln(os.Stderr, "error: -id is required")
@@ -138,20 +138,20 @@ func cmdScript(args []string) int {
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodDelete, "/v1/agent/scripts/"+url.PathEscape(*id), nil)
 
 	case "run":
-		fs := flag.NewFlagSet("script run", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "script id")
-		dev := fs.String("device", "", "target device ID")
-		bmc := fs.String("bmc", "", "optional BMC endpoint URL")
-		sysID := fs.String("system", "", "optional Redfish System ID or Name")
-		serial := fs.String("serial", "", "optional SOL TCP target")
-		onErr := fs.String("on-error", "", "cleanup_and_fail | pause (overrides script default)")
-		maintOverride := fs.Bool("maintenance-override", false, "bypass active-host maintenance_mode gate")
-		idemKey := fs.String("idempotency-key", "", "optional Idempotency-Key")
-		dryRun := fs.Bool("dry-run", false, "validate script and params without acquiring a lease")
+		flags := flag.NewFlagSet("script run", flag.ContinueOnError)
+		apiURL, token := addCommonPrimFlags(flags)
+		id := flags.String("id", "", "script id")
+		dev := flags.String("device", "", "target device ID")
+		bmc := flags.String("bmc", "", "optional BMC endpoint URL")
+		sysID := flags.String("system", "", "optional Redfish System ID or Name")
+		serial := flags.String("serial", "", "optional SOL TCP target")
+		onErr := flags.String("on-error", "", "cleanup_and_fail | pause (overrides script default)")
+		maintOverride := flags.Bool("maintenance-override", false, "bypass active-host maintenance_mode gate")
+		idemKey := flags.String("idempotency-key", "", "optional Idempotency-Key")
+		dryRun := flags.Bool("dry-run", false, "validate script and params without acquiring a lease")
 		params := make(kvParamFlag)
-		fs.Var(params, "param", "repeatable script parameter key=value")
-		if fs.Parse(rest) != nil {
+		flags.Var(params, "param", "repeatable script parameter key=value")
+		if flags.Parse(rest) != nil {
 			return 2
 		}
 		if *id == "" || *dev == "" {
@@ -204,22 +204,21 @@ func loadScriptPackageFromPath(p string) (script.Package, error) {
 	}
 	files := make(map[string]string)
 	filesDir := filepath.Join(root, "files")
-	if _, ferr := os.Stat(filesDir); ferr == nil {
-		_ = filepath.WalkDir(filesDir, func(fp string, d fs.DirEntry, werr error) error {
+	if osRoot, rerr := os.OpenRoot(filesDir); rerr == nil {
+		defer func() { _ = osRoot.Close() }()
+		if walkErr := fs.WalkDir(osRoot.FS(), ".", func(fp string, d fs.DirEntry, werr error) error {
 			if werr != nil || d.IsDir() {
-				return nil
+				return werr
 			}
-			rel, rerr := filepath.Rel(root, fp)
-			if rerr != nil {
-				return nil
+			b, readErr := osRoot.ReadFile(fp)
+			if readErr != nil {
+				return readErr
 			}
-			b, rerr := os.ReadFile(fp)
-			if rerr != nil {
-				return nil
-			}
-			files[filepath.ToSlash(rel)] = string(b)
+			files["files/"+filepath.ToSlash(fp)] = string(b)
 			return nil
-		})
+		}); walkErr != nil {
+			return script.Package{}, walkErr
+		}
 	}
 	return script.Package{
 		Script: sc,

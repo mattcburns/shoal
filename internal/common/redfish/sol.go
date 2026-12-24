@@ -18,22 +18,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish/internal/ipmi"
 )
 
-// ipmiDial is DialSOL in production; tests inject timeout/port and fakes.
 var (
 	ipmiDial    = ipmi.DialSOL
 	ipmiTimeout = 2 * time.Second
 	ipmiPort    = 623
 )
 
-// OpenSOL opens a serial-over-LAN byte stream for systemID.
-//
-// Discovery order: classify the BMC vendor (reused from screenshot.go), try
-// native Redfish/OEM WebSocket SOL candidates for recognized vendors (Dell,
-// Supermicro) but only keep a socket that sniffs as line-oriented SOL text,
-// then SSH when eligible (Redfish SerialConsole.SSH, manager SSH connect type,
-// or Dell NetworkProtocol/OEM serial-redirection even if SerialConsole is
-// empty), then IPMI 2.0 SOL (stdlib client) as last resort. Telnet-only
-// BMCs are unsupported (deferred).
 func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error) {
 	var dbg []CaptureDebugStep
 	add := func(step CaptureDebugStep) {
@@ -85,27 +75,27 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 
 	hint := c.sshEligible(sys, managers, vendor, add)
 	if hint.eligible {
-		ps := strings.TrimSpace(string(sys.PowerState))
+		ps := strings.TrimSpace(sys.PowerState)
 		if ps == "" || strings.EqualFold(ps, "Off") {
 			add(CaptureDebugStep{
 				Phase: "probe", Vendor: string(vendor), OK: true,
 				Message: fmt.Sprintf("PowerState=%s; SOL attach expected silent until power-on", ps),
 			})
 		}
-		if stream, sshErr := c.trySSHSOL(ctx, vendor, hint, add); sshErr == nil {
+		stream, sshErr := c.trySSHSOL(ctx, vendor, hint, add)
+		if sshErr == nil {
 			stream.Debug = dbg
 			return stream, nil
-		} else {
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh fallback failed: " + sshErr.Error()})
 		}
+		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh fallback failed: " + sshErr.Error()})
 	}
 
-	if stream, ipmiErr := c.tryIPMISOL(ctx, sys, vendor, add); ipmiErr == nil {
+	stream, ipmiErr := c.tryIPMISOL(ctx, sys, vendor, add)
+	if ipmiErr == nil {
 		stream.Debug = dbg
 		return stream, nil
-	} else {
-		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Method: "IPMI", Message: sanitizePreview(ipmiErr.Error())})
 	}
+	add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Method: "IPMI", Message: sanitizePreview(ipmiErr.Error())})
 
 	add(CaptureDebugStep{
 		Phase: "probe", Vendor: string(vendor), OK: false,
@@ -119,7 +109,7 @@ func (c *client) tryIPMISOL(ctx context.Context, sys *rfComputerSystem, vendor V
 	if err != nil {
 		return SOLStream{}, err
 	}
-	ps := strings.TrimSpace(string(sys.PowerState))
+	ps := strings.TrimSpace(sys.PowerState)
 	if ps == "" || strings.EqualFold(ps, "Off") {
 		add(CaptureDebugStep{
 			Phase: "probe", Vendor: string(vendor), OK: true,
@@ -145,8 +135,6 @@ func (c *client) tryIPMISOL(ctx context.Context, sys *rfComputerSystem, vendor V
 	return SOLStream{ReadCloser: rc, Vendor: vendor, Kind: SOLConnectIPMI}, nil
 }
 
-// observedConnectTypes summarizes enabled serial-console protocols from
-// Redfish's own metadata, for reporting in SOLUnsupportedError.
 func observedConnectTypes(host rfHostSerialConsole, managers []*rfManager) []string {
 	var out []string
 	if host.SSH.ServiceEnabled {
@@ -160,20 +148,11 @@ func observedConnectTypes(host rfHostSerialConsole, managers []*rfManager) []str
 	}
 	for _, m := range managers {
 		for _, ct := range m.SerialConsole.ConnectTypesSupported {
-			out = append(out, "Manager:"+string(ct))
+			out = append(out, "Manager:"+ct)
 		}
 	}
 	return out
 }
-
-// --- Native WebSocket SOL (Dell, Supermicro) ---
-//
-// No vendor publishes documented, verified client-pull plain-text SOL over
-// WebSocket at time of writing; Dell iDRAC and Supermicro console redirection
-// is typically an HTML5/binary KVM protocol, not line-oriented SOL. The
-// candidates below are unverified placeholders following the same
-// probe-and-record pattern as captureDell/captureSupermicro in screenshot.go.
-// docs/real-hardware-sol-runbook.md tracks closing this gap on real hardware.
 
 func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, managers []*rfManager, add func(CaptureDebugStep)) (SOLStream, error) {
 	if !strings.EqualFold(c.cfg.AuthMode, "basic") && c.cfg.AuthMode != "" {
@@ -251,8 +230,6 @@ func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, managers 
 	return SOLStream{}, fmt.Errorf("redfish: websocket sol: %w", lastErr)
 }
 
-// solWSCandidates returns unverified, best-effort candidate WebSocket SOL URLs
-// for a vendor. base is the BMC's Config.BaseURL (http(s)://host[:port]).
 func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []string {
 	u, err := url.Parse(base)
 	if err != nil {
@@ -276,8 +253,6 @@ func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []stri
 	switch vendor {
 	case VendorDell:
 		for range names {
-			// iDRAC virtual console websocket paths observed across firmware in
-			// community tooling; not part of any public Dell API reference.
 			out = append(out,
 				wsBase+"/console",
 				wsBase+"/wsman/virtualconsole",
@@ -290,6 +265,7 @@ func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []stri
 				wsBase+"/console/sol",
 			)
 		}
+	case VendorHPE, VendorUnknown:
 	}
 	return out
 }

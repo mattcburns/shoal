@@ -12,13 +12,12 @@ import (
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	// Walk up from cwd for testdata/redfish (works under go test module root).
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := wd
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		candidate := filepath.Join(dir, "testdata", "redfish")
 		if st, err := os.Stat(candidate); err == nil && st.IsDir() {
 			return dir
@@ -45,9 +44,8 @@ func TestLoadSystemFixtures(t *testing.T) {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
 			continue
 		}
-		// Only system-shaped fixtures (name contains system or sushy_system).
 		name := e.Name()
-		if !(contains(name, "system") || contains(name, "System")) {
+		if !contains(name, "system") && !contains(name, "System") {
 			continue
 		}
 		path := filepath.Join(dir, name)

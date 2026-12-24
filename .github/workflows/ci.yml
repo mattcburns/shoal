@@ -4,31 +4,236 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
 
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  repo-audit:
+    name: Repo Audit & Hygiene
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.24"
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Run repoaudit AST, SPDX, go.mod, and filename checks
+        run: go run ./scripts/repoaudit
+      - name: Verify go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - name: Verify gofmt -s formatting
+        run: test -z "$(gofmt -s -l .)"
+
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          args: --timeout=5m
+      - name: Verify golangci-lint fmt
+        run: golangci-lint fmt --diff
+      - name: Enforce no unreachable functions (deadcode)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(go run golang.org/x/tools/cmd/deadcode@latest -test ./...)"
+          if [ -n "$out" ]; then
+            echo "$out"
+            exit 1
+          fi
+
+  vulncheck:
+    name: Vulnerability Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+  security-hygiene:
+    name: Security & Config Hygiene
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Run actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          online-audits: "false"
+      - name: Run gitleaks
+        shell: bash
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "$tmp/gitleaks.tar.gz"
+          tar -C "$tmp" -xzf "$tmp/gitleaks.tar.gz" gitleaks
+          "$tmp/gitleaks" git --no-banner --redact .
+      - name: Run shellcheck
+        run: |
+          shellcheck \
+            scripts/install.sh \
+            live-image/build.sh \
+            lab/bootstrap.sh \
+            internal/primitives/script/seeds/deploy-ubuntu-cloud/files/seed-cidata.sh
+      - name: Lint Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          config: .hadolint.yaml
+      - name: Lint live-image/Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: live-image/Dockerfile
+          config: .hadolint.yaml
+
+  test-linux-race:
+    name: Test Linux (Race)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
       - run: go vet ./...
-      - run: go test ./...
+      - run: CGO_ENABLED=1 go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...
+      - name: Print coverage summary
+        run: go tool cover -func=coverage.out | tail -n 1
+
+  test-windows:
+    name: Test Windows
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - run: go vet ./...
+      - run: go test -shuffle=on -count=1 ./...
 
   cross-build:
+    name: Cross-Compile (CGO_ENABLED=0)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.24"
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Build all packages (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go build ./...
       - name: Cross-compile shoal and shoal-agent (CGO_ENABLED=0)
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/shoal.exe ./cmd/shoal
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-linux ./cmd/shoal
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/shoal-darwin ./cmd/shoal
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-linux-amd64 ./cmd/shoal
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o /tmp/shoal-linux-arm64 ./cmd/shoal
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/shoal-darwin-arm64 ./cmd/shoal
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-agent ./cmd/shoal-agent
+
+  fuzz-smoke:
+    name: Fuzz Smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Run 5s fuzz smoke on untrusted parsers
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -run='^$' -fuzz='^FuzzParseRMCPPlus$' -fuzztime=5s ./internal/common/redfish/internal/ipmi
+          go test -run='^$' -fuzz='^FuzzParseSessionless$' -fuzztime=5s ./internal/common/redfish/internal/ipmi
+          go test -run='^$' -fuzz='^FuzzParseLANResponse$' -fuzztime=5s ./internal/common/redfish/internal/ipmi
+          go test -run='^$' -fuzz='^FuzzIndexReaderAt$' -fuzztime=5s ./internal/common/seediso
+          go test -run='^$' -fuzz='^FuzzWSFramerReadMessage$' -fuzztime=5s ./internal/common/redfish
+          go test -run='^$' -fuzz='^FuzzParseLine$' -fuzztime=5s ./internal/observe/sol
+          go test -run='^$' -fuzz='^FuzzParseUplinkDataDetail$' -fuzztime=5s ./internal/agent
+          go test -run='^$' -fuzz='^FuzzDecodeUplinkChunks$' -fuzztime=5s ./internal/agent
+          go test -run='^$' -fuzz='^FuzzParseAndValidateBundle$' -fuzztime=5s ./internal/primitives/bundle
+          go test -run='^$' -fuzz='^FuzzParseAndValidateScript$' -fuzztime=5s ./internal/primitives/script
+          go test -run='^$' -fuzz='^FuzzRedact$' -fuzztime=5s ./internal/common/redact
+          go test -run='^$' -fuzz='^FuzzDecodeEncryptedBlob$' -fuzztime=5s ./internal/common/secrets
+
+  container-scan:
+    name: Container & Config Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan Dockerfile misconfigurations (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          trivyignores: .trivyignore.yaml
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Build container image for scan
+        run: docker build -t shoal:ci-scan .
+      - name: Scan container image vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: shoal:ci-scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

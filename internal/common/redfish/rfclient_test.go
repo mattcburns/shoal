@@ -11,10 +11,6 @@ import (
 	"testing"
 )
 
-// TestSessionAuth exercises Config.AuthMode=="session": Open must log in via
-// the Redfish SessionService (POST Links.Sessions), then use the returned
-// X-Auth-Token (not Basic-Auth) on every subsequent request, and Close must
-// log the session back out.
 func TestSessionAuth(t *testing.T) {
 	var (
 		sessionPOSTs   int
@@ -24,7 +20,7 @@ func TestSessionAuth(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/",
@@ -115,13 +111,10 @@ func TestSessionAuth(t *testing.T) {
 	}
 }
 
-// TestSessionAuthNoUsernameSkipsLogin mirrors gofish's behavior: with no
-// Username configured, no auth (basic or session) is attempted at all, even
-// when AuthMode=="session".
 func TestSessionAuthNoUsernameSkipsLogin(t *testing.T) {
 	var sessionPOSTs int
 	mux := http.NewServeMux()
-	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/", "Id": "RootService", "Name": "Root Service",
@@ -129,7 +122,7 @@ func TestSessionAuthNoUsernameSkipsLogin(t *testing.T) {
 			"Links": {"Sessions": {"@odata.id": "/redfish/v1/SessionService/Sessions"}}
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/SessionService/Sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/SessionService/Sessions", func(w http.ResponseWriter, _ *http.Request) {
 		sessionPOSTs++
 		w.WriteHeader(http.StatusCreated)
 	})
@@ -148,14 +141,9 @@ func TestSessionAuthNoUsernameSkipsLogin(t *testing.T) {
 	}
 }
 
-// TestListSensorsPartialChassisFailure proves one failing chassis fetch does
-// not discard sensor data successfully read from the others -- fetchCollection
-// must return partial results alongside the first error (matching gofish's
-// common.GetCollectionObjects), not discard everything on any single member
-// failure.
 func TestListSensorsPartialChassisFailure(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/", "Id": "RootService", "Name": "Root Service",
@@ -164,15 +152,15 @@ func TestListSensorsPartialChassisFailure(t *testing.T) {
 			"Chassis": {"@odata.id": "/redfish/v1/Chassis"}
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"@odata.id":"/redfish/v1/Systems","Name":"c","Members@odata.count":0,"Members":[]}`)
 	})
-	mux.HandleFunc("/redfish/v1/Managers", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Managers", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"@odata.id":"/redfish/v1/Managers","Name":"c","Members@odata.count":0,"Members":[]}`)
 	})
-	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/Chassis", "Name": "Chassis Collection",
@@ -180,14 +168,14 @@ func TestListSensorsPartialChassisFailure(t *testing.T) {
 			"Members": [{"@odata.id": "/redfish/v1/Chassis/Good"}, {"@odata.id": "/redfish/v1/Chassis/Bad"}]
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Chassis/Good", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Chassis/Good", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/Chassis/Good", "Id": "Good", "Name": "Good Chassis",
 			"Sensors": {"@odata.id": "/redfish/v1/Chassis/Good/Sensors"}
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Chassis/Good/Sensors", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Chassis/Good/Sensors", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/Chassis/Good/Sensors", "Name": "Sensors",
@@ -195,7 +183,7 @@ func TestListSensorsPartialChassisFailure(t *testing.T) {
 			"Members": [{"@odata.id": "/redfish/v1/Chassis/Good/Sensors/Inlet"}]
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Chassis/Good/Sensors/Inlet", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Chassis/Good/Sensors/Inlet", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/Chassis/Good/Sensors/Inlet", "Id": "Inlet", "Name": "Inlet Temp",
@@ -203,7 +191,7 @@ func TestListSensorsPartialChassisFailure(t *testing.T) {
 			"Status": {"State": "Enabled", "Health": "OK"}
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Chassis/Bad", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Chassis/Bad", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	})
 

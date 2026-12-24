@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package redact strips secret-like fields from maps and slog attributes
-// before they reach an LLM or a log sink.
 package redact
 
 import (
@@ -9,8 +7,6 @@ import (
 	"strings"
 )
 
-// sensitiveKeySubstrings match case-insensitively as whole key equality after
-// normalizing separators, or as exact known names.
 var sensitiveKeys = map[string]struct{}{
 	"password":      {},
 	"passwd":        {},
@@ -27,22 +23,18 @@ var sensitiveKeys = map[string]struct{}{
 	"client_secret": {},
 }
 
-// IsSensitiveKey reports whether key is a secret-bearing field name.
 func IsSensitiveKey(key string) bool {
 	n := normalizeKey(key)
 	if _, ok := sensitiveKeys[n]; ok {
 		return true
 	}
-	// Suffix / compound forms: foo_password, bmc-token, API-KEY
 	for sk := range sensitiveKeys {
 		if strings.HasSuffix(n, "_"+sk) || strings.HasSuffix(n, sk) && len(n) > len(sk) {
-			// Require boundary: ends with _sk or equals handled above.
 			if strings.HasSuffix(n, "_"+sk) {
 				return true
 			}
 		}
 	}
-	// Common compound patterns
 	if strings.Contains(n, "password") || strings.Contains(n, "passwd") {
 		return true
 	}
@@ -50,7 +42,6 @@ func IsSensitiveKey(key string) bool {
 		return true
 	}
 	if n == "authorization" || strings.HasSuffix(n, "_token") || strings.HasSuffix(n, "token") && strings.Contains(n, "token") {
-		// avoid redacting "tokenize" etc. — only exact token / *_token
 		if n == "token" || strings.HasSuffix(n, "_token") {
 			return true
 		}
@@ -65,9 +56,6 @@ func normalizeKey(key string) string {
 	return k
 }
 
-// Map returns a deep copy of m with sensitive keys redacted recursively.
-// Non-map/slice values that are not nested structures are copied as-is
-// except when the key is sensitive (replaced with "[REDACTED]").
 func Map(m map[string]any) map[string]any {
 	if m == nil {
 		return nil
@@ -108,8 +96,6 @@ func redactValue(v any) any {
 	}
 }
 
-// ContainsSensitiveKey reports whether m (recursively) still has an unredacted
-// sensitive key whose value is not the placeholder "[REDACTED]".
 func ContainsSensitiveKey(m map[string]any) bool {
 	if m == nil {
 		return false
@@ -136,12 +122,10 @@ func ContainsSensitiveKey(m map[string]any) bool {
 	return false
 }
 
-// ReplaceAttr is a slog.HandlerOptions.ReplaceAttr that redacts sensitive attr keys.
 func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 	if IsSensitiveKey(a.Key) {
 		return slog.String(a.Key, "[REDACTED]")
 	}
-	// Nested groups: walk Group values
 	if a.Value.Kind() == slog.KindGroup {
 		attrs := a.Value.Group()
 		redacted := make([]any, 0, len(attrs)*2)

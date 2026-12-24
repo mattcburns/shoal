@@ -8,9 +8,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 )
 
-// NewFromConfig selects an LLM implementation from app config (design §6).
-// Returns an error when provider is set but required endpoints/models are missing.
-// Empty provider returns (nil, nil) so composition roots can skip AI.
 func NewFromConfig(cfg config.Config) (LLM, error) {
 	switch cfg.AIProvider {
 	case "":

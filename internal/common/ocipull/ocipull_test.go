@@ -115,7 +115,6 @@ func TestPullToCacheWithBearerAndIndex(t *testing.T) {
 		t.Fatalf("expected >=4 registry hits, got %d", firstHits)
 	}
 
-	// Second call must hit cache without contacting registry.
 	tarPath2, err := client.PullToCache(context.Background(), ref)
 	if err != nil || tarPath2 != tarPath {
 		t.Fatalf("cache hit failed: %v %q != %q", err, tarPath2, tarPath)
@@ -124,7 +123,6 @@ func TestPullToCacheWithBearerAndIndex(t *testing.T) {
 		t.Fatalf("expected cache hit with 0 new requests, got %d -> %d", firstHits, hits.Load())
 	}
 
-	// Verify tar contains manifest.json, config json, and layer.tar.
 	f, err := os.Open(tarPath)
 	if err != nil {
 		t.Fatal(err)

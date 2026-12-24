@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// Ollama is an LLM client for a local Ollama server (design §6).
 type Ollama struct {
 	BaseURL     string
 	TextModel   string
@@ -22,7 +21,6 @@ type Ollama struct {
 	HTTP        *http.Client
 }
 
-// NewOllama constructs a client. baseURL is e.g. http://192.168.122.100:11434.
 func NewOllama(baseURL, textModel, visionModel string) *Ollama {
 	return &Ollama{
 		BaseURL:     strings.TrimRight(baseURL, "/"),
@@ -36,27 +34,24 @@ type ollamaChatRequest struct {
 	Model    string              `json:"model"`
 	Messages []ollamaChatMessage `json:"messages"`
 	Stream   bool                `json:"stream"`
-	// Format hints JSON mode when supported.
-	Format string `json:"format,omitempty"`
+	Format   string              `json:"format,omitempty"`
 }
 
 type ollamaChatMessage struct {
 	Role    string   `json:"role"`
 	Content string   `json:"content"`
-	Images  []string `json:"images,omitempty"` // base64 without data: prefix
+	Images  []string `json:"images,omitempty"`
 }
 
 type ollamaChatResponse struct {
 	Message struct {
 		Content string `json:"content"`
 	} `json:"message"`
-	Model string `json:"model"`
-	// PromptEvalCount / EvalCount when present.
-	PromptEvalCount int `json:"prompt_eval_count"`
-	EvalCount       int `json:"eval_count"`
+	Model           string `json:"model"`
+	PromptEvalCount int    `json:"prompt_eval_count"`
+	EvalCount       int    `json:"eval_count"`
 }
 
-// Complete implements LLM (text path → SHOAL_AI_MODEL).
 func (o *Ollama) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
 	model := req.Model
 	if model == "" {
@@ -68,7 +63,6 @@ func (o *Ollama) Complete(ctx context.Context, req CompletionRequest) (Completio
 	return o.chat(ctx, model, req.System, req.User, nil, true)
 }
 
-// CompleteVision implements LLM (vision model preferred).
 func (o *Ollama) CompleteVision(ctx context.Context, req VisionRequest) (CompletionResponse, error) {
 	if len(req.Image) == 0 {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: empty image")
@@ -83,33 +77,27 @@ func (o *Ollama) CompleteVision(ctx context.Context, req VisionRequest) (Complet
 	if model == "" {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: no vision model configured (set SHOAL_AI_VISION_MODEL)")
 	}
-	// llama3.2:3b is text-only; require an explicit vision model when TextModel would be used by mistake.
 	if o.VisionModel == "" && model == o.TextModel {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: photo path requires SHOAL_AI_VISION_MODEL (text model %q cannot accept images)", model)
 	}
 	b64 := base64.StdEncoding.EncodeToString(req.Image)
-	// Prefer /api/generate for vision: OCR models (deepseek-ocr) and several Ollama
-	// VLMs return better image+text results there than via chat.
-	// Never use format=json for vision — small VLMs emit broken/truncated JSON.
 	resp, err := o.generate(ctx, model, req.User, []string{b64})
 	if err == nil && strings.TrimSpace(resp.Content) != "" {
 		return resp, nil
 	}
-	// Fallback to chat (no system message — some VLMs mishandle system+image).
 	chatResp, chatErr := o.chat(ctx, model, "", req.User, []string{b64}, false)
 	if chatErr != nil {
 		if err != nil {
-			return CompletionResponse{}, fmt.Errorf("ai/ollama: vision generate: %v; chat: %w", err, chatErr)
+			return CompletionResponse{}, fmt.Errorf("ai/ollama: vision generate: %w; chat: %w", err, chatErr)
 		}
 		return CompletionResponse{}, chatErr
 	}
 	if strings.TrimSpace(chatResp.Content) == "" && err != nil {
-		return CompletionResponse{}, fmt.Errorf("ai/ollama: vision empty (generate: %v)", err)
+		return CompletionResponse{}, fmt.Errorf("ai/ollama: vision empty (generate: %w)", err)
 	}
 	return chatResp, nil
 }
 
-// generate calls Ollama /api/generate with optional images (vision fallback).
 func (o *Ollama) generate(ctx context.Context, model, prompt string, images []string) (CompletionResponse, error) {
 	if o.BaseURL == "" {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: empty base URL")
@@ -134,13 +122,13 @@ func (o *Ollama) generate(ctx context.Context, model, prompt string, images []st
 	httpReq.Header.Set("Content-Type", "application/json")
 	client := o.HTTP
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 2 * time.Minute}
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: generate: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return CompletionResponse{}, err
@@ -149,11 +137,10 @@ func (o *Ollama) generate(ctx context.Context, model, prompt string, images []st
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: generate status %d: %s", resp.StatusCode, truncate(string(raw), 200))
 	}
 	var parsed struct {
-		Response string `json:"response"`
-		Model    string `json:"model"`
-		// token counts when present
-		PromptEvalCount int `json:"prompt_eval_count"`
-		EvalCount       int `json:"eval_count"`
+		Response        string `json:"response"`
+		Model           string `json:"model"`
+		PromptEvalCount int    `json:"prompt_eval_count"`
+		EvalCount       int    `json:"eval_count"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: generate decode: %w", err)
@@ -203,13 +190,13 @@ func (o *Ollama) chat(ctx context.Context, model, system, user string, images []
 
 	client := o.HTTP
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 2 * time.Minute}
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("ai/ollama: chat: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return CompletionResponse{}, err

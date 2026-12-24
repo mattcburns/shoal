@@ -6,25 +6,18 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"time"
 )
 
-// Fake is an in-memory LLM for unit tests. It does not call the network.
 type Fake struct {
-	mu       sync.Mutex
-	Calls    []CompletionRequest
-	VisCalls []VisionRequest
-	// Content is returned for Complete when ResponseFn is nil.
-	Content string
-	// ResponseFn overrides Content when set.
+	mu         sync.Mutex
+	Calls      []CompletionRequest
+	VisCalls   []VisionRequest
+	Content    string
 	ResponseFn func(req CompletionRequest) (CompletionResponse, error)
-	// VisionFn overrides vision responses when set.
-	VisionFn func(req VisionRequest) (CompletionResponse, error)
-	// Err if set is returned from Complete/CompleteVision (unless ResponseFn/VisionFn set).
-	Err error
+	VisionFn   func(req VisionRequest) (CompletionResponse, error)
+	Err        error
 }
 
-// Complete records the request and returns canned content.
 func (f *Fake) Complete(_ context.Context, req CompletionRequest) (CompletionResponse, error) {
 	f.mu.Lock()
 	f.Calls = append(f.Calls, req)
@@ -47,7 +40,6 @@ func (f *Fake) Complete(_ context.Context, req CompletionRequest) (CompletionRes
 	}, nil
 }
 
-// CompleteVision records the vision request and returns canned content.
 func (f *Fake) CompleteVision(_ context.Context, req VisionRequest) (CompletionResponse, error) {
 	f.mu.Lock()
 	f.VisCalls = append(f.VisCalls, req)
@@ -73,7 +65,6 @@ func (f *Fake) CompleteVision(_ context.Context, req VisionRequest) (CompletionR
 	}, nil
 }
 
-// Reset clears recorded calls.
 func (f *Fake) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -81,23 +72,4 @@ func (f *Fake) Reset() {
 	f.VisCalls = nil
 }
 
-// Ensure Fake implements LLM at compile time.
 var _ LLM = (*Fake)(nil)
-
-// SleepingFake wraps Fake with artificial latency (optional tests).
-type SleepingFake struct {
-	Fake
-	Delay time.Duration
-}
-
-// Complete delays then delegates.
-func (s *SleepingFake) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
-	if s.Delay > 0 {
-		select {
-		case <-ctx.Done():
-			return CompletionResponse{}, ctx.Err()
-		case <-time.After(s.Delay):
-		}
-	}
-	return s.Fake.Complete(ctx, req)
-}

@@ -16,13 +16,12 @@ func TestMetricsEndpoint(t *testing.T) {
 	api.ResetMetricsForTest()
 	s := api.New(config.Config{}, nil)
 
-	// Generate a request so the counter increments.
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d", rr.Code)

@@ -79,13 +79,10 @@ func cmdObserveStatus(args []string) int {
 		watchSrc = k
 	}
 
-	telem, telemCloser, err := openTelemetryStore(cfg)
+	telem, err := openTelemetryStore(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
 		return 1
-	}
-	if telemCloser != nil {
-		defer telemCloser()
 	}
 
 	svc := observe.New(log, jobSrc, telem, watchSrc)
@@ -97,12 +94,16 @@ func cmdObserveStatus(args []string) int {
 
 	if *bmcURL != "" {
 		bmc, err := redfish.NewBMC(redfish.Config{
-			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
-			AuthMode: cfg.RedfishAuthMode,
-			TLSMode:  cfg.RedfishTLSMode,
-			CAFile:   cfg.RedfishCAFile,
+			BaseURL:               *bmcURL,
+			Username:              *bmcUser,
+			Password:              *bmcPass,
+			AuthMode:              cfg.RedfishAuthMode,
+			TLSMode:               cfg.RedfishTLSMode,
+			TLSPQCMode:            cfg.BMCTLSPQCMode,
+			CAFile:                cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
@@ -166,27 +167,27 @@ func cmdObservePoll(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	telem, closer, err := openTelemetryStore(cfg)
+	telem, err := openTelemetryStore(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
 		return 1
 	}
-	if closer != nil {
-		defer closer()
-	}
 
-	// Deterministic normalize only (no ai.Fake). Core reconciler optional later.
 	p := poll.New(log, telem, redfish.NewBMC)
 	res, err := p.PollOnce(ctx, poll.Target{
 		DeviceID: *deviceID,
 		SystemID: *systemID,
 		BMC: redfish.Config{
-			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
-			AuthMode: cfg.RedfishAuthMode,
-			TLSMode:  cfg.RedfishTLSMode,
-			CAFile:   cfg.RedfishCAFile,
+			BaseURL:               *bmcURL,
+			Username:              *bmcUser,
+			Password:              *bmcPass,
+			AuthMode:              cfg.RedfishAuthMode,
+			TLSMode:               cfg.RedfishTLSMode,
+			TLSPQCMode:            cfg.BMCTLSPQCMode,
+			CAFile:                cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		},
 	})
 	out := map[string]any{
@@ -253,15 +254,11 @@ func cmdObserveOCR(args []string) int {
 
 	doPersist := *persist && !*noPersist
 	var telem telemetry.Store
-	var closer func()
 	if doPersist {
-		telem, closer, err = openTelemetryStore(cfg)
+		telem, err = openTelemetryStore(cfg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
 			return 1
-		}
-		if closer != nil {
-			defer closer()
 		}
 	}
 
@@ -287,12 +284,16 @@ func cmdObserveOCR(args []string) int {
 	}
 	if *bmcURL != "" && len(in.Image) == 0 {
 		bmc, err := redfish.NewBMC(redfish.Config{
-			BaseURL:  *bmcURL,
-			Username: *bmcUser,
-			Password: *bmcPass,
-			AuthMode: cfg.RedfishAuthMode,
-			TLSMode:  cfg.RedfishTLSMode,
-			CAFile:   cfg.RedfishCAFile,
+			BaseURL:               *bmcURL,
+			Username:              *bmcUser,
+			Password:              *bmcPass,
+			AuthMode:              cfg.RedfishAuthMode,
+			TLSMode:               cfg.RedfishTLSMode,
+			TLSPQCMode:            cfg.BMCTLSPQCMode,
+			CAFile:                cfg.RedfishCAFile,
+			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
@@ -320,7 +321,6 @@ func cmdObserveOCR(args []string) int {
 	_ = enc.Encode(out)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ocr: %v\n", err)
-		// Capture debug already in JSON when redfish path used.
 		return 1
 	}
 	return 0
@@ -347,9 +347,6 @@ func cmdObservePower(args []string) int {
 		fmt.Fprintln(os.Stderr, "observe power: -device-id, -bmc-url, and -reset-type required")
 		return 2
 	}
-	// Same validation the HTTP API applies (POST /v1/devices/{id}/power) before
-	// it dispatches to the BMC, so an invalid reset_type can't reach hardware
-	// unchecked just because it came in via the CLI instead of the API.
 	if err := api.ValidateDevicePower(*resetType, *bmcURL); err != nil {
 		fmt.Fprintf(os.Stderr, "observe power: %v\n", err)
 		return 2

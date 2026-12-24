@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,16 +19,12 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
-// Runner executes validated declarative Scripts directly against a Primitives Kernel.
 type Runner struct {
 	Store   *Store
 	Kernel  *primitives.Kernel
 	Secrets secrets.Backend
 }
 
-// Run resolves the script, validates parameters, acquires a Kernel lease, initializes
-// the PlanLedger, executes each step in order with variable interpolation, and either
-// completes with a VerificationReceipt or handles errors via cleanup_and_fail | pause.
 func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if r.Store == nil || r.Kernel == nil {
 		return RunResult{}, fmt.Errorf("%w: script runner requires store and kernel", ErrValidation)
@@ -42,7 +39,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 	params, err := resolveParams(pkg.Script.Params, req.Params)
 	if err != nil {
-		return RunResult{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return RunResult{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 
 	if req.DryRun {
@@ -71,7 +68,6 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 	jobID := startRes.Job.ID
 
-	// Initialize PlanLedger 1:1 from script.steps[].
 	planTasks := make([]primitives.PlanTask, 0, len(pkg.Script.Steps))
 	for _, st := range pkg.Script.Steps {
 		planTasks = append(planTasks, primitives.PlanTask{
@@ -113,7 +109,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 					StepsRun:   stepsRun,
 				}, nil
 			}
-			_, _ = r.Kernel.CancelJob(context.Background(), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
+			_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
 			return RunResult{
 				JobID:      jobID,
 				ScriptID:   pkg.Script.ID,
@@ -126,7 +122,6 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			}, stepErr
 		}
 
-		// Extract registered variables from step output map.
 		for varName, expr := range st.Register {
 			if val, ok := extractDotPath(out, expr); ok {
 				vars[varName] = val
@@ -712,11 +707,12 @@ func resolveParams(specs map[string]ParamSpec, provided map[string]any) (map[str
 	for name, spec := range specs {
 		val, ok := provided[name]
 		if !ok || val == nil {
-			if spec.Default != nil {
+			switch {
+			case spec.Default != nil:
 				val = spec.Default
-			} else if spec.Required {
+			case spec.Required:
 				return nil, fmt.Errorf("missing required parameter %q", name)
-			} else {
+			default:
 				val = ""
 			}
 		}
@@ -802,8 +798,6 @@ func extractDotPath(m map[string]any, expr string) (string, bool) {
 
 func copyStringMap(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }

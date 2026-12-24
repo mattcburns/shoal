@@ -15,9 +15,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// newTestDirectory returns a fresh, empty directory.Store backed by a
-// t.TempDir() FileStore -- the canonical package has no in-memory
-// implementation, so tests use a scratch-dir-backed store instead.
 func newTestDirectory(t *testing.T) directory.Store {
 	t.Helper()
 	st, err := directory.NewFileStore(t.TempDir())
@@ -30,7 +27,7 @@ func newTestDirectory(t *testing.T) directory.Store {
 func TestListDevicesWithoutStore(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -40,7 +37,7 @@ func TestListDevicesWithoutStore(t *testing.T) {
 func TestListDevicesEmptyIsArrayNotNull(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithDirectory(newTestDirectory(t))
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -67,7 +64,7 @@ func TestCreateAndListDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices", bytes.NewReader(payload))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices", bytes.NewReader(payload))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -87,7 +84,7 @@ func TestCreateAndListDevices(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -115,7 +112,7 @@ func TestCreateDeviceRejectsClientSetLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices", bytes.NewReader(payload))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices", bytes.NewReader(payload))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -132,7 +129,7 @@ func TestCreateDeviceRejectsClientSetLifecycle(t *testing.T) {
 func TestCreateDeviceWithoutStore(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices", bytes.NewReader([]byte(`{"name":"x"}`)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices", bytes.NewReader([]byte(`{"name":"x"}`)))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -142,7 +139,7 @@ func TestCreateDeviceWithoutStore(t *testing.T) {
 func TestCreateDeviceRequiresNameOrSerial(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithDirectory(newTestDirectory(t))
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices", bytes.NewReader([]byte(`{"vendor":"dell"}`)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices", bytes.NewReader([]byte(`{"vendor":"dell"}`)))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -152,7 +149,7 @@ func TestCreateDeviceRequiresNameOrSerial(t *testing.T) {
 func TestCreateDeviceInvalidJSON(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithDirectory(newTestDirectory(t))
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices", bytes.NewReader([]byte(`not json`)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices", bytes.NewReader([]byte(`not json`)))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())

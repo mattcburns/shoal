@@ -11,13 +11,11 @@ import (
 )
 
 const (
-	logRankVerbose = 0 // Dell Lclog / FaultList: skip unless nothing else yielded entries
+	logRankVerbose = 0
 	logRankNormal  = 1
 	logRankSEL     = 2
 )
 
-// logServiceRank prefers IPMI SEL over vendor dumps (iDRAC LC log can be thousands
-// of entries; fetching every member GETs the whole collection and blows a poll deadline).
 func logServiceRank(ls *rfLogService) int {
 	if ls == nil {
 		return logRankVerbose
@@ -41,16 +39,6 @@ func logServiceRank(ls *rfLogService) int {
 	}
 }
 
-// ListSEL collects log entries from the computer system, managers, and chassis.
-//
-// Empty result with nil error means sources were reachable and simply had no entries
-// (or no LogServices) — normal for sushy-tools.
-// Non-nil error means a hard failure: not open, system not found (when requested),
-// or every discovered log service failed while reading entries (and no entries returned).
-//
-// Reads IPMI SEL first. Vendor lifecycle / fault dumps (iDRAC Lclog, FaultList)
-// are skipped unless no other service returned entries. Entry collections are
-// fetched with $top=MaxEntries so a huge log cannot stall Observe poll.
 func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) ([]SELEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -59,9 +47,9 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 	if err != nil {
 		return nil, err
 	}
-	max := opts.MaxEntries
-	if max <= 0 {
-		max = 200
+	maxEntries := opts.MaxEntries
+	if maxEntries <= 0 {
+		maxEntries = 200
 	}
 
 	var discovered []*rfLogService
@@ -115,7 +103,7 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 			if e == nil {
 				continue
 			}
-			if len(out) >= max {
+			if len(out) >= maxEntries {
 				return
 			}
 			se := mapLogEntry(logName, e)
@@ -145,7 +133,7 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 			return
 		}
 		logServicesSeen++
-		remain := max - len(out)
+		remain := maxEntries - len(out)
 		if remain <= 0 {
 			return
 		}
@@ -172,9 +160,8 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 		appendEntries(ls.Name, entries)
 	}
 
-	// Pass 0: SEL. Pass 1: other non-verbose. Pass 2: LC/fault dumps only if still empty.
 	for pass := logRankSEL; pass >= logRankVerbose; pass-- {
-		if len(out) >= max {
+		if len(out) >= maxEntries {
 			break
 		}
 		if pass == logRankVerbose && len(out) > 0 {
@@ -191,14 +178,14 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 				continue
 			}
 			readOne(ls, pass >= logRankNormal)
-			if len(out) >= max {
+			if len(out) >= maxEntries {
 				break
 			}
 		}
 	}
 
-	if len(out) > max {
-		out = out[:max]
+	if len(out) > maxEntries {
+		out = out[:maxEntries]
 	}
 
 	if len(out) == 0 {
@@ -264,13 +251,6 @@ func parseRedfishTime(s string) time.Time {
 	return time.Time{}
 }
 
-// ListSensors collects chassis samples: Redfish Sensor resources first (power,
-// current, usage, temps), then Thermal temps/fans. Power.Voltages is only used
-// when the Sensors collection is empty — iDRAC Power.Voltages is mostly discrete
-// power-good rails that drown Observe/NetBox in 0V rows while the host is off.
-//
-// Chassis collection failure is an error. Missing Thermal/Power/Sensors on a
-// chassis is soft. Empty chassis or empty sensors with successful enumeration is OK.
 func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSample, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -343,8 +323,6 @@ func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSamp
 			}
 		}
 		if fromSensors {
-			// Sensors collection already has temps; Thermal 0°C rows would
-			// look like readings when Redfish actually omitted them.
 			continue
 		}
 		if thermal, err := fetchOne[rfThermal](api, ch.Thermal.ODataID); err == nil && thermal != nil {
@@ -438,8 +416,6 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// discretePowerGood is an iDRAC Power.Voltages name that is a digital
-// power-good / fault bit, not an analog rail reading.
 func discretePowerGood(name string) bool {
 	n := strings.ToLower(name)
 	return strings.Contains(n, " pg") || strings.HasSuffix(n, "pg") ||

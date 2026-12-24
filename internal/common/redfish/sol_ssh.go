@@ -4,6 +4,7 @@ package redfish
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,7 +101,7 @@ func (c *client) dellNetworkProtocolSSH(managers []*rfManager, add func(CaptureD
 			continue
 		}
 		if np.SSH.ProtocolEnabled {
-			p := int(np.SSH.Port)
+			p := np.SSH.Port
 			add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), OK: true, Message: fmt.Sprintf("NetworkProtocol.SSH enabled port=%d", p)})
 			return p, true
 		}
@@ -183,26 +184,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 		Message: fmt.Sprintf("dial SSH SOL (%s; console_entry_command=%q)", hint.reason, hint.entryCmd),
 	})
 
-	password := c.cfg.Password
-	sshCfg := &ssh.ClientConfig{
-		User: c.cfg.Username,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(password),
-			// iDRAC (and many BMCs) advertise keyboard-interactive, not password.
-			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range questions {
-					answers[i] = password
-				}
-				return answers, nil
-			}),
-		},
-		// BMC SSH host keys are not pinned by operators today; this is a
-		// documented limitation (see docs/real-hardware-sol-runbook.md), not an
-		// oversight — Redfish itself is what authorized using SSH here.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec
-		Timeout:         10 * time.Second,
-	}
+	sshCfg := c.sshClientConfig(add)
 
 	dialer := &net.Dialer{Timeout: sshCfg.Timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -261,9 +243,10 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 		stdin   io.WriteCloser
 	)
 
-	if cmd := strings.TrimSpace(hint.entryCmd); cmd != "" {
+	switch cmd := strings.TrimSpace(hint.entryCmd); {
+	case cmd != "":
 		session, stdout, stdin, err = startCmd(cmd)
-	} else if vendor == VendorDell {
+	case vendor == VendorDell:
 		session, stdout, stdin, err = startCmd("console com2")
 		if err != nil {
 			if session != nil {
@@ -285,9 +268,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 				_, _ = io.WriteString(stdin, "console com2\r\nconnect\r\n")
 			}
 		}
-	} else if vendor == VendorHPE {
-		// HPE iLO Virtual Serial Port (VSP): try direct `vsp`, then SMASH CLP
-		// `start /system1/oemhp_vsp1`, then interactive shell fallback.
+	case vendor == VendorHPE:
 		session, stdout, stdin, err = startCmd("vsp")
 		if err != nil {
 			if session != nil {
@@ -309,7 +290,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 				_, _ = io.WriteString(stdin, "vsp\r\n")
 			}
 		}
-	} else {
+	default:
 		_ = cl.Close()
 		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh: no ConsoleEntryCommand; vendor attach not implemented"})
 		return SOLStream{}, fmt.Errorf("redfish: ssh sol: no ConsoleEntryCommand; vendor attach not implemented")
@@ -331,6 +312,50 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 	}, nil
 }
 
+func (c *client) sshClientConfig(add func(CaptureDebugStep)) *ssh.ClientConfig {
+	password := c.cfg.Password
+	cfg := &ssh.ClientConfig{
+		User: c.cfg.Username,
+		Auth: []ssh.AuthMethod{
+			ssh.Password(password),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range questions {
+					answers[i] = password
+				}
+				return answers, nil
+			}),
+		},
+		HostKeyCallback: c.sshHostKeyCallback(add),
+		Timeout:         10 * time.Second,
+	}
+	if c.cfg.SSHRequirePQKEX {
+		cfg.KeyExchanges = []string{ssh.KeyExchangeMLKEM768X25519}
+	}
+	return cfg
+}
+
+func (c *client) sshHostKeyCallback(add func(CaptureDebugStep)) ssh.HostKeyCallback {
+	want := strings.TrimSpace(c.cfg.SSHHostKeyFingerprint)
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		got := ssh.FingerprintSHA256(key)
+		if want != "" {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+				add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: false, Message: "host key fingerprint mismatch: got " + got})
+				return fmt.Errorf("redfish: ssh host key fingerprint mismatch (got %s, want %s)", got, want)
+			}
+			add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: true, Message: "host key fingerprint verified: " + got})
+			return nil
+		}
+		if c.cfg.SSHStrictHostKey {
+			add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: false, Message: "host key fingerprint required in strict mode (observed " + got + ")"})
+			return fmt.Errorf("redfish: ssh host key fingerprint required in strict mode (observed %s)", got)
+		}
+		add(CaptureDebugStep{Phase: "probe", Method: "SSH", OK: true, Message: "host key fingerprint observed (unpinned): " + got})
+		return nil
+	}
+}
+
 func sshHost(base string) (string, error) {
 	u, err := url.Parse(base)
 	if err != nil {
@@ -343,8 +368,6 @@ func sshHost(base string) (string, error) {
 	return host, nil
 }
 
-// sshSOLReadCloser adapts an ssh.Session's stdout + owning session/client into
-// a single io.ReadCloser so Close() detaches Dell SOL then releases SSH.
 type sshSOLReadCloser struct {
 	mu      sync.Mutex
 	closed  bool
@@ -379,7 +402,6 @@ func (r *sshSOLReadCloser) Close() error {
 
 	if stdin != nil {
 		if r.vendor == VendorHPE {
-			// HPE iLO VSP escape sequence: ESC (
 			_, _ = stdin.Write([]byte("\x1b("))
 			time.Sleep(50 * time.Millisecond)
 		} else {

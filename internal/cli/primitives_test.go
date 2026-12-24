@@ -10,10 +10,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/cli"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
@@ -21,13 +23,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
-func runCLI(t *testing.T, args ...string) (int, string, string) {
+func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	origOut, origErr := os.Stdout, os.Stderr
 	rOut, wOut, _ := os.Pipe()
@@ -35,7 +36,7 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	os.Stdout = wOut
 	os.Stderr = wErr
 
-	code := cli.Run(args)
+	code = cli.Run(args)
 
 	_ = wOut.Close()
 	_ = wErr.Close()
@@ -51,7 +52,6 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 }
 
 func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
-	// 1. Offline self-discovery works even without a server.
 	code, out, errOut := runCLI(t, "primitives", "list", "-group", "media")
 	if code != 0 || !strings.Contains(out, "media.compose-iso") {
 		t.Fatalf("primitives list code=%d out=%s err=%s", code, out, errOut)
@@ -61,7 +61,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("primitives describe code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// 2. Spin up API + /iso/ server wired to primitives.Kernel + Fake BMC.
 	fakeBMC := redfish.NewFake()
 	fakeBMC.Systems[0].Manufacturer = "HPE"
 	fakeBMC.Systems[0].Model = "ProLiant DL380 Gen11"
@@ -110,7 +109,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 
 	t.Setenv("SHOAL_API_URL", ts.URL)
 
-	// 3. Start job -> acquire lease.
 	code, out, errOut = runCLI(t, "job", "start",
 		"-device", "dl380-01",
 		"-bmc-url", "https://10.1.1.20",
@@ -127,13 +125,11 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 	}
 	jobID := startResp.Job.ID
 
-	// Competing lease returns exit code 4 (lease_conflict).
 	code, _, _ = runCLI(t, "job", "start", "-device", "dl380-01", "-bmc-url", "https://10.1.1.20", "-intent", "conflict")
 	if code != 4 {
 		t.Fatalf("expected exit code 4 on lease conflict, got %d", code)
 	}
 
-	// 4. Plan set & checkpoint.
 	code, _, errOut = runCLI(t, "plan", "set", "-job", jobID,
 		"-rationale", "initial plan",
 		"-tasks-json", `[{"id":"t1","title":"Compose overlay ISO","destructive":true},{"id":"t2","title":"Verify hygiene"}]`)
@@ -145,7 +141,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("plan checkpoint failed (%d): %s", code, errOut)
 	}
 
-	// 5. Put secret kickstart blob + compose VirtualISO + insert media + power reset.
 	code, out, errOut = runCLI(t, "blob", "put", "-job", jobID, "-name", "KS.CFG", "-secret", "-data", "vmaccepteula\nreboot\n")
 	if code != 0 {
 		t.Fatalf("blob put failed (%d): %s", code, errOut)
@@ -181,8 +176,7 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("redfish request reset failed (%d): %s", code, errOut)
 	}
 
-	// Simulate BMC performing an HTTP Range GET on sector 16 of the mounted VirtualISO!
-	req, _ := http.NewRequest(http.MethodGet, compResp.Mount.BMCURL, nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, compResp.Mount.BMCURL, http.NoBody)
 	req.Header.Set("Range", "bytes=32768-34815")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusPartialContent {
@@ -191,7 +185,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 	_, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
-	// Wait on media.first_byte_read via CLI!
 	code, out, errOut = runCLI(t, "events", "wait",
 		"-job", jobID,
 		"-after-seq", "1",
@@ -201,13 +194,11 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("events wait failed (%d): out=%s err=%s", code, out, errOut)
 	}
 
-	// 6. Premature job complete returns exit code 3 (policy_blocked).
 	code, _, _ = runCLI(t, "job", "complete", "-job", jobID, "-summary", "too early")
 	if code != 3 {
 		t.Fatalf("expected exit code 3 on premature complete, got %d", code)
 	}
 
-	// 7. Eject media, run OOB verifications, save runbook, complete job.
 	if code, _, errOut = runCLI(t, "media", "eject", "-job", jobID); code != 0 {
 		t.Fatalf("media eject failed (%d): %s", code, errOut)
 	}
@@ -229,7 +220,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("job complete failed (%d): %s", code, errOut)
 	}
 
-	// 8. Start a second run on the same hardware model -> verify runbook is returned in matched_guidance!
 	code, out, errOut = runCLI(t, "job", "start",
 		"-device", "dl380-01",
 		"-bmc-url", "https://10.1.1.20",
@@ -325,23 +315,23 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 	_ = json.Unmarshal([]byte(out), &startResp)
 	jobID := startResp.Job.ID
 	defer func() {
-		// Run before defer ts.Close() (LIFO) so the HTTP cancel closes SOL + .sol.raw before TempDir RemoveAll (Windows).
 		_, _, _ = runCLI(t, "job", "cancel", "-job", jobID)
 	}()
 
-	// 1. shoal guest boot-live
 	code, out, errOut = runCLI(t, "guest", "boot-live", "-job", jobID, "-timeout", "5s")
 	if code != 0 || !strings.Contains(out, "vmlinuz") {
 		t.Fatalf("guest boot-live (%d): out=%s err=%s", code, out, errOut)
 	}
 
-	// 2. shoal guest exec -- sh -c ...
-	code, out, errOut = runCLI(t, "guest", "exec", "-job", jobID, "--", "sh", "-c", "echo cli-guest-exec-works")
+	execArgs := []string{"guest", "exec", "-job", jobID, "--", "sh", "-c", "echo cli-guest-exec-works"}
+	if runtime.GOOS == "windows" {
+		execArgs = []string{"guest", "exec", "-job", jobID, "--", "cmd", "/C", "echo cli-guest-exec-works"}
+	}
+	code, out, errOut = runCLI(t, execArgs...)
 	if code != 0 || !strings.Contains(out, "cli-guest-exec-works") {
 		t.Fatalf("guest exec (%d): out=%s err=%s", code, out, errOut)
 	}
 
-	// 3. shoal guest put-file & get-file & verify inband
 	dstFile := filepath.Join(workDir, "meta_data.json")
 	code, _, errOut = runCLI(t, "guest", "put-file", "-job", jobID, "-path", dstFile, "-data", `{"hostname":"cli-exp-01"}`)
 	if code != 0 {
@@ -358,7 +348,6 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 		t.Fatalf("verify inband (%d): out=%s err=%s", code, out, errOut)
 	}
 
-	// 4. shoal console screenshot & console read
 	code, out, errOut = runCLI(t, "console", "screenshot", "-job", jobID)
 	if code != 0 || !strings.Contains(out, `"blob_id"`) {
 		t.Fatalf("console screenshot (%d): out=%s err=%s", code, out, errOut)

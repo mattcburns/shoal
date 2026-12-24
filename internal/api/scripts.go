@@ -11,7 +11,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
-// WithScripts attaches the script store and runner to the API server.
 func (s *Server) WithScripts(st *script.Store, r *script.Runner) *Server {
 	s.scriptStore = st
 	s.scriptRunner = r

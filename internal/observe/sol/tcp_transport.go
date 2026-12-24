@@ -12,13 +12,8 @@ import (
 	"time"
 )
 
-// TCPTransport connects to a raw TCP serial console (for example, a QEMU/KVM
-// VM configured with `<serial type='tcp'><source mode='bind' .../><protocol type='raw'/>`)
-// and streams console lines for SHOAL|1|... marker parsing.
-//
-// 100% Go stdlib (cross-platform on Windows, Linux, and macOS; zero virsh/SSH).
 type TCPTransport struct {
-	DialTimeout time.Duration // default 10s
+	DialTimeout time.Duration
 
 	mu       sync.Mutex
 	cancel   context.CancelFunc
@@ -26,10 +21,8 @@ type TCPTransport struct {
 	activity chan struct{}
 }
 
-// Activity implements ActivityReporter.
 func (t *TCPTransport) Activity() <-chan struct{} { return t.activity }
 
-// Open dials target (host:port) and starts streaming lines.
 func (t *TCPTransport) Open(ctx context.Context, target string) (<-chan string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -72,7 +65,6 @@ func (t *TCPTransport) Open(ctx context.Context, target string) (<-chan string, 
 	return ch, nil
 }
 
-// Close cancels the reader loop and closes the TCP connection.
 func (t *TCPTransport) Close() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -88,7 +80,6 @@ func (t *TCPTransport) Close() error {
 	return nil
 }
 
-// Write sends outbound bytes over the open TCP serial socket.
 func (t *TCPTransport) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	conn := t.conn

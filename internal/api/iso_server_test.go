@@ -23,9 +23,8 @@ func TestISOHandlerRangeAndIndex(t *testing.T) {
 
 	h := http.StripPrefix("/iso/", api.NewISOHandler(dir))
 
-	// Index returns JSON file list.
 	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/iso/", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/", http.NoBody))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("index status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -39,9 +38,8 @@ func TestISOHandlerRangeAndIndex(t *testing.T) {
 		t.Fatalf("unexpected index: %+v", idx.Files)
 	}
 
-	// HEAD returns Content-Length and Accept-Ranges.
 	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodHead, "/iso/shoal-live.iso", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/iso/shoal-live.iso", http.NoBody))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("head status=%d", rr.Code)
 	}
@@ -52,8 +50,7 @@ func TestISOHandlerRangeAndIndex(t *testing.T) {
 		t.Fatalf("Content-Type=%q", rr.Header().Get("Content-Type"))
 	}
 
-	// Range request returns 206 Partial Content (critical for Redfish Virtual Media).
-	req := httptest.NewRequest(http.MethodGet, "/iso/shoal-live.iso", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/shoal-live.iso", http.NoBody)
 	req.Header.Set("Range", "bytes=4-7")
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
@@ -64,16 +61,14 @@ func TestISOHandlerRangeAndIndex(t *testing.T) {
 		t.Fatalf("range body=%q want 4567", got)
 	}
 
-	// Path traversal is rejected.
 	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/iso/../secret.txt", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/../secret.txt", http.NoBody))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("traversal status=%d want 404", rr.Code)
 	}
 
-	// POST is rejected.
 	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/iso/shoal-live.iso", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/iso/shoal-live.iso", http.NoBody))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("post status=%d want 405", rr.Code)
 	}
@@ -101,8 +96,7 @@ func TestVirtualISORegistryServesRangeWithoutDiskDuplication(t *testing.T) {
 	reg.Register("jobs/job-99.iso", viso)
 	h := http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual("", reg))
 
-	// Range request for sector 16 PVD ("CD001" at offset 16*2048+1..16*2048+5).
-	req := httptest.NewRequest(http.MethodGet, "/iso/jobs/job-99.iso", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/jobs/job-99.iso", http.NoBody)
 	req.Header.Set("Range", "bytes=32769-32773")
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
@@ -113,10 +107,9 @@ func TestVirtualISORegistryServesRangeWithoutDiskDuplication(t *testing.T) {
 		t.Fatalf("virtual range body=%q want CD001", rr.Body.String())
 	}
 
-	// Unregister removes it cleanly.
 	reg.Unregister("jobs/job-99.iso")
 	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/iso/jobs/job-99.iso", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/jobs/job-99.iso", http.NoBody))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("after unregister status=%d want 404", rr.Code)
 	}

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package gate implements the Discover confidence gate.
 package gate
 
 import (
@@ -10,10 +9,8 @@ import (
 	"github.com/mattcburns/shoal/internal/discover/adapters"
 )
 
-// MinConfidence is the design default for required fields (0.6).
 const MinConfidence = 0.6
 
-// Accept reports whether the deterministic partial is complete enough to skip AI.
 func Accept(p adapters.Partial) bool {
 	if strings.TrimSpace(p.Asset.Serial) == "" || strings.TrimSpace(p.Asset.BMCIP) == "" {
 		return false
@@ -28,9 +25,7 @@ func Accept(p adapters.Partial) bool {
 			need[f] = true
 		}
 	}
-	// If confidences omitted field entries, still require presence of values.
 	if !need["serial"] {
-		// allow if serial non-empty with no conf entry (treat as pass for tests)
 		if p.Asset.Serial != "" && confidenceFor(p.Confidences, "serial") == 0 {
 			need["serial"] = true
 		}

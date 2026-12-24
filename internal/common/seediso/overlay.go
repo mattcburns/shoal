@@ -15,28 +15,22 @@ import (
 	"time"
 )
 
-// maxSingleExtentBytes is the largest sector-aligned file length representable in a
-// single ISO9660 directory record uint32 (4 GiB - 2048 bytes). Larger files use
-// ISO9660 Level 3 multi-extent directory entries (flag bit 0x80).
 const maxSingleExtentBytes int64 = 0xFFFFF800
 
-// IndexedFile describes one file inside an indexed ISO9660 image.
 type IndexedFile struct {
-	Path   string `json:"path"`   // slash-separated relative path (e.g. "efi/boot/boot.cfg" or "KS.CFG")
-	Offset int64  `json:"offset"` // byte offset in the base ISO
-	Size   int64  `json:"size"`   // total byte length across all extents
+	Path   string `json:"path"`
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
 }
 
-// BootEntry describes an El Torito boot image discovered in a base ISO.
 type BootEntry struct {
-	PlatformID    byte   `json:"platform_id"` // 0x00 = x86 BIOS, 0xEF = UEFI
+	PlatformID    byte   `json:"platform_id"`
 	LoadSectors   uint16 `json:"load_sectors"`
 	LoadRBA       uint32 `json:"load_rba"`
-	MatchedPath   string `json:"matched_path,omitempty"` // ISO tree path at LoadRBA if present
+	MatchedPath   string `json:"matched_path,omitempty"`
 	ImageByteSize int64  `json:"image_byte_size"`
 }
 
-// BaseISOIndex holds parsed metadata for an existing ISO9660 (+ optional El Torito) image.
 type BaseISOIndex struct {
 	Path     string        `json:"path"`
 	VolumeID string        `json:"volume_id"`
@@ -46,13 +40,12 @@ type BaseISOIndex struct {
 	Files    []IndexedFile `json:"files"`
 }
 
-// IndexISO parses an ISO9660 (+ El Torito) image on disk without reading file payloads.
 func IndexISO(isoPath string) (*BaseISOIndex, error) {
 	f, err := os.Open(isoPath)
 	if err != nil {
 		return nil, fmt.Errorf("seediso: open iso: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	st, err := f.Stat()
 	if err != nil {
@@ -61,7 +54,6 @@ func IndexISO(isoPath string) (*BaseISOIndex, error) {
 	return IndexReaderAt(f, st.Size(), isoPath)
 }
 
-// IndexReaderAt parses an ISO9660 (+ El Torito) image from any io.ReaderAt (files or VirtualISO).
 func IndexReaderAt(r io.ReaderAt, totalSize int64, sourcePath string) (*BaseISOIndex, error) {
 	if totalSize < 17*sectorSize {
 		return nil, fmt.Errorf("seediso: image too small to be ISO9660 (%d bytes)", totalSize)
@@ -85,17 +77,17 @@ func IndexReaderAt(r io.ReaderAt, totalSize int64, sourcePath string) (*BaseISOI
 		}
 		typ := buf[0]
 		switch typ {
-		case 1: // Primary Volume Descriptor
+		case 1:
 			foundPVD = true
 			volID = strings.TrimSpace(string(buf[40:72]))
 			rootRec := buf[156:190]
 			rootLBA = binary.LittleEndian.Uint32(rootRec[2:6])
 			rootSize = binary.LittleEndian.Uint32(rootRec[10:14])
-		case 0: // Boot Record Volume Descriptor
+		case 0:
 			if strings.HasPrefix(string(buf[7:39]), "EL TORITO SPECIFICATION") {
 				catalogLBA = binary.LittleEndian.Uint32(buf[71:75])
 			}
-		case 255: // Set Terminator
+		case 255:
 			sec = 32
 		}
 	}
@@ -327,7 +319,6 @@ func parseElToritoCatalog(cat []byte, isoSize int64, files []IndexedFile, idx *B
 	}
 }
 
-// ReadIndexedFile reads up to maxBytes of a file from an indexed ISO (case-insensitive fallback).
 func ReadIndexedFile(idx *BaseISOIndex, wantPath string, maxBytes int64) ([]byte, error) {
 	if idx == nil || idx.Path == "" {
 		return nil, fmt.Errorf("seediso: BaseISOIndex has no backing file")
@@ -356,7 +347,7 @@ func ReadIndexedFile(idx *BaseISOIndex, wantPath string, maxBytes int64) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	out := make([]byte, matched.Size)
 	if _, err := io.ReadFull(io.NewSectionReader(f, matched.Offset, matched.Size), out); err != nil {
 		return nil, err
@@ -364,20 +355,18 @@ func ReadIndexedFile(idx *BaseISOIndex, wantPath string, maxBytes int64) ([]byte
 	return out, nil
 }
 
-// OverlayFile defines one file placed or replaced in a composed VirtualISO.
 type OverlayFile struct {
-	ISOPath    string // slash-separated path inside ISO, e.g. "KS.CFG" or "images/ubuntu.raw.gz"
-	Data       []byte // in-memory payload (used when DiskPath == "")
-	DiskPath   string // zero-copy file path on disk
-	FileOffset int64  // optional byte offset inside DiskPath
-	Size       int64  // explicit byte size (auto-stat'd when 0 and DiskPath != "")
+	ISOPath    string
+	Data       []byte
+	DiskPath   string
+	FileOffset int64
+	Size       int64
 }
 
-// ComposeOptions configures ComposeVirtualISO across "empty", "shoal-live", or a BaseISOIndex.
 type ComposeOptions struct {
 	VolumeID  string
-	LiveImage *LiveImageConfig // optional: boots Shoal Live Image
-	BaseISO   *BaseISOIndex    // optional: overlays an existing vendor ISO zero-copy
+	LiveImage *LiveImageConfig
+	BaseISO   *BaseISOIndex
 	Overlays  []OverlayFile
 }
 
@@ -407,10 +396,9 @@ type composeDirNode struct {
 	dirBytes   []byte
 }
 
-// ReadAt implements io.ReaderAt on VirtualISO for indexing/testing without temp files.
 func (v *VirtualISO) ReadAt(p []byte, off int64) (int, error) {
 	rd := v.NewReader()
-	defer rd.Close()
+	defer func() { _ = rd.Close() }()
 	if _, err := rd.Seek(off, io.SeekStart); err != nil {
 		return 0, err
 	}
@@ -428,9 +416,6 @@ func (v *VirtualISO) ReadAt(p []byte, off int64) (int, error) {
 	return total, nil
 }
 
-// ComposeVirtualISO synthesizes a zero-copy ISO9660 Level 3 (+ El Torito when bootable)
-// VirtualISO supporting arbitrary subdirectories, >4 GiB multi-extent files, and
-// UEFI-only or dual BIOS+UEFI boot catalogs.
 func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 	if opts.LiveImage != nil && opts.BaseISO != nil {
 		return nil, fmt.Errorf("seediso: LiveImage and BaseISO are mutually exclusive")
@@ -527,7 +512,11 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 		_ = putFile(composeTreeFile{relPath: "boot/isolinux/isolinux.bin", data: isolinuxRaw, size: int64(len(isolinuxRaw)), isBIOSBoot: true, patchBIT: true})
 		_ = putFile(composeTreeFile{relPath: "boot/isolinux/ldlinux.c32", diskPath: ldlinuxP, size: ldlinuxSz})
 		_ = putFile(composeTreeFile{relPath: "boot/isolinux/isolinux.cfg", data: isolinuxCfg, size: int64(len(isolinuxCfg))})
-		uefiLoadSectors = uint16((efiSz + 511) / 512)
+		efiSectors := (efiSz + 511) / 512
+		if efiSectors < 0 || efiSectors > 0xFFFF {
+			return nil, fmt.Errorf("seediso: efiboot.img sector count %d out of uint16 range", efiSectors)
+		}
+		uefiLoadSectors = uint16(efiSectors)
 
 		squashP := filepath.Join(dir, "filesystem.squashfs")
 		if st, err := os.Stat(squashP); err == nil && !st.IsDir() {
@@ -578,15 +567,16 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 
 	for _, ov := range opts.Overlays {
 		var sz int64
-		if ov.Size > 0 {
+		switch {
+		case ov.Size > 0:
 			sz = ov.Size
-		} else if ov.DiskPath != "" {
+		case ov.DiskPath != "":
 			st, err := os.Stat(ov.DiskPath)
 			if err != nil {
 				return nil, fmt.Errorf("seediso: stat overlay %s: %w", ov.DiskPath, err)
 			}
 			sz = st.Size() - ov.FileOffset
-		} else {
+		default:
 			sz = int64(len(ov.Data))
 		}
 		if sz < 0 {
@@ -730,7 +720,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 			parent = dirs[dn.parentPath]
 		}
 		dummy := encodeComposeDirSectors(dn, parent, map[*composeTreeFile]uint32{}, now)
-		dn.sectors = uint32(len(dummy) / sectorSize)
+		dn.sectors = uint32((len(dummy) / sectorSize) & 0xffffffff)
 		dn.lba = curLBA
 		curLBA += dn.sectors
 	}
@@ -783,7 +773,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 				uefiRBA = lba
 				if uefiLoadSectors == 0 {
 					n512 := (tf.size + 511) / 512
-					if n512 > 0xFFFF {
+					if n512 < 0 || n512 > 0xFFFF {
 						uefiLoadSectors = 1
 					} else {
 						uefiLoadSectors = uint16(n512)
@@ -810,20 +800,20 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 	pvd[0] = 1
 	copy(pvd[1:6], "CD001")
 	pvd[6] = 1
-	copyPadded(pvd[8:40], "LINUX", ' ')
-	copyPadded(pvd[40:72], volID, ' ')
+	copyPadded(pvd[8:40], "LINUX")
+	copyPadded(pvd[40:72], volID)
 	putBoth32(pvd[80:88], totalSectors)
 	putBoth16(pvd[120:124], 1)
 	putBoth16(pvd[124:128], 1)
 	putBoth16(pvd[128:132], sectorSize)
-	putBoth32(pvd[132:140], uint32(len(pathLBytes)))
+	putBoth32(pvd[132:140], uint32(len(pathLBytes)&0xffffffff))
 	binary.LittleEndian.PutUint32(pvd[140:144], pathLSector)
 	binary.BigEndian.PutUint32(pvd[148:152], pathMSector)
 	rootNode := orderedDirs[0]
-	copy(pvd[156:190], makeDirRecord([]byte{0x00}, rootNode.lba, uint32(len(rootNode.dirBytes)), 0x02, now))
-	copyPadded(pvd[318:446], "SHOAL", ' ')
-	copyPadded(pvd[446:574], "SHOAL", ' ')
-	copyPadded(pvd[574:702], "SHOAL VIRTUAL ISO", ' ')
+	copy(pvd[156:190], makeDirRecord([]byte{0x00}, rootNode.lba, uint32(len(rootNode.dirBytes)&0xffffffff), 0x02, now))
+	copyPadded(pvd[318:446], "SHOAL")
+	copyPadded(pvd[446:574], "SHOAL")
+	copyPadded(pvd[574:702], "SHOAL VIRTUAL ISO")
 	copy(pvd[813:830], formatPVDTime(now))
 	copy(pvd[830:847], formatPVDTime(now))
 	copy(pvd[847:864], "0000000000000000\x00")
@@ -911,20 +901,19 @@ func encodeComposeDirSectors(dn, parent *composeDirNode, fileLBAs map[*composeTr
 		lba := fileLBAs[tf]
 		rem := tf.size
 		if rem <= maxSingleExtentBytes {
-			emit(makeDirRecord([]byte(tf.isoFileID), lba, uint32(rem), 0x00, now))
+			emit(makeDirRecord([]byte(tf.isoFileID), lba, uint32(rem&0xffffffff), 0x00, now))
 			continue
 		}
-		// ISO9660 Level 3 multi-extent records (>4 GiB files).
 		curExtLBA := lba
 		for rem > 0 {
 			chunk := rem
 			flags := byte(0x00)
 			if chunk > maxSingleExtentBytes {
 				chunk = maxSingleExtentBytes
-				flags = 0x80 // non-final extent
+				flags = 0x80
 			}
-			emit(makeDirRecord([]byte(tf.isoFileID), curExtLBA, uint32(chunk), flags, now))
-			curExtLBA += uint32(chunk / sectorSize)
+			emit(makeDirRecord([]byte(tf.isoFileID), curExtLBA, uint32(chunk&0xffffffff), flags, now))
+			curExtLBA += uint32((chunk / sectorSize) & 0xffffffff)
 			rem -= chunk
 		}
 	}
@@ -936,7 +925,7 @@ func encodeComposeDirSectors(dn, parent *composeDirNode, fileLBAs map[*composeTr
 func writeElToritoCatalog(catalog []byte, hasBIOS bool, biosRBA uint32, biosLoadSectors uint16, hasUEFI bool, uefiRBA uint32, uefiLoadSectors uint16) {
 	defaultPlatform := byte(0x00)
 	if !hasBIOS && hasUEFI {
-		defaultPlatform = 0xEF // UEFI-only ISO (e.g. VMware ESX 9)
+		defaultPlatform = 0xEF
 	}
 	catalog[0] = 0x01
 	catalog[1] = defaultPlatform
@@ -961,8 +950,8 @@ func writeElToritoCatalog(catalog []byte, hasBIOS bool, biosRBA uint32, biosLoad
 		binary.LittleEndian.PutUint16(catalog[38:40], biosLoadSectors)
 		binary.LittleEndian.PutUint32(catalog[40:44], biosRBA)
 		if hasUEFI {
-			catalog[64] = 0x91 // Final section header
-			catalog[65] = 0xEF // UEFI
+			catalog[64] = 0x91
+			catalog[65] = 0xEF
 			binary.LittleEndian.PutUint16(catalog[66:68], 1)
 			catalog[96] = 0x88
 			catalog[97] = 0x00
@@ -981,5 +970,5 @@ func sectorsFor64(n int64) uint32 {
 	if n <= 0 {
 		return 0
 	}
-	return uint32((n + sectorSize - 1) / sectorSize)
+	return uint32(((n + sectorSize - 1) / sectorSize) & 0xffffffff)
 }

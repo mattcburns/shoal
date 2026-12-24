@@ -43,7 +43,7 @@ func (f *fakeCreds) Put(_ context.Context, deviceID string, req DeviceCredential
 	}, nil
 }
 
-func (f *fakeCreds) Resolve(_ context.Context, _ string) (string, string, error) {
+func (f *fakeCreds) Resolve(_ context.Context, _ string) (user, pass string, err error) {
 	return f.u, f.p, f.err
 }
 
@@ -52,7 +52,7 @@ func TestDeviceCredentialsGetPut(t *testing.T) {
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/6/credentials", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/6/credentials", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET status %d body=%s", rr.Code, rr.Body.String())
@@ -70,7 +70,7 @@ func TestDeviceCredentialsGetPut(t *testing.T) {
 
 	body, _ := json.Marshal(DeviceCredentialsPut{Username: "root", Password: "secret"})
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT status %d body=%s", rr.Code, rr.Body.String())
@@ -83,7 +83,7 @@ func TestDeviceCredentialsGetPut(t *testing.T) {
 func TestDeviceCredentialsPutRequiresUsername(t *testing.T) {
 	s := New(config.Config{}, nil).WithDeviceCredentials(&fakeCreds{})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader([]byte(`{"password":"x"}`)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader([]byte(`{"password":"x"}`)))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status %d", rr.Code)
@@ -94,7 +94,7 @@ func TestDeviceCredentialsGetPassesCredentialRef(t *testing.T) {
 	fc := &fakeCreds{view: DeviceCredentialsView{Username: "root", HasPassword: true, CredentialRef: "bmc-C784MH3"}}
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/6/credentials?credential_ref=bmc-C784MH3", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/6/credentials?credential_ref=bmc-C784MH3", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d", rr.Code)
@@ -104,7 +104,7 @@ func TestDeviceCredentialsGetPassesCredentialRef(t *testing.T) {
 func TestDeviceCredentialsGetEmptyOK(t *testing.T) {
 	s := New(config.Config{}, nil).WithDeviceCredentials(&fakeCreds{})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/6/credentials", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/6/credentials", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -118,7 +118,7 @@ func TestDeviceCredentialsGetUpstreamError(t *testing.T) {
 	fc := &fakeCreds{err: errBackendDetail}
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/6/credentials", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/6/credentials", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
@@ -128,23 +128,17 @@ func TestDeviceCredentialsPutUpstreamError(t *testing.T) {
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
 	body, _ := json.Marshal(DeviceCredentialsPut{Username: "root", Password: "secret"})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
 
-// TestDeviceCredentialsPutDoesNotLeakWrappedUpstreamError guards against a
-// wrapped upstream error (e.g. a NetBox validation error body) that happens
-// to contain a substring like "is required" or "not configured" -- it must
-// not be classified as a safe, crafted client-facing message and echoed
-// verbatim; the exact-match check in handleDeviceCredentialsPut should send
-// it through the generic upstream-error path instead.
 func TestDeviceCredentialsPutDoesNotLeakWrappedUpstreamError(t *testing.T) {
 	fc := &fakeCreds{err: errors.New(`netbox: PUT /api/dcim/devices/6/: status 400: {"bmc_ip":["This field is required."]}`)}
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
 	body, _ := json.Marshal(DeviceCredentialsPut{Username: "root", Password: "secret"})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 	if bytes.Contains(rr.Body.Bytes(), []byte("bmc_ip")) || bytes.Contains(rr.Body.Bytes(), []byte("/api/dcim")) {
@@ -157,7 +151,7 @@ func TestDeviceCredentialsPutNotFound(t *testing.T) {
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
 	body, _ := json.Marshal(DeviceCredentialsPut{Username: "root", Password: "secret"})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -167,7 +161,7 @@ func TestDeviceCredentialsPutNotFound(t *testing.T) {
 func TestDeviceCredentialsUnavailable(t *testing.T) {
 	s := New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/6/credentials", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/6/credentials", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rr.Code)
@@ -181,7 +175,7 @@ func TestDevicePowerUsesStoredCredentials(t *testing.T) {
 		WithDeviceCredentials(fc).WithDevicePower(fp)
 	body, _ := json.Marshal(DevicePowerRequest{ResetType: "On", BMCEndpoint: "https://bmc"})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())

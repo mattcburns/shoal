@@ -17,17 +17,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/validate"
 )
 
-// FileStore is a cross-platform, file-backed durable telemetry Store.
-// Time-series streams are appended as JSONL under dir (events.jsonl,
-// sensors.jsonl, firmware.jsonl), and latest power readings are persisted
-// atomically in power.json.
 type FileStore struct {
 	dir string
 	mu  sync.Mutex
 	mem *Memory
 }
 
-// NewFileStore opens (or initializes) a durable telemetry store in dir.
 func NewFileStore(dir string) (*FileStore, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("telemetry: empty store directory")
@@ -99,7 +94,7 @@ func readJSONL(path string, fn func([]byte) error) error {
 		}
 		return err
 	}
-	defer fh.Close()
+	defer func() { _ = fh.Close() }()
 	sc := bufio.NewScanner(fh)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -158,7 +153,6 @@ func (f *FileStore) persistPowerLocked() error {
 	return nil
 }
 
-// WriteEvent validates, persists, and caches a normalized event.
 func (f *FileStore) WriteEvent(ctx context.Context, e models.NormalizedEvent) error {
 	if err := validate.NormalizedEvent(e); err != nil {
 		return err
@@ -180,7 +174,6 @@ func (f *FileStore) WriteEvent(ctx context.Context, e models.NormalizedEvent) er
 	return f.mem.WriteEvent(ctx, e)
 }
 
-// WriteSensor persists and caches a sensor reading.
 func (f *FileStore) WriteSensor(ctx context.Context, r SensorReading) error {
 	if r.DeviceID == "" {
 		return fmt.Errorf("telemetry: sensor device_id required")
@@ -201,7 +194,6 @@ func (f *FileStore) WriteSensor(ctx context.Context, r SensorReading) error {
 	return f.mem.WriteSensor(ctx, r)
 }
 
-// WritePower persists and caches the latest power state for a device.
 func (f *FileStore) WritePower(ctx context.Context, r PowerReading) error {
 	if r.DeviceID == "" {
 		return fmt.Errorf("telemetry: power device_id required")
@@ -222,7 +214,6 @@ func (f *FileStore) WritePower(ctx context.Context, r PowerReading) error {
 	return f.persistPowerLocked()
 }
 
-// WriteFirmware persists and caches one firmware inventory row.
 func (f *FileStore) WriteFirmware(ctx context.Context, c FirmwareComponent) error {
 	if c.DeviceID == "" {
 		return fmt.Errorf("telemetry: firmware device_id required")
@@ -243,24 +234,90 @@ func (f *FileStore) WriteFirmware(ctx context.Context, c FirmwareComponent) erro
 	return f.mem.WriteFirmware(ctx, c)
 }
 
-// LatestPower returns the last written power state for a device.
 func (f *FileStore) LatestPower(ctx context.Context, deviceID string) (PowerReading, error) {
 	return f.mem.LatestPower(ctx, deviceID)
 }
 
-// ListFirmware returns the latest firmware snapshot for a device.
 func (f *FileStore) ListFirmware(ctx context.Context, deviceID string, limit int) ([]FirmwareComponent, error) {
 	return f.mem.ListFirmware(ctx, deviceID, limit)
 }
 
-// ListEvents returns recent events for a device.
 func (f *FileStore) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	return f.mem.ListEvents(ctx, deviceID, since, limit)
 }
 
-// ListSensors returns sensor readings for a device.
 func (f *FileStore) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error) {
 	return f.mem.ListSensors(ctx, deviceID, since, limit)
+}
+
+func (f *FileStore) PruneOlderThan(cutoff time.Time) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	keptEvents := make([]models.NormalizedEvent, 0, len(f.mem.events))
+	droppedEvents := 0
+	for _, ev := range f.mem.events {
+		if !ev.Timestamp.IsZero() && ev.Timestamp.Before(cutoff) {
+			droppedEvents++
+			continue
+		}
+		keptEvents = append(keptEvents, ev)
+	}
+
+	keptSensors := make([]SensorReading, 0, len(f.mem.sensors))
+	droppedSensors := 0
+	for _, sr := range f.mem.sensors {
+		if !sr.TS.IsZero() && sr.TS.Before(cutoff) {
+			droppedSensors++
+			continue
+		}
+		keptSensors = append(keptSensors, sr)
+	}
+
+	if droppedEvents == 0 && droppedSensors == 0 {
+		return 0, nil
+	}
+
+	root, err := os.OpenRoot(f.dir)
+	if err != nil {
+		return 0, fmt.Errorf("telemetry: open root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if droppedEvents > 0 {
+		if err := rewriteJSONLRoot(root, "events.jsonl", len(keptEvents), func(i int) any { return keptEvents[i] }); err != nil {
+			return 0, fmt.Errorf("telemetry: prune events: %w", err)
+		}
+		f.mem.events = keptEvents
+	}
+	if droppedSensors > 0 {
+		if err := rewriteJSONLRoot(root, "sensors.jsonl", len(keptSensors), func(i int) any { return keptSensors[i] }); err != nil {
+			return 0, fmt.Errorf("telemetry: prune sensors: %w", err)
+		}
+		f.mem.sensors = keptSensors
+	}
+	return droppedEvents + droppedSensors, nil
+}
+
+func rewriteJSONLRoot(root *os.Root, filename string, n int, item func(int) any) error {
+	var buf strings.Builder
+	for i := range n {
+		b, err := json.Marshal(item(i))
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	tmp := filename + ".tmp"
+	if err := root.WriteFile(tmp, []byte(buf.String()), 0o600); err != nil {
+		return err
+	}
+	if err := root.Rename(tmp, filename); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 var _ Store = (*FileStore)(nil)

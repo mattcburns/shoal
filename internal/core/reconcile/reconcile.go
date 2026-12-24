@@ -19,42 +19,35 @@ import (
 	"github.com/mattcburns/shoal/prompts"
 )
 
-// Reconciler is the AI-only reconciliation surface.
 type Reconciler interface {
 	ReconcileAsset(ctx context.Context, in ReconcileAssetInput) (models.NormalizationResult, error)
 	ReconcileAssetPhoto(ctx context.Context, in ReconcilePhotoInput) (models.NormalizationResult, error)
 	ReconcileEvent(ctx context.Context, in models.RawEventInput) (models.NormalizedEvent, error)
 }
 
-// ReconcileAssetInput is redacted raw + optional deterministic partial.
 type ReconcileAssetInput struct {
 	RedactedRaw    map[string]any
 	Partial        *models.NormalizedAsset
 	PartialSources []models.FieldConfidence
 }
 
-// ReconcilePhotoInput is a photo bytes payload for CompleteVision.
 type ReconcilePhotoInput struct {
 	Image     []byte
 	MediaType string
-	// Optional BMC IP hint (never a password).
-	BMCIP string
+	BMCIP     string
 }
 
-// Service implements Reconciler.
 type Service struct {
 	LLM     ai.LLM
 	Log     *slog.Logger
 	Assets  prompts.Assets
-	FewShot fewshot.Store // optional learned examples
+	FewShot fewshot.Store
 }
 
-// New constructs a Service. assets may be empty; Load is attempted if needed.
 func New(llm ai.LLM, log *slog.Logger) (*Service, error) {
 	return NewWithFewShot(llm, log, nil)
 }
 
-// NewWithFewShot constructs a Service with an optional learned few-shot store.
 func NewWithFewShot(llm ai.LLM, log *slog.Logger, fs fewshot.Store) (*Service, error) {
 	if log == nil {
 		log = slog.Default()
@@ -66,7 +59,6 @@ func NewWithFewShot(llm ai.LLM, log *slog.Logger, fs fewshot.Store) (*Service, e
 	return &Service{LLM: llm, Log: log, Assets: assets, FewShot: fs}, nil
 }
 
-// ReconcileAsset runs Complete + decode + validate.
 func (s *Service) ReconcileAsset(ctx context.Context, in ReconcileAssetInput) (models.NormalizationResult, error) {
 	if s.LLM == nil {
 		return models.NormalizationResult{}, fmt.Errorf("reconcile: LLM not configured")
@@ -122,7 +114,6 @@ func (s *Service) ReconcileAsset(ctx context.Context, in ReconcileAssetInput) (m
 	if err != nil {
 		return models.NormalizationResult{}, fmt.Errorf("reconcile: decode: %w", err)
 	}
-	// Force AI source labels when model omits them.
 	for i := range result.Confidences {
 		if result.Confidences[i].Source == "" {
 			result.Confidences[i].Source = "ai"
@@ -134,11 +125,6 @@ func (s *Service) ReconcileAsset(ctx context.Context, in ReconcileAssetInput) (m
 	return result, nil
 }
 
-// ReconcileAssetPhoto runs vision OCR then builds identity from the OCR text.
-//
-// Preferred lab model: deepseek-ocr (SHOAL_AI_VISION_MODEL) with prompt "Free OCR.".
-// We parse labeled fields (SERIAL/VENDOR/MODEL) from the OCR output. If serial
-// cannot be extracted, the call fails — we do not invent photo-unknown placeholders.
 func (s *Service) ReconcileAssetPhoto(ctx context.Context, in ReconcilePhotoInput) (models.NormalizationResult, error) {
 	if s.LLM == nil {
 		return models.NormalizationResult{}, fmt.Errorf("reconcile: LLM not configured")
@@ -157,7 +143,6 @@ func (s *Service) ReconcileAssetPhoto(ctx context.Context, in ReconcilePhotoInpu
 	start := time.Now()
 	vision, err := s.LLM.CompleteVision(ctx, ai.VisionRequest{
 		CompletionRequest: ai.CompletionRequest{
-			// System empty: OCR VLMs work best with a short user prompt only.
 			User: photoOCRPrompt,
 		},
 		Image:     in.Image,
@@ -184,7 +169,6 @@ func (s *Service) ReconcileAssetPhoto(ctx context.Context, in ReconcilePhotoInpu
 	}
 
 	ocr := parseOCRIdentity(desc)
-	// Primary path: structured OCR labels (deepseek-ocr "Free OCR." output).
 	if ocr.Serial != "" {
 		result, err := resultFromOCR(ocr, in.BMCIP)
 		if err != nil {
@@ -202,8 +186,6 @@ func (s *Service) ReconcileAssetPhoto(ctx context.Context, in ReconcilePhotoInpu
 		return result, nil
 	}
 
-	// Secondary: text model structures free-form caption (weaker VLMs).
-	// Still require a real serial after structure — no synthetic IDs.
 	raw := map[string]any{
 		"source":            "photo_ocr",
 		"photo_description": desc,
@@ -217,7 +199,6 @@ func (s *Service) ReconcileAssetPhoto(ctx context.Context, in ReconcilePhotoInpu
 	if in.BMCIP != "" {
 		result.Asset.BMCIP = in.BMCIP
 	}
-	// Prefer any OCR-parsed vendor/model if LLM left them empty.
 	if result.Asset.Vendor == "" {
 		result.Asset.Vendor = ocr.Vendor
 	}
@@ -244,8 +225,6 @@ func truncateRunes(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// ReconcileEvent normalizes Observe SEL/sensor/SOL text (deterministic-first).
-// Phase 4: keyword severity/component; full AI event path remains optional later.
 func (s *Service) ReconcileEvent(ctx context.Context, in models.RawEventInput) (models.NormalizedEvent, error) {
 	_ = ctx
 	if in.Raw != nil && redact.ContainsSensitiveKey(in.Raw) {
@@ -291,7 +270,6 @@ func classifyEventText(msg string, raw map[string]any) (severity, component stri
 	}
 	if raw != nil {
 		if s, ok := raw["severity"].(string); ok && strings.TrimSpace(s) != "" {
-			// Prefer structured BMC severity when present.
 			switch strings.ToLower(strings.TrimSpace(s)) {
 			case "critical", "warning", "ok", "info", "error":
 				if strings.EqualFold(s, "ok") {

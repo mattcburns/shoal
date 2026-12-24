@@ -37,7 +37,6 @@ func TestStartJobMaintenanceModeGate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Disruptive lease on active host without maintenance_mode must be blocked.
 	_, err = k.StartJob(ctx, StartJobInput{
 		DeviceID:        "prod-1",
 		Intent:          "reprovision",
@@ -47,7 +46,6 @@ func TestStartJobMaintenanceModeGate(t *testing.T) {
 		t.Fatalf("expected ErrPolicyBlocked for active host without maintenance_mode, got %v", err)
 	}
 
-	// Read-only inspection lease on active host should be allowed.
 	res, err := k.StartJob(ctx, StartJobInput{
 		DeviceID: "prod-1",
 		Intent:   "inspect sensors",
@@ -62,7 +60,6 @@ func TestStartJobMaintenanceModeGate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// MaintenanceOverride bypasses the maintenance_mode gate.
 	res2, err := k.StartJob(ctx, StartJobInput{
 		DeviceID:            "prod-1",
 		Intent:              "emergency reprovision",
@@ -74,7 +71,6 @@ func TestStartJobMaintenanceModeGate(t *testing.T) {
 	}
 	_, _ = k.CancelJob(ctx, res2.Job.ID, "done")
 
-	// Enabling maintenance_mode on the device also allows disruptive leases.
 	dev, _ := dir.GetDevice(ctx, "prod-1")
 	dev.MaintenanceMode = true
 	dev.MaintenanceReason = "scheduled window"
@@ -125,7 +121,6 @@ func TestStartJobIdempotencyAndDrainAndTrace(t *testing.T) {
 		t.Fatalf("expected same job ID on idempotent retry, got %q vs %q", res1.Job.ID, res2.Job.ID)
 	}
 
-	// Drain mode rejects new leases.
 	k.SetDraining(true)
 	if !k.IsDraining() {
 		t.Fatalf("expected IsDraining() == true")
@@ -190,14 +185,12 @@ func TestReconcileOrphansAndCleanupSweeper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Mark flash-1 as flash_locked and persist it.
 	k1.mu.Lock()
 	k1.jobs[r2.Job.ID].FlashLock = true
 	k1.jobs[r2.Job.ID].FlashTaskURI = "/redfish/v1/TaskService/Tasks/99"
 	_ = k1.persistJobLocked(k1.jobs[r2.Job.ID])
 	k1.mu.Unlock()
 
-	// Simulate daemon restart with BMC temporarily unreachable -> orphan-1 gets cleanup_pending=true.
 	bmcDown := true
 	k2, err := NewKernel(KernelOptions{
 		JobsDir:   jobsDir,
@@ -235,7 +228,6 @@ func TestReconcileOrphansAndCleanupSweeper(t *testing.T) {
 		t.Fatalf("expected orphan-1 CleanupPending=true when BMC was unreachable")
 	}
 
-	// Bring BMC back online and run sweeper -> CleanupPending clears.
 	bmcDown = false
 	cleared := k2.SweepPendingCleanups(ctx)
 	if cleared != 1 {

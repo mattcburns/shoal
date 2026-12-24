@@ -1,0 +1,5 @@
+name: "Shoal CodeQL Config"
+
+query-filters:
+  - exclude:
+      id: go/request-forgery

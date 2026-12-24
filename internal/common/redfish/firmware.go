@@ -10,14 +10,16 @@ import (
 
 const maxFirmwareEntries = 200
 
-// ListFirmware returns installed firmware/software inventory from UpdateService.
 func (c *client) ListFirmware(_ context.Context) ([]FirmwareComponent, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
 	us, err := fetchOne[rfUpdateService](api, c.root.UpdateService.ODataID)
-	if err != nil || us == nil {
+	if err != nil {
+		return nil, fmt.Errorf("redfish: update service: %w", err)
+	}
+	if us == nil {
 		return nil, nil
 	}
 	items, err := fetchCollection[rfSoftwareInventory](api, us.FirmwareInventory.ODataID)
@@ -80,7 +82,6 @@ func keepFirmwareInventory(id, name string) bool {
 	if strings.Contains(blob, "available") || strings.Contains(blob, "previous") {
 		return false
 	}
-	// Dell lists both Current-* and Installed-* for the same image.
 	if strings.HasPrefix(idLower, "current-") {
 		return false
 	}

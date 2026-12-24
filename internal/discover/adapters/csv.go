@@ -9,15 +9,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// CSVAdapter maps known inventory column names.
 type CSVAdapter struct{}
 
-// Kind implements Adapter.
 func (CSVAdapter) Kind() string { return "csv" }
 
-// Parse maps csv_row keys (case-insensitive) into a partial asset.
 func (CSVAdapter) Parse(in models.RawAssetInput) (Partial, error) {
-	if strings.ToLower(in.Kind) != "csv" {
+	if !strings.EqualFold(in.Kind, "csv") {
 		return Partial{}, fmt.Errorf("adapters: kind %q not csv", in.Kind)
 	}
 	row := in.CSVRow

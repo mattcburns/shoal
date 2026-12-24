@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package prompts embeds versioned prompt and schema assets for Core AI.
 package prompts
 
 import (
@@ -18,7 +17,6 @@ import (
 //go:embed fewshot/failure_screen_ocr.v1.jsonl
 var fs embed.FS
 
-// Assets is the set of files used by reconcile and failure-screen OCR.
 type Assets struct {
 	SchemaNormalizationResult string
 	SchemaFailureScreenOCR    string
@@ -28,7 +26,6 @@ type Assets struct {
 	FailureScreenOCRFewShot   string
 }
 
-// Load reads embedded prompt files.
 func Load() (Assets, error) {
 	schema, err := fs.ReadFile("schemas/normalization_result.v1.json")
 	if err != nil {
@@ -64,13 +61,11 @@ func Load() (Assets, error) {
 	}, nil
 }
 
-// ScriptSchema returns the embedded Draft 2020-12 JSON Schema for script.v1.json.
 func ScriptSchema() string {
 	b, _ := fs.ReadFile("schemas/script.v1.json")
 	return string(b)
 }
 
-// BundleManifestSchema returns the embedded Draft 2020-12 JSON Schema for bundle_manifest.v1.json.
 func BundleManifestSchema() string {
 	b, _ := fs.ReadFile("schemas/bundle_manifest.v1.json")
 	return string(b)

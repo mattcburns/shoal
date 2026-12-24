@@ -12,18 +12,15 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// Memory is an in-process Store implementation for unit tests.
 type Memory struct {
 	mu      sync.RWMutex
 	devices map[string]models.DeviceIdentity
 }
 
-// NewMemory returns an empty in-memory directory store.
 func NewMemory() *Memory {
 	return &Memory{devices: map[string]models.DeviceIdentity{}}
 }
 
-// ListDevices implements Store.
 func (m *Memory) ListDevices(_ context.Context) ([]models.DeviceIdentity, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -35,7 +32,6 @@ func (m *Memory) ListDevices(_ context.Context) ([]models.DeviceIdentity, error)
 	return out, nil
 }
 
-// GetDevice implements Store.
 func (m *Memory) GetDevice(_ context.Context, id string) (models.DeviceIdentity, error) {
 	id = strings.TrimSpace(id)
 	m.mu.RLock()
@@ -47,7 +43,6 @@ func (m *Memory) GetDevice(_ context.Context, id string) (models.DeviceIdentity,
 	return d, nil
 }
 
-// UpsertDevice implements Store.
 func (m *Memory) UpsertDevice(_ context.Context, d models.DeviceIdentity) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -69,7 +64,6 @@ func (m *Memory) UpsertDevice(_ context.Context, d models.DeviceIdentity) (strin
 	return id, nil
 }
 
-// SetLifecycle implements Store.
 func (m *Memory) SetLifecycle(_ context.Context, deviceKey string, state models.LifecycleState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -83,7 +77,6 @@ func (m *Memory) SetLifecycle(_ context.Context, deviceKey string, state models.
 	return nil
 }
 
-// ResolveDeviceID implements Store.
 func (m *Memory) ResolveDeviceID(_ context.Context, key string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -94,7 +87,6 @@ func (m *Memory) ResolveDeviceID(_ context.Context, key string) (string, error) 
 	return id, nil
 }
 
-// DeleteDevice implements Store.
 func (m *Memory) DeleteDevice(_ context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	m.mu.Lock()

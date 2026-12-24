@@ -149,7 +149,8 @@ if [ "$INSTALL_SERVER" -eq 1 ]; then
   curl -fsSL "${BASE_URL}/shoal-live-SHA256SUMS" -o "${TMPDIR}/shoal-live-SHA256SUMS"
   verify_sha256 "shoal-live-image-amd64.tar.gz" "${TMPDIR}/shoal-live-SHA256SUMS"
 
-  rm -rf /var/lib/shoal/live-image/*
+  rm -rf /var/lib/shoal/live-image
+  mkdir -p /var/lib/shoal/live-image
   tar -C /var/lib/shoal/live-image -xzf "${TMPDIR}/shoal-live-image-amd64.tar.gz"
   chown -R shoal:shoal /var/lib/shoal
 

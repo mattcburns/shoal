@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package validate implements hand-rolled domain validation (no third-party schema lib).
-//
-// Only genuinely cross-domain validators live here: NormalizedAsset/FieldConfidence/
-// NormalizationResult/NormalizedEvent are consumed by internal/discover, internal/core/reconcile,
-// and internal/common/telemetry alike, so no single domain package owns them without
-// creating a dependency in the wrong direction. Domain-specific validators live in
-// internal/discover, internal/primitives, and internal/api.
 package validate
 
 import (
@@ -17,7 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redact"
 )
 
-// NormalizedAsset checks identity fields and that no password is present via JSON shape.
 func NormalizedAsset(a models.NormalizedAsset) error {
 	if strings.TrimSpace(a.Serial) == "" {
 		return fmt.Errorf("validate: asset serial is required")
@@ -25,8 +17,6 @@ func NormalizedAsset(a models.NormalizedAsset) error {
 	if strings.TrimSpace(a.BMCIP) == "" {
 		return fmt.Errorf("validate: asset bmc_ip is required")
 	}
-	// credential_ref may be empty only before secrets are stashed; allow empty here
-	// but reject path-like refs when set.
 	if a.CredentialRef != "" {
 		if strings.ContainsAny(a.CredentialRef, "/\\") {
 			return fmt.Errorf("validate: invalid credential_ref")
@@ -35,7 +25,6 @@ func NormalizedAsset(a models.NormalizedAsset) error {
 	return nil
 }
 
-// FieldConfidence checks confidence bounds and AI evidence rules.
 func FieldConfidence(fc models.FieldConfidence) error {
 	if strings.TrimSpace(fc.Field) == "" {
 		return fmt.Errorf("validate: confidence field name is required")
@@ -53,7 +42,6 @@ func FieldConfidence(fc models.FieldConfidence) error {
 	return nil
 }
 
-// NormalizationResult validates asset + confidences.
 func NormalizationResult(r models.NormalizationResult) error {
 	if err := NormalizedAsset(r.Asset); err != nil {
 		return err
@@ -66,7 +54,6 @@ func NormalizationResult(r models.NormalizationResult) error {
 	return nil
 }
 
-// NormalizedEvent requires DeviceID and a message.
 func NormalizedEvent(e models.NormalizedEvent) error {
 	if strings.TrimSpace(e.DeviceID) == "" {
 		return fmt.Errorf("validate: event device_id is required")

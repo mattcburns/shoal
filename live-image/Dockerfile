@@ -6,7 +6,7 @@
 #                           crun, udev, nvme-cli, and shoal-agent
 #   - slim:                 fast-boot initramfs only (busybox-static + shoal-agent)
 
-FROM golang:1.24-bookworm AS agent-build
+FROM golang:1.26-bookworm AS agent-build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd ./cmd
@@ -46,10 +46,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 
 COPY --from=agent-build /out/shoal-agent /usr/local/bin/shoal-agent
-RUN chmod 0755 /usr/local/bin/shoal-agent
-
-# Configure podman for tmpfs/overlayfs live-ISO execution (no nested overlayfs issues).
-RUN mkdir -p /etc/containers /run/containers/storage /run/containers/runroot /mnt/cdrom /mnt/seed /shoal/work
+RUN chmod 0755 /usr/local/bin/shoal-agent \
+    && mkdir -p /etc/containers /run/containers/storage /run/containers/runroot /mnt/cdrom /mnt/seed /shoal/work
 COPY live-image/storage.conf /etc/containers/storage.conf
 
 FROM debian:bookworm-slim AS iso-build

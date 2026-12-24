@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package bundle implements Shoal's canonical unextracted .tar.gz content
-// bundles (scripts + guidance), SemVer-ordered Layer 1 in-memory overlay index,
-// strict SHA-256 + secret-leak validation, and peer HTTP / URL import & export.
 package bundle
 
 import (
@@ -16,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path"
@@ -35,7 +33,7 @@ import (
 const (
 	SchemaURI      = "shoal://schemas/bundle_manifest.v1.json"
 	SchemaVersion  = 1
-	maxBundleBytes = 32 << 20 // 32 MiB cap for in-RAM text bundles
+	maxBundleBytes = 32 << 20
 )
 
 var (
@@ -44,10 +42,9 @@ var (
 	ErrIncompatible = errors.New("bundle incompatible with this shoal version")
 
 	bundleSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,63}$`)
-	semverRe     = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+].*)?$`)
+	semverRe     = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$`)
 )
 
-// Manifest is the root manifest.json inside every Shoal .tar.gz bundle.
 type Manifest struct {
 	Schema          string          `json:"$schema,omitempty"`
 	SchemaVersion   int             `json:"schema_version"`
@@ -59,16 +56,14 @@ type Manifest struct {
 	Entries         []ManifestEntry `json:"entries"`
 }
 
-// ManifestEntry records one script or guidance item and its SHA-256 digest.
 type ManifestEntry struct {
-	Kind    string `json:"kind"` // script | quirk | runbook
+	Kind    string `json:"kind"`
 	ID      string `json:"id"`
 	Version string `json:"version"`
 	Path    string `json:"path"`
 	SHA256  string `json:"sha256"`
 }
 
-// Info describes an installed unextracted bundle in $SHOAL_DATA_DIR/bundles/.
 type Info struct {
 	ID            string    `json:"id"`
 	Version       string    `json:"version"`
@@ -80,7 +75,6 @@ type Info struct {
 	Description   string    `json:"description,omitempty"`
 }
 
-// ExportOptions configures bundle export.
 type ExportOptions struct {
 	ID          string
 	Version     string
@@ -105,8 +99,6 @@ type guidanceEntry struct {
 	version string
 }
 
-// Store manages unextracted immutable *.tar.gz bundles under dir and serves a
-// deterministic SemVer-ordered Layer 1 RAM overlay for scripts and guidance.
 type Store struct {
 	dir          string
 	shoalVersion string
@@ -114,19 +106,16 @@ type Store struct {
 	guidance     *guidance.Store
 	httpClient   *http.Client
 
-	mu      sync.RWMutex
-	bundles map[string]*loadedBundle // ref ("<id>@<version>") -> loadedBundle
-	// Precomputed Layer 1 overlays:
+	mu              sync.RWMutex
+	bundles         map[string]*loadedBundle
 	scriptOverlay   map[string]script.Package
 	guidanceOverlay map[string]guidance.Entry
 }
 
-// NewStore opens or creates an unextracted bundle store under dir and indexes
-// all existing *.tar.gz archives into memory.
 func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidance.Store) (*Store, error) {
 	dir = strings.TrimSpace(dir)
 	if dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, fmt.Errorf("bundle store: mkdir %s: %w", dir, err)
 		}
 	}
@@ -152,34 +141,26 @@ func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidan
 	return st, nil
 }
 
-// Schema returns the embedded Draft 2020-12 JSON Schema for bundle_manifest.v1.json.
 func (s *Store) Schema() string {
 	return prompts.BundleManifestSchema()
 }
 
-// ScriptsOverlay returns the merged Layer 1 script packages from all installed bundles.
 func (s *Store) ScriptsOverlay() map[string]script.Package {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make(map[string]script.Package, len(s.scriptOverlay))
-	for k, v := range s.scriptOverlay {
-		out[k] = v
-	}
+	maps.Copy(out, s.scriptOverlay)
 	return out
 }
 
-// GuidanceOverlay returns the merged Layer 1 guidance entries from all installed bundles.
 func (s *Store) GuidanceOverlay() map[string]guidance.Entry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make(map[string]guidance.Entry, len(s.guidanceOverlay))
-	for k, v := range s.guidanceOverlay {
-		out[k] = v
-	}
+	maps.Copy(out, s.guidanceOverlay)
 	return out
 }
 
-// List returns metadata for all installed unextracted bundles.
 func (s *Store) List() []Info {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -196,8 +177,6 @@ func (s *Store) List() []Info {
 	return out
 }
 
-// Export builds a canonical .tar.gz bundle in memory from the current scripts and
-// guidance stores (optionally filtered by tags) and validates no secrets leak.
 func (s *Store) Export(opts ExportOptions) ([]byte, Manifest, error) {
 	id := strings.TrimSpace(opts.ID)
 	if id == "" {
@@ -224,7 +203,6 @@ func (s *Store) Export(opts ExportOptions) ([]byte, Manifest, error) {
 
 	if s.scripts != nil {
 		for _, pkg := range s.scripts.ListPackages() {
-			// Skip unmodified Layer 0 builtins on default export unless explicitly matched by tags.
 			if pkg.Layer == script.LayerBuiltin && len(opts.Tags) == 0 {
 				continue
 			}
@@ -320,8 +298,6 @@ func (s *Store) Export(opts ExportOptions) ([]byte, Manifest, error) {
 	return buf.Bytes(), manifest, nil
 }
 
-// Import validates a .tar.gz bundle entirely in memory and atomically installs it
-// unextracted into $SHOAL_DATA_DIR/bundles/<id>@<version>.tar.gz.
 func (s *Store) Import(rawTarGz []byte) (Info, error) {
 	if len(rawTarGz) == 0 {
 		return Info{}, fmt.Errorf("%w: empty bundle payload", ErrValidation)
@@ -367,16 +343,14 @@ func (s *Store) Import(rawTarGz []byte) (Info, error) {
 	return loaded.info, nil
 }
 
-// ImportURL fetches a .tar.gz bundle over HTTP(S) (e.g. peer /v1/agent/bundles/export
-// or an S3/GitHub Release URL) and imports it atomically.
 func (s *Store) ImportURL(ctx context.Context, rawURL, bearerToken string) (Info, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return Info{}, fmt.Errorf("%w: bundle url must use http:// or https://", ErrValidation)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
 	if err != nil {
-		return Info{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return Info{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	if strings.TrimSpace(bearerToken) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(bearerToken))
@@ -385,7 +359,7 @@ func (s *Store) ImportURL(ctx context.Context, rawURL, bearerToken string) (Info
 	if err != nil {
 		return Info{}, fmt.Errorf("bundle fetch %s: %w", rawURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return Info{}, fmt.Errorf("bundle fetch %s returned HTTP %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(msg)))
@@ -400,7 +374,6 @@ func (s *Store) ImportURL(ctx context.Context, rawURL, bearerToken string) (Info
 	return s.Import(data)
 }
 
-// Remove deletes an installed bundle by exact ref ("<id>@<version>") or all versions of "<id>".
 func (s *Store) Remove(ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -453,9 +426,9 @@ func (s *Store) loadAll() {
 func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 	gr, err := gzip.NewReader(bytes.NewReader(rawTarGz))
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid gzip: %v", ErrValidation, err)
+		return nil, fmt.Errorf("%w: invalid gzip: %w", ErrValidation, err)
 	}
-	defer gr.Close()
+	defer func() { _ = gr.Close() }()
 
 	tr := tar.NewReader(gr)
 	files := make(map[string][]byte)
@@ -466,7 +439,7 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: corrupt tar: %v", ErrValidation, err)
+			return nil, fmt.Errorf("%w: corrupt tar: %w", ErrValidation, err)
 		}
 		if hdr.Typeflag == tar.TypeDir {
 			continue
@@ -477,7 +450,7 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 		}
 		data, err := io.ReadAll(io.LimitReader(tr, maxBundleBytes))
 		if err != nil {
-			return nil, fmt.Errorf("%w: read %s: %v", ErrValidation, name, err)
+			return nil, fmt.Errorf("%w: read %s: %w", ErrValidation, name, err)
 		}
 		totalBytes += int64(len(data))
 		if totalBytes > maxBundleBytes {
@@ -494,7 +467,7 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 	dec := json.NewDecoder(bytes.NewReader(manifestRaw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("%w: invalid manifest.json: %v", ErrValidation, err)
+		return nil, fmt.Errorf("%w: invalid manifest.json: %w", ErrValidation, err)
 	}
 	if m.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("%w: unsupported schema_version %d", ErrIncompatible, m.SchemaVersion)
@@ -524,13 +497,13 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 		case "script":
 			sc, err := script.ParseStrict(raw)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %s: %v", ErrValidation, ent.Path, err)
+				return nil, fmt.Errorf("%w: %s: %w", ErrValidation, ent.Path, err)
 			}
 			prefix := path.Dir(ent.Path) + "/files/"
 			compFiles := make(map[string]string)
 			for fp, content := range files {
-				if strings.HasPrefix(fp, prefix) {
-					rel := "files/" + strings.TrimPrefix(fp, prefix)
+				if after, ok0 := strings.CutPrefix(fp, prefix); ok0 {
+					rel := "files/" + after
 					compFiles[rel] = string(content)
 				}
 			}
@@ -555,7 +528,7 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 			}
 			ge, err := guidance.ParseMarkdown(text)
 			if err != nil {
-				return nil, fmt.Errorf("%w: parse guidance %s: %v", ErrValidation, ent.Path, err)
+				return nil, fmt.Errorf("%w: parse guidance %s: %w", ErrValidation, ent.Path, err)
 			}
 			if ge.ID == "" {
 				ge.ID = ent.ID
@@ -588,9 +561,6 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 	}, nil
 }
 
-// rebuildOverlayLocked computes the deterministic Layer 1 RAM overlay across all
-// installed bundles: for each bundle ID only its highest SemVer version is active;
-// across distinct bundle IDs, highest entry SemVer wins (tie-break: exported_at, bundle.id).
 func (s *Store) rebuildOverlayLocked() {
 	latestByID := make(map[string]*loadedBundle)
 	for _, b := range s.bundles {
@@ -615,7 +585,7 @@ func (s *Store) rebuildOverlayLocked() {
 	}
 
 	bestScripts := make(map[string]scriptCand)
-	bestGuid := make(map[string]guidCand)
+	bestGUID := make(map[string]guidCand)
 
 	for _, b := range latestByID {
 		for id, se := range b.scripts {
@@ -626,8 +596,8 @@ func (s *Store) rebuildOverlayLocked() {
 		}
 		for id, ge := range b.guidance {
 			c := guidCand{entry: ge.entry, version: ge.version, exportedAt: b.info.ExportedAt, bundleID: b.info.ID}
-			if cur, ok := bestGuid[id]; !ok || beats(c.version, c.exportedAt, c.bundleID, cur.version, cur.exportedAt, cur.bundleID) {
-				bestGuid[id] = c
+			if cur, ok := bestGUID[id]; !ok || beats(c.version, c.exportedAt, c.bundleID, cur.version, cur.exportedAt, cur.bundleID) {
+				bestGUID[id] = c
 			}
 		}
 	}
@@ -636,8 +606,8 @@ func (s *Store) rebuildOverlayLocked() {
 	for id, c := range bestScripts {
 		s.scriptOverlay[id] = c.pkg
 	}
-	s.guidanceOverlay = make(map[string]guidance.Entry, len(bestGuid))
-	for id, c := range bestGuid {
+	s.guidanceOverlay = make(map[string]guidance.Entry, len(bestGUID))
+	for id, c := range bestGUID {
 		s.guidanceOverlay[id] = c.entry
 	}
 }
@@ -655,7 +625,7 @@ func beats(verA string, expA time.Time, idA, verB string, expB time.Time, idB st
 func compareSemVer(a, b string) int {
 	pa := parseSemVer(a)
 	pb := parseSemVer(b)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if pa[i] != pb[i] {
 			if pa[i] < pb[i] {
 				return -1
@@ -672,9 +642,9 @@ func parseSemVer(v string) [3]int {
 		return [3]int{}
 	}
 	maj, _ := strconv.Atoi(m[1])
-	min, _ := strconv.Atoi(m[2])
+	minor, _ := strconv.Atoi(m[2])
 	pat, _ := strconv.Atoi(m[3])
-	return [3]int{maj, min, pat}
+	return [3]int{maj, minor, pat}
 }
 
 func sha256Hex(b []byte) string {

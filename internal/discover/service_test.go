@@ -5,7 +5,6 @@ package discover_test
 import (
 	"context"
 	"encoding/base64"
-	"io"
 	"log/slog"
 	"testing"
 
@@ -21,7 +20,7 @@ import (
 func TestIngestDeterministic(t *testing.T) {
 	dir := directory.NewMemory()
 	sec := secrets.NewMemory()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	svc := discover.New(log, nil, sec, dir)
 	got, err := svc.Ingest(context.Background(), models.RawAssetInput{
 		Kind: "redfish_json",
@@ -112,7 +111,7 @@ func TestIngestAIFallback(t *testing.T) {
 
 func TestIngestPhotoOCR(t *testing.T) {
 	fake := &ai.Fake{
-		VisionFn: func(req ai.VisionRequest) (ai.CompletionResponse, error) {
+		VisionFn: func(_ ai.VisionRequest) (ai.CompletionResponse, error) {
 			return ai.CompletionResponse{
 				Content: "SERIAL: P1\nVENDOR: V\nMODEL: M",
 				Model:   "deepseek-ocr",

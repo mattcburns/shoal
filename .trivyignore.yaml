@@ -1,0 +1,5 @@
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - live-image/Dockerfile
+    statement: live-image/Dockerfile targets FROM scratch as an artifact-export stage and is never executed as a container.

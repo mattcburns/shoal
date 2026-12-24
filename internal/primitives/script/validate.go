@@ -18,36 +18,36 @@ import (
 var (
 	slugRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,63}$`)
 	stepIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	semverRe   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$`)
+	semverRe   = regexp.MustCompile(`^\d+\.\d+\.\d+([+-][0-9A-Za-z.-]+)?$`)
 	templateRe = regexp.MustCompile(`\{\{\s*(param|var|secret)\.([a-zA-Z0-9_.-]+)\s*\}\}`)
 )
 
 var allowedPrimitives = map[string]bool{
-	"redfish.map":         true,
-	"redfish.request":     true,
-	"redfish.power":       true,
-	"redfish.wait-task":   true,
-	"blob.put":            true,
-	"blob.fetch":          true,
-	"blob.pull-oci":       true,
-	"blob.expose":         true,
-	"media.compose-iso":   true,
-	"media.insert":        true,
-	"media.eject":         true,
-	"console.read":        true,
-	"console.expect":      true,
-	"console.send":        true,
-	"console.screenshot":  true,
-	"guest.boot-live":     true,
-	"guest.exec":          true,
-	"guest.stream-image":  true,
-	"guest.put-file":      true,
-	"guest.get-file":      true,
-	"verify.bmc-hygiene":  true,
-	"verify.redfish":      true,
-	"verify.inband":       true,
+	"redfish.map":          true,
+	"redfish.request":      true,
+	"redfish.power":        true,
+	"redfish.wait-task":    true,
+	"blob.put":             true,
+	"blob.fetch":           true,
+	"blob.pull-oci":        true,
+	"blob.expose":          true,
+	"media.compose-iso":    true,
+	"media.insert":         true,
+	"media.eject":          true,
+	"console.read":         true,
+	"console.expect":       true,
+	"console.send":         true,
+	"console.screenshot":   true,
+	"guest.boot-live":      true,
+	"guest.exec":           true,
+	"guest.stream-image":   true,
+	"guest.put-file":       true,
+	"guest.get-file":       true,
+	"verify.bmc-hygiene":   true,
+	"verify.redfish":       true,
+	"verify.inband":        true,
 	"verify.boot-evidence": true,
-	"verify.all-oob":      true,
+	"verify.all-oob":       true,
 }
 
 var disruptivePrimitives = map[string]bool{
@@ -64,7 +64,6 @@ var destructivePrimitives = map[string]bool{
 	"guest.stream-image": true,
 }
 
-// ParseStrict decodes script.json rejecting unknown fields (Layer 1 structural check).
 func ParseStrict(raw []byte) (Script, error) {
 	var s Script
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -75,8 +74,6 @@ func ParseStrict(raw []byte) (Script, error) {
 	return s, nil
 }
 
-// Validate runs Layer 2 pure-Go semantic, DAG, companion-file, capability, and
-// secret-leak validation on a Script Package.
 func Validate(pkg Package) []string {
 	var errs []string
 	s := pkg.Script
@@ -103,7 +100,6 @@ func Validate(pkg Package) []string {
 		errs = append(errs, "steps must contain at least one step")
 	}
 
-	// Validate parameter declarations.
 	for name, spec := range s.Params {
 		if spec.Type != "" && spec.Type != "string" && spec.Type != "integer" && spec.Type != "boolean" {
 			errs = append(errs, fmt.Sprintf("param %q has invalid type %q", name, spec.Type))
@@ -115,7 +111,6 @@ func Validate(pkg Package) []string {
 		}
 	}
 
-	// Validate companion files paths (no traversal, must live under files/) and optional SHA-256.
 	for rel, content := range pkg.Files {
 		if !isSafeCompanionPath(rel) {
 			errs = append(errs, fmt.Sprintf("companion file %q must be a clean relative path under files/", rel))
@@ -128,7 +123,6 @@ func Validate(pkg Package) []string {
 				errs = append(errs, fmt.Sprintf("companion file %q sha256 mismatch: got %s want %s", rel, gotHex, wantHex))
 			}
 		}
-		// Check template references inside companion files too.
 		errs = append(errs, checkTemplateRefs(rel, content, s.Params, nil, true)...)
 	}
 
@@ -163,10 +157,8 @@ func Validate(pkg Package) []string {
 			hasHygiene = true
 		}
 
-		// Inspect step.With for template refs, companion file refs, and raw secrets.
 		errs = append(errs, inspectWithMap(loc, st.With, s.Params, definedVars, pkg.Files)...)
 
-		// Register variables produced by this step for subsequent steps.
 		for varName, expr := range st.Register {
 			if strings.TrimSpace(varName) == "" {
 				errs = append(errs, fmt.Sprintf("%s: register variable name cannot be empty", loc))
@@ -211,7 +203,6 @@ func inspectWithMap(loc string, m map[string]any, params map[string]ParamSpec, d
 	walk = func(key string, v any) {
 		switch x := v.(type) {
 		case string:
-			// Companion file path check when key == "file".
 			if key == "file" {
 				if !isSafeCompanionPath(x) {
 					errs = append(errs, fmt.Sprintf("%s: file reference %q must be under files/", loc, x))
@@ -219,7 +210,6 @@ func inspectWithMap(loc string, m map[string]any, params map[string]ParamSpec, d
 					errs = append(errs, fmt.Sprintf("%s: companion file %q not found in script package", loc, x))
 				}
 			}
-			// Secret leak check: disallow literal non-template values under sensitive keys.
 			if key != "" && redact.IsSensitiveKey(key) && strings.TrimSpace(x) != "" && !templateRe.MatchString(x) {
 				errs = append(errs, fmt.Sprintf("%s: sensitive key %q contains a literal value; use {{secret.*}} or a secret {{param.*}}", loc, key))
 			}
@@ -254,7 +244,6 @@ func checkTemplateRefs(loc, text string, params map[string]ParamSpec, definedVar
 				errs = append(errs, fmt.Sprintf("%s: references {{var.%s}} before any prior step registers it", loc, name))
 			}
 		case "secret":
-			// Resolved from RAM secret store at runtime; allowed anywhere.
 		}
 	}
 	return errs

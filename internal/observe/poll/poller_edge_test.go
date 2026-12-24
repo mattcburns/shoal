@@ -31,7 +31,6 @@ func TestPollOnceAppendsEdgeEventsToEventLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Transition power state Off -> On and poll again.
 	fake.Systems[0].PowerState = "On"
 	if _, err := p.PollOnce(ctx, tgt); err != nil {
 		t.Fatal(err)

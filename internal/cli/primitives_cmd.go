@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -35,24 +36,25 @@ type primClient struct {
 	errOut  io.Writer
 }
 
-func addCommonPrimFlags(fs *flag.FlagSet) (*string, *string, *bool) {
+func addCommonPrimFlags(fs *flag.FlagSet) (apiURL, token *string) {
 	defURL := strings.TrimSpace(os.Getenv("SHOAL_API_URL"))
 	if defURL == "" {
 		addr := strings.TrimSpace(os.Getenv("SHOAL_HTTP_ADDR"))
-		if addr == "" {
+		switch {
+		case addr == "":
 			defURL = "http://localhost:8088"
-		} else if strings.HasPrefix(addr, ":") {
+		case strings.HasPrefix(addr, ":"):
 			defURL = "http://localhost" + addr
-		} else if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		case strings.HasPrefix(addr, "http://"), strings.HasPrefix(addr, "https://"):
 			defURL = addr
-		} else {
+		default:
 			defURL = "http://" + addr
 		}
 	}
-	apiURL := fs.String("api", defURL, "Shoal daemon base URL (or SHOAL_API_URL)")
-	token := fs.String("token", os.Getenv("SHOAL_API_TOKEN"), "API Bearer token (or SHOAL_API_TOKEN)")
-	asJSON := fs.Bool("json", true, "emit structured JSON output")
-	return apiURL, token, asJSON
+	apiURL = fs.String("api", defURL, "Shoal daemon base URL (or SHOAL_API_URL)")
+	token = fs.String("token", os.Getenv("SHOAL_API_TOKEN"), "API Bearer token (or SHOAL_API_TOKEN)")
+	_ = fs.Bool("json", true, "emit structured JSON output")
+	return apiURL, token
 }
 
 func newPrimClient(baseURL, token string, timeout time.Duration) *primClient {
@@ -73,14 +75,14 @@ func (c *primClient) doJSON(method, path string, reqBody any) int {
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			fmt.Fprintf(c.errOut, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+			_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
 			return 2
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, c.baseURL+path, bodyReader)
+	req, err := http.NewRequestWithContext(context.Background(), method, c.baseURL+path, bodyReader)
 	if err != nil {
-		fmt.Fprintf(c.errOut, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+		_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
 		return 2
 	}
 	req.Header.Set("Accept", "application/json")
@@ -93,17 +95,17 @@ func (c *primClient) doJSON(method, path string, reqBody any) int {
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		fmt.Fprintf(c.errOut, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
+		_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
 			fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
 		return 6
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		var pretty bytes.Buffer
 		if json.Indent(&pretty, bytes.TrimSpace(respBytes), "", "  ") == nil {
-			fmt.Fprintln(c.out, pretty.String())
+			_, _ = fmt.Fprintln(c.out, pretty.String())
 		} else {
 			_, _ = c.out.Write(respBytes)
 		}
@@ -111,7 +113,7 @@ func (c *primClient) doJSON(method, path string, reqBody any) int {
 	}
 
 	_, _ = c.errOut.Write(bytes.TrimSpace(respBytes))
-	fmt.Fprintln(c.errOut)
+	_, _ = fmt.Fprintln(c.errOut)
 	return mapStatusToExitCode(resp.StatusCode)
 }
 
@@ -132,7 +134,6 @@ func mapStatusToExitCode(status int) int {
 	}
 }
 
-// cmdPrimitives works both offline (built-in catalog) and against shoal serve.
 func cmdPrimitives(args []string) int {
 	sub := "list"
 	rest := args
@@ -169,7 +170,6 @@ func cmdPrimitives(args []string) int {
 		fs.SetOutput(os.Stderr)
 		nameFlag := fs.String("name", "", "primitive name (e.g. media.compose-iso)")
 		_ = fs.Bool("json", true, "emit JSON")
-		// Allow positional name before or after flags.
 		var posName string
 		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 			posName = rest[0]
@@ -210,7 +210,7 @@ func cmdAgentJob(args []string) int {
 	case "start":
 		fs := flag.NewFlagSet("job start", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		device := fs.String("device", "", "device ID, serial, or hostname")
 		intent := fs.String("intent", "", "customer request / goal")
 		bmcURL := fs.String("bmc-url", "", "optional BMC URL override")
@@ -245,7 +245,7 @@ func cmdAgentJob(args []string) int {
 	case "status":
 		fs := flag.NewFlagSet("job status", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -256,7 +256,7 @@ func cmdAgentJob(args []string) int {
 	case "list":
 		fs := flag.NewFlagSet("job list", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		dev := fs.String("device", "", "optional device ID filter")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -271,7 +271,7 @@ func cmdAgentJob(args []string) int {
 	case "complete":
 		fs := flag.NewFlagSet("job complete", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		summary := fs.String("summary", "completed", "completion summary")
 		holdRescue := fs.Bool("hold-rescue", false, "keep VirtualISO mounted in rescue mode")
@@ -287,7 +287,7 @@ func cmdAgentJob(args []string) int {
 	case "cancel":
 		fs := flag.NewFlagSet("job cancel", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		reason := fs.String("reason", "canceled via CLI", "cancellation reason")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -313,7 +313,7 @@ func cmdEvents(args []string) int {
 	case "since":
 		fs := flag.NewFlagSet("events since", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "filter by job ID")
 		devID := fs.String("device", "", "filter by device ID")
 		afterSeq := fs.Uint64("after-seq", 0, "return events with seq > after-seq")
@@ -340,7 +340,7 @@ func cmdEvents(args []string) int {
 	case "wait":
 		fs := flag.NewFlagSet("events wait", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "filter by job ID")
 		devID := fs.String("device", "", "filter by device ID")
 		afterSeq := fs.Uint64("after-seq", 0, "return events after sequence")
@@ -371,7 +371,7 @@ func cmdEvents(args []string) int {
 	case "history":
 		fs := flag.NewFlagSet("events history", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		devID := fs.String("device", "", "device ID")
 		jobID := fs.String("job", "", "optional job ID")
 		since := fs.String("since", "", "duration (e.g. 24h) or RFC3339 timestamp")
@@ -412,7 +412,7 @@ func cmdPlan(args []string) int {
 	case "set":
 		fs := flag.NewFlagSet("plan set", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		tasksJSON := fs.String("tasks-json", "", "JSON array of plan tasks")
 		rationale := fs.String("rationale", "", "reason for initial plan or replan")
@@ -433,7 +433,7 @@ func cmdPlan(args []string) int {
 	case "checkpoint":
 		fs := flag.NewFlagSet("plan checkpoint", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		taskID := fs.String("task", "", "task ID")
 		status := fs.String("status", "", "pending | in_progress | done | failed | skipped")
@@ -451,7 +451,7 @@ func cmdPlan(args []string) int {
 	case "pause", "pause-for-approval":
 		fs := flag.NewFlagSet("plan pause", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		prompt := fs.String("prompt", "", "question for human operator")
 		detected := fs.String("detected-state", "", "summary of unexpected hardware/disk state")
@@ -472,14 +472,14 @@ func cmdPlan(args []string) int {
 
 func cmdRedfish(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
 		return 2
 	}
 	switch args[0] {
 	case "map":
 		fs := flag.NewFlagSet("redfish map", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -490,7 +490,7 @@ func cmdRedfish(args []string) int {
 	case "request":
 		fs := flag.NewFlagSet("redfish request", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		method := fs.String("method", "GET", "HTTP method (GET, POST, PATCH, DELETE)")
 		rfPath := fs.String("path", "", "Redfish URI path starting with /redfish/")
@@ -498,7 +498,6 @@ func cmdRedfish(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		// Also accept positional <METHOD> <PATH> if flags omitted.
 		rem := fs.Args()
 		if *rfPath == "" && len(rem) >= 2 {
 			*method = rem[0]
@@ -524,7 +523,7 @@ func cmdRedfish(args []string) int {
 	case "wait-task":
 		fs := flag.NewFlagSet("redfish wait-task", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		taskURI := fs.String("task-uri", "", "Redfish Task URI (/redfish/v1/TaskService/Tasks/...)")
 		bmcReboot := fs.Bool("bmc-reboot-expected", false, "tolerate transient BMC HTTP drops during BMC self-reset")
@@ -542,8 +541,30 @@ func cmdRedfish(args []string) int {
 			"timeout":             timeout.String(),
 		})
 
+	case "rotate-password":
+		fs := flag.NewFlagSet("redfish rotate-password", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		generate := fs.Bool("generate", false, "generate a random BMC password")
+		fromSecret := fs.String("from-secret", "", "ephemeral secret blob ID containing the new password")
+		username := fs.String("username", "", "optional BMC account username override")
+		accountURI := fs.String("account-uri", "", "optional explicit Redfish Account URI")
+		length := fs.Int("length", 24, "generated password length (16-64)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/rotate-password", map[string]any{
+			"generate":         *generate,
+			"from_secret_blob": *fromSecret,
+			"username":         *username,
+			"account_uri":      *accountURI,
+			"length":           *length,
+		})
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
 		return 2
 	}
 }
@@ -557,7 +578,7 @@ func cmdBlob(args []string) int {
 	case "list":
 		fs := flag.NewFlagSet("blob list", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -567,7 +588,7 @@ func cmdBlob(args []string) int {
 	case "put":
 		fs := flag.NewFlagSet("blob put", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		name := fs.String("name", "", "filename")
 		dataStr := fs.String("data", "", "inline text payload")
@@ -607,7 +628,7 @@ func cmdBlob(args []string) int {
 	case "fetch":
 		fs := flag.NewFlagSet("blob fetch", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "optional job ID")
 		source := fs.String("source", "", "local SHOAL_ISO_DIR filename or http(s):// URL")
 		sha := fs.String("sha256", "", "optional expected SHA-256 hex digest")
@@ -629,7 +650,7 @@ func cmdBlob(args []string) int {
 	case "pull-oci":
 		fs := flag.NewFlagSet("blob pull-oci", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "optional job ID")
 		img := fs.String("image", "", "OCI image reference")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -647,7 +668,7 @@ func cmdBlob(args []string) int {
 	case "inspect-iso":
 		fs := flag.NewFlagSet("blob inspect-iso", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		blobID := fs.String("blob", "", "blob ID")
 		readPath := fs.String("read-path", "", "optional path inside ISO to read as text (e.g. efi/boot/boot.cfg)")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -666,7 +687,7 @@ func cmdBlob(args []string) int {
 	case "expose":
 		fs := flag.NewFlagSet("blob expose", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		blobID := fs.String("blob", "", "blob ID")
 		name := fs.String("name", "", "optional filename in URL")
@@ -683,7 +704,7 @@ func cmdBlob(args []string) int {
 	case "evict":
 		fs := flag.NewFlagSet("blob evict", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		blobID := fs.String("blob", "", "blob ID to evict from CAS cache")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -709,7 +730,7 @@ func cmdMedia(args []string) int {
 	case "compose-iso":
 		fs := flag.NewFlagSet("media compose-iso", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		base := fs.String("base", "empty", "shoal-live | empty | <blob_id>")
 		label := fs.String("label", "", "optional ISO9660 Volume ID")
@@ -744,7 +765,7 @@ func cmdMedia(args []string) int {
 	case "insert":
 		fs := flag.NewFlagSet("media insert", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		mediaURL := fs.String("url", "", "BMC-reachable ISO URL")
 		bootOnce := fs.Bool("boot-once", true, "also set one-time CD boot override")
@@ -763,7 +784,7 @@ func cmdMedia(args []string) int {
 	case "eject":
 		fs := flag.NewFlagSet("media eject", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -786,7 +807,7 @@ func cmdConsole(args []string) int {
 	case "read":
 		fs := flag.NewFlagSet("console read", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		sinceOff := fs.Int("since-offset", 0, "byte offset from prior NextOffset")
 		tailLines := fs.Int("tail", 0, "tail last N lines (when since-offset is 0)")
@@ -808,7 +829,7 @@ func cmdConsole(args []string) int {
 	case "expect":
 		fs := flag.NewFlagSet("console expect", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		var patterns repeatFlag
 		var errPatterns repeatFlag
@@ -836,7 +857,7 @@ func cmdConsole(args []string) int {
 	case "send":
 		fs := flag.NewFlagSet("console send", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		text := fs.String("text", "", "raw text to write over SOL")
 		key := fs.String("key", "", "named key (ENTER, ESC, TAB, F1..F12, UP, DOWN, CTRL_C, CTRL_ALT_DEL)")
@@ -854,7 +875,7 @@ func cmdConsole(args []string) int {
 	case "screenshot":
 		fs := flag.NewFlagSet("console screenshot", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		kind := fs.String("kind", "current", "current | last_crash")
 		runOCR := fs.Bool("ocr", false, "run vision OCR analysis on captured frame")
@@ -882,7 +903,7 @@ func cmdGuest(args []string) int {
 	case "boot-live":
 		fs := flag.NewFlagSet("guest boot-live", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
 		timeout := fs.Duration("timeout", 5*time.Minute, "boot wait timeout")
@@ -906,7 +927,7 @@ func cmdGuest(args []string) int {
 	case "exec":
 		fs := flag.NewFlagSet("guest exec", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		container := fs.String("container", "", "optional OCI .tar path inside guest (e.g. /cdrom/oci/tool.tar)")
 		fwFlash := fs.Bool("firmware-flash", false, "engage anti-bricking flash_lock while command runs")
@@ -949,7 +970,7 @@ func cmdGuest(args []string) int {
 	case "stream-image":
 		fs := flag.NewFlagSet("guest stream-image", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		src := fs.String("src", "", "source image path in guest (e.g. /cdrom/images/os.raw.gz)")
 		dst := fs.String("dst", "", "target block device in guest (e.g. /dev/nvme0n1)")
@@ -973,7 +994,7 @@ func cmdGuest(args []string) int {
 	case "put-file":
 		fs := flag.NewFlagSet("guest put-file", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		dstPath := fs.String("path", "", "destination path in guest")
 		dataStr := fs.String("data", "", "inline text payload")
@@ -1010,14 +1031,14 @@ func cmdGuest(args []string) int {
 				Method:        "put_file",
 				Path:          *dstPath,
 				ContentBase64: base64.StdEncoding.EncodeToString(raw),
-				Mode:          uint32(*mode),
+				Mode:          uint32(*mode & 0xffffffff),
 			},
 		})
 
 	case "get-file":
 		fs := flag.NewFlagSet("guest get-file", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		srcPath := fs.String("path", "", "file path in guest")
 		maxBytes := fs.Int64("max-bytes", 128<<10, "maximum bytes to read")
@@ -1068,7 +1089,7 @@ func cmdVerify(args []string) int {
 	case "bmc-hygiene":
 		fs := flag.NewFlagSet("verify bmc-hygiene", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -1079,7 +1100,7 @@ func cmdVerify(args []string) int {
 	case "redfish":
 		fs := flag.NewFlagSet("verify redfish", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		rfPath := fs.String("path", "", "Redfish URI path")
 		var expects repeatFlag
@@ -1105,7 +1126,7 @@ func cmdVerify(args []string) int {
 	case "inband":
 		fs := flag.NewFlagSet("verify inband", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		checksJSON := fs.String("checks-json", "", "JSON array of InbandCheckSpec objects")
 		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
@@ -1138,7 +1159,7 @@ func cmdVerify(args []string) int {
 	case "boot-evidence":
 		fs := flag.NewFlagSet("verify boot-evidence", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		scheme := fs.String("scheme", "", "verifier scheme (oob.sol default, or oob.kvm when -kvm-ocr is set)")
 		solPat := fs.String("sol-pattern", "", "regex matched against SOL markers/console events")
@@ -1181,11 +1202,8 @@ func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
 		Kind: kind,
 		Path: rest,
 	}
-	// Only split path:expect for check kinds that take an expect argument,
-	// preserving Windows drive-letter colons (e.g. C:\path\file.json).
 	switch strings.ToLower(kind) {
 	case "file_contains", "file_sha256":
-		// Skip drive-letter colon at index 1 (e.g. "C:\..." or "C:/...").
 		searchFrom := 0
 		if len(rest) >= 3 && rest[1] == ':' && (rest[2] == '\\' || rest[2] == '/') {
 			searchFrom = 3
@@ -1215,7 +1233,7 @@ func cmdGuidance(args []string) int {
 	case "match":
 		fs := flag.NewFlagSet("guidance match", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -1226,7 +1244,7 @@ func cmdGuidance(args []string) int {
 	case "search":
 		fs := flag.NewFlagSet("guidance search", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		query := fs.String("query", "", "search keywords")
 		tags := fs.String("tags", "", "comma-separated tags")
 		incOutdated := fs.Bool("include-outdated", false, "include outdated entries")
@@ -1252,7 +1270,7 @@ func cmdGuidance(args []string) int {
 	case "get":
 		fs := flag.NewFlagSet("guidance get", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		id := fs.String("id", "", "guidance entry ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -1266,7 +1284,7 @@ func cmdGuidance(args []string) int {
 	case "save":
 		fs := flag.NewFlagSet("guidance save", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID (required when -kind=runbook)")
 		id := fs.String("id", "", "slug ID (e.g. dell-r750-vcd-boot)")
 		kind := fs.String("kind", "quirk", "quirk | runbook")
@@ -1295,7 +1313,7 @@ func cmdGuidance(args []string) int {
 			md = string(b)
 		}
 		var tagList []string
-		for _, t := range strings.Split(*tags, ",") {
+		for t := range strings.SplitSeq(*tags, ",") {
 			if st := strings.TrimSpace(t); st != "" {
 				tagList = append(tagList, st)
 			}
@@ -1313,7 +1331,7 @@ func cmdGuidance(args []string) int {
 	case "feedback":
 		fs := flag.NewFlagSet("guidance feedback", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		apiURL, tok, _ := addCommonPrimFlags(fs)
+		apiURL, tok := addCommonPrimFlags(fs)
 		id := fs.String("id", "", "guidance entry ID")
 		jobID := fs.String("job", "", "optional job ID")
 		outcome := fs.String("outcome", "helped", "helped | outdated")

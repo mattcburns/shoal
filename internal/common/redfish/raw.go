@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -16,15 +17,13 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redact"
 )
 
-// RawHTTPRequest describes an authenticated HTTP call pinned to the opened BMC.
 type RawHTTPRequest struct {
 	Method  string            `json:"method"`
-	Path    string            `json:"path"` // must start with /redfish/ (never an external URL)
+	Path    string            `json:"path"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Body    json.RawMessage   `json:"body,omitempty"`
 }
 
-// RawHTTPResponse is the sanitized response from RawRequest.
 type RawHTTPResponse struct {
 	StatusCode int               `json:"status_code"`
 	Headers    map[string]string `json:"headers,omitempty"`
@@ -34,7 +33,6 @@ type RawHTTPResponse struct {
 	BodyText   string            `json:"body_text,omitempty"`
 }
 
-// SystemMapSummary summarizes one Redfish ComputerSystem and its key sub-URIs.
 type SystemMapSummary struct {
 	ID                string   `json:"id"`
 	ODataID           string   `json:"odata_id"`
@@ -53,7 +51,6 @@ type SystemMapSummary struct {
 	OEMVendors        []string `json:"oem_vendors,omitempty"`
 }
 
-// ManagerMapSummary summarizes one Redfish Manager and its VirtualMedia / OEM links.
 type ManagerMapSummary struct {
 	ID               string   `json:"id"`
 	ODataID          string   `json:"odata_id"`
@@ -62,7 +59,6 @@ type ManagerMapSummary struct {
 	OEMVendors       []string `json:"oem_vendors,omitempty"`
 }
 
-// ResourceMap provides a single-shot topology map of a BMC's Redfish tree.
 type ResourceMap struct {
 	VendorHint       string              `json:"vendor_hint"`
 	RedfishVersion   string              `json:"redfish_version,omitempty"`
@@ -74,8 +70,6 @@ type ResourceMap struct {
 	ChassisURIs      []string            `json:"chassis_uris,omitempty"`
 }
 
-// RawClient is an optional capability implemented by BMC clients supporting
-// full authenticated Redfish access and fast tree discovery.
 type RawClient interface {
 	RawRequest(ctx context.Context, req RawHTTPRequest) (RawHTTPResponse, error)
 	DiscoverMap(ctx context.Context) (ResourceMap, error)
@@ -102,8 +96,6 @@ func validateRedfishSubPath(p string) (string, error) {
 	return p, nil
 }
 
-// RawRequest executes an authenticated Redfish HTTP call on the real HTTP-backed BMC client,
-// automatically retrying PATCH once with a fresh ETag If-Match header if the BMC requires it.
 func (c *client) RawRequest(ctx context.Context, r RawHTTPRequest) (RawHTTPResponse, error) {
 	api, err := c.apiClient()
 	if err != nil {
@@ -124,14 +116,11 @@ func (c *client) RawRequest(ctx context.Context, r RawHTTPRequest) (RawHTTPRespo
 	if err != nil {
 		return RawHTTPResponse{}, err
 	}
-	// Auto-handle HPE iLO / Lenovo XCC ETag requirement on PATCH when If-Match wasn't supplied.
 	if method == http.MethodPatch && (res.StatusCode == http.StatusPreconditionFailed || res.StatusCode == http.StatusPreconditionRequired) {
 		if _, hasIfMatch := r.Headers["If-Match"]; !hasIfMatch {
 			if getRes, gerr := doRawOnce(ctx, api, http.MethodGet, subPath, nil, nil); gerr == nil && getRes.ETag != "" {
 				hdrs := make(map[string]string, len(r.Headers)+1)
-				for k, v := range r.Headers {
-					hdrs[k] = v
-				}
+				maps.Copy(hdrs, r.Headers)
 				hdrs["If-Match"] = getRes.ETag
 				return doRawOnce(ctx, api, method, subPath, hdrs, r.Body)
 			}
@@ -155,7 +144,6 @@ func doRawOnce(ctx context.Context, api *rfAPI, method, subPath string, headers 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range headers {
-		// Never allow caller headers to override Authorization / X-Auth-Token.
 		lk := strings.ToLower(strings.TrimSpace(k))
 		if lk == "authorization" || lk == "x-auth-token" || lk == "host" {
 			continue
@@ -176,7 +164,7 @@ func doRawOnce(ctx context.Context, api *rfAPI, method, subPath string, headers 
 	if err != nil {
 		return RawHTTPResponse{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
@@ -239,7 +227,6 @@ func sanitizeAny(v any) any {
 	}
 }
 
-// DiscoverMap performs a concise top-level crawl of the BMC's Redfish tree.
 func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 	api, err := c.apiClient()
 	if err != nil {
@@ -370,7 +357,6 @@ func oemKeys(m map[string]any) []string {
 	return keys
 }
 
-// RawRequest on Fake supports unit testing of the Redfish primitive proxy without network sockets.
 func (f *Fake) RawRequest(_ context.Context, req RawHTTPRequest) (RawHTTPResponse, error) {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	subPath, err := validateRedfishSubPath(req.Path)
@@ -442,6 +428,41 @@ func (f *Fake) RawRequest(_ context.Context, req RawHTTPRequest) (RawHTTPRespons
 				"PercentComplete": float64(100),
 			},
 		}, nil
+	case method == http.MethodGet && subPath == "/redfish/v1/AccountService/Accounts":
+		return RawHTTPResponse{
+			StatusCode: http.StatusOK,
+			BodyJSON: map[string]any{
+				"@odata.id": "/redfish/v1/AccountService/Accounts",
+				"Members": []any{
+					map[string]any{"@odata.id": "/redfish/v1/AccountService/Accounts/1"},
+				},
+			},
+		}, nil
+	case method == http.MethodGet && subPath == "/redfish/v1/AccountService/Accounts/1":
+		return RawHTTPResponse{
+			StatusCode: http.StatusOK,
+			ETag:       `W/"acct-1"`,
+			BodyJSON: map[string]any{
+				"@odata.id": "/redfish/v1/AccountService/Accounts/1",
+				"Id":        "1",
+				"UserName":  "root",
+			},
+		}, nil
+	case method == http.MethodPatch && subPath == "/redfish/v1/AccountService/Accounts/1":
+		var body struct {
+			Password string `json:"Password"`
+		}
+		if err := json.Unmarshal(req.Body, &body); err != nil {
+			return RawHTTPResponse{StatusCode: http.StatusBadRequest}, nil
+		}
+		f.AccountPassword = body.Password
+		return RawHTTPResponse{
+			StatusCode: http.StatusOK,
+			BodyJSON: map[string]any{
+				"@odata.id": "/redfish/v1/AccountService/Accounts/1",
+				"UserName":  "root",
+			},
+		}, nil
 	default:
 		return RawHTTPResponse{
 			StatusCode: http.StatusOK,
@@ -450,7 +471,6 @@ func (f *Fake) RawRequest(_ context.Context, req RawHTTPRequest) (RawHTTPRespons
 	}
 }
 
-// DiscoverMap on Fake builds a ResourceMap from Fake's in-memory state.
 func (f *Fake) DiscoverMap(_ context.Context) (ResourceMap, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

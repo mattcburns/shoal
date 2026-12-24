@@ -5,7 +5,6 @@ package observe_test
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"testing"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/mattcburns/shoal/internal/observe"
 )
 
-// Minimal 1x1 PNG.
 var tinyPNG = []byte{
 	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
 	0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -40,7 +38,7 @@ func TestOCRFailureScreenFilePersistsEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := telemetry.NewMemory()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	svc := observe.New(log, nil, store, nil)
 	out, err := svc.OCRFailureScreen(context.Background(), ocrSvc, observe.OCRInput{
 		DeviceID:  "dev-ocr-1",
@@ -74,7 +72,7 @@ func TestOCRFailureScreenRedfishCaptureDebug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := observe.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, telemetry.NewMemory(), nil)
+	svc := observe.New(slog.New(slog.DiscardHandler), nil, telemetry.NewMemory(), nil)
 	out, err := svc.OCRFailureScreen(context.Background(), ocrSvc, observe.OCRInput{
 		DeviceID: "d1",
 		BMC:      f,

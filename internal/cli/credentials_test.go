@@ -164,12 +164,12 @@ func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 	for _, tgt := range p.Targets() {
 		byDevice[tgt.DeviceID] = tgt
 	}
-	real, ok := byDevice["6"]
+	realTgt, ok := byDevice["6"]
 	if !ok {
 		t.Fatal("device 6 not seeded")
 	}
-	if real.BMC.Username != "root" || real.BMC.Password != "realpass" {
-		t.Fatalf("real device got wrong creds: %+v", real.BMC)
+	if realTgt.BMC.Username != "root" || realTgt.BMC.Password != "realpass" {
+		t.Fatalf("real device got wrong creds: %+v", realTgt.BMC)
 	}
 	lab, ok := byDevice["1"]
 	if !ok {

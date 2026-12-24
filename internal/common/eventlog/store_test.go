@@ -32,7 +32,6 @@ func TestMemoryStoreSinceWaitAndRedaction(t *testing.T) {
 		t.Fatalf("expected password redacted, got %v", ev1.Data["bmc_password"])
 	}
 
-	// Reactive Wait wakes immediately when matching event is appended concurrently.
 	doneCh := make(chan WaitResult, 1)
 	go func() {
 		wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -70,7 +69,6 @@ func TestMemoryStoreSinceWaitAndRedaction(t *testing.T) {
 		t.Fatalf("expected 2 intermediate events (seq 2..3), got %d", len(res.Events))
 	}
 
-	// Timeout returns TimedOut=true without error.
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer cancel()
 	tres, err := st.Wait(tctx, WaitFilter{
@@ -92,15 +90,15 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 
 	st, err := NewFileStore(FileOptions{
 		Dir:             dir,
-		RingCapacity:    4,   // tiny ring to exercise disk fallback
-		MaxSegmentBytes: 450, // force segment rotation
+		RingCapacity:    4,
+		MaxSegmentBytes: 450,
 		MaxSegments:     10,
 	})
 	if err != nil {
 		t.Fatalf("NewFileStore: %v", err)
 	}
 
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		_, err := st.Append(ctx, Event{
 			DeviceID: "node-a",
 			JobID:    "job-a",
@@ -118,7 +116,6 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	// Simulate an unclean SIGKILL leaving a half-written JSON line at the end of the latest segment.
 	entries, _ := os.ReadDir(dir)
 	if len(entries) < 2 {
 		t.Fatalf("expected multiple rotated segments, got %d", len(entries))
@@ -131,7 +128,6 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 	_, _ = fh.WriteString(`{"seq":999,"type":"corrupt_half_line`)
 	_ = fh.Close()
 
-	// Reopen and verify torn tail is truncated and sequence resumes cleanly at 9.
 	st2, err := NewFileStore(FileOptions{
 		Dir:             dir,
 		RingCapacity:    4,
@@ -160,7 +156,6 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 		t.Fatalf("ev9.Seq = %d, want 9", ev9.Seq)
 	}
 
-	// Cold Since from seq 0 (predating ringCap=4) reads across all rotated disk segments.
 	sinceRes, err := st2.Since(ctx, SinceFilter{DeviceID: "node-a", AfterSeq: 0, Limit: 20})
 	if err != nil {
 		t.Fatalf("cold Since: %v", err)
@@ -169,7 +164,6 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 		t.Fatalf("cold Since len = %d, want 9", len(sinceRes.Events))
 	}
 
-	// Severity pattern filter in History.
 	crit, err := st2.History(ctx, HistoryFilter{
 		DeviceID: "node-a",
 		Types:    []string{"bmc.sel_entry:critical"},
@@ -180,5 +174,55 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 	}
 	if len(crit) != 1 || crit[0].Seq != 9 {
 		t.Fatalf("expected 1 critical event (seq 9), got %+v", crit)
+	}
+}
+
+func TestSegmentedFileStorePruneOlderThan(t *testing.T) {
+	dir := t.TempDir()
+	syncOff := false
+	st, err := NewFileStore(FileOptions{
+		Dir:             dir,
+		MaxSegmentBytes: 220,
+		MaxSegments:     20,
+		SyncCritical:    &syncOff,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ctx := context.Background()
+	oldTS := time.Now().UTC().Add(-40 * 24 * time.Hour)
+	newTS := time.Now().UTC().Add(-1 * time.Hour)
+	for i := range 6 {
+		ts := oldTS
+		if i >= 4 {
+			ts = newTS
+		}
+		if _, err := st.Append(ctx, Event{
+			TS:       ts,
+			DeviceID: "node-p",
+			Type:     "test.ev",
+			Summary:  "padding summary payload to force segment rotation cleanly",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	kept, err := st.PruneOlderThan(cutoff, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Fatalf("expected active job minKeepSeq=1 to prevent pruning, pruned %d", kept)
+	}
+
+	pruned, err := st.PruneOlderThan(cutoff, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned == 0 {
+		t.Fatal("expected at least one old closed segment to be pruned")
 	}
 }

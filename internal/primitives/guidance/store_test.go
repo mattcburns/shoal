@@ -11,7 +11,6 @@ func TestGuidanceSaveMatchFeedbackAndSecretGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Secret leakage rejected.
 	if _, err := st.Save(Entry{
 		ID:   "bad-entry",
 		Kind: KindQuirk,
@@ -35,7 +34,6 @@ func TestGuidanceSaveMatchFeedbackAndSecretGuard(t *testing.T) {
 		t.Fatalf("unexpected saved metadata: %+v", saved)
 	}
 
-	// Reload from disk and verify Match + Feedback.
 	st2, err := New(dir)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)

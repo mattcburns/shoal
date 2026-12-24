@@ -1,6 +1,6 @@
 # AGENTS.md — Shoal Contributor & Agent Guide
 
-Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kernel in Go (`github.com/mattcburns/shoal`, Go 1.24+, AGPL-3.0-or-later). It exposes atomic out-of-band Redfish/IPMI/SOL, Virtual Media, and in-band `shoal-guestd` primitives behind a unified REST API (`/v1/*`), CLI (`shoal`), and portable Operator Script runner.
+Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kernel in Go (`github.com/mattcburns/shoal`, Go 1.26+, AGPL-3.0-or-later). It exposes atomic out-of-band Redfish/IPMI/SOL, Virtual Media, and in-band `shoal-guestd` primitives behind a unified REST API (`/v1/*`), CLI (`shoal`), and portable Operator Script runner.
 
 ---
 
@@ -36,15 +36,21 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
    - Always close open file handles and cancel active jobs/SOL sessions **before** `httptest.Server.Close()` and `t.TempDir()` cleanup (prefer LIFO `defer` before `ts.Close()` rather than `t.Cleanup` after it).
    - When parsing `:`-delimited CLI flags that include file paths, preserve Windows drive-letter prefixes (`C:\...`, `C:/...`).
 3. **Licensing:**
-   - Every `.go` file must begin with:
+   - Every `.go` file must begin with (after any `//go:build` line):
      ```go
      // SPDX-License-Identifier: AGPL-3.0-or-later
      ```
-4. **Security & Hardware Safety:**
+4. **No Comments in Go Code (Hard Gate):**
+   - Never write prose comments (`// ...`, `/* ... */`), doc comments, or `//nolint` directives in `.go` files. Keep code self-explanatory via clear naming and small functions.
+   - Only two comment forms are permitted in `.go` files:
+     1. The required license header `// SPDX-License-Identifier: AGPL-3.0-or-later` before `package`.
+     2. Standard Go compiler directives (`//go:build`, `//go:embed`, `//go:generate`, `//go:noinline`, `//go:nosplit`, `//go:linkname`).
+   - Fix linter findings cleanly in code rather than suppressing them with `//nolint`.
+5. **Security & Hardware Safety:**
    - Never log, persist in plaintext, or return BMC passwords or secret values (use `internal/common/redact` and opaque `secret_ref` handles).
    - Preserve `flash_lock` (never power-cycle or eject media mid-firmware-flash), `hold_state=rescue`, active-host `maintenance_mode` gates, and `oob.bmc_hygiene` checks.
    - Keep `GuestHello` / `GuestRPCRequest` / `GuestRPCResponse` free of SOL-specific framing fields so future HTTP guest transport stays drop-in.
-5. **Clean Cutover & Autonomous Single-Site Core:**
+6. **Clean Cutover & Autonomous Single-Site Core:**
    - Prefer clean cutovers over carrying legacy migration shims unless explicitly requested.
    - Keep Shoal focused as a self-contained single-site capability kernel; multi-site federation/control-plane concerns belong in external consumers of `/v1/*`, `/v1/events/since`, and `/mcp`.
 
@@ -55,8 +61,13 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 Run these before finishing any code change:
 
 ```bash
+go run ./scripts/repoaudit
+golangci-lint fmt --diff
+golangci-lint run ./...
+govulncheck ./...
 go vet ./...
 go test -count=1 ./...
+CGO_ENABLED=1 go test -race -count=1 ./... # Linux/CGO hosts
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 ```
 

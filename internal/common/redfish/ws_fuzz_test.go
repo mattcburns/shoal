@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package redfish
+
+import (
+	"bufio"
+	"bytes"
+	"testing"
+)
+
+func FuzzWSFramerReadMessage(f *testing.F) {
+	f.Add([]byte{0x81, 0x05, 'h', 'e', 'l', 'l', 'o'})
+	f.Add([]byte{0x82, 0x82, 0xaa, 0xbb, 0xcc, 0xdd, 0xab, 0xbc})
+	f.Add([]byte{0x89, 0x00, 0x8a, 0x00, 0x81, 0x01, 'x'})
+	f.Add([]byte{0x01, 0x02, 'h', 'i', 0x80, 0x01, '!'})
+	f.Add([]byte{0x88, 0x02, 0x03, 0xe8})
+	f.Add([]byte{0x81, 126, 0x00, 0x04, 't', 'e', 's', 't'})
+	f.Add([]byte{0x81, 127, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	f.Add([]byte{})
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		fr := &wsFramer{br: bufio.NewReader(bytes.NewReader(data))}
+		_, _, _ = fr.ReadMessage()
+	})
+}

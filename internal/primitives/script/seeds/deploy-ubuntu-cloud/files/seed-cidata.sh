@@ -1,5 +1,5 @@
 #!/bin/sh
-set -ceu
+set -eu
 DISK="$1"
 sgdisk -e "$DISK"
 PART_NUM=$(sgdisk -p "$DISK" | awk '/^ *[0-9]+ /{n=$1} END{print n+1}')

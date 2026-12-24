@@ -10,8 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 )
 
-// normalizeSELEntry is the single deterministic SEL → NormalizedEvent path used
-// when no Core Reconciler is injected (and as the baseline mapping).
 func normalizeSELEntry(deviceID string, e redfish.SELEntry) models.NormalizedEvent {
 	msg := strings.TrimSpace(e.Message)
 	if msg == "" {
