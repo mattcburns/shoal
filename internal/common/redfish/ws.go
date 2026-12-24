@@ -132,6 +132,9 @@ func (f *wsFramer) ReadMessage() (opcode byte, payload []byte, err error) {
 		} else if op != wsOpContinuation {
 			return 0, nil, fmt.Errorf("websocket: expected continuation frame, got opcode %d", op)
 		}
+		if len(data)+len(p) > wsMaxFramePayload {
+			return 0, nil, fmt.Errorf("websocket: message payload too large")
+		}
 		data = append(data, p...)
 		if fin {
 			return msgType, data, nil

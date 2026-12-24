@@ -173,3 +173,58 @@ jobs:
           CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o /tmp/shoal-linux-arm64 ./cmd/shoal
           CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/shoal-darwin-arm64 ./cmd/shoal
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-agent ./cmd/shoal-agent
+
+  fuzz-smoke:
+    name: Fuzz Smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Run 5s fuzz smoke on untrusted parsers
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -run='^$' -fuzz='^FuzzParseRMCPPlus$' -fuzztime=5s ./internal/common/redfish/internal/ipmi
+          go test -run='^$' -fuzz='^FuzzParseSessionless$' -fuzztime=5s ./internal/common/redfish/internal/ipmi
+          go test -run='^$' -fuzz='^FuzzParseLANResponse$' -fuzztime=5s ./internal/common/redfish/internal/ipmi
+          go test -run='^$' -fuzz='^FuzzIndexReaderAt$' -fuzztime=5s ./internal/common/seediso
+          go test -run='^$' -fuzz='^FuzzWSFramerReadMessage$' -fuzztime=5s ./internal/common/redfish
+          go test -run='^$' -fuzz='^FuzzParseLine$' -fuzztime=5s ./internal/observe/sol
+          go test -run='^$' -fuzz='^FuzzParseUplinkDataDetail$' -fuzztime=5s ./internal/agent
+          go test -run='^$' -fuzz='^FuzzDecodeUplinkChunks$' -fuzztime=5s ./internal/agent
+          go test -run='^$' -fuzz='^FuzzParseAndValidateBundle$' -fuzztime=5s ./internal/primitives/bundle
+          go test -run='^$' -fuzz='^FuzzParseAndValidateScript$' -fuzztime=5s ./internal/primitives/script
+          go test -run='^$' -fuzz='^FuzzRedact$' -fuzztime=5s ./internal/common/redact
+
+  container-scan:
+    name: Container & Config Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan Dockerfile misconfigurations (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Build container image for scan
+        run: docker build -t shoal:ci-scan .
+      - name: Scan container image vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: shoal:ci-scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

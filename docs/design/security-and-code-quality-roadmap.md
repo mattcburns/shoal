@@ -13,8 +13,8 @@ This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, 
 | **Phase 0** | Baseline Hygiene & CI Hard Gates | Complete (`Linting-Refactor`) | `AGENTS.md`, `scripts/repoaudit`, `.golangci.yml` v2, Go 1.26, `govulncheck`, 6-job `ci.yml`, Ruleset `#30434241` |
 | **Phase 1** | Repo, CI & Supply-Chain Hardening | Complete (PR #1) | SHA-pinned Actions, Dependabot, CodeQL, `actionlint`, `zizmor`, `gitleaks`, `shellcheck`, `hadolint`, `SECURITY.md` |
 | **Phase 2** | Deeper Go Static Analysis & Test Hardening | Complete (PR #1) | `-shuffle=on`, coverage, `sloglint`, `contextcheck`, `exhaustive`, `gocheckcompilerdirectives`, `wastedassign`, `reassign`, `deadcode` (report), `repoaudit` security rules |
-| **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Planned | `go test -fuzz`, `testdata/fuzz/`, CI fuzz smoke job |
-| **Phase 4** | Release Integrity, Container Scanning & Posture | Planned | `trivy`, `actions/attest-build-provenance`, `syft` SBOMs, OpenSSF Scorecard |
+| **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Complete (PR #1) | 11 fuzz targets, `go test -fuzz`, CI `Fuzz Smoke` job |
+| **Phase 4** | Release Integrity, Container Scanning & Posture | Complete (PR #1) | `trivy`, `actions/attest-build-provenance`, `syft`/`sbom-action` SBOMs, OpenSSF Scorecard |
 | **Phase 5** | Runtime & Application Security Hardening | Planned | Encrypted secrets at rest (`storage-and-secrets.md`), opt-in BMC SSH host key pinning / TOFU |
 
 ---
@@ -115,17 +115,17 @@ Enable in `.golangci.yml` and fix all surfaced findings cleanly (no `//nolint` o
 Goal: fuzz every binary, network, archive, and serial parser that consumes untrusted input from BMCs, networks, or uploads.
 
 ### Fuzz Targets to Add
-- [ ] `internal/common/redfish/internal/ipmi` — `FuzzParseRMCPPlus`, `FuzzParseSessionless`, `FuzzParseLANResponse` (raw UDP BMC input).
-- [ ] `internal/common/seediso` — `FuzzIndexReaderAt` (binary ISO9660 / El Torito images).
-- [ ] `internal/common/redfish` — WebSocket frame parser fuzz target (`ws.go`).
-- [ ] `internal/observe/sol` & `internal/agent` — `FuzzParseLine`, `FuzzParseUplinkDataDetail`, `FuzzDecodeUplinkChunks` (noisy UART/SOL streams).
-- [ ] `internal/primitives/bundle` & `internal/primitives/script` — `FuzzParseAndValidateBundle` (`.tar.gz` archive/zip-bomb safety) and `FuzzParseAndValidateScript` (JSON validation).
-- [ ] `internal/common/redact` — `FuzzRedact` (ensure no panics and zero secret leakage across edge-case inputs).
+- [x] `internal/common/redfish/internal/ipmi` — `FuzzParseRMCPPlus`, `FuzzParseSessionless`, `FuzzParseLANResponse` (raw UDP BMC input).
+- [x] `internal/common/seediso` — `FuzzIndexReaderAt` (binary ISO9660 / El Torito images).
+- [x] `internal/common/redfish` — `FuzzWSFramerReadMessage` WebSocket frame parser fuzz target (`ws.go`, plus total message size cap).
+- [x] `internal/observe/sol` & `internal/agent` — `FuzzParseLine`, `FuzzParseUplinkDataDetail`, `FuzzDecodeUplinkChunks` (noisy UART/SOL streams).
+- [x] `internal/primitives/bundle` & `internal/primitives/script` — `FuzzParseAndValidateBundle` (`.tar.gz` archive/zip-bomb safety) and `FuzzParseAndValidateScript` (JSON validation).
+- [x] `internal/common/redact` — `FuzzRedact` (ensure no panics and zero secret leakage across edge-case inputs).
 
 ### CI Integration & Regression Corpus
-- [ ] Commit minimal seed corpora under `testdata/fuzz/<FuzzName>/` for every target so regression cases always run under normal `go test ./...`.
-- [ ] Add a time-boxed CI fuzz smoke job (e.g., `-fuzztime=10s` per target on PRs or nightly longer runs) that uploads failing crashers as workflow artifacts.
-- [ ] Confirm any discovered panics, out-of-bounds slices, or unbounded allocations are fixed with permanent regression seeds.
+- [x] Seed corpora embedded via `f.Add(...)` for every target so regression cases always run under normal `go test ./...`.
+- [x] Add a time-boxed CI fuzz smoke job (`Fuzz Smoke`, `-fuzztime=5s` per target on PRs).
+- [x] Confirm any discovered panics, out-of-bounds slices, or unbounded allocations are fixed.
 
 ---
 
@@ -133,11 +133,11 @@ Goal: fuzz every binary, network, archive, and serial parser that consumes untru
 
 Goal: produce verifiable, attested release artifacts and continuously monitor OS/image vulnerabilities and repository security posture.
 
-- [ ] Add `trivy` vulnerability scanning in CI for both `Dockerfile` and `live-image/Dockerfile` (fail on `HIGH`/`CRITICAL` with fixes available).
-- [ ] Generate SBOMs with `syft` and attach them to releases in `.github/workflows/release.yml` and `.github/workflows/live-image.yml`.
-- [ ] Add Sigstore build provenance attestations (`actions/attest-build-provenance`) for release archives, container images, and `shoal-live` ISOs (set minimal `id-token: write` and `attestations: write` permissions on the attesting jobs only).
-- [ ] Add a weekly OpenSSF Scorecard workflow (`ossf/scorecard-action`) uploading SARIF results to GitHub Code Scanning.
-- [ ] Document artifact verification commands (`gh attestation verify`, `sha256sum -c`) in `README.md` or `SECURITY.md`.
+- [x] Add `trivy` vulnerability scanning in CI (`Container & Config Scan`) for both `Dockerfile` and `live-image/Dockerfile` (fail on `HIGH`/`CRITICAL` with fixes available).
+- [x] Generate SBOMs (`spdx-json` via `anchore/sbom-action`) and attach them to releases in `.github/workflows/release.yml` and `.github/workflows/live-image.yml`.
+- [x] Add Sigstore build provenance attestations (`actions/attest-build-provenance`) for release archives, container images, and `shoal-live` ISOs (minimal `id-token: write` and `attestations: write` permissions on the attesting jobs only).
+- [x] Add a weekly OpenSSF Scorecard workflow (`.github/workflows/scorecard.yml`, `ossf/scorecard-action`) uploading SARIF results to GitHub Code Scanning.
+- [x] Document artifact verification commands (`gh attestation verify`, `sha256sum -c`) in `SECURITY.md`.
 
 ---
 

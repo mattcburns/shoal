@@ -30,9 +30,12 @@ Include as much detail as possible:
 
 ## Verifying Release Artifacts
 
-Release archives and live-image bundles include SHA-256 checksum manifests (`shoal-SHA256SUMS` and `shoal-live-SHA256SUMS`).
+Release archives and live-image bundles include SHA-256 checksum manifests (`shoal-SHA256SUMS` and `shoal-live-SHA256SUMS`), SPDX SBOMs (`shoal.spdx.json` and `shoal-live.spdx.json`), and Sigstore build provenance attestations.
 
 ```bash
 sha256sum -c shoal-SHA256SUMS --ignore-missing
 sha256sum -c shoal-live-SHA256SUMS --ignore-missing
+gh attestation verify shoal_*.tar.gz --owner mattcburns
+gh attestation verify shoal-live-amd64.iso --owner mattcburns
+gh attestation verify oci://ghcr.io/mattcburns/shoal:<version> --owner mattcburns
 ```
