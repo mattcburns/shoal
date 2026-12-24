@@ -986,3 +986,15 @@ func TestSSHHostKeyCallbackPinning(t *testing.T) {
 		t.Fatalf("strict mode rejected matching pinned key: %v", err)
 	}
 }
+
+func TestSSHClientConfigRequirePQKEX(t *testing.T) {
+	noopAdd := func(CaptureDebugStep) {}
+	def := (&client{cfg: Config{}}).sshClientConfig(noopAdd)
+	if len(def.KeyExchanges) != 0 {
+		t.Fatalf("expected default KeyExchanges when SSHRequirePQKEX is false, got %v", def.KeyExchanges)
+	}
+	strict := (&client{cfg: Config{SSHRequirePQKEX: true}}).sshClientConfig(noopAdd)
+	if len(strict.KeyExchanges) != 1 || strict.KeyExchanges[0] != ssh.KeyExchangeMLKEM768X25519 {
+		t.Fatalf("expected [%s], got %v", ssh.KeyExchangeMLKEM768X25519, strict.KeyExchanges)
+	}
+}

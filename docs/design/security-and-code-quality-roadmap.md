@@ -1,6 +1,6 @@
 # Security & Code Quality Roadmap
 
-Status: **Phases 0–5 complete (PR #1, branch `Linting-Refactor`)**
+Status: **Phases 0–6 complete (PR #1, branch `Linting-Refactor`)**
 
 This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, and runtime hardening across `shoal` (`github.com/mattcburns/shoal`). Check off items as PRs land, and promote new CI checks into GitHub Repository Ruleset `#30434241` (`Protect default branch (CI Hard Gates)`) on `~DEFAULT_BRANCH` (`master`) once they are green.
 
@@ -12,10 +12,11 @@ This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, 
 | --- | --- | --- | --- |
 | **Phase 0** | Baseline Hygiene & CI Hard Gates | Complete (`Linting-Refactor`) | `AGENTS.md`, `scripts/repoaudit`, `.golangci.yml` v2, Go 1.26, `govulncheck`, 6-job `ci.yml`, Ruleset `#30434241` |
 | **Phase 1** | Repo, CI & Supply-Chain Hardening | Complete (PR #1) | SHA-pinned Actions, Dependabot, CodeQL, `actionlint`, `zizmor`, `gitleaks`, `shellcheck`, `hadolint`, `SECURITY.md` |
-| **Phase 2** | Deeper Go Static Analysis & Test Hardening | Complete (PR #1) | `-shuffle=on`, coverage, `sloglint`, `contextcheck`, `exhaustive`, `gocheckcompilerdirectives`, `wastedassign`, `reassign`, `deadcode` (report), `repoaudit` security rules |
-| **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Complete (PR #1) | 11 fuzz targets, `go test -fuzz`, CI `Fuzz Smoke` job |
+| **Phase 2** | Deeper Go Static Analysis & Test Hardening | Complete (PR #1) | `-shuffle=on`, coverage, `sloglint`, `contextcheck`, `exhaustive`, `gocheckcompilerdirectives`, `wastedassign`, `reassign`, `deadcode` (enforced), `repoaudit` security rules |
+| **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Complete (PR #1) | 12 fuzz targets, `go test -fuzz`, CI `Fuzz Smoke` job |
 | **Phase 4** | Release Integrity, Container Scanning & Posture | Complete (PR #1) | `trivy`, `actions/attest-build-provenance`, `syft`/`sbom-action` SBOMs, OpenSSF Scorecard |
-| **Phase 5** | Runtime & Application Security Hardening | Complete (PR #1) | Encrypted secrets at rest (`encrypted_file`/`vault`/`exec`/`cached`), `redfish.rotate-password`, strict BMC SSH host key pinning |
+| **Phase 5** | Runtime & Application Security Hardening | Complete (PR #1) | Encrypted secrets at rest (`encrypted_file`/`vault`/`exec`/`cached`), `redfish.rotate-password`, strict BMC SSH host key pinning, retention pruning |
+| **Phase 6** | Post-Quantum Cryptography (PQC) & Crypto-Agility | Complete (PR #1) | `tlsutil` hybrid/`strict_pq` policy, TLS handshake `/metrics`, native TLS 1.3 + mTLS, `SHOAL_BMC_SSH_REQUIRE_PQ_KEX`, `shoal secrets rekey`, `repoaudit` crypto rules |
 
 ---
 
@@ -90,7 +91,7 @@ Enable in `.golangci.yml` and fix all surfaced findings cleanly (no `//nolint` o
 
 ### Whole-Program & Interprocedural Analyzers
 - [ ] Add `nilaway` (Uber's interprocedural nil-dereference analyzer) as a CI job and resolve findings. _(Evaluated on Go 1.26: runs cleanly, but emits high false-positive noise on stdlib `http.Client.Do` and unguarded test helpers; defer gating until tuned/scoped.)_
-- [x] Add `deadcode` (`golang.org/x/tools/cmd/deadcode`) rooted at `./cmd/shoal` and `./cmd/shoal-agent` to catch unreachable exported functions across packages (report-only first, then gate once triaged).
+- [x] Add `deadcode` (`golang.org/x/tools/cmd/deadcode -test ./...`) as a hard CI gate in `Lint & Static Analysis` (triaged and removed all 8 unreachable functions).
 
 ### Custom Shoal Invariants in `scripts/repoaudit`
 - [x] Extend `scripts/repoaudit/main.go` (and `scripts/repoaudit/main_test.go`) with project-specific AST security rules:
@@ -151,7 +152,31 @@ Goal: close remaining runtime security gaps in the Shoal codebase itself.
 - [x] **Opt-in BMC SSH host key pinning / TOFU** in `internal/common/redfish/sol_ssh.go`:
   - [x] Add configurable `SSHHostKeyFingerprint` (`SHA256:...`) verification using constant-time compare and debug-step fingerprint logging; removed `G106` exclusion from `.golangci.yml`.
   - [x] Wire `SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT` and `SHOAL_BMC_SSH_STRICT_HOST_KEY` into daemon config, primitives kernel, SOL transport, poller, and CLI commands (strict fail-closed mode when unpinned).
-- [x] Re-audit `.golangci.yml` exclusions (removed `internal/common/secrets/file.go` `G117` exclusion; added narrow `internal/common/secrets/exec.go` `G204` exclusion for the operator-configured helper command).
+- [x] Re-audit `.golangci.yml` exclusions (removed `internal/common/secrets/file.go` `G117` exclusion; consolidated `G402` into `internal/common/tlsutil/tlsutil.go`; added narrow `internal/common/secrets/exec.go` `G204` exclusion for the operator-configured helper command).
+- [x] Automated event & telemetry JSONL retention pruning (`SHOAL_EVENT_RETENTION_DAYS`, `SHOAL_TELEMETRY_RETENTION_DAYS`) completing `docs/design/storage-and-secrets.md`.
+
+---
+
+## Phase 6 — Post-Quantum Cryptography (PQC) & Crypto-Agility Hardening
+
+Goal: eliminate classical-only ECC/RSA downgrade risks where peers support FIPS 203 hybrid key exchange, gain full visibility into negotiated TLS groups across BMCs and control-plane peers, and enforce crypto-agility guardrails without adding dependencies.
+
+- [x] **Centralized PQC-aware TLS builder (`internal/common/tlsutil`)** replacing ad-hoc `tls.Config` setup across Redfish, Redfish WebSocket, Vault, OCI pull, and artifact blobstore:
+  - [x] `SHOAL_TLS_PQC_MODE` (non-BMC peers) and `SHOAL_BMC_TLS_PQC_MODE` (BMCs): `hybrid` (default: TLS 1.2+ with Go 1.26 default `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` + fallback) or `strict_pq` (TLS 1.3 only, hybrid ML-KEM groups only).
+- [x] **Crypto inventory & downgrade telemetry:**
+  - [x] Record outbound and inbound TLS handshakes by `(surface, tls_version, curve_id)` and expose `shoal_tls_handshakes_total` on `/metrics` plus structured debug logs.
+- [x] **Native TLS 1.3 + optional mTLS on `shoal serve`:**
+  - [x] Added `SHOAL_TLS_CERT_FILE`, `SHOAL_TLS_KEY_FILE`, and `SHOAL_TLS_CLIENT_CA_FILE` using `tlsutil.ServerConfig` (`MinVersion: tls.VersionTLS13`, hybrid PQ curves).
+- [x] **Opt-in strict PQ SSH KEX for SOL (`SHOAL_BMC_SSH_REQUIRE_PQ_KEX`):**
+  - [x] Restricts `ssh.ClientConfig.KeyExchanges` to `mlkem768x25519-sha256` when enabled; default remains hybrid-first with legacy BMC fallback.
+- [x] **Offline/online secrets rekeying (`shoal secrets rekey`):**
+  - [x] Added `EncryptedFile.Rekey` (race-safe under `sync.RWMutex`, AES-256-GCM fresh nonces with `AAD=ref`, atomic `os.OpenRoot` rewrites) and `shoal secrets rekey` CLI command.
+- [x] **Crypto-agility AST guardrails in `scripts/repoaudit`:**
+  - [x] Ban `crypto/md5`, `crypto/rc4`, `crypto/des`, `crypto/dsa`, and non-allowlisted `crypto/sha1` (allowing only RFC-required `ws.go`, `ipmi/rakp.go`, `ipmi/fake.go`).
+  - [x] Ban `tls.VersionSSL30`, `tls.VersionTLS10`, `tls.VersionTLS11`.
+  - [x] Ban `CurvePreferences` overrides outside `internal/common/tlsutil/` so Go 1.26's default ML-KEM hybrid KEX cannot be silently disabled.
+- [x] **Upstream ecosystem tracking (no custom crypto):**
+  - [x] Track FIPS 204 (`ML-DSA`) / FIPS 205 (`SLH-DSA`) support in Go `crypto/x509` and Sigstore/Fulcio (`actions/attest-build-provenance`) via Dependabot and Go toolchain upgrades.
 
 ---
 

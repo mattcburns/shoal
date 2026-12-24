@@ -7,8 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 var (
@@ -119,6 +119,7 @@ type Options struct {
 	Password      string
 	BearerToken   string
 	CAFile        string
+	TLSPQCMode    tlsutil.PQCMode
 }
 
 func New(opts Options) (*Store, error) {
@@ -135,20 +136,16 @@ func New(opts Options) (*Store, error) {
 			return nil, fmt.Errorf("blobstore: unexpected default transport type %T", http.DefaultTransport)
 		}
 		tr := baseTr.Clone()
-		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
-			pemBytes, err := os.ReadFile(caFile)
-			if err != nil {
-				return nil, fmt.Errorf("blobstore: read ca file: %w", err)
-			}
-			pool, _ := x509.SystemCertPool()
-			if pool == nil {
-				pool = x509.NewCertPool()
-			}
-			if !pool.AppendCertsFromPEM(pemBytes) {
-				return nil, fmt.Errorf("blobstore: invalid PEM in %s", caFile)
-			}
-			tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface:            "artifact",
+			Mode:               opts.TLSPQCMode,
+			CAFile:             opts.CAFile,
+			IncludeSystemRoots: true,
+		})
+		if err != nil {
+			return nil, err
 		}
+		tr.TLSClientConfig = tlsCfg
 		hc = &http.Client{Transport: tr, Timeout: 30 * time.Minute}
 	}
 	var hosts []string

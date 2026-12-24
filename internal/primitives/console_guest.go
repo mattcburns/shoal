@@ -393,9 +393,11 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 			Secrets:               k.secrets,
 			AuthMode:              k.authMode,
 			TLSMode:               k.tlsMode,
+			TLSPQCMode:            k.tlsPQCMode,
 			CAFile:                k.caFile,
 			SSHHostKeyFingerprint: k.sshHostKeyFP,
 			SSHStrictHostKey:      k.sshStrictKey,
+			SSHRequirePQKEX:       k.sshRequirePQKEX,
 		})
 		tr = factory(ws)
 	}

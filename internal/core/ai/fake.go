@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"time"
 )
 
 type Fake struct {
@@ -74,19 +73,3 @@ func (f *Fake) Reset() {
 }
 
 var _ LLM = (*Fake)(nil)
-
-type SleepingFake struct {
-	Fake
-	Delay time.Duration
-}
-
-func (s *SleepingFake) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
-	if s.Delay > 0 {
-		select {
-		case <-ctx.Done():
-			return CompletionResponse{}, ctx.Err()
-		case <-time.After(s.Delay):
-		}
-	}
-	return s.Fake.Complete(ctx, req)
-}

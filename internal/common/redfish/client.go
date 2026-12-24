@@ -4,16 +4,15 @@ package redfish
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 const (
@@ -95,23 +94,28 @@ func (c *client) httpClient() (*http.Client, error) {
 		return nil, fmt.Errorf("redfish: unexpected default transport type %T", http.DefaultTransport)
 	}
 	transport := baseTr.Clone()
+	pqcMode, err := tlsutil.ParsePQCMode(c.cfg.TLSPQCMode)
+	if err != nil {
+		return nil, fmt.Errorf("redfish: %w", err)
+	}
+	tlsOpts := tlsutil.ClientOptions{
+		Surface: "redfish",
+		Mode:    pqcMode,
+	}
 	switch strings.ToLower(c.cfg.TLSMode) {
-	case "off":
+	case "off", "":
 	case "insecure":
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tlsOpts.InsecureSkipVerify = true
 	case "custom_ca":
-		pem, err := os.ReadFile(c.cfg.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("redfish: read CA file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("redfish: no certificates in CA file")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		tlsOpts.CAFile = c.cfg.CAFile
 	default:
 		return nil, fmt.Errorf("redfish: unknown TLS mode %q", c.cfg.TLSMode)
 	}
+	tlsCfg, err := tlsutil.ClientConfig(tlsOpts)
+	if err != nil {
+		return nil, fmt.Errorf("redfish: %w", err)
+	}
+	transport.TLSClientConfig = tlsCfg
 	return &http.Client{Transport: transport}, nil
 }
 

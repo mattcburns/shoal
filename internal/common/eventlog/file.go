@@ -431,6 +431,35 @@ func (s *SegmentedFileStore) PinJob(jobID string) { s.mem.PinJob(jobID) }
 
 func (s *SegmentedFileStore) UnpinJob(jobID string) { s.mem.UnpinJob(jobID) }
 
+func (s *SegmentedFileStore) PruneOlderThan(cutoff time.Time, minKeepSeq uint64) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return 0, fmt.Errorf("eventlog: open root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	kept := make([]segmentMeta, 0, len(s.segments))
+	pruned := 0
+	for _, seg := range s.segments {
+		isActive := seg.index == s.activeIdx
+		tooOld := !seg.maxTS.IsZero() && seg.maxTS.Before(cutoff)
+		unreferenced := minKeepSeq == 0 || seg.maxSeq < minKeepSeq
+		if !isActive && tooOld && unreferenced {
+			if rerr := root.Remove(filepath.Base(seg.path)); rerr != nil && !os.IsNotExist(rerr) {
+				return pruned, fmt.Errorf("eventlog: remove segment %s: %w", filepath.Base(seg.path), rerr)
+			}
+			pruned++
+			continue
+		}
+		kept = append(kept, seg)
+	}
+	s.segments = kept
+	return pruned, nil
+}
+
 func (s *SegmentedFileStore) Close() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

@@ -25,10 +25,16 @@ type Config struct {
 	RedfishAuthMode           string
 	RedfishTLSMode            string
 	RedfishCAFile             string
+	TLSPQCMode                string
+	BMCTLSPQCMode             string
+	TLSCertFile               string
+	TLSKeyFile                string
+	TLSClientCAFile           string
 	BMCUsername               string
 	BMCPassword               string
 	BMCSSHHostKeyFingerprint  string
 	BMCSSHStrictHostKey       bool
+	BMCSSHRequirePQKEX        bool
 	ISOBaseURL                string
 	ISODir                    string
 	LiveImageDir              string
@@ -74,6 +80,8 @@ type Config struct {
 	PprofEnabled              bool
 	PollIdleInterval          time.Duration
 	PollWatchInterval         time.Duration
+	EventRetentionDays        int
+	TelemetryRetentionDays    int
 }
 
 func Load() (Config, error) {
@@ -102,6 +110,11 @@ func Load() (Config, error) {
 		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
 		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),
+		TLSPQCMode:               strings.ToLower(envOr("SHOAL_TLS_PQC_MODE", "hybrid")),
+		BMCTLSPQCMode:            strings.ToLower(envOr("SHOAL_BMC_TLS_PQC_MODE", "hybrid")),
+		TLSCertFile:              strings.TrimSpace(os.Getenv("SHOAL_TLS_CERT_FILE")),
+		TLSKeyFile:               strings.TrimSpace(os.Getenv("SHOAL_TLS_KEY_FILE")),
+		TLSClientCAFile:          strings.TrimSpace(os.Getenv("SHOAL_TLS_CLIENT_CA_FILE")),
 		BMCUsername:              os.Getenv("SHOAL_BMC_USERNAME"),
 		BMCPassword:              os.Getenv("SHOAL_BMC_PASSWORD"),
 		BMCSSHHostKeyFingerprint: strings.TrimSpace(os.Getenv("SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT")),
@@ -142,6 +155,8 @@ func Load() (Config, error) {
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,
+		EventRetentionDays:       30,
+		TelemetryRetentionDays:   14,
 	}
 	if rawHosts := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_ALLOWED_HOSTS")); rawHosts != "" {
 		for h := range strings.SplitSeq(rawHosts, ",") {
@@ -201,6 +216,27 @@ func Load() (Config, error) {
 		}
 		c.BMCSSHStrictHostKey = b
 	}
+	if v := os.Getenv("SHOAL_BMC_SSH_REQUIRE_PQ_KEX"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_BMC_SSH_REQUIRE_PQ_KEX: %w", err)
+		}
+		c.BMCSSHRequirePQKEX = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_EVENT_RETENTION_DAYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_EVENT_RETENTION_DAYS must be >= 0")
+		}
+		c.EventRetentionDays = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_TELEMETRY_RETENTION_DAYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_TELEMETRY_RETENTION_DAYS must be >= 0")
+		}
+		c.TelemetryRetentionDays = n
+	}
 	if v := os.Getenv("SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -243,6 +279,22 @@ func (c Config) validateBasics() error {
 	}
 	if c.RedfishTLSMode == "custom_ca" && c.RedfishCAFile == "" {
 		return fmt.Errorf("config: SHOAL_REDFISH_CA_FILE required when TLS mode is custom_ca")
+	}
+	switch c.TLSPQCMode {
+	case "hybrid", "strict_pq":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_TLS_PQC_MODE %q", c.TLSPQCMode)
+	}
+	switch c.BMCTLSPQCMode {
+	case "hybrid", "strict_pq":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_BMC_TLS_PQC_MODE %q", c.BMCTLSPQCMode)
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return fmt.Errorf("config: SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE must both be set")
+	}
+	if c.TLSClientCAFile != "" && c.TLSCertFile == "" {
+		return fmt.Errorf("config: SHOAL_TLS_CLIENT_CA_FILE requires SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE")
 	}
 	switch c.SecretsBackend {
 	case "encrypted_file", "vault", "exec":

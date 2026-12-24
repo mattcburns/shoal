@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 var (
@@ -16,20 +18,6 @@ var (
 	metricJobsStarted  atomic.Uint64
 	metricJobsCancel   atomic.Uint64
 )
-
-type MetricsSnapshot struct {
-	HTTPRequests uint64
-	JobsStarted  uint64
-	JobsCancel   uint64
-}
-
-func SnapshotMetrics() MetricsSnapshot {
-	return MetricsSnapshot{
-		HTTPRequests: metricHTTPRequests.Load(),
-		JobsStarted:  metricJobsStarted.Load(),
-		JobsCancel:   metricJobsCancel.Load(),
-	}
-}
 
 func ResetMetricsForTest() {
 	metricHTTPRequests.Store(0)
@@ -74,6 +62,14 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("# HELP go_goroutines Number of goroutines that currently exist.\n")
 	b.WriteString("# TYPE go_goroutines gauge\n")
 	fmt.Fprintf(&b, "go_goroutines %d\n", runtime.NumGoroutine())
+	hsStats := tlsutil.SnapshotHandshakes()
+	if len(hsStats) > 0 {
+		b.WriteString("# HELP shoal_tls_handshakes_total TLS handshakes observed by surface, TLS version, and negotiated key exchange group.\n")
+		b.WriteString("# TYPE shoal_tls_handshakes_total counter\n")
+		for _, st := range hsStats {
+			fmt.Fprintf(&b, "shoal_tls_handshakes_total{surface=%q,tls_version=%q,curve_id=%q} %d\n", st.Surface, st.TLSVersion, st.CurveID, st.Count)
+		}
+	}
 	_, _ = w.Write([]byte(b.String()))
 }
 

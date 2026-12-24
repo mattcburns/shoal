@@ -52,8 +52,15 @@ jobs:
           args: --timeout=5m
       - name: Verify golangci-lint fmt
         run: golangci-lint fmt --diff
-      - name: Report unreachable functions (deadcode)
-        run: go run golang.org/x/tools/cmd/deadcode@latest -test ./... || true
+      - name: Enforce no unreachable functions (deadcode)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(go run golang.org/x/tools/cmd/deadcode@latest -test ./...)"
+          if [ -n "$out" ]; then
+            echo "$out"
+            exit 1
+          fi
 
   vulncheck:
     name: Vulnerability Scan

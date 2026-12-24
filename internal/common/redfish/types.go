@@ -10,9 +10,11 @@ type Config struct {
 	Password              string
 	AuthMode              string
 	TLSMode               string
+	TLSPQCMode            string
 	CAFile                string
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
+	SSHRequirePQKEX       bool
 	MaxConcurrent         int
 	RequestTimeout        time.Duration
 }

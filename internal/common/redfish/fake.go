@@ -55,14 +55,6 @@ func NewFake() *Fake {
 	}
 }
 
-func NewFakeDualCD() *Fake {
-	f := NewFake()
-	f.Media["/redfish/v1/Managers/1/VirtualMedia/Cd2"] = VirtualMedia{
-		URI: "/redfish/v1/Managers/1/VirtualMedia/Cd2", Name: "Cd2", ID: "Cd2", SupportsCD: true,
-	}
-	return f
-}
-
 func (f *Fake) InsertedImages() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -314,14 +306,6 @@ func (f *Fake) OpenSOL(_ context.Context, _ string) (SOLStream, error) {
 func NewFakeSOLLines(kind SOLConnectKind, lines ...string) SOLStream {
 	return SOLStream{
 		ReadCloser: io.NopCloser(strings.NewReader(strings.Join(lines, "\n") + "\n")),
-		Kind:       kind,
-	}
-}
-
-func NewFakeSOLReadWrite(kind SOLConnectKind, r io.ReadCloser, w io.Writer) SOLStream {
-	return SOLStream{
-		ReadCloser: r,
-		Writer:     w,
 		Kind:       kind,
 	}
 }

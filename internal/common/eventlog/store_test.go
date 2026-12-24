@@ -176,3 +176,53 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 		t.Fatalf("expected 1 critical event (seq 9), got %+v", crit)
 	}
 }
+
+func TestSegmentedFileStorePruneOlderThan(t *testing.T) {
+	dir := t.TempDir()
+	syncOff := false
+	st, err := NewFileStore(FileOptions{
+		Dir:             dir,
+		MaxSegmentBytes: 220,
+		MaxSegments:     20,
+		SyncCritical:    &syncOff,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ctx := context.Background()
+	oldTS := time.Now().UTC().Add(-40 * 24 * time.Hour)
+	newTS := time.Now().UTC().Add(-1 * time.Hour)
+	for i := range 6 {
+		ts := oldTS
+		if i >= 4 {
+			ts = newTS
+		}
+		if _, err := st.Append(ctx, Event{
+			TS:       ts,
+			DeviceID: "node-p",
+			Type:     "test.ev",
+			Summary:  "padding summary payload to force segment rotation cleanly",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	kept, err := st.PruneOlderThan(cutoff, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Fatalf("expected active job minKeepSeq=1 to prevent pruning, pruned %d", kept)
+	}
+
+	pruned, err := st.PruneOlderThan(cutoff, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned == 0 {
+		t.Fatal("expected at least one old closed segment to be pruned")
+	}
+}

@@ -162,4 +162,30 @@ func TestAuditGoSecurity(t *testing.T) {
 	if vs := auditGoSecurity("internal/api/iso.go", []byte(okAPIOSRoot)); len(vs) != 0 {
 		t.Fatalf("expected os.OpenRoot to be allowed, got %v", vs)
 	}
+
+	badMD5 := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport _ \"crypto/md5\"\n"
+	if vs := auditGoSecurity("internal/foo/hash.go", []byte(badMD5)); len(vs) != 1 || !strings.Contains(vs[0].reason, "crypto/md5") {
+		t.Fatalf("expected crypto/md5 violation, got %v", vs)
+	}
+
+	badSHA1 := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport _ \"crypto/sha1\"\n"
+	if vs := auditGoSecurity("internal/foo/hash.go", []byte(badSHA1)); len(vs) != 1 || !strings.Contains(vs[0].reason, "crypto/sha1") {
+		t.Fatalf("expected crypto/sha1 violation, got %v", vs)
+	}
+	if vs := auditGoSecurity("internal/common/redfish/ws.go", []byte(badSHA1)); len(vs) != 0 {
+		t.Fatalf("expected allowlisted crypto/sha1 in ws.go, got %v", vs)
+	}
+
+	badTLS := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport \"crypto/tls\"\n\nvar _ = tls.Config{MinVersion: tls.VersionTLS10}\n"
+	if vs := auditGoSecurity("internal/foo/tls.go", []byte(badTLS)); len(vs) != 1 || !strings.Contains(vs[0].reason, "VersionTLS10") {
+		t.Fatalf("expected VersionTLS10 violation, got %v", vs)
+	}
+
+	badCurve := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport \"crypto/tls\"\n\nvar _ = tls.Config{CurvePreferences: []tls.CurveID{tls.CurveP256}}\n"
+	if vs := auditGoSecurity("internal/foo/tls.go", []byte(badCurve)); len(vs) != 1 || !strings.Contains(vs[0].reason, "CurvePreferences") {
+		t.Fatalf("expected CurvePreferences violation outside tlsutil, got %v", vs)
+	}
+	if vs := auditGoSecurity("internal/common/tlsutil/tlsutil.go", []byte(badCurve)); len(vs) != 0 {
+		t.Fatalf("expected CurvePreferences allowed inside tlsutil, got %v", vs)
+	}
 }

@@ -149,6 +149,66 @@ func TestEncryptedFileKeySources(t *testing.T) {
 	}
 }
 
+func TestEncryptedFileRekey(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	oldKey := make([]byte, 32)
+	newKey := make([]byte, 32)
+	if _, err := rand.Read(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rand.Read(newKey); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := secrets.NewEncryptedFile(secrets.EncryptedFileOptions{
+		Dir: dir,
+		Key: hex.EncodeToString(oldKey),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ef.Put(ctx, "node-a", secrets.Credential{Username: "root", Password: "pw-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ef.Put(ctx, "node-b", secrets.Credential{Username: "admin", Password: "pw-b"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := ef.Rekey(hex.EncodeToString(newKey), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 rekeyed entries, got %d", n)
+	}
+
+	oldReader, err := secrets.NewEncryptedFile(secrets.EncryptedFileOptions{
+		Dir: dir,
+		Key: hex.EncodeToString(oldKey),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldReader.Get(ctx, "node-a"); err == nil {
+		t.Fatal("expected old key to fail after rekey")
+	}
+
+	newReader, err := secrets.NewEncryptedFile(secrets.EncryptedFileOptions{
+		Dir:                dir,
+		RequireExternalKey: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotA, err := newReader.Get(ctx, "node-a")
+	if err != nil || gotA.Password != "pw-a" {
+		t.Fatalf("node-a got=%+v err=%v", gotA, err)
+	}
+	gotB, err := newReader.Get(ctx, "node-b")
+	if err != nil || gotB.Password != "pw-b" {
+		t.Fatalf("node-b got=%+v err=%v", gotB, err)
+	}
+}
+
 func TestVaultStaticTokenAndTokenFile(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex

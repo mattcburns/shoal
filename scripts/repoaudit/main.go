@@ -299,13 +299,36 @@ func auditGoSecurity(rel string, src []byte) []violation {
 		return nil
 	}
 	inAPI := strings.HasPrefix(slashRel, "internal/api/")
+	inTLSUtil := strings.HasPrefix(slashRel, "internal/common/tlsutil/")
+	sha1Allowlist := map[string]bool{
+		"internal/common/redfish/ws.go":                 true,
+		"internal/common/redfish/internal/ipmi/rakp.go": true,
+		"internal/common/redfish/internal/ipmi/fake.go": true,
+	}
+	bannedCryptoImports := map[string]bool{
+		"crypto/md5": true,
+		"crypto/rc4": true,
+		"crypto/des": true,
+		"crypto/dsa": true,
+	}
 	httpAliases := map[string]bool{}
 	osAliases := map[string]bool{}
+	tlsAliases := map[string]bool{}
+	var violations []violation
 	for _, imp := range file.Imports {
 		pkgPath := strings.Trim(imp.Path.Value, `"`)
 		name := ""
 		if imp.Name != nil {
 			name = imp.Name.Name
+		}
+		if bannedCryptoImports[pkgPath] || (pkgPath == "crypto/sha1" && !sha1Allowlist[slashRel]) {
+			pos := fset.Position(imp.Pos())
+			violations = append(violations, violation{
+				file:   rel,
+				line:   pos.Line,
+				col:    pos.Column,
+				reason: fmt.Sprintf("disallowed legacy crypto import %q", pkgPath),
+			})
 		}
 		switch pkgPath {
 		case "net/http":
@@ -319,6 +342,12 @@ func auditGoSecurity(rel string, src []byte) []violation {
 				osAliases["os"] = true
 			} else if name != "_" && name != "." {
 				osAliases[name] = true
+			}
+		case "crypto/tls":
+			if name == "" {
+				tlsAliases["tls"] = true
+			} else if name != "_" && name != "." {
+				tlsAliases[name] = true
 			}
 		}
 	}
@@ -336,9 +365,24 @@ func auditGoSecurity(rel string, src []byte) []violation {
 		"ReadFile":  true,
 		"WriteFile": true,
 	}
+	bannedTLSVersions := map[string]bool{
+		"VersionSSL30": true,
+		"VersionTLS10": true,
+		"VersionTLS11": true,
+	}
 
-	var violations []violation
 	ast.Inspect(file, func(n ast.Node) bool {
+		if kv, ok := n.(*ast.KeyValueExpr); ok && !inTLSUtil {
+			if keyIdent, ok := kv.Key.(*ast.Ident); ok && keyIdent.Name == "CurvePreferences" {
+				pos := fset.Position(kv.Pos())
+				violations = append(violations, violation{
+					file:   rel,
+					line:   pos.Line,
+					col:    pos.Column,
+					reason: "disallowed CurvePreferences override outside internal/common/tlsutil (preserves Go default ML-KEM hybrid KEX)",
+				})
+			}
+		}
 		sel, ok := n.(*ast.SelectorExpr)
 		if !ok {
 			return true
@@ -362,6 +406,14 @@ func auditGoSecurity(rel string, src []byte) []violation {
 				line:   pos.Line,
 				col:    pos.Column,
 				reason: fmt.Sprintf("disallowed %s.%s in internal/api (use os.OpenRoot or a store)", ident.Name, sel.Sel.Name),
+			})
+		}
+		if tlsAliases[ident.Name] && bannedTLSVersions[sel.Sel.Name] {
+			violations = append(violations, violation{
+				file:   rel,
+				line:   pos.Line,
+				col:    pos.Column,
+				reason: fmt.Sprintf("disallowed legacy TLS version %s.%s (minimum is TLS 1.2)", ident.Name, sel.Sel.Name),
 			})
 		}
 		return true

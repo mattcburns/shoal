@@ -24,6 +24,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/core/ai"
 	"github.com/mattcburns/shoal/internal/core/fewshot"
 	"github.com/mattcburns/shoal/internal/core/ocr"
@@ -78,6 +79,8 @@ func Run(args []string) int {
 		return cmdScript(args[1:])
 	case "bundle":
 		return cmdBundle(args[1:])
+	case "secrets":
+		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -114,6 +117,7 @@ Primitives Kernel (CLI -> shoal serve):
   guidance   In-context memory: match | search | get | save | feedback
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
+  secrets    Encrypted local secrets maintenance: rekey
 
 Examples:
   shoal serve -addr :8088 -iso-dir ./isos
@@ -246,9 +250,11 @@ func cmdServe(args []string) int {
 		SOLLinePace:           5 * time.Millisecond,
 		AuthMode:              cfg.RedfishAuthMode,
 		TLSMode:               cfg.RedfishTLSMode,
+		TLSPQCMode:            cfg.BMCTLSPQCMode,
 		CAFile:                cfg.RedfishCAFile,
 		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+		SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		DefaultBMCUsername:    cfg.BMCUsername,
 		DefaultBMCPassword:    cfg.BMCPassword,
 		Tracer:                tracer,
@@ -353,9 +359,32 @@ func cmdServe(args []string) int {
 		Handler:           topMux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	if cfg.TLSCertFile != "" {
+		tlsCfg, terr := tlsutil.ServerConfig(tlsutil.ServerOptions{
+			CertFile:     cfg.TLSCertFile,
+			KeyFile:      cfg.TLSKeyFile,
+			ClientCAFile: cfg.TLSClientCAFile,
+			Mode:         tlsutil.PQCMode(cfg.TLSPQCMode),
+			Logger:       log,
+		})
+		if terr != nil {
+			log.Error("api server TLS config failed", "err", terr.Error())
+			return 1
+		}
+		httpSrv.TLSConfig = tlsCfg
+	}
+
+	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 {
+		go runRetentionPruner(ctx, log, evStore, telemStore, primKernel, cfg)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
+		if httpSrv.TLSConfig != nil {
+			log.Info("shoal serve listening (TLS 1.3)", "addr", cfg.HTTPAddr, "version", Version, "pqc_mode", cfg.TLSPQCMode, "mtls", cfg.TLSClientCAFile != "")
+			errCh <- httpSrv.ListenAndServeTLS("", "")
+			return
+		}
 		log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "version", Version)
 		errCh <- httpSrv.ListenAndServe()
 	}()
@@ -441,9 +470,11 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 						Password:              pass,
 						AuthMode:              cfg.RedfishAuthMode,
 						TLSMode:               cfg.RedfishTLSMode,
+						TLSPQCMode:            cfg.BMCTLSPQCMode,
 						CAFile:                cfg.RedfishCAFile,
 						SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 						SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+						SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 					},
 				})
 			}
@@ -465,11 +496,57 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 					Password:              pass,
 					AuthMode:              cfg.RedfishAuthMode,
 					TLSMode:               cfg.RedfishTLSMode,
+					TLSPQCMode:            cfg.BMCTLSPQCMode,
 					CAFile:                cfg.RedfishCAFile,
 					SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 					SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+					SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 				},
 			})
+		}
+	}
+}
+
+func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.Store, telemStore telemetry.Store, kern *primitives.Kernel, cfg config.Config) {
+	pruneOnce := func() {
+		now := time.Now().UTC()
+		if evFS, ok := evStore.(*eventlog.SegmentedFileStore); ok && cfg.EventRetentionDays > 0 {
+			var minKeep uint64
+			if kern != nil {
+				for _, j := range kern.ListJobs("") {
+					if j.State == "active" || j.State == "paused" {
+						if j.StartSeq > 0 && (minKeep == 0 || j.StartSeq < minKeep) {
+							minKeep = j.StartSeq
+						}
+					}
+				}
+			}
+			cutoff := now.AddDate(0, 0, -cfg.EventRetentionDays)
+			if pruned, err := evFS.PruneOlderThan(cutoff, minKeep); err != nil {
+				log.Warn("eventlog retention prune failed", "err", err.Error())
+			} else if pruned > 0 {
+				log.Info("pruned expired eventlog segments", "count", pruned, "retention_days", cfg.EventRetentionDays)
+			}
+		}
+		if tFS, ok := telemStore.(*telemetry.FileStore); ok && cfg.TelemetryRetentionDays > 0 {
+			cutoff := now.AddDate(0, 0, -cfg.TelemetryRetentionDays)
+			if dropped, err := tFS.PruneOlderThan(cutoff); err != nil {
+				log.Warn("telemetry retention prune failed", "err", err.Error())
+			} else if dropped > 0 {
+				log.Info("pruned expired telemetry samples", "count", dropped, "retention_days", cfg.TelemetryRetentionDays)
+			}
+		}
+	}
+
+	pruneOnce()
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pruneOnce()
 		}
 	}
 }

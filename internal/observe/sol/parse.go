@@ -91,13 +91,6 @@ func IsStageComplete(m models.SOLMarker) bool {
 	return false
 }
 
-func TerminalReasonFromMarker(m models.SOLMarker) string {
-	if strings.EqualFold(m.Phase, "DONE") && m.State == "OK" {
-		return "done_ok"
-	}
-	return "marker_error"
-}
-
 func FormatMarkerLine(m models.SOLMarker) string {
 	ts := m.Timestamp.UTC()
 	if ts.IsZero() {

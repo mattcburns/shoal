@@ -100,10 +100,6 @@ type ReaderTransport struct {
 	activity chan struct{}
 }
 
-func NewReaderTransport(r io.ReadCloser) *ReaderTransport {
-	return &ReaderTransport{r: r}
-}
-
 func NewDuplexTransport(r io.ReadCloser, w io.Writer) *ReaderTransport {
 	return &ReaderTransport{r: r, w: w}
 }

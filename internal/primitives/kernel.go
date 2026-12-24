@@ -65,9 +65,11 @@ type KernelOptions struct {
 	SOLLinePace           time.Duration
 	AuthMode              string
 	TLSMode               string
+	TLSPQCMode            string
 	CAFile                string
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
+	SSHRequirePQKEX       bool
 	DefaultBMCUsername    string
 	DefaultBMCPassword    string
 	Tracer                *observability.Tracer
@@ -122,9 +124,11 @@ type Kernel struct {
 	solLinePace     time.Duration
 	authMode        string
 	tlsMode         string
+	tlsPQCMode      string
 	caFile          string
 	sshHostKeyFP    string
 	sshStrictKey    bool
+	sshRequirePQKEX bool
 	defBMCUser      string
 	defBMCPass      string
 	tracer          *observability.Tracer
@@ -202,9 +206,11 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		solLinePace:     opts.SOLLinePace,
 		authMode:        auth,
 		tlsMode:         tlsMode,
+		tlsPQCMode:      opts.TLSPQCMode,
 		caFile:          opts.CAFile,
 		sshHostKeyFP:    opts.SSHHostKeyFingerprint,
 		sshStrictKey:    opts.SSHStrictHostKey,
+		sshRequirePQKEX: opts.SSHRequirePQKEX,
 		defBMCUser:      opts.DefaultBMCUsername,
 		defBMCPass:      opts.DefaultBMCPassword,
 		tracer:          tracer,
@@ -2271,9 +2277,11 @@ func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfi
 		Password:              pass,
 		AuthMode:              k.authMode,
 		TLSMode:               k.tlsMode,
+		TLSPQCMode:            k.tlsPQCMode,
 		CAFile:                k.caFile,
 		SSHHostKeyFingerprint: k.sshHostKeyFP,
 		SSHStrictHostKey:      k.sshStrictKey,
+		SSHRequirePQKEX:       k.sshRequirePQKEX,
 		MaxConcurrent:         1,
 	})
 	if err != nil {

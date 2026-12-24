@@ -5,8 +5,6 @@ package secrets
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 const (
@@ -35,6 +35,7 @@ type VaultOptions struct {
 	Prefix     string
 	Namespace  string
 	CAFile     string
+	TLSPQCMode tlsutil.PQCMode
 	Timeout    time.Duration
 	HTTPClient *http.Client
 }
@@ -91,20 +92,15 @@ func NewVault(opts VaultOptions) (*Vault, error) {
 
 	hc := opts.HTTPClient
 	if hc == nil {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		tlsCfg, terr := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface: "vault",
+			Mode:    opts.TLSPQCMode,
+			CAFile:  opts.CAFile,
+		})
+		if terr != nil {
+			return nil, terr
 		}
-		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
-			pem, rerr := os.ReadFile(caFile)
-			if rerr != nil {
-				return nil, fmt.Errorf("secrets: read vault ca file: %w", rerr)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("secrets: invalid vault ca pem")
-			}
-			tr.TLSClientConfig.RootCAs = pool
-		}
+		tr := &http.Transport{TLSClientConfig: tlsCfg}
 		hc = &http.Client{Transport: tr, Timeout: timeout}
 	}
 

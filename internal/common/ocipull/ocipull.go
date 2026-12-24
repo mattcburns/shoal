@@ -6,7 +6,6 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 const (
@@ -35,6 +36,7 @@ type Config struct {
 	Insecure   bool
 	TargetOS   string
 	TargetArch string
+	TLSPQCMode tlsutil.PQCMode
 	HTTPClient *http.Client
 }
 
@@ -61,9 +63,15 @@ func New(cfg Config) (*Client, error) {
 			return nil, fmt.Errorf("ocipull: unexpected default transport type %T", http.DefaultTransport)
 		}
 		tr := baseTr.Clone()
-		if cfg.Insecure {
-			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface:            "oci",
+			Mode:               cfg.TLSPQCMode,
+			InsecureSkipVerify: cfg.Insecure,
+		})
+		if err != nil {
+			return nil, err
 		}
+		tr.TLSClientConfig = tlsCfg
 		hc = &http.Client{Transport: tr, Timeout: 10 * time.Minute}
 	}
 	return &Client{cfg: cfg, http: hc}, nil

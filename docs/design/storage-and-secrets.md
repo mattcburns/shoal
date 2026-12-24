@@ -1,6 +1,6 @@
 # Design: External-First Secrets Architecture & Local State Hygiene (Zero New Dependencies)
 
-**Status:** Phases 1 & 2 implemented (`secrets.Backend` `encrypted_file`/`vault`/`exec`/`cached` + `redfish.rotate-password`); Phase 3 (event & telemetry retention pruning) proposed  
+**Status:** Implemented (all 3 phases: zero-dep `secrets.Backend` `encrypted_file`/`vault`/`exec`/`cached` + `shoal secrets rekey`, `redfish.rotate-password`, and automated event/telemetry retention pruning)  
 **Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md)  
 **Scope:** Keeping Shoal's `go.mod` strictly at zero added dependencies (`golang.org/x/crypto` + `golang.org/x/sys` only) by retaining the atomic JSON / segmented JSONL state stores (adding configurable TTL retention pruning) while moving BMC credentials to an **external-first, zero-passwords-on-disk** `secrets.Backend` (`vault`, `exec`, or AES-256-GCM encrypted local store) in 100% Go standard library.
 

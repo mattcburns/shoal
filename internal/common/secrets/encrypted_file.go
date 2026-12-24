@@ -12,10 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const (
@@ -34,6 +36,7 @@ type EncryptedFileOptions struct {
 }
 
 type EncryptedFile struct {
+	mu   sync.RWMutex
 	dir  string
 	aead cipher.AEAD
 	key  []byte
@@ -142,7 +145,7 @@ func loadOrCreateMasterKey(dir string, log *slog.Logger) ([]byte, error) {
 	}
 	encoded := []byte(hex.EncodeToString(key) + "\n")
 	tmp := masterKeyFilename + ".tmp"
-	if err := writeFileModeRoot(root, tmp, encoded, 0o600); err != nil {
+	if err := writeFileModeRoot(root, tmp, encoded); err != nil {
 		return nil, fmt.Errorf("secrets: write master key: %w", err)
 	}
 	if err := root.Rename(tmp, masterKeyFilename); err != nil {
@@ -171,11 +174,15 @@ func (f *EncryptedFile) Put(_ context.Context, ref string, cred Credential) erro
 	if err != nil {
 		return fmt.Errorf("secrets: marshal: %w", err)
 	}
+	f.mu.RLock()
+	aead := f.aead
+	f.mu.RUnlock()
+
 	nonce := make([]byte, encryptedNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		return fmt.Errorf("secrets: nonce: %w", err)
 	}
-	sealed := f.aead.Seal(nil, nonce, plaintext, []byte(ref))
+	sealed := aead.Seal(nil, nonce, plaintext, []byte(ref))
 	blob := make([]byte, 0, 1+encryptedNonceSize+len(sealed))
 	blob = append(blob, encryptedBlobVersion)
 	blob = append(blob, nonce...)
@@ -188,7 +195,7 @@ func (f *EncryptedFile) Put(_ context.Context, ref string, cred Credential) erro
 	defer func() { _ = root.Close() }()
 
 	tmp := name + ".tmp"
-	if err := writeFileModeRoot(root, tmp, blob, 0o600); err != nil {
+	if err := writeFileModeRoot(root, tmp, blob); err != nil {
 		return fmt.Errorf("secrets: write: %w", err)
 	}
 	if err := root.Rename(tmp, name); err != nil {
@@ -198,7 +205,8 @@ func (f *EncryptedFile) Put(_ context.Context, ref string, cred Credential) erro
 	return nil
 }
 
-func writeFileModeRoot(root *os.Root, name string, data []byte, mode os.FileMode) error {
+func writeFileModeRoot(root *os.Root, name string, data []byte) error {
+	const mode os.FileMode = 0o600
 	wf, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err
@@ -234,7 +242,92 @@ func (f *EncryptedFile) Get(_ context.Context, ref string) (Credential, error) {
 		}
 		return Credential{}, fmt.Errorf("secrets: read: %w", err)
 	}
-	return DecodeEncryptedBlob(f.key, ref, data)
+	f.mu.RLock()
+	key := append([]byte(nil), f.key...)
+	f.mu.RUnlock()
+	return DecodeEncryptedBlob(key, ref, data)
+}
+
+func (f *EncryptedFile) Rekey(newKeyRaw string, updateMasterKey bool) (int, error) {
+	newKey, err := parseEncodedKey(strings.TrimSpace(newKeyRaw))
+	if err != nil {
+		return 0, err
+	}
+	newAEAD, err := newGCM(newKey)
+	if err != nil {
+		return 0, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	root, err := os.OpenRoot(f.dir)
+	if err != nil {
+		return 0, fmt.Errorf("secrets: open root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return 0, fmt.Errorf("secrets: readdir: %w", err)
+	}
+
+	count := 0
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".enc") {
+			continue
+		}
+		ref := strings.TrimSuffix(ent.Name(), ".enc")
+		if err := ValidateRef(ref); err != nil {
+			return count, err
+		}
+		raw, err := root.ReadFile(ent.Name())
+		if err != nil {
+			return count, fmt.Errorf("secrets: read %s: %w", ent.Name(), err)
+		}
+		cred, err := DecodeEncryptedBlob(f.key, ref, raw)
+		if err != nil {
+			return count, fmt.Errorf("secrets: decrypt %s: %w", ref, err)
+		}
+		plaintext, err := json.Marshal(sealedCred{U: cred.Username, P: cred.Password})
+		if err != nil {
+			return count, fmt.Errorf("secrets: marshal %s: %w", ref, err)
+		}
+		nonce := make([]byte, encryptedNonceSize)
+		if _, err := rand.Read(nonce); err != nil {
+			return count, fmt.Errorf("secrets: nonce: %w", err)
+		}
+		sealed := newAEAD.Seal(nil, nonce, plaintext, []byte(ref))
+		blob := make([]byte, 0, 1+encryptedNonceSize+len(sealed))
+		blob = append(blob, encryptedBlobVersion)
+		blob = append(blob, nonce...)
+		blob = append(blob, sealed...)
+		tmp := ent.Name() + ".tmp"
+		if err := writeFileModeRoot(root, tmp, blob); err != nil {
+			return count, fmt.Errorf("secrets: write %s: %w", tmp, err)
+		}
+		if err := root.Rename(tmp, ent.Name()); err != nil {
+			_ = root.Remove(tmp)
+			return count, fmt.Errorf("secrets: rename %s: %w", ent.Name(), err)
+		}
+		count++
+	}
+
+	if updateMasterKey {
+		encoded := []byte(hex.EncodeToString(newKey) + "\n")
+		tmp := masterKeyFilename + ".tmp"
+		if err := writeFileModeRoot(root, tmp, encoded); err != nil {
+			return count, fmt.Errorf("secrets: write master key: %w", err)
+		}
+		if err := root.Rename(tmp, masterKeyFilename); err != nil {
+			_ = root.Remove(tmp)
+			return count, fmt.Errorf("secrets: rename master key: %w", err)
+		}
+	}
+
+	f.key = newKey
+	f.aead = newAEAD
+	return count, nil
 }
 
 func (f *EncryptedFile) Delete(_ context.Context, ref string) error {

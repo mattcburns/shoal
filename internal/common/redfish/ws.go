@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -228,7 +230,12 @@ func wsDial(ctx context.Context, rawURL string, httpClient *http.Client, header 
 			}
 		}
 		if tlsConfig == nil {
-			tlsConfig = &tls.Config{}
+			var terr error
+			tlsConfig, terr = tlsutil.ClientConfig(tlsutil.ClientOptions{Surface: "redfish_ws"})
+			if terr != nil {
+				_ = rawConn.Close()
+				return nil, 0, fmt.Errorf("websocket: tls config: %w", terr)
+			}
 		}
 		if tlsConfig.ServerName == "" {
 			tlsConfig = tlsConfig.Clone()

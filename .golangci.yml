@@ -107,11 +107,7 @@ linters:
         linters:
           - gosec
         text: "G505"
-      - path: internal/common/redfish/client\.go
-        linters:
-          - gosec
-        text: "G402"
-      - path: internal/common/ocipull/ocipull\.go
+      - path: internal/common/tlsutil/tlsutil\.go
         linters:
           - gosec
         text: "G402"

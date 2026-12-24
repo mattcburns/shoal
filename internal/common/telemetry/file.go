@@ -250,4 +250,74 @@ func (f *FileStore) ListSensors(ctx context.Context, deviceID string, since time
 	return f.mem.ListSensors(ctx, deviceID, since, limit)
 }
 
+func (f *FileStore) PruneOlderThan(cutoff time.Time) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	keptEvents := make([]models.NormalizedEvent, 0, len(f.mem.events))
+	droppedEvents := 0
+	for _, ev := range f.mem.events {
+		if !ev.Timestamp.IsZero() && ev.Timestamp.Before(cutoff) {
+			droppedEvents++
+			continue
+		}
+		keptEvents = append(keptEvents, ev)
+	}
+
+	keptSensors := make([]SensorReading, 0, len(f.mem.sensors))
+	droppedSensors := 0
+	for _, sr := range f.mem.sensors {
+		if !sr.TS.IsZero() && sr.TS.Before(cutoff) {
+			droppedSensors++
+			continue
+		}
+		keptSensors = append(keptSensors, sr)
+	}
+
+	if droppedEvents == 0 && droppedSensors == 0 {
+		return 0, nil
+	}
+
+	root, err := os.OpenRoot(f.dir)
+	if err != nil {
+		return 0, fmt.Errorf("telemetry: open root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if droppedEvents > 0 {
+		if err := rewriteJSONLRoot(root, "events.jsonl", len(keptEvents), func(i int) any { return keptEvents[i] }); err != nil {
+			return 0, fmt.Errorf("telemetry: prune events: %w", err)
+		}
+		f.mem.events = keptEvents
+	}
+	if droppedSensors > 0 {
+		if err := rewriteJSONLRoot(root, "sensors.jsonl", len(keptSensors), func(i int) any { return keptSensors[i] }); err != nil {
+			return 0, fmt.Errorf("telemetry: prune sensors: %w", err)
+		}
+		f.mem.sensors = keptSensors
+	}
+	return droppedEvents + droppedSensors, nil
+}
+
+func rewriteJSONLRoot(root *os.Root, filename string, n int, item func(int) any) error {
+	var buf strings.Builder
+	for i := range n {
+		b, err := json.Marshal(item(i))
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	tmp := filename + ".tmp"
+	if err := root.WriteFile(tmp, []byte(buf.String()), 0o600); err != nil {
+		return err
+	}
+	if err := root.Rename(tmp, filename); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 var _ Store = (*FileStore)(nil)

@@ -99,9 +99,11 @@ func cmdObserveStatus(args []string) int {
 			Password:              *bmcPass,
 			AuthMode:              cfg.RedfishAuthMode,
 			TLSMode:               cfg.RedfishTLSMode,
+			TLSPQCMode:            cfg.BMCTLSPQCMode,
 			CAFile:                cfg.RedfishCAFile,
 			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
@@ -181,9 +183,11 @@ func cmdObservePoll(args []string) int {
 			Password:              *bmcPass,
 			AuthMode:              cfg.RedfishAuthMode,
 			TLSMode:               cfg.RedfishTLSMode,
+			TLSPQCMode:            cfg.BMCTLSPQCMode,
 			CAFile:                cfg.RedfishCAFile,
 			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		},
 	})
 	out := map[string]any{
@@ -285,9 +289,11 @@ func cmdObserveOCR(args []string) int {
 			Password:              *bmcPass,
 			AuthMode:              cfg.RedfishAuthMode,
 			TLSMode:               cfg.RedfishTLSMode,
+			TLSPQCMode:            cfg.BMCTLSPQCMode,
 			CAFile:                cfg.RedfishCAFile,
 			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)

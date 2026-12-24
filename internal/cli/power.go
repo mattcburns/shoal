@@ -28,9 +28,11 @@ func (d devicePower) Power(ctx context.Context, deviceID string, req api.DeviceP
 		Password:              req.BMCPassword,
 		AuthMode:              d.cfg.RedfishAuthMode,
 		TLSMode:               d.cfg.RedfishTLSMode,
+		TLSPQCMode:            d.cfg.BMCTLSPQCMode,
 		CAFile:                d.cfg.RedfishCAFile,
 		SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
+		SSHRequirePQKEX:       d.cfg.BMCSSHRequirePQKEX,
 	})
 	if err != nil {
 		return api.DevicePowerResult{}, fmt.Errorf("bmc: %w", err)

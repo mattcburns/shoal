@@ -15,6 +15,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -73,15 +74,16 @@ func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
 		})
 	case "vault":
 		v, err := secrets.NewVault(secrets.VaultOptions{
-			Addr:      cfg.VaultAddr,
-			Token:     cfg.VaultToken,
-			TokenFile: cfg.VaultTokenFile,
-			RoleID:    cfg.VaultRoleID,
-			SecretID:  cfg.VaultSecretID,
-			Mount:     cfg.VaultMount,
-			Prefix:    cfg.VaultPrefix,
-			Namespace: cfg.VaultNamespace,
-			CAFile:    cfg.VaultCAFile,
+			Addr:       cfg.VaultAddr,
+			Token:      cfg.VaultToken,
+			TokenFile:  cfg.VaultTokenFile,
+			RoleID:     cfg.VaultRoleID,
+			SecretID:   cfg.VaultSecretID,
+			Mount:      cfg.VaultMount,
+			Prefix:     cfg.VaultPrefix,
+			Namespace:  cfg.VaultNamespace,
+			CAFile:     cfg.VaultCAFile,
+			TLSPQCMode: tlsutil.PQCMode(cfg.TLSPQCMode),
 		})
 		if err != nil {
 			return nil, err
@@ -108,10 +110,11 @@ func openImagePuller(cfg config.Config) primitives.ImagePuller {
 		dir = defaultDataSubdir("oci-cache")
 	}
 	c, err := ocipull.New(ocipull.Config{
-		CacheDir: dir,
-		Username: cfg.OCIUsername,
-		Password: cfg.OCIPassword,
-		Insecure: cfg.OCIInsecure,
+		CacheDir:   dir,
+		Username:   cfg.OCIUsername,
+		Password:   cfg.OCIPassword,
+		Insecure:   cfg.OCIInsecure,
+		TLSPQCMode: tlsutil.PQCMode(cfg.TLSPQCMode),
 	})
 	if err != nil {
 		return nil
@@ -141,6 +144,7 @@ func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 		Password:      cfg.ArtifactPass,
 		BearerToken:   cfg.ArtifactBearerToken,
 		CAFile:        cfg.ArtifactCAFile,
+		TLSPQCMode:    tlsutil.PQCMode(cfg.TLSPQCMode),
 	})
 }
 

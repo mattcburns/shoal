@@ -184,22 +184,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 		Message: fmt.Sprintf("dial SSH SOL (%s; console_entry_command=%q)", hint.reason, hint.entryCmd),
 	})
 
-	password := c.cfg.Password
-	sshCfg := &ssh.ClientConfig{
-		User: c.cfg.Username,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(password),
-			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range questions {
-					answers[i] = password
-				}
-				return answers, nil
-			}),
-		},
-		HostKeyCallback: c.sshHostKeyCallback(add),
-		Timeout:         10 * time.Second,
-	}
+	sshCfg := c.sshClientConfig(add)
 
 	dialer := &net.Dialer{Timeout: sshCfg.Timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -325,6 +310,29 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 		Vendor:     vendor,
 		Kind:       SOLConnectSSH,
 	}, nil
+}
+
+func (c *client) sshClientConfig(add func(CaptureDebugStep)) *ssh.ClientConfig {
+	password := c.cfg.Password
+	cfg := &ssh.ClientConfig{
+		User: c.cfg.Username,
+		Auth: []ssh.AuthMethod{
+			ssh.Password(password),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range questions {
+					answers[i] = password
+				}
+				return answers, nil
+			}),
+		},
+		HostKeyCallback: c.sshHostKeyCallback(add),
+		Timeout:         10 * time.Second,
+	}
+	if c.cfg.SSHRequirePQKEX {
+		cfg.KeyExchanges = []string{ssh.KeyExchangeMLKEM768X25519}
+	}
+	return cfg
 }
 
 func (c *client) sshHostKeyCallback(add func(CaptureDebugStep)) ssh.HostKeyCallback {

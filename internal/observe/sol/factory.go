@@ -15,9 +15,11 @@ type RedfishSOLConfig struct {
 	Secrets               secrets.Backend
 	AuthMode              string
 	TLSMode               string
+	TLSPQCMode            string
 	CAFile                string
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
+	SSHRequirePQKEX       bool
 }
 
 func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Transport {
@@ -28,9 +30,11 @@ func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Trans
 				NewBMC:                rfCfg.NewBMC,
 				AuthMode:              rfCfg.AuthMode,
 				TLSMode:               rfCfg.TLSMode,
+				TLSPQCMode:            rfCfg.TLSPQCMode,
 				CAFile:                rfCfg.CAFile,
 				SSHHostKeyFingerprint: rfCfg.SSHHostKeyFingerprint,
 				SSHStrictHostKey:      rfCfg.SSHStrictHostKey,
+				SSHRequirePQKEX:       rfCfg.SSHRequirePQKEX,
 				SystemID:              session.RedfishSystemID,
 				Secrets:               rfCfg.Secrets,
 				CredentialRef:         session.CredentialRef,
