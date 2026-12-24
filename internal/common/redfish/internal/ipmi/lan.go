@@ -34,12 +34,11 @@ func packLANRequest(netFn, cmd, rqSeq byte, data []byte) []byte {
 	return msg
 }
 
-func parseLANResponse(msg []byte) (cmd, cc byte, data []byte, err error) {
+func parseLANResponse(msg []byte) (cc byte, data []byte, err error) {
 	if len(msg) < 8 {
-		return 0, 0, nil, fmt.Errorf("ipmi: short LAN response")
+		return 0, nil, fmt.Errorf("ipmi: short LAN response")
 	}
-	cmd = msg[5]
 	cc = msg[6]
 	data = msg[7 : len(msg)-1]
-	return cmd, cc, data, nil
+	return cc, data, nil
 }

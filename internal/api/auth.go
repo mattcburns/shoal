@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// withAPIAuth requires Authorization: Bearer <token> for /v1/* when APIToken is set.
-// /healthz, /readyz, and /metrics stay open for probes and scrapers.
 func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 	token := strings.TrimSpace(s.cfg.APIToken)
 	if token == "" {
@@ -39,7 +37,6 @@ func requiresAPIAuth(path string) bool {
 func bearerToken(h string) string {
 	const p = "Bearer "
 	if len(h) < len(p) || !strings.EqualFold(h[:len(p)], p) {
-		// Also accept exact "bearer " mixed case via TrimPrefix after lower — use prefix check.
 		if len(h) >= 7 && strings.EqualFold(h[:7], "bearer ") {
 			return strings.TrimSpace(h[7:])
 		}

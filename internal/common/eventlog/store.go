@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package eventlog provides a monotonic, causal event ledger with bounded
-// in-memory hot caching, pub/sub reactive waits, and segmented JSONL persistence.
 package eventlog
 
 import (
@@ -15,14 +13,13 @@ import (
 
 const (
 	DefaultRingCapacity = 8192
-	DefaultSegmentBytes = 16 << 20 // 16 MiB
+	DefaultSegmentBytes = 16 << 20
 	DefaultMaxSegments  = 32
 	DefaultQueryLimit   = 200
 	MaxQueryLimit       = 1000
 	maxInlineDataBytes  = 4096
 )
 
-// Severity levels for causal events.
 const (
 	SeverityInfo     = "info"
 	SeverityWarn     = "warn"
@@ -30,7 +27,6 @@ const (
 	SeverityCritical = "critical"
 )
 
-// Event is one immutable, sequence-ordered state transition in Shoal.
 type Event struct {
 	Seq      uint64         `json:"seq"`
 	TS       time.Time      `json:"ts"`
@@ -43,34 +39,29 @@ type Event struct {
 	Data     map[string]any `json:"data,omitempty"`
 }
 
-// SinceFilter selects events strictly after AfterSeq.
 type SinceFilter struct {
 	JobID    string
 	DeviceID string
 	AfterSeq uint64
-	Types    []string // exact ("guest.ready"), wildcard ("media.*"), or "type:severity"
+	Types    []string
 	Limit    int
 }
 
-// SinceResult is the cursor response for incremental event catch-up.
 type SinceResult struct {
 	Events    []Event `json:"events"`
 	LatestSeq uint64  `json:"latest_seq"`
 	HasMore   bool    `json:"has_more,omitempty"`
 }
 
-// WaitFilter blocks until an event > AfterSeq matches Until (or ctx expires).
 type WaitFilter struct {
 	JobID    string
 	DeviceID string
 	AfterSeq uint64
-	Types    []string // optional filter on returned intermediate events
-	Until    []string // trigger matchers; empty = wake on any matching event > AfterSeq
+	Types    []string
+	Until    []string
 	Limit    int
 }
 
-// WaitResult returns the trigger event (if matched before ctx deadline) and
-// all matching events in (AfterSeq..LatestSeq].
 type WaitResult struct {
 	Matched   bool    `json:"matched"`
 	TimedOut  bool    `json:"timed_out,omitempty"`
@@ -79,16 +70,14 @@ type WaitResult struct {
 	LatestSeq uint64  `json:"latest_seq"`
 }
 
-// HistoryFilter queries historical events (across jobs and sealed disk segments).
 type HistoryFilter struct {
 	DeviceID string
 	JobID    string
 	Since    time.Time
 	Types    []string
-	Limit    int // returns most recent Limit matching events in chronological order
+	Limit    int
 }
 
-// Store is the causal event log and reactive pub/sub surface.
 type Store interface {
 	Append(ctx context.Context, e Event) (Event, error)
 	Since(ctx context.Context, f SinceFilter) (SinceResult, error)
@@ -100,7 +89,6 @@ type Store interface {
 	Close() error
 }
 
-// normalize prepares an Event before assignment of Seq and persistence.
 func normalize(e Event) Event {
 	if e.TS.IsZero() {
 		e.TS = time.Now().UTC()
@@ -152,11 +140,6 @@ func clampLimit(n int) int {
 	return n
 }
 
-// matchesPatterns checks whether ev matches at least one pattern (or true when patterns is empty).
-// Supported forms:
-//   - "guest.ready" (exact type match)
-//   - "media.*"     (prefix match)
-//   - "bmc.sel_entry:critical" or "*:error" (type + severity match)
 func matchesPatterns(ev Event, patterns []string) bool {
 	if len(patterns) == 0 {
 		return true
@@ -170,9 +153,9 @@ func matchesPatterns(ev Event, patterns []string) bool {
 		}
 		wantType := p
 		wantSev := ""
-		if idx := strings.IndexByte(p, ':'); idx >= 0 {
-			wantType = p[:idx]
-			wantSev = p[idx+1:]
+		if before, after, ok := strings.Cut(p, ":"); ok {
+			wantType = before
+			wantSev = after
 		}
 		if wantSev != "" && wantSev != evSev {
 			continue

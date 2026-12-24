@@ -6,44 +6,37 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 )
 
-// Fake is an in-memory BMC for unit tests (no network).
 type Fake struct {
 	mu sync.Mutex
 
-	OpenErr    error
-	Systems    []SystemInfo
-	Boot       map[string]BootInfo     // systemID -> boot
-	Media      map[string]VirtualMedia // URI -> media
-	PowerCalls []string
-	// InsertedImage tracks last insert per media URI.
+	OpenErr       error
+	Systems       []SystemInfo
+	Boot          map[string]BootInfo
+	Media         map[string]VirtualMedia
+	PowerCalls    []string
 	InsertedImage map[string]string
 
-	// FailNextCleanup forces CleanupMediaAndBoot to fail once.
 	FailNextCleanup bool
 
-	// SEL and Sensors are returned by ListSEL / ListSensors (Phase 4 Observe).
-	SEL      []SELEntry
-	Sensors  []SensorSample
-	Firmware []FirmwareComponent
-	// ListSELErr / ListSensorsErr / ListFirmwareErr force errors when set.
+	SEL             []SELEntry
+	Sensors         []SensorSample
+	Firmware        []FirmwareComponent
 	ListSELErr      error
 	ListSensorsErr  error
 	ListFirmwareErr error
 
-	// Screenshot is returned by CaptureScreenshot when set.
 	Screenshot    *Screenshot
 	ScreenshotErr error
 
-	// SOLStream / SOLErr are returned by OpenSOL when set.
 	SOLStream SOLStream
 	SOLErr    error
 }
 
-// NewFake returns a Fake with one system and one CD virtual media slot.
 func NewFake() *Fake {
 	return &Fake{
 		Systems: []SystemInfo{{
@@ -61,7 +54,6 @@ func NewFake() *Fake {
 	}
 }
 
-// NewFakeDualCD returns a Fake with two CD-capable Virtual Media slots (M3 second_media tests).
 func NewFakeDualCD() *Fake {
 	f := NewFake()
 	f.Media["/redfish/v1/Managers/1/VirtualMedia/Cd2"] = VirtualMedia{
@@ -70,14 +62,11 @@ func NewFakeDualCD() *Fake {
 	return f
 }
 
-// InsertedImages returns a copy of media URI → image URL (test helper).
 func (f *Fake) InsertedImages() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make(map[string]string, len(f.InsertedImage))
-	for k, v := range f.InsertedImage {
-		out[k] = v
-	}
+	maps.Copy(out, f.InsertedImage)
 	return out
 }
 
@@ -245,12 +234,12 @@ func (f *Fake) ListSEL(_ context.Context, _ string, opts SELOptions) ([]SELEntry
 		}
 		out = append(out, e)
 	}
-	max := opts.MaxEntries
-	if max <= 0 {
-		max = 200
+	limit := opts.MaxEntries
+	if limit <= 0 {
+		limit = 200
 	}
-	if len(out) > max {
-		out = out[:max]
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -321,9 +310,6 @@ func (f *Fake) OpenSOL(_ context.Context, _ string) (SOLStream, error) {
 	return f.SOLStream, nil
 }
 
-// NewFakeSOLLines returns a SOLStream that yields the given lines (each
-// newline-terminated) from an in-memory reader — a test helper for OpenSOL
-// consumers that don't need to drive a live io.Pipe.
 func NewFakeSOLLines(kind SOLConnectKind, lines ...string) SOLStream {
 	return SOLStream{
 		ReadCloser: io.NopCloser(strings.NewReader(strings.Join(lines, "\n") + "\n")),
@@ -331,7 +317,6 @@ func NewFakeSOLLines(kind SOLConnectKind, lines ...string) SOLStream {
 	}
 }
 
-// NewFakeSOLReadWrite constructs a full-duplex SOLStream backed by r and w for tests.
 func NewFakeSOLReadWrite(kind SOLConnectKind, r io.ReadCloser, w io.Writer) SOLStream {
 	return SOLStream{
 		ReadCloser: r,
@@ -340,7 +325,6 @@ func NewFakeSOLReadWrite(kind SOLConnectKind, r io.ReadCloser, w io.Writer) SOLS
 	}
 }
 
-// MediaInserted reports whether any media is inserted (test helper).
 func (f *Fake) MediaInserted() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -352,7 +336,6 @@ func (f *Fake) MediaInserted() bool {
 	return false
 }
 
-// BootCleared reports whether boot override is disabled on system 1.
 func (f *Fake) BootCleared() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

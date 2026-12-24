@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,21 +25,19 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Create synthetic shoal-live bundle dir.
 	liveDir := t.TempDir()
 	for name, content := range map[string][]byte{
-		"vmlinuz":     []byte("KERNEL"),
-		"initrd.gz":   []byte("INITRD"),
-		"efiboot.img": make([]byte, 4096),
+		"vmlinuz":      []byte("KERNEL"),
+		"initrd.gz":    []byte("INITRD"),
+		"efiboot.img":  make([]byte, 4096),
 		"isolinux.bin": make([]byte, 2048),
-		"ldlinux.c32": []byte("LDLINUX"),
+		"ldlinux.c32":  []byte("LDLINUX"),
 	} {
 		if err := os.WriteFile(filepath.Join(liveDir, name), content, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// Wire full-duplex pipe between Kernel's SOL multiplexer and a live in-memory GuestDaemon!
 	guestInR, hostW := io.Pipe()
 	hostR, guestOutW := io.Pipe()
 
@@ -78,10 +77,8 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 		t.Fatalf("NewKernel: %v", err)
 	}
 
-	// Start guestd in background right as boot happens.
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		// Emit an ANSI-noisy BIOS line before guestd starts!
 		_, _ = io.WriteString(guestOutW, "\x1b[2J\x1b[1;1HUEFI Booting Shoal Live Image...\r\n")
 		_ = gd.Serve(ctx)
 	}()
@@ -97,8 +94,12 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 		t.Fatalf("StartJob: %v", err)
 	}
 	jobID := startRes.Job.ID
+	defer func() {
+		_, _ = kern.CancelJob(context.Background(), jobID, "test complete")
+		_ = hostW.Close()
+		_ = guestOutW.Close()
+	}()
 
-	// 1. GuestBootLive composes shoal-live ISO, mounts it, resets host, and waits for GUEST_READY!
 	bootRes, err := kern.GuestBootLive(ctx, GuestBootLiveRequest{JobID: jobID})
 	if err != nil {
 		t.Fatalf("GuestBootLive: %v", err)
@@ -107,7 +108,6 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 		t.Fatalf("unexpected GuestHello: %+v", bootRes.Hello)
 	}
 
-	// 2. ConsoleRead strips ANSI sequences cleanly.
 	cread, err := kern.ConsoleRead(ctx, jobID, 0, 20, "")
 	if err != nil {
 		t.Fatalf("ConsoleRead: %v", err)
@@ -116,11 +116,16 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 		t.Fatalf("expected ANSI-sanitized UEFI line, got %q", cread.Text)
 	}
 
-	// 3. CallGuestRPC exec + put_file + get_file over SOL!
+	execCmd := "sh"
+	execArgs := []string{"-c", "echo live-rpc-ok"}
+	if runtime.GOOS == "windows" {
+		execCmd = "cmd"
+		execArgs = []string{"/C", "echo live-rpc-ok"}
+	}
 	execRes, _, err := kern.CallGuestRPC(ctx, jobID, agent.GuestRPCRequest{
 		Method:  "exec",
-		Command: "sh",
-		Args:    []string{"-c", "echo live-rpc-ok"},
+		Command: execCmd,
+		Args:    execArgs,
 	}, false, "")
 	if err != nil || !execRes.OK || strings.TrimSpace(execRes.Stdout) != "live-rpc-ok" {
 		t.Fatalf("CallGuestRPC exec failed: %+v err=%v", execRes, err)
@@ -136,13 +141,11 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 		t.Fatalf("CallGuestRPC put_file failed: %+v err=%v", putRes, err)
 	}
 
-	// 4. ConsoleScreenshot stores PNG in blobstore!
 	shotRes, err := kern.ConsoleScreenshot(ctx, jobID, redfish.ScreenshotCurrent, false)
 	if err != nil || shotRes.Blob.ID == "" {
 		t.Fatalf("ConsoleScreenshot failed: %+v err=%v", shotRes, err)
 	}
 
-	// 5. ConsoleExpect matches OS login banner emitted on SOL!
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		_, _ = io.WriteString(guestOutW, "Ubuntu 24.04.1 LTS exp-node-01 ttyS0\r\nexp-node-01 login: \r\n")
@@ -151,8 +154,4 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 	if err != nil || !expRes.Matched {
 		t.Fatalf("ConsoleExpect failed: %+v err=%v", expRes, err)
 	}
-
-	_, _ = kern.CancelJob(ctx, jobID, "test complete")
-	_ = hostW.Close()
-	_ = guestOutW.Close()
 }

@@ -19,9 +19,9 @@ import (
 )
 
 type testVisoReg struct {
-	mu      sync.Mutex
-	isos    map[string]*seediso.VirtualISO
-	hooks   map[string]func(int64, int)
+	mu    sync.Mutex
+	isos  map[string]*seediso.VirtualISO
+	hooks map[string]func(int64, int)
 }
 
 func newTestVisoReg() *testVisoReg {
@@ -96,7 +96,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("NewKernel: %v", err)
 	}
 
-	// 1. Start read-only job first: verify mutating Redfish is blocked by Safety Kernel.
 	roStart, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:        "r750-01",
 		BMCEndpoint:     "https://10.0.0.50",
@@ -110,7 +109,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("expected auto-matched Dell R750 guidance, got %+v", roStart.MatchedGuidance)
 	}
 
-	// Second concurrent lease on same device rejected with ErrLeaseConflict!
 	if _, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:    "r750-01",
 		BMCEndpoint: "https://10.0.0.50",
@@ -119,7 +117,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("expected ErrLeaseConflict, got %v", err)
 	}
 
-	// Mutating Redfish blocked when AllowDisruptive=false, while GET works.
 	if _, _, err := kern.RedfishRequest(ctx, roStart.Job.ID, redfish.RawHTTPRequest{
 		Method: "POST",
 		Path:   "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset",
@@ -131,7 +128,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("CancelJob: %v", err)
 	}
 
-	// 2. Start full provisioning job with AllowDisruptive + AllowDestructive.
 	startRes, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:         "r750-01",
 		BMCEndpoint:      "https://10.0.0.50",
@@ -144,7 +140,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 	}
 	jobID := startRes.Job.ID
 
-	// Plan tracking.
 	if _, err := kern.SetPlan(ctx, jobID, []PlanTask{
 		{ID: "t1", Title: "Flash BMC firmware"},
 		{ID: "t2", Title: "Boot composed ISO", Destructive: true},
@@ -155,7 +150,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("CheckpointTask: %v", err)
 	}
 
-	// 3. Firmware SimpleUpdate engages anti-bricking flash_lock -> blocks ForceRestart until WaitTask finishes!
 	_, _, err = kern.RedfishRequest(ctx, jobID, redfish.RawHTTPRequest{
 		Method: "POST",
 		Path:   "/redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate",
@@ -175,7 +169,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("RedfishWaitTask: %v", err)
 	}
 
-	// 4. Compose VirtualISO, insert media, simulate BMC reading sector 16 -> verify media.first_byte_read event!
 	comp, err := kern.ComposeISO(ctx, ComposeISORequest{
 		JobID: jobID,
 		Base:  "empty",
@@ -210,12 +203,10 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("expected media.first_byte_read event, got %+v err=%v", waitRes, err)
 	}
 
-	// 5. Calling CompleteJob BEFORE ejecting media + running VerifyBMCHygiene is rejected!
 	if _, err := kern.CompleteJob(ctx, jobID, "premature finish", false); !errors.Is(err, ErrPolicyBlocked) {
 		t.Fatalf("expected CompleteJob blocked without post-mutation bmc-hygiene, got %v", err)
 	}
 
-	// Eject media, verify Redfish PowerState==On, verify BMC hygiene, save runbook, complete job!
 	if _, err := kern.MediaEject(ctx, jobID); err != nil {
 		t.Fatalf("MediaEject: %v", err)
 	}

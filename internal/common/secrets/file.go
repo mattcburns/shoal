@@ -11,12 +11,10 @@ import (
 	"path/filepath"
 )
 
-// File is a directory-backed Backend. Each credential is a JSON file mode 0600.
 type File struct {
 	dir string
 }
 
-// NewFile creates a file backend under dir (created with 0700 if missing).
 func NewFile(dir string) (*File, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("secrets: empty directory")
@@ -31,11 +29,9 @@ func (f *File) path(ref string) (string, error) {
 	if err := ValidateRef(ref); err != nil {
 		return "", err
 	}
-	// ref is a single path segment (ValidateRef rejects separators).
 	return filepath.Join(f.dir, ref+".json"), nil
 }
 
-// Put writes cred to disk with mode 0600.
 func (f *File) Put(_ context.Context, ref string, cred Credential) error {
 	p, err := f.path(ref)
 	if err != nil {
@@ -53,14 +49,12 @@ func (f *File) Put(_ context.Context, ref string, cred Credential) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("secrets: rename: %w", err)
 	}
-	// Ensure mode after rename (umask).
 	if err := os.Chmod(p, 0o600); err != nil {
 		return fmt.Errorf("secrets: chmod: %w", err)
 	}
 	return nil
 }
 
-// Get reads cred from disk.
 func (f *File) Get(_ context.Context, ref string) (Credential, error) {
 	p, err := f.path(ref)
 	if err != nil {
@@ -80,7 +74,6 @@ func (f *File) Get(_ context.Context, ref string) (Credential, error) {
 	return c, nil
 }
 
-// Delete removes the credential file.
 func (f *File) Delete(_ context.Context, ref string) error {
 	p, err := f.path(ref)
 	if err != nil {

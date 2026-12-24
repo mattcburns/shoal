@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package seediso composes zero-copy ISO9660 (+ El Torito UEFI/BIOS) VirtualISOs
-// and indexes existing vendor ISOs in pure Go (stdlib only, zero external tools).
 package seediso
 
 import (
@@ -18,24 +16,19 @@ import (
 
 const sectorSize = 2048
 
-// LiveImageConfig points to the extracted shoal-live-image-amd64 files on disk.
-// A single shared copy on disk backs any number of concurrent per-job VirtualISOs.
 type LiveImageConfig struct {
-	Dir string // directory containing vmlinuz, initrd.gz, efiboot.img, isolinux.bin, ldlinux.c32, [filesystem.squashfs]
+	Dir string
 }
 
 type isoExtent struct {
 	start      int64
 	end        int64
-	data       []byte // in-memory bytes (metadata, guestd.json, patched isolinux.bin, isolinux.cfg)
-	path       string // disk file path (vmlinuz, initrd.gz, efiboot.img, filesystem.squashfs, overlays)
-	fileOffset int64  // byte offset inside path (enables zero-copy slices of a base ISO)
-	label      string // human-readable debug label
+	data       []byte
+	path       string
+	fileOffset int64
+	label      string
 }
 
-// VirtualISO is a zero-copy, thread-safe El Torito (UEFI + BIOS) ISO9660 image
-// backed by shared files on disk plus a small in-memory metadata header.
-// Call NewReader() per HTTP request to serve via http.ServeContent (GET/HEAD/Range).
 type VirtualISO struct {
 	totalSize int64
 	modTime   time.Time
@@ -43,26 +36,19 @@ type VirtualISO struct {
 	layout    string
 }
 
-// Size returns the total byte size of the virtual ISO image.
 func (v *VirtualISO) Size() int64 { return v.totalSize }
 
-// ModTime returns the creation timestamp for HTTP Last-Modified / Range validation.
 func (v *VirtualISO) ModTime() time.Time { return v.modTime }
 
-// LayoutSummary returns a human-readable sector/extent map for debugging.
 func (v *VirtualISO) LayoutSummary() string { return v.layout }
 
-// NewReader returns an independent io.ReadSeekCloser over the virtual ISO.
-// Safe for concurrent HTTP Range requests from a BMC.
 func (v *VirtualISO) NewReader() io.ReadSeekCloser {
 	return &virtualISOReader{iso: v}
 }
 
-// WriteToFile materializes the entire virtual ISO to dstPath (used only when
-// debug ISO dumping is explicitly enabled via SHOAL_ISO_DEBUG_DIR).
 func (v *VirtualISO) WriteToFile(dstPath string) error {
 	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("seediso: mkdir debug dir: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, "debug-iso-*.tmp")
@@ -126,11 +112,8 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 		return r.iso.extents[i].end > r.pos
 	})
 	if idx >= len(r.iso.extents) {
-		n := r.iso.totalSize - r.pos
-		if int64(len(p)) < n {
-			n = int64(len(p))
-		}
-		for i := int64(0); i < n; i++ {
+		n := min(int64(len(p)), r.iso.totalSize-r.pos)
+		for i := range n {
 			p[i] = 0
 		}
 		r.pos += n
@@ -138,11 +121,8 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 	}
 	ext := r.iso.extents[idx]
 	if r.pos < ext.start {
-		n := ext.start - r.pos
-		if int64(len(p)) < n {
-			n = int64(len(p))
-		}
-		for i := int64(0); i < n; i++ {
+		n := min(int64(len(p)), ext.start-r.pos)
+		for i := range n {
 			p[i] = 0
 		}
 		r.pos += n
@@ -150,10 +130,7 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 	}
 
 	avail := ext.end - r.pos
-	want := int64(len(p))
-	if want > avail {
-		want = avail
-	}
+	want := min(int64(len(p)), avail)
 	rel := r.pos - ext.start
 
 	if ext.path != "" {
@@ -176,7 +153,7 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 }
 
 func writePathTableEntry(buf *bytes.Buffer, name []byte, lba uint32, parent uint16, bigEndian bool) {
-	buf.WriteByte(byte(len(name)))
+	buf.WriteByte(byte(len(name) & 0xff))
 	buf.WriteByte(0)
 	var b4 [4]byte
 	var b2 [2]byte
@@ -195,8 +172,6 @@ func writePathTableEntry(buf *bytes.Buffer, name []byte, lba uint32, parent uint
 	}
 }
 
-// patchBootInfoTable writes the 56-byte isolinux Boot Info Table at bytes 8..63
-// (matching `xorriso -boot-info-table`).
 func patchBootInfoTable(raw []byte, pvdLBA, fileLBA uint32) []byte {
 	out := make([]byte, len(raw))
 	copy(out, raw)
@@ -205,7 +180,7 @@ func patchBootInfoTable(raw []byte, pvdLBA, fileLBA uint32) []byte {
 	}
 	binary.LittleEndian.PutUint32(out[8:12], pvdLBA)
 	binary.LittleEndian.PutUint32(out[12:16], fileLBA)
-	binary.LittleEndian.PutUint32(out[16:20], uint32(len(out)))
+	binary.LittleEndian.PutUint32(out[16:20], uint32(len(out)&0xffffffff))
 	var checksum uint32
 	for i := 64; i+4 <= len(out); i += 4 {
 		checksum += binary.LittleEndian.Uint32(out[i : i+4])
@@ -220,28 +195,24 @@ func makeDirRecord(id []byte, lba, size uint32, flags byte, t time.Time) []byte 
 		recLen++
 	}
 	b := make([]byte, recLen)
-	b[0] = byte(recLen)
+	b[0] = byte(recLen & 0xff)
 	b[1] = 0
 	putBoth32(b[2:10], lba)
 	putBoth32(b[10:18], size)
-	b[18] = byte(t.Year() - 1900)
-	b[19] = byte(t.Month())
-	b[20] = byte(t.Day())
-	b[21] = byte(t.Hour())
-	b[22] = byte(t.Minute())
-	b[23] = byte(t.Second())
+	b[18] = byte((t.Year() - 1900) & 0xff)
+	b[19] = byte(int(t.Month()) & 0xff)
+	b[20] = byte(t.Day() & 0xff)
+	b[21] = byte(t.Hour() & 0xff)
+	b[22] = byte(t.Minute() & 0xff)
+	b[23] = byte(t.Second() & 0xff)
 	b[24] = 0
 	b[25] = flags
 	b[26] = 0
 	b[27] = 0
 	putBoth16(b[28:32], 1)
-	b[32] = byte(len(id))
+	b[32] = byte(len(id) & 0xff)
 	copy(b[33:], id)
 	return b
-}
-
-func writeDirRecord(buf *bytes.Buffer, id []byte, lba, size uint32, flags byte, t time.Time) {
-	buf.Write(makeDirRecord(id, lba, size, flags, t))
 }
 
 func putBoth16(dst []byte, v uint16) {
@@ -254,18 +225,9 @@ func putBoth32(dst []byte, v uint32) {
 	binary.BigEndian.PutUint32(dst[4:8], v)
 }
 
-func padSector(b []byte) []byte {
-	if len(b) >= sectorSize {
-		return b[:sectorSize]
-	}
-	out := make([]byte, sectorSize)
-	copy(out, b)
-	return out
-}
-
-func copyPadded(dst []byte, s string, pad byte) {
+func copyPadded(dst []byte, s string) {
 	for i := range dst {
-		dst[i] = pad
+		dst[i] = ' '
 	}
 	copy(dst, s)
 }

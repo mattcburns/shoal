@@ -27,13 +27,10 @@ import (
 	"time"
 )
 
-// MaxGuestChunkBase64Len keeps both downlink SHOAL_RPC_PART and uplink SHOAL|1|...|DATA
-// lines strictly under 80 columns so 80x24 BMC SSH PTYs never line-wrap frames.
 const MaxGuestChunkBase64Len = 36
 
-const maxExecCaptureBytes = 128 << 10 // 128 KiB raw stdout/stderr cap before gzip
+const maxExecCaptureBytes = 128 << 10
 
-// GuestHello is broadcast in GUEST_READY and returned by the "ping" RPC.
 type GuestHello struct {
 	Hostname      string   `json:"hostname,omitempty"`
 	OS            string   `json:"os"`
@@ -44,16 +41,14 @@ type GuestHello struct {
 	HardwareTags  []string `json:"hardware_tags,omitempty"`
 }
 
-// InbandCheckSpec describes one deterministic read-only assertion evaluated inside shoal-guestd.
 type InbandCheckSpec struct {
-	Kind    string   `json:"kind"`              // file_exists | file_sha256 | file_contains | json_valid | gpt_or_mbr | partlabel_exists | cmd_zero
-	Path    string   `json:"path,omitempty"`    // file or block device path
-	Expect  string   `json:"expect,omitempty"`  // expected sha256, regex, or partition label
-	Command string   `json:"command,omitempty"` // for cmd_zero
-	Args    []string `json:"args,omitempty"`    // for cmd_zero
+	Kind    string   `json:"kind"`
+	Path    string   `json:"path,omitempty"`
+	Expect  string   `json:"expect,omitempty"`
+	Command string   `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
 }
 
-// InbandCheckResult reports the outcome of one InbandCheckSpec.
 type InbandCheckResult struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target"`
@@ -61,10 +56,9 @@ type InbandCheckResult struct {
 	Detail string `json:"detail"`
 }
 
-// GuestRPCRequest is one framed command sent from Shoal -> shoal-guestd over SOL.
 type GuestRPCRequest struct {
 	ID            string            `json:"id"`
-	Method        string            `json:"method"` // ping | exec | stream_image | put_file | get_file | inband_check
+	Method        string            `json:"method"`
 	Command       string            `json:"command,omitempty"`
 	Args          []string          `json:"args,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
@@ -79,7 +73,6 @@ type GuestRPCRequest struct {
 	Timeout       string            `json:"timeout,omitempty"`
 }
 
-// GuestRPCResponse is gzip+base64 chunked back from shoal-guestd -> Shoal over SOL.
 type GuestRPCResponse struct {
 	ID            string              `json:"id"`
 	OK            bool                `json:"ok"`
@@ -96,8 +89,6 @@ type GuestRPCResponse struct {
 	Error         string              `json:"error,omitempty"`
 }
 
-// EncodeDownlinkRPC serializes req with gzip+base64 and splits it into <80-col
-// CRC32-protected SHOAL_RPC_PART lines suitable for writing over BMC SOL.
 func EncodeDownlinkRPC(req GuestRPCRequest) ([]string, error) {
 	if strings.TrimSpace(req.ID) == "" {
 		return nil, fmt.Errorf("guestd: request id required")
@@ -121,8 +112,6 @@ func EncodeDownlinkRPC(req GuestRPCRequest) ([]string, error) {
 	return lines, nil
 }
 
-// ParseUplinkDataDetail parses the <detail> field of a SHOAL|1|...|DATA marker:
-// "<req_id>|<idx>/<total>|<crc32hex>|<b64_chunk>".
 func ParseUplinkDataDetail(detail string) (reqID string, idx, total int, chunk string, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(detail), "|", 4)
 	if len(parts) != 4 {
@@ -144,13 +133,12 @@ func ParseUplinkDataDetail(detail string) (reqID string, idx, total int, chunk s
 		return "", 0, 0, "", false
 	}
 	chunk = parts[3]
-	if crc32.ChecksumIEEE([]byte(chunk)) != uint32(wantCRC) {
+	if uint64(crc32.ChecksumIEEE([]byte(chunk))) != wantCRC {
 		return "", 0, 0, "", false
 	}
 	return reqID, idx, total, chunk, true
 }
 
-// ParseUplinkRPCDoneDetail parses "<req_id>|<total>|<sha256hex>" from RPC_DONE.
 func ParseUplinkRPCDoneDetail(detail string) (reqID string, total int, shaHex string, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(detail), "|", 3)
 	if len(parts) != 3 {
@@ -163,7 +151,6 @@ func ParseUplinkRPCDoneDetail(detail string) (reqID string, total int, shaHex st
 	return parts[0], tot, strings.ToLower(parts[2]), true
 }
 
-// DecodeUplinkChunks verifies the whole-payload SHA-256 and decodes GuestRPCResponse.
 func DecodeUplinkChunks(chunks []string, wantSHA256 string) (GuestRPCResponse, error) {
 	joined := strings.Join(chunks, "")
 	gz, err := base64.StdEncoding.DecodeString(joined)
@@ -197,7 +184,6 @@ type inboundRPCBuffer struct {
 	chunks map[int]string
 }
 
-// GuestDaemon is the interactive in-guest SOL JSON-RPC responder (`shoal-agent -mode guestd`).
 type GuestDaemon struct {
 	In                io.Reader
 	Emitter           *Emitter
@@ -205,20 +191,19 @@ type GuestDaemon struct {
 	WorkDir           string
 	CDROMDir          string
 	ReadOnlyDisks     bool
-	LinePace          time.Duration // inter-line delay on uplink DATA chunks (default 5ms)
+	LinePace          time.Duration
 	HeartbeatInterval time.Duration
 
 	mu      sync.Mutex
-	history []cachedReply // last 4 replies for SHOAL_NACK selective retransmit
+	history []cachedReply
 }
 
-// Serve emits GUEST_READY and processes framed SHOAL_RPC_PART / SHOAL_NACK commands until EOF or ctx cancel.
 func (d *GuestDaemon) Serve(ctx context.Context) error {
 	if d.In == nil || d.Emitter == nil {
 		return fmt.Errorf("guestd: reader and emitter are required")
 	}
 	if d.WorkDir != "" {
-		_ = os.MkdirAll(d.WorkDir, 0o755)
+		_ = os.MkdirAll(d.WorkDir, 0o750)
 	}
 	if d.ReadOnlyDisks {
 		applyLinuxReadOnlyBlockGuard(ctx)
@@ -279,7 +264,6 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 }
 
 func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending map[string]*inboundRPCBuffer, activePhase *sync.Map) {
-	// Format: SHOAL_RPC_PART|1|<req_id>|<idx>/<total>|<crc32hex>|<b64_chunk>
 	parts := strings.SplitN(line, "|", 6)
 	if len(parts) != 6 || parts[1] != "1" {
 		return
@@ -299,7 +283,7 @@ func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending m
 		return
 	}
 	chunk := parts[5]
-	if crc32.ChecksumIEEE([]byte(chunk)) != uint32(wantCRC) {
+	if uint64(crc32.ChecksumIEEE([]byte(chunk))) != wantCRC {
 		_ = d.Emitter.EmitStructured("RPC_RX_ERR", -1, "WARN", fmt.Sprintf("%s|bad_crc|%d", reqID, idx))
 		return
 	}
@@ -316,7 +300,7 @@ func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending m
 	delete(pending, reqID)
 
 	ordered := make([]string, tot)
-	for i := 0; i < tot; i++ {
+	for i := range tot {
 		ordered[i] = buf.chunks[i]
 	}
 	gz, err := base64.StdEncoding.DecodeString(strings.Join(ordered, ""))
@@ -343,7 +327,6 @@ func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending m
 }
 
 func (d *GuestDaemon) handleNackLine(line string) {
-	// Format: SHOAL_NACK|<req_id>|<comma_indices>
 	parts := strings.SplitN(line, "|", 3)
 	if len(parts) != 3 {
 		return
@@ -363,7 +346,7 @@ func (d *GuestDaemon) handleNackLine(line string) {
 		return
 	}
 	total := len(hit.chunks)
-	for _, s := range strings.Split(parts[2], ",") {
+	for s := range strings.SplitSeq(parts[2], ",") {
 		idx, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || idx < 0 || idx >= total {
 			continue
@@ -516,7 +499,7 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 	if err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
 	}
-	defer inFile.Close()
+	defer func() { _ = inFile.Close() }()
 	st, err := inFile.Stat()
 	if err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
@@ -532,7 +515,7 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 		if gerr != nil {
 			return GuestRPCResponse{OK: false, ExitCode: 1, Error: gerr.Error()}
 		}
-		defer gz.Close()
+		defer func() { _ = gz.Close() }()
 		reader = gz
 		totalRaw = 0
 	case strings.HasSuffix(lower, ".bz2"):
@@ -551,11 +534,11 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 		totalRaw = 0
 	}
 
-	outFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o644)
+	outFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
 	}
-	defer outFile.Close()
+	defer func() { _ = outFile.Close() }()
 
 	_ = d.Emitter.Emit("IMAGE_WRITE", 0, "OK", fmt.Sprintf("streaming %s -> %s", filepath.Base(src), filepath.Base(dst)))
 	buf := make([]byte, 1<<20)
@@ -619,7 +602,7 @@ func (d *GuestDaemon) putFile(req GuestRPCRequest) GuestRPCResponse {
 	if err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 2, Error: "content_base64: " + err.Error()}
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
 	}
 	mode := os.FileMode(req.Mode)
@@ -651,7 +634,7 @@ func (d *GuestDaemon) getFile(req GuestRPCRequest) GuestRPCResponse {
 	if err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxB+1))
 	if err != nil {
 		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
@@ -756,7 +739,7 @@ func evalSingleInbandCheck(ctx context.Context, c InbandCheckSpec) InbandCheckRe
 		if err != nil {
 			return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: err.Error()}
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		hdr := make([]byte, 1024)
 		n, _ := io.ReadFull(f, hdr)
 		if n < 512 {
@@ -778,15 +761,14 @@ func evalSingleInbandCheck(ctx context.Context, c InbandCheckSpec) InbandCheckRe
 		if label == "" {
 			label = strings.TrimSpace(c.Path)
 		}
-		byPart := filepath.Join("/dev/disk/by-partlabel", label)
+		byPart := "/dev/disk/by-partlabel/" + label
 		if _, err := os.Stat(byPart); err == nil {
 			return InbandCheckResult{Kind: kind, Target: label, Passed: true, Detail: byPart + " present"}
 		}
-		// Fallback: scan /sys/class/block/*/uevent for PARTNAME=<label>.
 		matches, _ := filepath.Glob("/sys/class/block/*/uevent")
 		for _, uev := range matches {
 			if b, err := os.ReadFile(uev); err == nil {
-				for _, ln := range strings.Split(string(b), "\n") {
+				for ln := range strings.SplitSeq(string(b), "\n") {
 					if strings.TrimSpace(ln) == "PARTNAME="+label {
 						return InbandCheckResult{Kind: kind, Target: label, Passed: true, Detail: filepath.Dir(uev) + " has PARTNAME=" + label}
 					}
@@ -841,9 +823,6 @@ func (d *GuestDaemon) collectHello() GuestHello {
 	}
 }
 
-// discoverHardwareTags scans sysfs PCI storage/network/display classes and block
-// devices to produce compact, vendor-neutral discovery tags (e.g. "pci:1af4:1000",
-// "storage:nvme", "nic:1af4") for guidance & script matching.
 func discoverHardwareTags(sysRoot string) []string {
 	seen := make(map[string]bool)
 	var tags []string
@@ -864,7 +843,6 @@ func discoverHardwareTags(sysRoot string) []string {
 				continue
 			}
 			cls := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(string(clsRaw))), "0x")
-			// 01xxxx = Mass storage, 02xxxx = Network controller, 03xxxx = Display/GPU
 			var kind string
 			switch {
 			case strings.HasPrefix(cls, "01"):
@@ -949,8 +927,7 @@ func exitCodeFromErr(err error) int {
 	if err == nil {
 		return 0
 	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 		return ee.ExitCode()
 	}
 	return 1
@@ -980,12 +957,12 @@ func gunzipBytes(b []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gr.Close()
+	defer func() { _ = gr.Close() }()
 	return io.ReadAll(gr)
 }
 
 func splitFixed(s string, maxLen int) []string {
-	if len(s) == 0 {
+	if s == "" {
 		return []string{""}
 	}
 	var out []string

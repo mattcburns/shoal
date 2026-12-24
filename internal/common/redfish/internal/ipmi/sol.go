@@ -111,7 +111,6 @@ func (c *solConn) pump(ctx context.Context) {
 		case payloadSOL:
 			c.handleSOL(ctx, plus.payload)
 		default:
-			// ignore late IPMI
 		}
 	}
 }
@@ -131,10 +130,10 @@ func (c *solConn) handleSOL(ctx context.Context, body []byte) {
 		c.mu.Lock()
 		c.buf = append(c.buf, chars...)
 		c.s.lastBMCSeq = seq
-		c.s.lastAccepted = byte(len(chars))
+		c.s.lastAccepted = byte(len(chars) & 0xff)
 		c.cond.Signal()
 		c.mu.Unlock()
-		_ = c.s.sendSOL(ctx, 0, seq, byte(len(chars)), 0, nil)
+		_ = c.s.sendSOL(ctx, 0, seq, byte(len(chars)&0xff), 0, nil)
 	}
 }
 

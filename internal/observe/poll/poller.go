@@ -17,7 +17,6 @@ import (
 	"github.com/mattcburns/shoal/internal/core/reconcile"
 )
 
-// Default idle vs watch-elevated intervals (serve overrides from SHOAL_POLL_*).
 const (
 	DefaultIdleInterval  = 5 * time.Minute
 	DefaultWatchInterval = 30 * time.Second
@@ -25,24 +24,20 @@ const (
 	DefaultSELMaxEntries = 100
 )
 
-// Target is one device BMC to poll.
 type Target struct {
 	DeviceID string
 	BMC      redfish.Config
-	SystemID string // optional; empty = first/single system
+	SystemID string
 }
 
-// WatchChecker reports whether a device has an active SOL watch (elevated rate).
 type WatchChecker interface {
 	HasWatch(deviceID string) bool
 }
 
-// Poller reads SEL/sensors via Redfish and writes telemetry.
 type Poller struct {
-	Log    *slog.Logger
-	Store  telemetry.Store
-	NewBMC redfish.Factory
-	// Events is optional Core reconciler; when nil, deterministic normalizeSELEntry is used.
+	Log      *slog.Logger
+	Store    telemetry.Store
+	NewBMC   redfish.Factory
 	Events   reconcile.Reconciler
 	EventLog eventlog.Store
 	Watching WatchChecker
@@ -59,7 +54,6 @@ type Poller struct {
 	sem       chan struct{}
 }
 
-// New constructs a Poller with defaults. newBMC nil → redfish.NewBMC.
 func New(log *slog.Logger, store telemetry.Store, newBMC redfish.Factory) *Poller {
 	if log == nil {
 		log = slog.Default()
@@ -83,7 +77,6 @@ func New(log *slog.Logger, store telemetry.Store, newBMC redfish.Factory) *Polle
 	return p
 }
 
-// SetTarget adds or replaces a poll target.
 func (p *Poller) SetTarget(t Target) error {
 	if t.DeviceID == "" {
 		return fmt.Errorf("poll: device_id required")
@@ -100,14 +93,12 @@ func (p *Poller) SetTarget(t Target) error {
 	return nil
 }
 
-// RemoveTarget drops a device from the poll set.
 func (p *Poller) RemoveTarget(deviceID string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.targets, deviceID)
 }
 
-// Targets returns a snapshot of configured targets.
 func (p *Poller) Targets() []Target {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -118,7 +109,6 @@ func (p *Poller) Targets() []Target {
 	return out
 }
 
-// Result is the outcome of one PollOnce.
 type Result struct {
 	SELNew          int
 	SensorsWritten  int
@@ -126,9 +116,6 @@ type Result struct {
 	PowerState      string
 }
 
-// PollOnce runs a single SEL+sensor+firmware+power poll for one target (deduped SEL writes).
-// Returns a non-nil error if Redfish fails or any normalize/write fails (counts
-// still reflect successful writes). Empty SEL/sensors/firmware with nil error is valid.
 func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 	if p.Store == nil {
 		return Result{}, fmt.Errorf("poll: telemetry store not configured")
@@ -265,7 +252,7 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			Note:     s.Note,
 		}
 		if s.HasReading {
-			row.Value = telemetry.SensorValue(s.Reading)
+			row.Value = new(s.Reading)
 		}
 		if err := p.Store.WriteSensor(ctx, row); err != nil {
 			failN++
@@ -397,8 +384,6 @@ func (p *Poller) normalizeSEL(ctx context.Context, deviceID string, e redfish.SE
 	return normalizeSELEntry(deviceID, e), nil
 }
 
-// Run loops until ctx is cancelled. Polls all targets; uses WatchInterval when
-// Watching.HasWatch(device) is true.
 func (p *Poller) Run(ctx context.Context) {
 	if p.IdleInterval <= 0 {
 		p.IdleInterval = DefaultIdleInterval
@@ -437,7 +422,6 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
-// IntervalFor returns the poll interval that would apply for deviceID.
 func (p *Poller) IntervalFor(deviceID string) time.Duration {
 	if p.Watching != nil && p.Watching.HasWatch(deviceID) {
 		if p.WatchInterval > 0 {

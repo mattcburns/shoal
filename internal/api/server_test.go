@@ -15,7 +15,7 @@ import (
 func TestHealthz(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d", rr.Code)
@@ -32,7 +32,7 @@ func TestHealthz(t *testing.T) {
 func TestReadyz(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())

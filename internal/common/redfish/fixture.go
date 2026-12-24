@@ -9,8 +9,6 @@ import (
 	"strings"
 )
 
-// SystemFixture is a subset of Redfish ComputerSystem JSON used by record/replay tests.
-// Fields match common sushy-tools / DMTF shapes (PascalCase JSON).
 type SystemFixture struct {
 	ID           string `json:"Id"`
 	Name         string `json:"Name"`
@@ -18,11 +16,9 @@ type SystemFixture struct {
 	Manufacturer string `json:"Manufacturer"`
 	Model        string `json:"Model"`
 	PowerState   string `json:"PowerState"`
-	// ODataID may appear as @odata.id in full documents; optional here.
-	ODataID string `json:"@odata.id"`
+	ODataID      string `json:"@odata.id"`
 }
 
-// LoadSystemFixture reads a JSON system document from path.
 func LoadSystemFixture(path string) (SystemFixture, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -38,7 +34,6 @@ func LoadSystemFixture(path string) (SystemFixture, error) {
 	return f, nil
 }
 
-// ToSystemInfo maps a fixture into the Shoal domain type.
 func (f SystemFixture) ToSystemInfo() SystemInfo {
 	id := f.ID
 	if id == "" {

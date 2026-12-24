@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package redfish implements a minimal, hand-written Redfish HTTP client
-// behind Shoal BMC interfaces. Internal Redfish JSON-decoding types must not
-// leak outside this package.
 package redfish
 
 import "time"
 
-// Config configures a BMC connection.
 type Config struct {
 	BaseURL        string
 	Username       string
-	Password       string // never logged
-	AuthMode       string // "basic" | "session" — lab default basic
-	TLSMode        string // "off" | "insecure" | "custom_ca"
-	CAFile         string // when TLSMode=custom_ca
-	MaxConcurrent  int    // default 1–2
+	Password       string
+	AuthMode       string
+	TLSMode        string
+	CAFile         string
+	MaxConcurrent  int
 	RequestTimeout time.Duration
 }
 
-// ServiceRoot is a Shoal-domain view of the Redfish service root.
 type ServiceRoot struct {
 	Name           string
 	RedfishVersion string
@@ -28,7 +23,6 @@ type ServiceRoot struct {
 	ManagersURL    string
 }
 
-// SystemInfo is a ComputerSystem snapshot used by Deploy/Discover.
 type SystemInfo struct {
 	ID           string
 	Name         string
@@ -37,19 +31,15 @@ type SystemInfo struct {
 	Model        string
 	Manufacturer string
 	PowerState   string
-	// ODataID is the system resource URI (for subsequent operations).
-	ODataID string
+	ODataID      string
 }
 
-// BootInfo is the current boot override state.
 type BootInfo struct {
-	OverrideEnabled string // Disabled | Once | Continuous
-	OverrideTarget  string // None | Cd | Pxe | ...
+	OverrideEnabled string
+	OverrideTarget  string
 }
 
-// VirtualMedia describes a virtual media slot.
 type VirtualMedia struct {
-	// URI is the @odata.id used for Insert/Eject.
 	URI        string
 	Name       string
 	ID         string
@@ -59,28 +49,23 @@ type VirtualMedia struct {
 	SupportsCD bool
 }
 
-// SELOptions filters ListSEL results.
 type SELOptions struct {
-	// MaxEntries caps returned entries (0 = default 200).
 	MaxEntries int
-	// Since, when non-zero, keeps entries at or after this time (Created/EventTimestamp).
-	Since time.Time
+	Since      time.Time
 }
 
-// SELEntry is a Shoal-domain log/SEL record (no gofish types).
 type SELEntry struct {
-	ID         string // Log entry ID
+	ID         string
 	Message    string
-	Severity   string    // OK | Warning | Critical | …
-	EntryType  string    // Event | SEL | Oem
-	Created    time.Time // zero if unknown
+	Severity   string
+	EntryType  string
+	Created    time.Time
 	SensorType string
-	SensorNum  int // 0 when unset / not SEL
+	SensorNum  int
 	ODataID    string
-	LogService string // parent log service name or URI fragment
+	LogService string
 }
 
-// FirmwareComponent is one Redfish SoftwareInventory / FirmwareInventory item.
 type FirmwareComponent struct {
 	ID           string
 	Name         string
@@ -93,14 +78,13 @@ type FirmwareComponent struct {
 	Updateable   bool
 }
 
-// SensorSample is one thermal/power sensor reading from Redfish.
 type SensorSample struct {
 	Name            string
 	Reading         float64
-	HasReading      bool   // false when Redfish omitted Reading (JSON null)
-	Note            string // why HasReading is false, for operator UI
+	HasReading      bool
+	Note            string
 	Units           string
 	PhysicalContext string
-	Status          string // Health / State summary when available
-	Kind            string // "temperature" | "fan" | "voltage" | "power" | …
+	Status          string
+	Kind            string
 }

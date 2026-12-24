@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,6 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Full-duplex pipe pair: hostW -> guestIn, guestOut -> hostR
 	guestInR, hostW := io.Pipe()
 	hostR, guestOutW := io.Pipe()
 
@@ -42,7 +42,6 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 	}()
 
 	sc := bufio.NewScanner(hostR)
-	// 1. Expect GUEST_READY marker on startup.
 	if !sc.Scan() {
 		t.Fatalf("expected GUEST_READY line")
 	}
@@ -80,7 +79,7 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 				if ok && rID == req.ID {
 					if dropChunkZeroOnce && !dropped && idx == 0 {
 						dropped = true
-						continue // simulate corrupted/dropped UART line!
+						continue
 					}
 					chunks[idx] = ch
 				}
@@ -90,12 +89,11 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 					continue
 				}
 				if len(chunks) < total {
-					// Request selective retransmit of missing chunk 0 via SHOAL_NACK!
 					_, _ = io.WriteString(hostW, "SHOAL_NACK|"+req.ID+"|0\n")
 					continue
 				}
 				ordered := make([]string, total)
-				for i := 0; i < total; i++ {
+				for i := range total {
 					ordered[i] = chunks[i]
 				}
 				resp, err := agent.DecodeUplinkChunks(ordered, shaHex)
@@ -109,7 +107,6 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 		return agent.GuestRPCResponse{}
 	}
 
-	// 2. put_file + get_file (exercising SHOAL_NACK selective retransmit on get_file!).
 	cfgPath := filepath.Join(dir, "etc", "netplan.yaml")
 	wantContent := "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: false\n"
 	putResp := callRPC(agent.GuestRPCRequest{
@@ -126,7 +123,7 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 		ID:     "r2",
 		Method: "get_file",
 		Path:   cfgPath,
-	}, true /* drop chunk 0 and recover via SHOAL_NACK */)
+	}, true)
 	if !getResp.OK {
 		t.Fatalf("get_file failed: %+v", getResp)
 	}
@@ -135,18 +132,22 @@ func TestGuestDaemonRoundTripExecStreamPutGetAndNackRetransmit(t *testing.T) {
 		t.Fatalf("get_file content = %q, want %q", string(gotBytes), wantContent)
 	}
 
-	// 3. exec command.
+	execCmd := "sh"
+	execArgs := []string{"-c", "echo hello-from-guestd"}
+	if runtime.GOOS == "windows" {
+		execCmd = "cmd"
+		execArgs = []string{"/C", "echo hello-from-guestd"}
+	}
 	execResp := callRPC(agent.GuestRPCRequest{
 		ID:      "r3",
 		Method:  "exec",
-		Command: "sh",
-		Args:    []string{"-c", "echo hello-from-guestd"},
+		Command: execCmd,
+		Args:    execArgs,
 	}, false)
 	if !execResp.OK || strings.TrimSpace(execResp.Stdout) != "hello-from-guestd" {
 		t.Fatalf("exec failed: %+v", execResp)
 	}
 
-	// 4. stream_image (.gz -> raw file).
 	var gzBuf bytes.Buffer
 	gw := gzip.NewWriter(&gzBuf)
 	_, _ = gw.Write([]byte("RAW_DISK_IMAGE_BYTES_12345"))

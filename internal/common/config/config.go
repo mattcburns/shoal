@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package config loads process environment for the Shoal app.
 package config
 
 import (
@@ -12,15 +11,14 @@ import (
 	"time"
 )
 
-// Config is the app configuration contract (env-backed).
 type Config struct {
 	HTTPAddr             string
 	LogLevel             string
-	LogFormat            string // "json" (default) | "text"
-	DataDir              string // optional root directory for local file stores (devices, jobs, events, blobs, knowledge, telemetry, secrets, fewshot, oci-cache)
+	LogFormat            string
+	DataDir              string
 	AIProvider           string
 	AIModel              string
-	AIVisionModel        string // optional; CompleteVision
+	AIVisionModel        string
 	OllamaURL            string
 	CloudAIBaseURL       string
 	CloudAIAPIKey        string
@@ -29,41 +27,38 @@ type Config struct {
 	RedfishCAFile        string
 	BMCUsername          string
 	BMCPassword          string
-	ISOBaseURL           string   // public HTTP prefix for Virtual Media (e.g. http://192.168.1.10:8088/iso)
-	ISODir               string   // optional local directory served at /iso/ by shoal serve (SHOAL_ISO_DIR)
-	LiveImageDir         string   // extracted shoal-live-image-amd64 dir for zero-copy single-ISO VirtualISOs (SHOAL_LIVE_IMAGE_DIR)
-	ISODebugDir          string   // optional debug dump directory for generated VirtualISOs + layout maps (SHOAL_ISO_DEBUG_DIR; off by default)
-	OCICacheDir          string   // local cache for pulled OCI container tarballs (SHOAL_OCI_CACHE_DIR)
-	OCIUsername          string   // optional registry username (SHOAL_OCI_USERNAME)
-	OCIPassword          string   // optional registry password/token (SHOAL_OCI_PASSWORD)
-	OCIInsecure          bool     // allow insecure TLS for lab OCI registries (SHOAL_OCI_INSECURE)
-	ArtifactCacheMaxGB   int64    // optional max CAS disk cache size in GiB (SHOAL_ARTIFACT_CACHE_MAX_GB; 0 = unlimited)
-	ArtifactAllowedHosts []string // optional SSRF hostname/suffix allowlist for remote blob.fetch (SHOAL_ARTIFACT_ALLOWED_HOSTS)
-	ArtifactUser         string   // optional Basic Auth username for remote blob.fetch
-	ArtifactPass         string   // optional Basic Auth password for remote blob.fetch
-	ArtifactBearerToken  string   // optional Bearer token for remote blob.fetch
-	ArtifactCAFile       string   // optional PEM CA bundle for remote blob.fetch
+	ISOBaseURL           string
+	ISODir               string
+	LiveImageDir         string
+	ISODebugDir          string
+	OCICacheDir          string
+	OCIUsername          string
+	OCIPassword          string
+	OCIInsecure          bool
+	ArtifactCacheMaxGB   int64
+	ArtifactAllowedHosts []string
+	ArtifactUser         string
+	ArtifactPass         string
+	ArtifactBearerToken  string
+	ArtifactCAFile       string
 	SecretsDir           string
 	JobsDir              string
 	TelemetryDir         string
-	SerialTransport      string // default serial transport ("redfish_sol" | "tcp_sol")
-	FewShotDir           string // append-only learned few-shot JSONL storage
-	DeviceStoreDir       string // local file-backed device directory store
-	EventsDir            string // segmented causal event log store
-	BlobsDir             string // content-addressed blob & artifact store
-	KnowledgeDir         string // Markdown guidance store (quirks & runbooks)
-	APIToken             string // optional Bearer token protecting /v1/*
+	SerialTransport      string
+	FewShotDir           string
+	DeviceStoreDir       string
+	EventsDir            string
+	BlobsDir             string
+	KnowledgeDir         string
+	APIToken             string
 	DrainTimeout         time.Duration
-	OTLPEndpoint         string // optional OTLP/HTTP collector base URL (SHOAL_OTLP_ENDPOINT)
-	TraceRingSize        int    // in-memory completed job trace ring size (SHOAL_TRACE_RING_SIZE; default 200)
-	PprofEnabled         bool   // opt-in /debug/pprof/* mount (SHOAL_PPROF_ENABLED; default false)
-	// PollIdleInterval is the background SEL/sensor poll period when no job lease is active.
-	PollIdleInterval time.Duration
-	// PollWatchInterval is the elevated poll period while a job lease is active on the device.
-	PollWatchInterval time.Duration
+	OTLPEndpoint         string
+	TraceRingSize        int
+	PprofEnabled         bool
+	PollIdleInterval     time.Duration
+	PollWatchInterval    time.Duration
 }
 
-// Load reads SHOAL_* environment variables with cross-platform defaults.
 func Load() (Config, error) {
 	dataDir := strings.TrimSpace(os.Getenv("SHOAL_DATA_DIR"))
 	sub := func(envKey, name string) string {
@@ -117,7 +112,7 @@ func Load() (Config, error) {
 		TraceRingSize:       200,
 	}
 	if rawHosts := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_ALLOWED_HOSTS")); rawHosts != "" {
-		for _, h := range strings.Split(rawHosts, ",") {
+		for h := range strings.SplitSeq(rawHosts, ",") {
 			if sh := strings.ToLower(strings.TrimSpace(h)); sh != "" {
 				c.ArtifactAllowedHosts = append(c.ArtifactAllowedHosts, sh)
 			}

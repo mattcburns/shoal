@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package observability implements pure-Go (stdlib-only) W3C distributed tracing
-// with an always-on in-memory job trace ring and an optional non-blocking
-// OTLP/HTTP JSON exporter (/v1/traces) compatible with OpenTelemetry Collector
-// and Grafana Tempo.
 package observability
 
 import (
@@ -23,13 +19,11 @@ import (
 )
 
 const (
-	// DefaultRingSize bounds how many distinct job traces are kept in RAM (~2 MB).
 	DefaultRingSize = 200
 	otlpBatchSize   = 256
 	otlpFlushPeriod = 5 * time.Second
 )
 
-// Span is one recorded timing span for a Kernel operation or shoal-guestd RPC.
 type Span struct {
 	TraceID      string            `json:"trace_id"`
 	SpanID       string            `json:"span_id"`
@@ -37,23 +31,21 @@ type Span struct {
 	JobID        string            `json:"job_id,omitempty"`
 	DeviceID     string            `json:"device_id,omitempty"`
 	Name         string            `json:"name"`
-	Kind         string            `json:"kind"` // INTERNAL | CLIENT | SERVER
+	Kind         string            `json:"kind"`
 	StartTime    time.Time         `json:"start_time"`
 	EndTime      time.Time         `json:"end_time"`
 	DurationMS   int64             `json:"duration_ms"`
-	Status       string            `json:"status"` // OK | ERROR
+	Status       string            `json:"status"`
 	Error        string            `json:"error,omitempty"`
 	Attrs        map[string]string `json:"attrs,omitempty"`
 }
 
-// ActiveSpan tracks an in-flight span until End is called.
 type ActiveSpan struct {
 	tracer *Tracer
 	span   Span
 	ended  bool
 }
 
-// SetAttr records a redacted string attribute on the in-flight span.
 func (a *ActiveSpan) SetAttr(k, v string) {
 	if a == nil || a.ended || strings.TrimSpace(k) == "" {
 		return
@@ -67,7 +59,6 @@ func (a *ActiveSpan) SetAttr(k, v string) {
 	a.span.Attrs[k] = v
 }
 
-// End finishes the span, stores it in the local ring, and enqueues it for OTLP export.
 func (a *ActiveSpan) End(err error) {
 	if a == nil || a.ended {
 		return
@@ -84,7 +75,6 @@ func (a *ActiveSpan) End(err error) {
 	a.tracer.record(a.span)
 }
 
-// Tracer maintains an in-memory per-job trace ring and an optional OTLP/HTTP exporter.
 type Tracer struct {
 	serviceVersion string
 	endpoint       string
@@ -101,8 +91,6 @@ type Tracer struct {
 	doneCh   chan struct{}
 }
 
-// NewTracer constructs a Tracer. When otlpEndpoint is empty, spans are stored only
-// in the local in-memory ring (zero background network traffic).
 func NewTracer(otlpEndpoint string, ringSize int, serviceVersion string, log *slog.Logger) *Tracer {
 	if ringSize <= 0 {
 		ringSize = DefaultRingSize
@@ -128,13 +116,10 @@ func NewTracer(otlpEndpoint string, ringSize int, serviceVersion string, log *sl
 	return t
 }
 
-// NewTraceID returns a random 128-bit W3C trace ID (32 lowercase hex chars).
 func NewTraceID() string { return randHex(16) }
 
-// NewSpanID returns a random 64-bit W3C span ID (16 lowercase hex chars).
 func NewSpanID() string { return randHex(8) }
 
-// StartSpan starts a new timing span bound to traceID/parentSpanID.
 func (t *Tracer) StartSpan(traceID, parentSpanID, jobID, deviceID, name, kind string, attrs map[string]string) *ActiveSpan {
 	if t == nil {
 		return nil
@@ -193,12 +178,10 @@ func (t *Tracer) record(sp Span) {
 		select {
 		case t.exportCh <- sp:
 		default:
-			// Never block bare-metal operations if the OTLP collector is slow or down.
 		}
 	}
 }
 
-// JobTrace returns a copy of all recorded spans for jobID from the local ring.
 func (t *Tracer) JobTrace(jobID string) []Span {
 	if t == nil || strings.TrimSpace(jobID) == "" {
 		return nil
@@ -214,7 +197,6 @@ func (t *Tracer) JobTrace(jobID string) []Span {
 	return out
 }
 
-// Close flushes pending OTLP spans and stops the background exporter goroutine.
 func (t *Tracer) Close(ctx context.Context) {
 	if t == nil || t.stopCh == nil {
 		return
@@ -281,14 +263,14 @@ func (t *Tracer) sendOTLP(spans []Span) {
 				"value": map[string]any{"stringValue": v},
 			})
 		}
-		kindCode := 1 // SPAN_KIND_INTERNAL
+		kindCode := 1
 		switch strings.ToUpper(sp.Kind) {
 		case "SERVER":
 			kindCode = 2
 		case "CLIENT":
 			kindCode = 3
 		}
-		statusCode := 1 // STATUS_CODE_OK
+		statusCode := 1
 		if sp.Status == "ERROR" {
 			statusCode = 2
 		}
@@ -329,7 +311,7 @@ func (t *Tracer) sendOTLP(spans []Span) {
 	if err != nil {
 		return
 	}
-	req, err := http.NewRequest(http.MethodPost, t.endpoint+"/v1/traces", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, t.endpoint+"/v1/traces", bytes.NewReader(raw))
 	if err != nil {
 		return
 	}

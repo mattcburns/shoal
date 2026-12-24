@@ -179,9 +179,7 @@ func cmdDiscoverConfirm(args []string) int {
 
 	fs := flag.NewFlagSet("discover confirm", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	// Prefer a single JSON file: {"kind","input","result",...}
 	file := fs.String("file", "", "JSON ConfirmRequest file")
-	// Or split input + result files
 	kind := fs.String("kind", "", "redfish_json | csv | photo (with -input and -result)")
 	inputPath := fs.String("input", "", "JSON map of redacted input")
 	resultPath := fs.String("result", "", "JSON NormalizationResult (or full IngestResult)")
@@ -191,7 +189,8 @@ func cmdDiscoverConfirm(args []string) int {
 	}
 
 	var req discover.ConfirmRequest
-	if *file != "" {
+	switch {
+	case *file != "":
 		raw, err := os.ReadFile(*file)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "read: %v\n", err)
@@ -201,7 +200,7 @@ func cmdDiscoverConfirm(args []string) int {
 			fmt.Fprintf(os.Stderr, "json: %v\n", err)
 			return 1
 		}
-	} else if *kind != "" && *inputPath != "" && *resultPath != "" {
+	case *kind != "" && *inputPath != "" && *resultPath != "":
 		req.Kind = *kind
 		inRaw, err := os.ReadFile(*inputPath)
 		if err != nil {
@@ -217,7 +216,6 @@ func cmdDiscoverConfirm(args []string) int {
 			fmt.Fprintf(os.Stderr, "result: %v\n", err)
 			return 1
 		}
-		// Accept either NormalizationResult or IngestResult wrapper.
 		var wrap struct {
 			models.NormalizationResult
 			Asset       models.NormalizedAsset      `json:"asset"`
@@ -229,18 +227,19 @@ func cmdDiscoverConfirm(args []string) int {
 			fmt.Fprintf(os.Stderr, "result json: %v\n", err)
 			return 1
 		}
-		if wrap.Result != nil {
+		switch {
+		case wrap.Result != nil:
 			req.Result = *wrap.Result
-		} else if wrap.Asset.Serial != "" {
+		case wrap.Asset.Serial != "":
 			req.Result = models.NormalizationResult{
 				Asset:       wrap.Asset,
 				Confidences: wrap.Confidences,
 				NeedsReview: wrap.NeedsReview,
 			}
-		} else {
+		default:
 			req.Result = wrap.NormalizationResult
 		}
-	} else {
+	default:
 		fmt.Fprintln(os.Stderr, "discover confirm requires -file OR (-kind -input -result)")
 		return 2
 	}
@@ -286,19 +285,6 @@ func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service
 			return nil, err
 		}
 	}
-	// The device directory backend is always a real, working store now: the
-	// NetBox adapter when SHOAL_NETBOX_URL/SHOAL_NETBOX_TOKEN are set,
-	// otherwise the local FileStore (see buildDirectory in directory.go).
-	// Previously, when NetBox was unconfigured, this passed nil rather than
-	// falling back to netbox.NewMemory() -- a non-persistent in-memory fake
-	// that would silently discard every ingest/confirm upsert on process
-	// exit. That's no longer the tradeoff: the FileStore fallback is
-	// persistent, so there's no "unconfigured" nil case left to special-case
-	// here. If even the FileStore fails to open (e.g. an unwritable
-	// SHOAL_DEVICE_STORE_DIR), degrade to nil rather than hard-failing --
-	// discover.Service nil-checks NetBox before use, so ingest/confirm still
-	// normalize and return a result, just without persistence, matching the
-	// old unconfigured-NetBox behavior.
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
 		log.Warn("device directory unavailable", "err", err.Error())
@@ -314,7 +300,6 @@ func parseCSVRow(raw []byte) (map[string]string, error) {
 		return nil, err
 	}
 	if len(records) < 2 {
-		// single header=value lines? or one data row with header
 		if len(records) == 1 && len(records[0]) > 0 && strings.Contains(records[0][0], "=") {
 			out := map[string]string{}
 			for _, cell := range records[0] {

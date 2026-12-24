@@ -43,9 +43,8 @@ func TestHardeningEndpoints(t *testing.T) {
 	srv := New(config.Config{}, nil).WithDirectory(dir).WithPrimitives(k)
 	h := srv.Handler()
 
-	// 1. PATCH /v1/devices/{id}/state
 	patchBody := `{"state":"available","maintenance_mode":true,"maintenance_reason":"upgrade"}`
-	req := httptest.NewRequest(http.MethodPatch, "/v1/devices/dev-1/state", strings.NewReader(patchBody))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/v1/devices/dev-1/state", strings.NewReader(patchBody))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -57,9 +56,8 @@ func TestHardeningEndpoints(t *testing.T) {
 		t.Fatalf("unexpected updated device: %+v", updated)
 	}
 
-	// 2. Start job with Idempotency-Key and query /v1/agent/jobs/{id}/trace
 	startBody := `{"device_id":"dev-1","intent":"test trace"}`
-	req = httptest.NewRequest(http.MethodPost, "/v1/agent/jobs", strings.NewReader(startBody))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs", strings.NewReader(startBody))
 	req.Header.Set("Idempotency-Key", "idem-1")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -69,7 +67,7 @@ func TestHardeningEndpoints(t *testing.T) {
 	var started primitives.StartJobResult
 	_ = json.Unmarshal(rec.Body.Bytes(), &started)
 
-	req = httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/"+started.Job.ID+"/trace", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/"+started.Job.ID+"/trace", http.NoBody)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -84,30 +82,28 @@ func TestHardeningEndpoints(t *testing.T) {
 		t.Fatalf("expected non-empty trace, got %+v", tr)
 	}
 
-	// 3. POST /v1/admin/drain -> /readyz returns 503 and new jobs return 503 with Retry-After
-	req = httptest.NewRequest(http.MethodPost, "/v1/admin/drain", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/admin/drain", http.NoBody)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST drain status=%d", rec.Code)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", http.NoBody)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /readyz while draining status=%d, want 503", rec.Code)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/v1/agent/jobs", bytes.NewBufferString(`{"device_id":"dev-2","bmc_endpoint":"http://fake","intent":"blocked"}`))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs", bytes.NewBufferString(`{"device_id":"dev-2","bmc_endpoint":"http://fake","intent":"blocked"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
 		t.Fatalf("POST job while draining status=%d retry-after=%q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 
-	// 4. GET /metrics exposes new gauges
-	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	metricsBody := rec.Body.String()

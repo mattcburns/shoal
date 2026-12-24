@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package blobstore manages content-addressed artifacts on disk, ephemeral
-// RAM-only secret blobs, singleflight remote URL pulls, ISO directory indexing,
-// and capability-scoped HTTP exposures for BMC Virtual Media / SimpleUpdate.
 package blobstore
 
 import (
@@ -29,60 +26,52 @@ import (
 )
 
 var (
-	// ErrBlobPinned is returned when attempting to evict a blob pinned by an active job.
-	ErrBlobPinned = errors.New("blobstore: blob is pinned by an active job")
-	// ErrNotEvictable is returned when attempting to evict an operator-managed local ISO.
-	ErrNotEvictable = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
-	// ErrHostNotAllowed is returned when a remote URL violates SHOAL_ARTIFACT_ALLOWED_HOSTS.
+	ErrBlobPinned     = errors.New("blobstore: blob is pinned by an active job")
+	ErrNotEvictable   = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
 	ErrHostNotAllowed = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
 )
 
-// Meta describes a stored or referenced blob (safe to serialize in JSON/events).
 type Meta struct {
 	ID           string            `json:"blob_id"`
 	Filename     string            `json:"filename"`
 	SHA256       string            `json:"sha256,omitempty"`
 	SizeBytes    int64             `json:"size_bytes"`
 	EphemeralRAM bool              `json:"ephemeral_ram,omitempty"`
-	Source       string            `json:"source"` // "inline", "local_iso", "http", "oci"
+	Source       string            `json:"source"`
 	Labels       map[string]string `json:"labels,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
-	LastUsedAt   time.Time         `json:"last_used_at,omitempty"`
+	LastUsedAt   time.Time         `json:"last_used_at,omitzero"`
 	JobID        string            `json:"job_id,omitempty"`
 }
 
-// PutRequest stores inline text/binary content in CAS or ephemeral RAM.
 type PutRequest struct {
 	JobID           string
 	Filename        string
 	Data            []byte
-	Secret          bool              // forces EphemeralRAM=true (never written to disk)
-	TemplateSecrets map[string]string // optional {{secret:key}} replacements applied server-side
+	Secret          bool
+	TemplateSecrets map[string]string
 }
 
-// FetchRequest resolves a local SHOAL_ISO_DIR file or downloads an http(s):// URL.
 type FetchRequest struct {
 	JobID          string
-	Source         string // filename in ISODir or http(s):// URL
+	Source         string
 	ExpectedSHA256 string
 	Filename       string
 }
 
-// Exposure maps an unguessable HTTP token path (/iso/blobs/<token>/<filename>) to a blob.
 type Exposure struct {
 	Token     string    `json:"token"`
-	RelPath   string    `json:"rel_path"` // "blobs/<token>/<filename>"
+	RelPath   string    `json:"rel_path"`
 	BlobID    string    `json:"blob_id"`
 	Filename  string    `json:"filename"`
 	JobID     string    `json:"job_id"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ResolvedSource describes how VirtualISO or HTTP handlers read a blob's bytes.
 type ResolvedSource struct {
 	Meta     Meta
-	DiskPath string // non-empty for CAS or local_iso files (zero-copy File.ReadAt)
-	RAMData  []byte // non-nil for EphemeralRAM secret blobs
+	DiskPath string
+	RAMData  []byte
 }
 
 type ramEntry struct {
@@ -101,7 +90,6 @@ type inflightPull struct {
 	err  error
 }
 
-// Store manages durable CAS blobs, local ISO references, and ephemeral RAM secret blobs.
 type Store struct {
 	dir           string
 	isoDir        string
@@ -113,15 +101,14 @@ type Store struct {
 	bearerToken   string
 
 	mu        sync.RWMutex
-	casMeta   map[string]Meta                // "sha256:<hex>" -> Meta
-	localRefs map[string]localRef            // "local:<name>" -> localRef
-	ramBlobs  map[string]ramEntry            // "ram:<id>" -> ramEntry
-	exposures map[string]Exposure            // token -> Exposure
-	pins      map[string]map[string]struct{} // blobID -> set[jobID]
+	casMeta   map[string]Meta
+	localRefs map[string]localRef
+	ramBlobs  map[string]ramEntry
+	exposures map[string]Exposure
+	pins      map[string]map[string]struct{}
 	inflight  map[string]*inflightPull
 }
 
-// Options configures Store.
 type Options struct {
 	Dir           string
 	ISODir        string
@@ -134,7 +121,6 @@ type Options struct {
 	CAFile        string
 }
 
-// New opens or initializes a blob Store. When opts.Dir is empty, only RAM and local_iso work.
 func New(opts Options) (*Store, error) {
 	dir := strings.TrimSpace(opts.Dir)
 	if dir != "" {
@@ -144,7 +130,11 @@ func New(opts Options) (*Store, error) {
 	}
 	hc := opts.HTTPClient
 	if hc == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		baseTr, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			return nil, fmt.Errorf("blobstore: unexpected default transport type %T", http.DefaultTransport)
+		}
+		tr := baseTr.Clone()
 		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
 			pemBytes, err := os.ReadFile(caFile)
 			if err != nil {
@@ -219,7 +209,6 @@ func (s *Store) loadCASMeta() error {
 		}
 		var m Meta
 		if json.Unmarshal(b, &m) == nil && m.ID != "" {
-			// Verify backing payload file exists.
 			hexHash := strings.TrimPrefix(m.ID, "sha256:")
 			if st, err := os.Stat(filepath.Join(shaDir, hexHash)); err == nil && !st.IsDir() {
 				m.SizeBytes = st.Size()
@@ -230,7 +219,6 @@ func (s *Store) loadCASMeta() error {
 	return nil
 }
 
-// Put stores inline bytes in CAS or (when Secret/TemplateSecrets is set) strictly in RAM.
 func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 	name := cleanFilename(req.Filename)
 	if name == "" {
@@ -290,7 +278,6 @@ func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 	return meta, nil
 }
 
-// RegisterDiskFile registers an already-pulled local file (e.g. from ocipull) without copying it.
 func (s *Store) RegisterDiskFile(diskPath, filename, source string) (Meta, error) {
 	st, err := os.Stat(diskPath)
 	if err != nil || st.IsDir() {
@@ -326,7 +313,6 @@ func (s *Store) RegisterDiskFile(diskPath, filename, source string) (Meta, error
 	return meta, nil
 }
 
-// Fetch resolves a file inside ISODir (zero-copy) or pulls an http(s):// URL into CAS.
 func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 	src := strings.TrimSpace(req.Source)
 	if src == "" {
@@ -342,7 +328,6 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 		return m, err
 	}
 
-	// Local file inside ISODir (zero-copy reference, strict traversal containment).
 	if s.isoDir == "" {
 		return Meta{}, fmt.Errorf("blobstore: local source %q requires SHOAL_ISO_DIR (-iso-dir)", src)
 	}
@@ -366,7 +351,6 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 		return Meta{}, fmt.Errorf("blobstore: local file %q not found in SHOAL_ISO_DIR", src)
 	}
 
-	// Avoid hashing multi-GB local ISOs unless caller explicitly requested SHA256 verification.
 	hexSum := ""
 	if wantSHA != "" {
 		f, err := os.Open(absTarget)
@@ -437,7 +421,6 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 		}
 	}
 
-	// Fast hit when content-addressed SHA256 is already cached.
 	if wantSHA != "" {
 		s.mu.Lock()
 		if existing, ok := s.casMeta["sha256:"+wantSHA]; ok {
@@ -479,7 +462,7 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 		s.mu.Unlock()
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
 	if err != nil {
 		flight.err = err
 		return Meta{}, err
@@ -494,16 +477,13 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 		flight.err = fmt.Errorf("blobstore: download: %w", err)
 		return Meta{}, flight.err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		flight.err = fmt.Errorf("blobstore: download HTTP %d", resp.StatusCode)
 		return Meta{}, flight.err
 	}
 	if s.maxCacheBytes > 0 {
-		need := resp.ContentLength
-		if need < 0 {
-			need = 0
-		}
+		need := max(resp.ContentLength, 0)
 		s.evictLRUFor(need)
 	}
 
@@ -568,7 +548,6 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 	return meta, nil
 }
 
-// Pin associates blobID with an active jobID so LRU and manual eviction will not delete it.
 func (s *Store) Pin(jobID, blobID string) {
 	jobID = strings.TrimSpace(jobID)
 	blobID = strings.TrimSpace(blobID)
@@ -587,7 +566,6 @@ func (s *Store) Pin(jobID, blobID string) {
 	}
 }
 
-// SetLabels attaches metadata labels (e.g. org.shoal.action.*) to a registered blob.
 func (s *Store) SetLabels(blobID string, labels map[string]string) Meta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -604,8 +582,6 @@ func (s *Store) SetLabels(blobID string, labels map[string]string) Meta {
 	return Meta{}
 }
 
-// Evict removes a cached CAS blob from disk if it is not pinned by an active job.
-// Operator-managed local SHOAL_ISO_DIR files are never deleted.
 func (s *Store) Evict(blobID string) error {
 	id := strings.TrimSpace(blobID)
 	s.mu.Lock()
@@ -627,7 +603,6 @@ func (s *Store) Evict(blobID string) error {
 	return nil
 }
 
-// CacheBytes returns the total size of cached CAS blobs on disk.
 func (s *Store) CacheBytes() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -678,7 +653,6 @@ func (s *Store) evictLRUFor(incomingBytes int64) {
 	}
 }
 
-// Resolve returns the backing disk path or RAM slice for a blob ID.
 func (s *Store) Resolve(blobID string) (ResolvedSource, error) {
 	id := strings.TrimSpace(blobID)
 	s.mu.RLock()
@@ -699,7 +673,6 @@ func (s *Store) Resolve(blobID string) (ResolvedSource, error) {
 	return ResolvedSource{}, fmt.Errorf("blobstore: unknown blob %q", blobID)
 }
 
-// List returns metadata for all currently known blobs.
 func (s *Store) List() []Meta {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -717,7 +690,6 @@ func (s *Store) List() []Meta {
 	return out
 }
 
-// Expose creates a capability-scoped HTTP path ("blobs/<token>/<filename>") bound to jobID.
 func (s *Store) Expose(jobID, blobID, filename string) (Exposure, error) {
 	res, err := s.Resolve(blobID)
 	if err != nil {
@@ -742,7 +714,6 @@ func (s *Store) Expose(jobID, blobID, filename string) (Exposure, error) {
 	return exp, nil
 }
 
-// LookupExposure resolves a "/iso/blobs/<token>/<filename>" request to its backing source.
 func (s *Store) LookupExposure(token, filename string) (ResolvedSource, Exposure, bool) {
 	s.mu.RLock()
 	exp, ok := s.exposures[token]
@@ -757,7 +728,6 @@ func (s *Store) LookupExposure(token, filename string) (ResolvedSource, Exposure
 	return res, exp, true
 }
 
-// ReleaseJob purges ephemeral RAM secret blobs and revokes HTTP exposures bound to jobID.
 func (s *Store) ReleaseJob(jobID string) {
 	if jobID == "" {
 		return
@@ -766,7 +736,6 @@ func (s *Store) ReleaseJob(jobID string) {
 	defer s.mu.Unlock()
 	for id, r := range s.ramBlobs {
 		if r.meta.JobID == jobID {
-			// Zero secret bytes in memory before dropping reference.
 			for i := range r.data {
 				r.data[i] = 0
 			}

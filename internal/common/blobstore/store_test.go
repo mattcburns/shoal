@@ -81,7 +81,6 @@ func TestFetchHTTPAndLocalISOWithContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Path traversal rejected.
 	if _, err := st.Fetch(ctx, FetchRequest{Source: "../etc/passwd"}); err == nil {
 		t.Fatalf("expected path traversal rejection")
 	}
@@ -106,7 +105,6 @@ func TestFetchHTTPAndLocalISOWithContainment(t *testing.T) {
 		t.Fatalf("unexpected HTTP meta: %+v", httpMeta)
 	}
 
-	// Wrong checksum rejected.
 	if _, err := st.Fetch(ctx, FetchRequest{
 		Source:         srv.URL + "/other.bin",
 		ExpectedSHA256: strings.Repeat("0", 64),

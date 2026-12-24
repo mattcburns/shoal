@@ -5,30 +5,94 @@ on:
     branches: [main, master]
   pull_request:
 
-jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-      - run: go vet ./...
-      - run: go test ./...
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
-  cross-build:
+permissions:
+  contents: read
+
+jobs:
+  repo-audit:
+    name: Repo Audit & Hygiene
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
+      - name: Run repoaudit AST, SPDX, go.mod, and filename checks
+        run: go run ./scripts/repoaudit
+      - name: Verify go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - name: Verify gofmt -s formatting
+        run: test -z "$(gofmt -s -l .)"
+
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.16.0
+          args: --timeout=5m
+      - name: Verify golangci-lint fmt
+        run: golangci-lint fmt --diff
+
+  vulncheck:
+    name: Vulnerability Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+  test-linux-race:
+    name: Test Linux (Race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - run: go vet ./...
+      - run: CGO_ENABLED=1 go test -race -count=1 ./...
+
+  test-windows:
+    name: Test Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  cross-build:
+    name: Cross-Compile (CGO_ENABLED=0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Build all packages (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go build ./...
       - name: Cross-compile shoal and shoal-agent (CGO_ENABLED=0)
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/shoal.exe ./cmd/shoal
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-linux ./cmd/shoal
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/shoal-darwin ./cmd/shoal
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-linux-amd64 ./cmd/shoal
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o /tmp/shoal-linux-arm64 ./cmd/shoal
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/shoal-darwin-arm64 ./cmd/shoal
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-agent ./cmd/shoal-agent

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package observe aggregates device status and owns poll/OCR surfaces.
 package observe
 
 import (
@@ -15,17 +14,14 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
-// WatchState reports active lease/console ownership (implemented by *primitives.Kernel).
 type WatchState interface {
 	HasWatch(deviceID string) bool
 }
 
-// JobSource lists AgentJobs correlated to a device (implemented by *primitives.Kernel).
 type JobSource interface {
 	ListJobs(deviceID string) []primitives.AgentJob
 }
 
-// Service builds DeviceStatus and telemetry views for operators.
 type Service struct {
 	Log       *slog.Logger
 	Jobs      JobSource
@@ -33,7 +29,6 @@ type Service struct {
 	Watches   WatchState
 }
 
-// New constructs an Observe service.
 func New(log *slog.Logger, jobs JobSource, store telemetry.Store, watches WatchState) *Service {
 	if log == nil {
 		log = slog.Default()
@@ -41,7 +36,6 @@ func New(log *slog.Logger, jobs JobSource, store telemetry.Store, watches WatchS
 	return &Service{Log: log, Jobs: jobs, Telemetry: store, Watches: watches}
 }
 
-// Status aggregates active/latest Primitives Kernel job state + telemetry for a device.
 func (s *Service) Status(ctx context.Context, deviceID string) (models.DeviceStatus, error) {
 	if deviceID == "" {
 		return models.DeviceStatus{}, fmt.Errorf("observe: device_id required")
@@ -84,7 +78,6 @@ func (s *Service) Status(ctx context.Context, deviceID string) (models.DeviceSta
 	return st, nil
 }
 
-// StatusWithPower fills PowerState via Redfish GetSystem.
 func (s *Service) StatusWithPower(ctx context.Context, deviceID string, bmc redfish.BMC, systemID string) (models.DeviceStatus, error) {
 	st, err := s.Status(ctx, deviceID)
 	if err != nil {
@@ -101,7 +94,6 @@ func (s *Service) StatusWithPower(ctx context.Context, deviceID string, bmc redf
 	return st, nil
 }
 
-// ListEvents returns recent telemetry events for a device.
 func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	if s.Telemetry == nil {
 		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
@@ -112,7 +104,6 @@ func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Ti
 	return s.Telemetry.ListEvents(ctx, deviceID, since, limit)
 }
 
-// ListFirmware returns the latest firmware inventory snapshot for a device.
 func (s *Service) ListFirmware(ctx context.Context, deviceID string, limit int) ([]telemetry.FirmwareComponent, error) {
 	if s.Telemetry == nil {
 		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
@@ -123,7 +114,6 @@ func (s *Service) ListFirmware(ctx context.Context, deviceID string, limit int) 
 	return s.Telemetry.ListFirmware(ctx, deviceID, limit)
 }
 
-// ListSensors returns recent sensor readings for a device.
 func (s *Service) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReadingAlias, error) {
 	if s.Telemetry == nil {
 		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
@@ -134,10 +124,8 @@ func (s *Service) ListSensors(ctx context.Context, deviceID string, since time.T
 	return s.Telemetry.ListSensors(ctx, deviceID, since, limit)
 }
 
-// SensorReadingAlias preserves telemetry.SensorReading signature readability.
 type SensorReadingAlias = telemetry.SensorReading
 
-// Watching reports whether an active lease/watch is running on deviceID.
 func (s *Service) Watching(deviceID string) bool {
 	return s.Watches != nil && s.Watches.HasWatch(deviceID)
 }

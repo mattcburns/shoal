@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package api implements net/http ServeMux handlers for the Shoal HTTP API.
 package api
 
 import (
@@ -18,20 +17,17 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
-// maxListLimit bounds the ?limit= query param on list endpoints (device jobs,
-// events, sensors, firmware) so a caller cannot force an unbounded scan.
 const maxListLimit = 200
 
-// Server is the HTTP API surface (health + primitives + discover + observe).
 type Server struct {
-	cfg        config.Config
-	log        *slog.Logger
-	mux        *http.ServeMux
-	discover   *discover.Service
-	observe    *observe.Service
-	power      DevicePower
-	creds      DeviceCredentials
-	poll       DevicePoll
+	cfg          config.Config
+	log          *slog.Logger
+	mux          *http.ServeMux
+	discover     *discover.Service
+	observe      *observe.Service
+	power        DevicePower
+	creds        DeviceCredentials
+	poll         DevicePoll
 	directory    directory.Store
 	primitives   *primitives.Kernel
 	scriptStore  *script.Store
@@ -40,13 +36,11 @@ type Server struct {
 	onDrain      func()
 }
 
-// WithDrainHook registers a callback invoked when POST /v1/admin/drain is called.
 func (s *Server) WithDrainHook(fn func()) *Server {
 	s.onDrain = fn
 	return s
 }
 
-// WithPprof mounts Go net/http/pprof endpoints under /debug/pprof/ behind API auth.
 func (s *Server) WithPprof() *Server {
 	s.mux.HandleFunc("GET /debug/pprof/", pprof.Index)
 	s.mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
@@ -56,7 +50,6 @@ func (s *Server) WithPprof() *Server {
 	return s
 }
 
-// New constructs a Server with routes registered.
 func New(cfg config.Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
@@ -70,7 +63,6 @@ func New(cfg config.Config, log *slog.Logger) *Server {
 	return s
 }
 
-// Handler returns the root handler (metrics + optional API auth wrappers).
 func (s *Server) Handler() http.Handler {
 	return s.withAPIAuth(withHTTPMetrics(s.mux))
 }

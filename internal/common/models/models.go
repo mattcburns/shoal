@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package models holds shared data structs only (no business logic).
 package models
 
 import "time"
 
-// NormalizedAsset is identity + access metadata only.
-// BMC username/password are NEVER stored here and NEVER sent to an LLM.
 type NormalizedAsset struct {
 	Serial        string `json:"serial"`
 	Model         string `json:"model"`
@@ -15,22 +12,19 @@ type NormalizedAsset struct {
 	CredentialRef string `json:"credential_ref"`
 }
 
-// FieldConfidence records how a normalized field was sourced and how sure we are.
 type FieldConfidence struct {
 	Field      string  `json:"field"`
-	Confidence float64 `json:"confidence"` // 0.0–1.0
-	Source     string  `json:"source"`     // "deterministic" | "ai"
+	Confidence float64 `json:"confidence"`
+	Source     string  `json:"source"`
 	Evidence   string  `json:"evidence,omitempty"`
 }
 
-// NormalizationResult is the output of hybrid (or AI-only) asset normalization.
 type NormalizationResult struct {
 	Asset       NormalizedAsset   `json:"asset"`
 	Confidences []FieldConfidence `json:"confidences"`
 	NeedsReview bool              `json:"needs_review"`
 }
 
-// NormalizedEvent is a telemetry/event record correlated to a device.
 type NormalizedEvent struct {
 	ID        string         `json:"id,omitempty"`
 	DeviceID  string         `json:"device_id"`
@@ -42,18 +36,16 @@ type NormalizedEvent struct {
 	Raw       map[string]any `json:"raw,omitempty"`
 }
 
-// SOLMarker is the parsed SHOAL|... protocol record (shared DTO).
 type SOLMarker struct {
 	SchemaVer int       `json:"schema_ver"`
 	Seq       int       `json:"seq"`
 	Timestamp time.Time `json:"timestamp"`
 	Phase     string    `json:"phase"`
-	Percent   *int      `json:"percent,omitempty"` // nil when "-"
-	State     string    `json:"state"`             // OK | WARN | ERROR | HEARTBEAT
+	Percent   *int      `json:"percent,omitempty"`
+	State     string    `json:"state"`
 	Detail    string    `json:"detail,omitempty"`
 }
 
-// LifecycleState represents a device's resting or active lifecycle state.
 type LifecycleState string
 
 const (
@@ -69,7 +61,6 @@ const (
 	StateProvisioned  LifecycleState = "provisioned"
 )
 
-// IsValidRestingState reports whether s is a recognized fleet resting state.
 func IsValidRestingState(s LifecycleState) bool {
 	switch s {
 	case StateEnroll, StateManageable, StateAvailable, StateActive, StateRescue, StateFailed,
@@ -80,29 +71,26 @@ func IsValidRestingState(s LifecycleState) bool {
 	}
 }
 
-// RawAssetInput is Discover ingest (API/CLI).
 type RawAssetInput struct {
-	Kind string `json:"kind"` // "redfish_json" | "csv" | "photo"
+	Kind string `json:"kind"`
 
 	RedfishJSON map[string]any    `json:"redfish_json,omitempty"`
 	CSVRow      map[string]string `json:"csv_row,omitempty"`
 	PhotoBase64 string            `json:"photo_base64,omitempty"`
 
 	BMCUsername string `json:"bmc_username,omitempty"`
-	BMCPassword string `json:"bmc_password,omitempty"` // accepted once; not logged; not returned
+	BMCPassword string `json:"bmc_password,omitempty"`
 	BMCIP       string `json:"bmc_ip,omitempty"`
 }
 
-// RawEventInput is Observe -> Core event reconciliation input.
 type RawEventInput struct {
 	DeviceID  string         `json:"device_id"`
-	Source    string         `json:"source"` // "sel" | "sensor" | "sol" | "ocr"
+	Source    string         `json:"source"`
 	Timestamp time.Time      `json:"timestamp"`
 	Message   string         `json:"message"`
-	Raw       map[string]any `json:"raw,omitempty"` // redact before LLM
+	Raw       map[string]any `json:"raw,omitempty"`
 }
 
-// DeviceStatus is the Observe aggregate view.
 type DeviceStatus struct {
 	DeviceID       string         `json:"device_id"`
 	LifecycleState LifecycleState `json:"lifecycle_state"`
@@ -114,13 +102,12 @@ type DeviceStatus struct {
 	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
-// WatchSession configures a Serial-over-LAN transport session (`redfish_sol` or `tcp_sol`).
 type WatchSession struct {
 	ID              string        `json:"id"`
 	JobID           string        `json:"job_id"`
 	DeviceID        string        `json:"device_id"`
-	Transport       string        `json:"transport"` // "redfish_sol" | "tcp_sol"
-	Target          string        `json:"target"`    // BMC base URL (redfish_sol) or host:port (tcp_sol)
+	Transport       string        `json:"transport"`
+	Target          string        `json:"target"`
 	StartedAt       time.Time     `json:"started_at"`
 	StallTimeout    time.Duration `json:"stall_timeout"`
 	StallDisabled   bool          `json:"stall_disabled,omitempty"`
@@ -128,7 +115,6 @@ type WatchSession struct {
 	CredentialRef   string        `json:"credential_ref,omitempty"`
 }
 
-// DeviceIdentity holds local directory identity fields for a managed server.
 type DeviceIdentity struct {
 	ID                string         `json:"id,omitempty"`
 	Name              string         `json:"name,omitempty"`

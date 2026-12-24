@@ -33,8 +33,6 @@ var validTinyPNG = []byte{
 	0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 }
 
-// buildMockGPTImage creates a 2 KiB raw disk image with protective MBR (0x55AA at 510..511)
-// and GPT Primary Header ("EFI PART" at 512..519), gzip-compressed for stream_image testing.
 func buildMockGPTImageGz(t *testing.T) []byte {
 	t.Helper()
 	raw := make([]byte, 2048)
@@ -76,7 +74,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Shared durable stores across Run #1 and Run #2.
 	evStore, err := eventlog.NewFileStore(eventlog.FileOptions{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +90,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 	}
 	visoReg := newTestVisoReg()
 
-	// Vision OCR service simulating BMC virtual KVM screen showing booted hostname/IP.
 	currentScreenText := "VMware ESXi 9.0.0\nHostname: node-01.corp\nIPv4: 10.40.12.11"
 	fakeAI := &ai.Fake{
 		VisionFn: func(_ ai.VisionRequest) (ai.CompletionResponse, error) {
@@ -119,7 +115,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		Image:     validTinyPNG,
 	}
 
-	// Per-session SOL harness spawning a fresh GuestDaemon for each job boot.
 	newDuplex := func(_ models.WatchSession) sol.Transport {
 		guestInR, hostW := io.Pipe()
 		hostR, guestOutW := io.Pipe()
@@ -153,9 +148,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// =========================================================================
-	// RUN #1: Cold Discovery on Node #1 (0 prior guidance entries in knowledge/)
-	// =========================================================================
 	run1, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:         "smci-node-1",
 		BMCEndpoint:      "https://10.10.0.11",
@@ -182,7 +174,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatalf("GuestBootLive: %v", err)
 	}
 
-	// Stream compressed GPT image onto simulated target disk and write config-2 meta_data.json.
 	disk1 := filepath.Join(t.TempDir(), "nvme0n1.raw")
 	cfg1 := filepath.Join(t.TempDir(), "config-2", "openstack", "latest", "meta_data.json")
 	if resp, _, err := kern.CallGuestRPC(ctx, j1, agent.GuestRPCRequest{
@@ -200,7 +191,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatalf("put_file failed: %+v err=%v", resp, err)
 	}
 
-	// Run pre-reboot in-band verification (`gpt_or_mbr` + `json_valid` + `file_contains`)!
 	inbandAssert, err := kern.VerifyInband(ctx, j1, []agent.InbandCheckSpec{
 		{Kind: "gpt_or_mbr", Path: disk1},
 		{Kind: "json_valid", Path: cfg1},
@@ -210,7 +200,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatalf("VerifyInband failed: %+v err=%v", inbandAssert, err)
 	}
 
-	// Eject media, verify KVM OCR boot evidence + BMC hygiene, save Quirk & Runbook, complete Run #1!
 	if _, err := kern.MediaEject(ctx, j1); err != nil {
 		t.Fatalf("MediaEject: %v", err)
 	}
@@ -247,9 +236,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatalf("CompleteJob Run #1 unexpected receipt: %+v err=%v", done1, err)
 	}
 
-	// =========================================================================
-	// RUN #2: Guided Adaptive Run on Node #2 (Different Hostname/IP, Same Hardware)
-	// =========================================================================
 	currentScreenText = "Ubuntu 24.04 LTS\nHostname: node-02.corp\nIPv4: 10.40.12.12"
 	run2, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:         "smci-node-2",
@@ -261,7 +247,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run #2 StartJob: %v", err)
 	}
-	// Both the hardware quirk AND the verified runbook are immediately injected into context!
 	if len(run2.MatchedGuidance) != 2 {
 		t.Fatalf("expected 2 matched guidance entries on Run #2, got %+v", run2.MatchedGuidance)
 	}
@@ -290,7 +275,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 	}
 	_, _ = kern.VerifyBMCHygiene(ctx, j2)
 
-	// Agent records positive feedback on the runbook -> verified_count increments to 2!
 	fb, err := kern.Guidance().Feedback("smci-120u-ubuntu24-cloud", j2, "helped", "")
 	if err != nil || fb.VerifiedCount != 2 {
 		t.Fatalf("expected VerifiedCount=2 after Run #2 feedback, got %+v err=%v", fb, err)
@@ -299,7 +283,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatalf("CompleteJob Run #2: %v", err)
 	}
 
-	// Device history across jobs remains queryable via eventlog.History!
 	hist, err := evStore.History(ctx, eventlog.HistoryFilter{DeviceID: "smci-node-1", Limit: 50})
 	if err != nil || len(hist) < 6 {
 		t.Fatalf("expected rich causal history for smci-node-1, got %d events (err=%v)", len(hist), err)

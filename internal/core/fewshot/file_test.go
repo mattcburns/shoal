@@ -41,7 +41,6 @@ func TestFileStoreAppendLoad(t *testing.T) {
 	if len(got) != 1 || got[0].Output.Asset.Serial != "S1" {
 		t.Fatalf("%+v", got)
 	}
-	// file mode should be private
 	path := filepath.Join(dir, fewshot.PromptReconcileAsset+".learned.jsonl")
 	if path == "" {
 		t.Fatal("path")

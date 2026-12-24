@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAuditGoSource(t *testing.T) {
+	t.Run("valid spdx only", func(t *testing.T) {
+		src := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nvar X = 1\n"
+		if vs := auditGoSource("foo.go", []byte(src)); len(vs) != 0 {
+			t.Fatalf("expected 0 violations, got %v", vs)
+		}
+	})
+
+	t.Run("valid build tag and embed", func(t *testing.T) {
+		src := "//go:build !windows\n\n// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport _ \"embed\"\n\n//go:embed data.txt\nvar data string\n"
+		if vs := auditGoSource("foo.go", []byte(src)); len(vs) != 0 {
+			t.Fatalf("expected 0 violations, got %v", vs)
+		}
+	})
+
+	t.Run("valid strings resembling comments", func(t *testing.T) {
+		src := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nvar u = \"https://example.com\"\nvar r = `/* not a comment */`\n"
+		if vs := auditGoSource("foo.go", []byte(src)); len(vs) != 0 {
+			t.Fatalf("expected 0 violations, got %v", vs)
+		}
+	})
+
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "inline comment",
+			src:  "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nvar x = 1 // nope\n",
+			want: "disallowed comment",
+		},
+		{
+			name: "doc comment",
+			src:  "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\n// Doc\nvar X = 1\n",
+			want: "disallowed comment",
+		},
+		{
+			name: "block comment",
+			src:  "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\n/* block */\nvar X = 1\n",
+			want: "disallowed comment",
+		},
+		{
+			name: "nolint directive",
+			src:  "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nvar x = 1 //nolint:errcheck\n",
+			want: "disallowed comment",
+		},
+		{
+			name: "legacy plus build",
+			src:  "// +build linux\n// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n",
+			want: "disallowed comment",
+		},
+		{
+			name: "missing spdx",
+			src:  "package foo\n\nvar X = 1\n",
+			want: "missing required SPDX header",
+		},
+		{
+			name: "duplicate spdx",
+			src:  "// SPDX-License-Identifier: AGPL-3.0-or-later\n// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n",
+			want: "duplicate SPDX header",
+		},
+		{
+			name: "spdx after package",
+			src:  "package foo\n\n// SPDX-License-Identifier: AGPL-3.0-or-later\n\nvar X = 1\n",
+			want: "SPDX header must appear before package declaration",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vs := auditGoSource("foo.go", []byte(tc.src))
+			if len(vs) == 0 {
+				t.Fatalf("expected violation containing %q, got none", tc.want)
+			}
+			found := false
+			for _, v := range vs {
+				if strings.Contains(v.reason, tc.want) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected violation containing %q, got %v", tc.want, vs)
+			}
+		})
+	}
+}
+
+func TestAuditGoMod(t *testing.T) {
+	valid := "module example.com/test\n\ngo 1.24\n\nrequire golang.org/x/crypto v0.31.0\n\nrequire golang.org/x/sys v0.28.0 // indirect\n"
+	if vs := auditGoMod([]byte(valid)); len(vs) != 0 {
+		t.Fatalf("expected 0 violations, got %v", vs)
+	}
+
+	invalidSingle := "module example.com/test\n\ngo 1.24\n\nrequire github.com/pkg/errors v0.9.1\n"
+	vs := auditGoMod([]byte(invalidSingle))
+	if len(vs) != 1 || !strings.Contains(vs[0].reason, "github.com/pkg/errors") {
+		t.Fatalf("expected violation for github.com/pkg/errors, got %v", vs)
+	}
+
+	invalidBlock := "module example.com/test\n\ngo 1.24\n\nrequire (\n\tgolang.org/x/crypto v0.31.0\n\tgithub.com/stretchr/testify v1.9.0\n)\n"
+	vs = auditGoMod([]byte(invalidBlock))
+	if len(vs) != 1 || !strings.Contains(vs[0].reason, "github.com/stretchr/testify") {
+		t.Fatalf("expected violation for github.com/stretchr/testify, got %v", vs)
+	}
+}
+
+func TestAuditRepoPassesOnSelf(t *testing.T) {
+	dir := t.TempDir()
+	goodGo := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(goodGo, []byte("// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMod := filepath.Join(dir, "go.mod")
+	if err := os.WriteFile(goMod, []byte("module example.com/test\n\ngo 1.24\n\nrequire golang.org/x/crypto v0.31.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	vs, err := auditRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 0 {
+		t.Fatalf("expected 0 violations, got %v", vs)
+	}
+}

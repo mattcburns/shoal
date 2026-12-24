@@ -36,23 +36,20 @@ func TestScriptEndpoints(t *testing.T) {
 	runner := &script.Runner{Store: st, Kernel: k, Secrets: secrets.NewMemory()}
 	h := New(config.Config{}, nil).WithPrimitives(k).WithScripts(st, runner).Handler()
 
-	// 1. GET /v1/agent/scripts/schema
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/agent/scripts/schema", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/scripts/schema", http.NoBody))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"shoal://schemas/script.v1.json"`) {
 		t.Fatalf("GET schema status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 2. GET /v1/agent/scripts
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/agent/scripts", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/scripts", http.NoBody))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"inspect-hardware"`) {
 		t.Fatalf("GET scripts status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3. POST /v1/agent/scripts/inspect-hardware/run
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/agent/scripts/inspect-hardware/run",
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/scripts/inspect-hardware/run",
 		strings.NewReader(`{"device_id":"node-1","bmc_endpoint":"http://fake"}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST run status=%d body=%s", rec.Code, rec.Body.String())

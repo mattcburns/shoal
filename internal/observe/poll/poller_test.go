@@ -24,12 +24,11 @@ func TestPollOnceWritesSELAndSensors(t *testing.T) {
 	ts := time.Now().UTC()
 	fake.SEL = []redfish.SELEntry{
 		{ID: "1", Message: "CPU thermal warning", Severity: "Warning", SensorType: "Temperature", Created: ts, ODataID: "/e/1"},
-		{ID: "1", Message: "CPU thermal warning", Severity: "Warning", SensorType: "Temperature", Created: ts, ODataID: "/e/1"}, // dup
+		{ID: "1", Message: "CPU thermal warning", Severity: "Warning", SensorType: "Temperature", Created: ts, ODataID: "/e/1"},
 	}
 	fake.Sensors = []redfish.SensorSample{
 		{Name: "Inlet", Reading: 23, Units: "Cel", Kind: "temperature"},
 	}
-	// Deterministic path — no Core / no Fake AI.
 	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) { return fake, nil })
 
 	got, err := p.PollOnce(context.Background(), poll.Target{
@@ -131,7 +130,6 @@ func TestPollOnceWritesSELWhenSensorsFail(t *testing.T) {
 }
 
 func TestPollOnceSurfacesWriteFailures(t *testing.T) {
-	// nil store → hard error
 	p := poll.New(nil, nil, func(redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil })
 	_, err := p.PollOnce(context.Background(), poll.Target{
 		DeviceID: "d", BMC: redfish.Config{BaseURL: "http://x"},

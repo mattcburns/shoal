@@ -10,21 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// RunConformance exercises the documented Store contract against a fresh
-// Store returned by newStore. Call newStore() to obtain an independent,
-// empty Store for RunConformance's exclusive use -- it must not share state
-// with any other Store instance (e.g. a t.TempDir()-backed FileStore, or a
-// freshly constructed NetBox adapter against a scratch/mock backend).
-//
-// This file intentionally has no _test.go suffix and no build tag, even
-// though it imports "testing" and takes a *testing.T: it is meant to be
-// imported and called from other packages' test files (this package's own
-// store_test.go, and internal/common/netbox's tests for its Store
-// adapter), which only works for a file compiled into the normal (non-test)
-// build of the importing package's dependency graph.
-//
-// RunConformance calls t.Fatalf/t.Errorf on any deviation from the
-// contract documented on the Store interface and FileStore.
 func RunConformance(t *testing.T, newStore func() Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -139,7 +124,6 @@ func RunConformance(t *testing.T, newStore func() Store) {
 		if got.LifecycleState != models.StateReady {
 			t.Fatalf("LifecycleState after SetLifecycle = %q, want %q", got.LifecycleState, models.StateReady)
 		}
-		// SetLifecycle by serial should also resolve.
 		if err := s.SetLifecycle(ctx, "SN-400", models.StateProvisioning); err != nil {
 			t.Fatalf("SetLifecycle by serial: %v", err)
 		}

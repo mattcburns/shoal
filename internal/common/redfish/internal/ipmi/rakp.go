@@ -10,7 +10,6 @@ import (
 	"hash"
 )
 
-// cipherSuite is IPMI Table 22-19 ID 3 or 17 only.
 type cipherSuite int
 
 const (
@@ -19,13 +18,13 @@ const (
 )
 
 const (
-	roleAdminNameOnly byte = 0x14 // Table 13-11: Admin + name-only lookup
+	roleAdminNameOnly byte = 0x14
 	kuidLen           int  = 20
 )
 
 func padKUID(password string) []byte {
 	k := make([]byte, kuidLen)
-	copy(k, []byte(password))
+	copy(k, password)
 	return k
 }
 
@@ -38,9 +37,9 @@ func (s cipherSuite) hmacSize() int {
 
 func (s cipherSuite) authCodeSize() int {
 	if s == suite17 {
-		return 16 // HMAC-SHA256-128
+		return 16
 	}
-	return 12 // HMAC-SHA1-96
+	return 12
 }
 
 func (s cipherSuite) newHMAC(key []byte) hash.Hash {
@@ -67,16 +66,16 @@ func (s cipherSuite) constBlock(v byte) []byte {
 
 func (s cipherSuite) authAlg() byte {
 	if s == suite17 {
-		return 0x03 // RAKP-HMAC-SHA256
+		return 0x03
 	}
-	return 0x01 // RAKP-HMAC-SHA1
+	return 0x01
 }
 
 func (s cipherSuite) integAlg() byte {
 	if s == suite17 {
-		return 0x04 // HMAC-SHA256-128
+		return 0x04
 	}
-	return 0x01 // HMAC-SHA1-96
+	return 0x01
 }
 
 func le32(v uint32) []byte {
@@ -154,7 +153,6 @@ func (k sessionKeys) icv(rm []byte, sidc uint32, guid []byte) []byte {
 	return sum[:k.suite.authCodeSize()]
 }
 
-// packRAKP1 is Table 13-11 (SID=0 session). Role 0x14, two reserved bytes, ULen at offset 27.
 func packRAKP1(tag byte, sidm uint32, rc []byte, role, ulen byte, user []byte) []byte {
 	out := make([]byte, 0, 28+len(user))
 	out = append(out, tag, 0, 0, 0)

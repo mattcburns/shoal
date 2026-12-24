@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// DevicePollRequest is POST /v1/devices/{id}/poll (on-demand SEL + sensors).
 type DevicePollRequest struct {
 	BMCEndpoint string `json:"bmc_endpoint,omitempty"`
 	BMCUsername string `json:"bmc_username,omitempty"`
@@ -18,7 +17,6 @@ type DevicePollRequest struct {
 	SystemID    string `json:"system_id,omitempty"`
 }
 
-// DevicePollResult is the on-demand poll outcome. Password is never included.
 type DevicePollResult struct {
 	DeviceID        string `json:"device_id"`
 	SELNew          int    `json:"sel_new"`
@@ -27,12 +25,10 @@ type DevicePollResult struct {
 	PowerState      string `json:"power_state,omitempty"`
 }
 
-// DevicePoll runs one Redfish SEL+sensor poll into telemetry.
 type DevicePoll interface {
 	Poll(ctx context.Context, deviceID string, req DevicePollRequest) (DevicePollResult, error)
 }
 
-// WithDevicePoll attaches POST /v1/devices/{id}/poll.
 func (s *Server) WithDevicePoll(p DevicePoll) *Server {
 	s.poll = p
 	return s

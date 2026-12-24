@@ -37,11 +37,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// wsTestAccept is a minimal hand-rolled stand-in for the server side of the
-// RFC 6455 handshake, mirroring what websocket.Accept used to do: validate
-// the client's Upgrade request, compute Sec-WebSocket-Accept, and hijack the
-// connection to hand back a frame reader/writer. Servers must not mask
-// outgoing frames (RFC 6455 §5.1), so the returned framer has mask=false.
 func wsTestAccept(w http.ResponseWriter, r *http.Request) (*wsFramer, net.Conn, error) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 		!headerContainsToken(r.Header.Get("Connection"), "upgrade") {
@@ -86,22 +81,20 @@ func wsTestAccept(w http.ResponseWriter, r *http.Request) (*wsFramer, net.Conn, 
 	return &wsFramer{w: conn, br: br, mask: false}, conn, nil
 }
 
-// --- fake Redfish HTTP server (drives the real hand-written client, not a mock of *client) ---
-
 type fakeSOLServerOpts struct {
-	systemJSON          string // body for /redfish/v1/Systems/1
-	managerJSON         string // body for /redfish/v1/Managers/1
-	networkProtocolJSON string // body for /redfish/v1/Managers/1/NetworkProtocol
-	oemAttributesJSON   string // body for Dell OEM Attributes
+	systemJSON          string
+	managerJSON         string
+	networkProtocolJSON string
+	oemAttributesJSON   string
 	wsPaths             []string
-	wsPayload           []byte // default: SHOAL|…ws-hello
-	wsMessageType       byte   // 0 → wsOpText
+	wsPayload           []byte
+	wsMessageType       byte
 }
 
 func newFakeSOLServer(t *testing.T, opts fakeSOLServerOpts) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/",
@@ -112,7 +105,7 @@ func newFakeSOLServer(t *testing.T, opts fakeSOLServerOpts) *httptest.Server {
 			"Managers": {"@odata.id": "/redfish/v1/Managers"}
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/Systems",
@@ -121,11 +114,11 @@ func newFakeSOLServer(t *testing.T, opts fakeSOLServerOpts) *httptest.Server {
 			"Members": [{"@odata.id": "/redfish/v1/Systems/1"}]
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Systems/1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Systems/1", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, opts.systemJSON)
 	})
-	mux.HandleFunc("/redfish/v1/Managers", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Managers", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"@odata.id": "/redfish/v1/Managers",
@@ -134,7 +127,7 @@ func newFakeSOLServer(t *testing.T, opts fakeSOLServerOpts) *httptest.Server {
 			"Members": [{"@odata.id": "/redfish/v1/Managers/1"}]
 		}`)
 	})
-	mux.HandleFunc("/redfish/v1/Managers/1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/redfish/v1/Managers/1", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		body := opts.managerJSON
 		if body == "" {
@@ -182,8 +175,6 @@ func newFakeSOLServer(t *testing.T, opts fakeSOLServerOpts) *httptest.Server {
 				_ = conn.Close()
 			}()
 			_ = fr.writeFrame(wsType, wsPayload)
-			// Keep reading so the client's close-handshake frame is answered
-			// promptly instead of forcing the client to wait out its close timeout.
 			for {
 				if _, _, err := fr.ReadMessage(); err != nil {
 					return
@@ -219,7 +210,7 @@ const systemJSONNoConsole = `{
 	"PowerState": "On"
 }`
 
-func systemJSONWithHostSerialConsole(ssh, telnet, ipmi bool, sshPort int, entryCmd string) string {
+func systemJSONWithHostSerialConsole(sshEnabled, telnet, ipmiEnabled bool, sshPort int, entryCmd string) string {
 	b := func(v bool) string {
 		if v {
 			return "true"
@@ -239,7 +230,7 @@ func systemJSONWithHostSerialConsole(ssh, telnet, ipmi bool, sshPort int, entryC
 			"Telnet": {"ServiceEnabled": %s, "Port": 23},
 			"IPMI": {"ServiceEnabled": %s, "Port": 623}
 		}
-	}`, b(ssh), sshPort, entryCmd, b(telnet), b(ipmi))
+	}`, b(sshEnabled), sshPort, entryCmd, b(telnet), b(ipmiEnabled))
 }
 
 func managerJSONWithNetworkProtocol() string {
@@ -283,8 +274,6 @@ const systemJSONDellNoConsole = `{
 	"Model": "PowerEdge R640",
 	"PowerState": "On"
 }`
-
-// --- fake SSH server (proves Redfish-advertised and Dell NetworkProtocol attach) ---
 
 type fakeSSHRecorder struct {
 	mu     sync.Mutex
@@ -341,11 +330,10 @@ func (r *fakeSSHRecorder) stdin() string {
 }
 
 type fakeSSHOptions struct {
-	user, pass     string
-	lines          []string
-	rejectExecOnce string // Reply(false) the first time this exec command is seen
-	keepOpen       bool   // do not close the channel after writing lines (Close/stdin tests)
-	// keyboardInteractive: advertise only keyboard-interactive (iDRAC shape).
+	user, pass          string
+	lines               []string
+	rejectExecOnce      string
+	keepOpen            bool
 	keyboardInteractive bool
 	rec                 *fakeSSHRecorder
 }
@@ -382,7 +370,8 @@ func startFakeSSHServer(t *testing.T, opts fakeSSHOptions) int {
 	}
 	cfg.AddHostKey(signer)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,8 +466,6 @@ func writeFakeSSHLines(ch ssh.Channel, lines []string, keepOpen bool) {
 		_ = ch.Close()
 	}
 }
-
-// --- tests ---
 
 func TestOpenSOL_SSHAdvertised_Success(t *testing.T) {
 	sshLines := []string{"SHOAL|1|1|2026-07-19T00:00:00Z|BOOT|1|OK|ssh-hello"}
@@ -587,8 +574,7 @@ func TestOpenSOL_TelnetOnly_Unsupported(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unsupported error for Telnet-only BMC (deferred, not implemented)")
 	}
-	var unsupported *SOLUnsupportedError
-	if !errors.As(err, &unsupported) {
+	if _, ok := errors.AsType[*SOLUnsupportedError](err); !ok {
 		t.Fatalf("expected *SOLUnsupportedError, got %T: %v", err, err)
 	}
 }
@@ -637,8 +623,6 @@ func TestOpenSOL_WebSocketDell_Success(t *testing.T) {
 }
 
 func TestOpenSOL_WebSocketCandidatesFail_Unsupported(t *testing.T) {
-	// Dell vendor but no WS handler registered at any candidate path (404s),
-	// and no SSH advertised either -> unsupported, proving the fallthrough.
 	srv := newFakeSOLServer(t, fakeSOLServerOpts{systemJSON: systemJSONDellNoConsole})
 	c := openFakeClient(t, srv.URL)
 

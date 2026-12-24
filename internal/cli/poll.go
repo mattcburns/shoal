@@ -33,7 +33,6 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 			CAFile:   d.cfg.RedfishCAFile,
 		},
 	}
-	// Keep this device on the background interval after an on-demand poll.
 	_ = d.p.SetTarget(t)
 	res, err := d.p.PollOnce(ctx, t)
 	out := api.DevicePollResult{

@@ -12,17 +12,11 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// WithDirectory attaches a device directory store for GET/POST /v1/devices.
-// Mirrors WithProfiles's shape (profiles.go): nil is safe -- the routes
-// report 503 rather than a nil-pointer panic -- so callers that haven't
-// configured a directory backend can wire it unconditionally.
 func (s *Server) WithDirectory(store directory.Store) *Server {
 	s.directory = store
 	return s
 }
 
-// handleListDevices lists every device known to the configured directory
-// backend (local file store or NetBox).
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -35,10 +29,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamError(w, s.log, "list devices", err)
 		return
 	}
-	// No natural "since" cursor for a full device list, so -- like the
-	// sensors/firmware endpoints in devices.go -- this defaults to the
-	// server-side maximum rather than a smaller page size.
-	limit := parseLimit(r, maxListLimit, maxListLimit)
+	limit := parseLimit(r, maxListLimit)
 	if len(list) > limit {
 		list = list[:limit]
 	}
@@ -48,11 +39,6 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
 }
 
-// createDeviceRequest is the POST /v1/devices request body. lifecycle_state
-// is intentionally absent: a client can never set it on create -- every new
-// device starts at models.StateDiscovered (set server-side in
-// handleCreateDevice), matching how Discover ingest establishes new device
-// records elsewhere in the system.
 type createDeviceRequest struct {
 	Name          string `json:"name"`
 	Serial        string `json:"serial"`
@@ -62,7 +48,6 @@ type createDeviceRequest struct {
 	CredentialRef string `json:"credential_ref"`
 }
 
-// handleCreateDevice registers a new device identity record.
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -103,8 +88,6 @@ type patchDeviceStateRequest struct {
 	MaintenanceReason string `json:"maintenance_reason,omitempty"`
 }
 
-// handlePatchDeviceState updates a device's resting lifecycle state and/or
-// orthogonal maintenance_mode flag without mutating identity or credentials.
 func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{

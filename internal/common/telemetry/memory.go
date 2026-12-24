@@ -15,7 +15,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/validate"
 )
 
-// Memory is an in-process Store for unit tests.
 type Memory struct {
 	mu       sync.RWMutex
 	events   []models.NormalizedEvent
@@ -24,12 +23,10 @@ type Memory struct {
 	firmware []FirmwareComponent
 }
 
-// NewMemory returns an empty memory telemetry store.
 func NewMemory() *Memory {
 	return &Memory{}
 }
 
-// WriteEvent validates and appends an event (assigns ID if empty).
 func (m *Memory) WriteEvent(_ context.Context, e models.NormalizedEvent) error {
 	if err := validate.NormalizedEvent(e); err != nil {
 		return err
@@ -49,7 +46,6 @@ func (m *Memory) WriteEvent(_ context.Context, e models.NormalizedEvent) error {
 	return nil
 }
 
-// WriteSensor appends a sensor reading.
 func (m *Memory) WriteSensor(_ context.Context, r SensorReading) error {
 	if r.DeviceID == "" {
 		return fmt.Errorf("telemetry: sensor device_id required")
@@ -68,7 +64,6 @@ func (m *Memory) WriteSensor(_ context.Context, r SensorReading) error {
 	return nil
 }
 
-// WritePower upserts the latest power state for a device.
 func (m *Memory) WritePower(_ context.Context, r PowerReading) error {
 	if r.DeviceID == "" {
 		return fmt.Errorf("telemetry: power device_id required")
@@ -90,7 +85,6 @@ func (m *Memory) WritePower(_ context.Context, r PowerReading) error {
 	return nil
 }
 
-// WriteFirmware appends one firmware inventory row.
 func (m *Memory) WriteFirmware(_ context.Context, c FirmwareComponent) error {
 	if c.DeviceID == "" {
 		return fmt.Errorf("telemetry: firmware device_id required")
@@ -109,7 +103,6 @@ func (m *Memory) WriteFirmware(_ context.Context, c FirmwareComponent) error {
 	return nil
 }
 
-// LatestPower returns the last written power state (zero value if none).
 func (m *Memory) LatestPower(_ context.Context, deviceID string) (PowerReading, error) {
 	if deviceID == "" {
 		return PowerReading{}, fmt.Errorf("telemetry: device_id required")
@@ -122,7 +115,6 @@ func (m *Memory) LatestPower(_ context.Context, deviceID string) (PowerReading, 
 	return m.power[deviceID], nil
 }
 
-// ListFirmware returns the latest firmware snapshot for a device.
 func (m *Memory) ListFirmware(_ context.Context, deviceID string, limit int) ([]FirmwareComponent, error) {
 	if deviceID == "" {
 		return nil, fmt.Errorf("telemetry: device_id required")
@@ -156,7 +148,6 @@ func (m *Memory) ListFirmware(_ context.Context, deviceID string, limit int) ([]
 	return out, nil
 }
 
-// ListEvents returns events for deviceID at or after since, newest first, capped at limit.
 func (m *Memory) ListEvents(_ context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	if deviceID == "" {
 		return nil, fmt.Errorf("telemetry: device_id required")
@@ -185,7 +176,6 @@ func (m *Memory) ListEvents(_ context.Context, deviceID string, since time.Time,
 	return out, nil
 }
 
-// ListSensors returns sensor rows for deviceID at or after since, newest first.
 func (m *Memory) ListSensors(_ context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error) {
 	if deviceID == "" {
 		return nil, fmt.Errorf("telemetry: device_id required")

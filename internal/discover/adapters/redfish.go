@@ -9,15 +9,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// RedfishAdapter parses a Redfish System (or similar) JSON object map.
 type RedfishAdapter struct{}
 
-// Kind implements Adapter.
 func (RedfishAdapter) Kind() string { return "redfish_json" }
 
-// Parse extracts identity fields from common Redfish property names.
 func (RedfishAdapter) Parse(in models.RawAssetInput) (Partial, error) {
-	if strings.ToLower(in.Kind) != "redfish_json" {
+	if !strings.EqualFold(in.Kind, "redfish_json") {
 		return Partial{}, fmt.Errorf("adapters: kind %q not redfish_json", in.Kind)
 	}
 	m := in.RedfishJSON
@@ -40,7 +37,6 @@ func (RedfishAdapter) Parse(in models.RawAssetInput) (Partial, error) {
 		asset.Model = s
 		confs = append(confs, conf("model", 0.9, key+": "+s))
 	}
-	// BMC IP: operator hint first, then common keys / nested Managers.
 	if ip := strings.TrimSpace(in.BMCIP); ip != "" {
 		asset.BMCIP = ip
 		confs = append(confs, conf("bmc_ip", 0.99, "operator bmc_ip: "+ip))
@@ -56,7 +52,6 @@ func (RedfishAdapter) Parse(in models.RawAssetInput) (Partial, error) {
 }
 
 func looksLikeIP(s string) bool {
-	// loose: contains a dot and digits
 	return strings.Contains(s, ".") && strings.IndexFunc(s, func(r rune) bool {
 		return r >= '0' && r <= '9'
 	}) >= 0

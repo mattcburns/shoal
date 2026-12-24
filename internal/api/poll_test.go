@@ -14,13 +14,8 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 )
 
-// errBackendDetail stands in for a raw upstream error that must never reach
-// an API client verbatim (e.g. a BMC hostname or secrets-backend path).
 var errBackendDetail = errors.New("dial tcp 10.9.8.7:5432: connection refused")
 
-// assertUpstreamError checks the consistent 502 response used for "a
-// configured backend dependency failed": a fixed status code and a body
-// that never contains the raw underlying error text.
 func assertUpstreamError(t *testing.T, rr *httptest.ResponseRecorder) {
 	t.Helper()
 	if rr.Code != http.StatusBadGateway {
@@ -64,7 +59,7 @@ func TestDevicePollSuccess(t *testing.T) {
 	fp := &fakePoll{out: DevicePollResult{SELNew: 1, SensorsWritten: 26}}
 	s := New(config.Config{BMCUsername: "env", BMCPassword: "envpass"}, nil).WithDevicePoll(fp)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://172.16.21.202"}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://172.16.21.202"}`))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -89,7 +84,7 @@ func TestDevicePollFillsEndpointAndCreds(t *testing.T) {
 	fc := &fakeCreds{view: DeviceCredentialsView{BMCIP: "172.16.21.202"}, u: "root", p: "secret"}
 	s := New(config.Config{}, nil).WithDeviceCredentials(fc).WithDevicePoll(fp)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{}`))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -105,7 +100,7 @@ func TestDevicePollFillsEndpointAndCreds(t *testing.T) {
 func TestDevicePollUnavailable(t *testing.T) {
 	s := New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://bmc"}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://bmc"}`))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rr.Code)
@@ -116,11 +111,9 @@ func TestDevicePollUpstreamError(t *testing.T) {
 	fp := &fakePoll{err: errBackendDetail, out: DevicePollResult{SELNew: 2}}
 	s := New(config.Config{}, nil).WithDevicePoll(fp)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://bmc"}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://bmc"}`))
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
-	// Partial poll results gathered before the failure are still useful to
-	// the caller and are not raw error detail, so they remain in the body.
 	var body map[string]any
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -133,7 +126,7 @@ func TestDevicePollUpstreamError(t *testing.T) {
 func TestDevicePollRejectsMissingEndpoint(t *testing.T) {
 	s := New(config.Config{}, nil).WithDevicePoll(&fakePoll{})
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{}`))
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status %d", rr.Code)

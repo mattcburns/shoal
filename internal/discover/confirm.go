@@ -14,24 +14,20 @@ import (
 	"github.com/mattcburns/shoal/internal/core/fewshot"
 )
 
-// ConfirmRequest is a stateless operator acceptance of a normalization result.
-// Learning only — does not re-write NetBox.
 type ConfirmRequest struct {
-	Kind     string                     `json:"kind"`  // redfish_json | csv | photo
-	Input    map[string]any             `json:"input"` // redacted raw / description map
+	Kind     string                     `json:"kind"`
+	Input    map[string]any             `json:"input"`
 	Partial  *models.NormalizedAsset    `json:"partial,omitempty"`
 	Result   models.NormalizationResult `json:"result"`
 	DeviceID string                     `json:"device_id,omitempty"`
 }
 
-// ConfirmResult is returned after a successful learn.
 type ConfirmResult struct {
 	Learned bool   `json:"learned"`
 	ID      string `json:"id,omitempty"`
 	Prompt  string `json:"prompt"`
 }
 
-// Confirm appends an operator-confirmed example to the few-shot store.
 func (s *Service) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResult, error) {
 	if s.FewShot == nil {
 		return ConfirmResult{}, fmt.Errorf("discover: few-shot store not configured (set SHOAL_FEWSHOT_DIR)")
@@ -45,17 +41,13 @@ func (s *Service) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResul
 	if req.Input == nil {
 		return ConfirmResult{}, fmt.Errorf("discover: confirm input is required")
 	}
-	// Reject if any sensitive keys are present at all (even [REDACTED] placeholders).
-	// Learned few-shots must not carry secret-shaped fields.
 	if hasSensitiveKeys(req.Input) {
 		return ConfirmResult{}, fmt.Errorf("discover: confirm input must not include secret-shaped keys (strip password/token fields entirely)")
 	}
 	clean := redact.Map(req.Input)
-	// Ensure result has no secrets in free-form confidences evidence is fine.
 	if err := validate.NormalizationResult(req.Result); err != nil {
 		return ConfirmResult{}, fmt.Errorf("discover: confirm result: %w", err)
 	}
-	// Operator accepted truth — clear needs_review for the stored output.
 	out := req.Result
 	out.NeedsReview = false
 

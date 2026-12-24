@@ -11,21 +11,18 @@ import (
 	"sync/atomic"
 )
 
-// Process-wide counters (stdlib only; Prometheus text exposition).
 var (
 	metricHTTPRequests atomic.Uint64
 	metricJobsStarted  atomic.Uint64
 	metricJobsCancel   atomic.Uint64
 )
 
-// MetricsSnapshot is a point-in-time view for tests.
 type MetricsSnapshot struct {
 	HTTPRequests uint64
 	JobsStarted  uint64
 	JobsCancel   uint64
 }
 
-// SnapshotMetrics returns current counter values.
 func SnapshotMetrics() MetricsSnapshot {
 	return MetricsSnapshot{
 		HTTPRequests: metricHTTPRequests.Load(),
@@ -34,7 +31,6 @@ func SnapshotMetrics() MetricsSnapshot {
 	}
 }
 
-// ResetMetricsForTest zeroes counters (tests only).
 func ResetMetricsForTest() {
 	metricHTTPRequests.Store(0)
 	metricJobsStarted.Store(0)
@@ -96,7 +92,6 @@ func withHTTPMetrics(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		metricHTTPRequests.Add(1)
-		// Touch path/code so labels can be added later without changing the metric name.
 		_ = r.Method
 		_ = strconv.Itoa(rec.code)
 	})

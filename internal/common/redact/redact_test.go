@@ -46,7 +46,6 @@ func TestMapRedactsSensitiveKeys(t *testing.T) {
 	if nested["host"] != "bmc.example" {
 		t.Fatalf("nested host: %v", nested["host"])
 	}
-	// Original must not be mutated
 	if in["password"] != "s3cret" {
 		t.Fatal("Map must not mutate input")
 	}
@@ -74,7 +73,6 @@ func TestSlogReplaceAttrRedactsSecrets(t *testing.T) {
 		t.Fatalf("password leaked into log: %s", line)
 	}
 	if strings.Contains(line, `"xyz"`) && strings.Contains(line, "token") {
-		// token value must be redacted
 		var m map[string]any
 		if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
 			t.Fatal(err)

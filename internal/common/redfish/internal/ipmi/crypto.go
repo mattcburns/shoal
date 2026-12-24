@@ -45,8 +45,6 @@ func decryptPayload(key, ivct []byte) ([]byte, error) {
 	return stripConfidentialityPad(plain)
 }
 
-// Table 13-20: pad bytes 0x01…0xN, pad length, Next Header 0x07, so
-// (len(payload)+1+1+N) % 16 == 0.
 func confidentialityPad(payload []byte) []byte {
 	n := (aes.BlockSize - ((len(payload) + 2) % aes.BlockSize)) % aes.BlockSize
 	out := make([]byte, 0, len(payload)+n+2)

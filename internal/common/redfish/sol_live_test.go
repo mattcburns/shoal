@@ -20,24 +20,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 )
 
-// Live attach against a real BMC (operator-gated).
-//
-//	set -a && . ./.env && set +a
-//	SHOAL_BMC_URL=https://172.16.21.202 \
-//	  go test ./internal/common/redfish -tags=live_sol -run 'TestLiveOpenSOL' -v -count=1 -timeout 4m
-//
-// TestLiveOpenSOL is attach-only (no power). TestLiveOpenSOL_ResetAndRead
-// attaches first, then On / ForceRestart, and records console text.
-
-// TestLiveConsoleTail is a passive, read-only diagnostic: attach to SOL and
-// dump whatever the console prints for a while, with no Reset and no
-// virtual-media change. Use this to check on an already-running host (e.g.
-// confirm an OS actually came up and is visible over SOL) without
-// disturbing it, unlike TestLiveMarkerBootCapture / TestLiveOpenSOL_ResetAndRead.
-//
-//	set -a && . ./.env && set +a
-//	SHOAL_BMC_URL=https://172.16.21.202 SHOAL_CAPTURE_SECONDS=30 \
-//	  go test ./internal/common/redfish -tags=live_sol -run TestLiveConsoleTail -v -count=1 -timeout 60s
 func TestLiveConsoleTail(t *testing.T) {
 	secs := 20
 	if v := os.Getenv("SHOAL_CAPTURE_SECONDS"); v != "" {
@@ -51,9 +33,6 @@ func TestLiveConsoleTail(t *testing.T) {
 	defer func() { _ = bmc.Close(context.Background()) }()
 	stream := liveOpenSOL(t, ctx, bmc, sys.ID)
 
-	// readSOLFor does a single Read() and returns on the first burst,
-	// however small -- fine for TestLiveOpenSOL's 3s liveness probe, wrong
-	// here where the whole point is accumulating over the full window.
 	var (
 		mu  sync.Mutex
 		got bytes.Buffer
@@ -229,17 +208,6 @@ func TestLiveVirtualMediaISO(t *testing.T) {
 	}
 }
 
-// TestLiveMarkerBootCapture is a raw-SOL diagnostic: insert the marker ISO,
-// set the one-time CD boot override, ForceRestart, and dump everything the
-// console prints for several minutes -- unfiltered by the SHOAL| marker
-// parser. Use this when a job stalls with last_marker_seq=0 to see directly
-// whether the box is booting the CD and going silent, looping, or falling
-// through to disk/PXE.
-//
-//	set -a && . ./.env && set +a
-//	SHOAL_BMC_URL=https://172.16.21.202 \
-//	SHOAL_ISO_URL=http://172.16.20.138:8080/shoal-marker.iso \
-//	  go test ./internal/common/redfish -tags=live_sol -run TestLiveMarkerBootCapture -v -count=1 -timeout 12m
 func TestLiveMarkerBootCapture(t *testing.T) {
 	isoURL := os.Getenv("SHOAL_ISO_URL")
 	if isoURL == "" {
@@ -316,11 +284,6 @@ func TestLiveMarkerBootCapture(t *testing.T) {
 		}
 	}()
 
-	// Mirror the orchestrator's power path: ForceRestart, falling back to On
-	// for a host that is powered off. The cold Power-On path matters: on this
-	// R750 every observed success started warm (ForceRestart from On) and the
-	// hard failures started cold, where POST does memory training / LC init
-	// with long console-silent stretches.
 	resetType := "ForceRestart"
 	if err := bmc.Reset(ctx, sys.ID, resetType); err != nil {
 		resetType = "On"

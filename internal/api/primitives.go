@@ -19,7 +19,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
-// WithPrimitives attaches the agentic capability Kernel to the API server.
 func (s *Server) WithPrimitives(k *primitives.Kernel) *Server {
 	s.primitives = k
 	return s
@@ -119,7 +118,7 @@ func (s *Server) handlePrimitivesList(w http.ResponseWriter, r *http.Request) {
 	if group != "" {
 		filtered := make([]primitives.PrimitiveSpec, 0, len(all))
 		for _, sp := range all {
-			if strings.ToLower(sp.Group) == group {
+			if strings.EqualFold(sp.Group, group) {
 				filtered = append(filtered, sp)
 			}
 		}
@@ -143,7 +142,7 @@ func parseCSVQuery(v string) []string {
 		return nil
 	}
 	var out []string
-	for _, p := range strings.Split(v, ",") {
+	for p := range strings.SplitSeq(v, ",") {
 		if t := strings.TrimSpace(p); t != "" {
 			out = append(out, t)
 		}

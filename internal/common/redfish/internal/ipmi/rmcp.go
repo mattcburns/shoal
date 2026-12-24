@@ -35,10 +35,7 @@ func packRMCP(class byte, rest []byte) []byte {
 
 func packSessionless(ipmiMsg []byte) []byte {
 	rest := make([]byte, 0, 10+len(ipmiMsg))
-	rest = append(rest, authNone)
-	rest = append(rest, 0, 0, 0, 0) // seq
-	rest = append(rest, 0, 0, 0, 0) // sid
-	rest = append(rest, byte(len(ipmiMsg)))
+	rest = append(rest, authNone, 0, 0, 0, 0, 0, 0, 0, 0, byte(len(ipmiMsg)&0xff))
 	rest = append(rest, ipmiMsg...)
 	return packRMCP(rmcpClassIPMI, rest)
 }
@@ -64,7 +61,6 @@ func parseSessionless(pkt []byte) ([]byte, error) {
 func packRMCPPlus(payloadType byte, sessionID, seq uint32, payload []byte, keys *sessionKeys) ([]byte, error) {
 	encrypted := payloadType&payloadEnc != 0
 	authenticated := payloadType&payloadAuth != 0
-	pt := payloadType & 0x3F
 	bodyPayload := payload
 	if encrypted {
 		if keys == nil {
@@ -82,7 +78,10 @@ func packRMCPPlus(payloadType byte, sessionID, seq uint32, payload []byte, keys 
 	rest = append(rest, le32(sessionID)...)
 	rest = append(rest, le32(seq)...)
 	ln := make([]byte, 2)
-	binary.LittleEndian.PutUint16(ln, uint16(len(bodyPayload)))
+	if len(bodyPayload) > 0xffff {
+		return nil, fmt.Errorf("ipmi: RMCP+ payload too large: %d", len(bodyPayload))
+	}
+	binary.LittleEndian.PutUint16(ln, uint16(len(bodyPayload)&0xffff))
 	rest = append(rest, ln...)
 	rest = append(rest, bodyPayload...)
 
@@ -90,26 +89,23 @@ func packRMCPPlus(payloadType byte, sessionID, seq uint32, payload []byte, keys 
 		if keys == nil {
 			return nil, fmt.Errorf("ipmi: authenticated payload without keys")
 		}
-		// Integrity PAD so AuthType through Next Header is DWORD-aligned.
 		n := len(rest)
 		padLen := (4 - ((n + 2) % 4)) % 4
-		for i := 0; i < padLen; i++ {
+		for range padLen {
 			rest = append(rest, 0xFF)
 		}
-		rest = append(rest, byte(padLen), nextHeaderIPMI)
+		rest = append(rest, byte(padLen&0xff), nextHeaderIPMI)
 		mac := keys.suite.hmacSum(keys.k1, rest)
 		rest = append(rest, mac[:keys.suite.authCodeSize()]...)
-	} else if pt >= payloadOpenReq && pt <= payloadRAKP4 {
-		// Table 13-8 notes [8]/[9]: Open Session and RAKP have no trailer.
 	}
 	return packRMCP(rmcpClassIPMI, rest), nil
 }
 
 type plusPkt struct {
-	payloadType byte // including enc/auth bits
+	payloadType byte
 	sessionID   uint32
 	seq         uint32
-	payload     []byte // decrypted / plain
+	payload     []byte
 }
 
 func parseRMCPPlus(pkt []byte, keys *sessionKeys) (plusPkt, error) {
@@ -140,13 +136,11 @@ func parseRMCPPlus(pkt []byte, keys *sessionKeys) (plusPkt, error) {
 			return z, fmt.Errorf("ipmi: authenticated packet without keys")
 		}
 		authn := keys.suite.authCodeSize()
-		// trailer after payload: pad, padLen, nextHeader, authcode
 		trail := rest[12+plen:]
 		if len(trail) < 2+authn {
 			return z, fmt.Errorf("ipmi: missing integrity trailer")
 		}
 		padLen := int(trail[len(trail)-2-authn])
-		// covered = AuthType .. Next Header
 		coveredLen := 12 + plen + padLen + 2
 		if len(rest) < coveredLen+authn {
 			return z, fmt.Errorf("ipmi: short integrity covered range")

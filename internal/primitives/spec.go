@@ -4,7 +4,6 @@ package primitives
 
 import "strings"
 
-// FlagSpec documents one CLI/JSON parameter on a self-describing primitive.
 type FlagSpec struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
@@ -12,7 +11,6 @@ type FlagSpec struct {
 	Description string `json:"description"`
 }
 
-// PrimitiveSpec makes every Shoal primitive discoverable by CLI agents (`shoal primitives`).
 type PrimitiveSpec struct {
 	Name         string         `json:"name"`
 	Group        string         `json:"group"`
@@ -35,7 +33,6 @@ var stdExitCodes = map[int]string{
 	6: "Hardware / BMC transport error",
 }
 
-// Catalog returns the full ordered list of self-describing Shoal agent primitives.
 func Catalog() []PrimitiveSpec {
 	specs := []PrimitiveSpec{
 		{
@@ -375,12 +372,11 @@ func Catalog() []PrimitiveSpec {
 	return specs
 }
 
-// Describe looks up a primitive spec by name (accepting either dot or space/dash separator).
 func Describe(name string) (PrimitiveSpec, bool) {
 	norm := strings.ToLower(strings.TrimSpace(name))
 	norm = strings.ReplaceAll(norm, " ", ".")
 	for _, sp := range Catalog() {
-		if strings.ToLower(sp.Name) == norm {
+		if strings.EqualFold(sp.Name, norm) {
 			return sp, true
 		}
 	}

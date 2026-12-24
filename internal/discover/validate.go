@@ -9,7 +9,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// RawAssetInput checks kind and payload presence.
 func RawAssetInput(in models.RawAssetInput) error {
 	switch strings.ToLower(in.Kind) {
 	case "redfish_json":

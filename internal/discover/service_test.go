@@ -112,7 +112,7 @@ func TestIngestAIFallback(t *testing.T) {
 
 func TestIngestPhotoOCR(t *testing.T) {
 	fake := &ai.Fake{
-		VisionFn: func(req ai.VisionRequest) (ai.CompletionResponse, error) {
+		VisionFn: func(_ ai.VisionRequest) (ai.CompletionResponse, error) {
 			return ai.CompletionResponse{
 				Content: "SERIAL: P1\nVENDOR: V\nMODEL: M",
 				Model:   "deepseek-ocr",

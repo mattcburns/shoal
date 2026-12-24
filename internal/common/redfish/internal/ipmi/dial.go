@@ -6,14 +6,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"time"
 )
 
-// Config is the only IPMI surface OpenSOL needs. No chassis, power, or SEL.
-// Never fmt %+v this struct (it contains Password).
 type Config struct {
 	Host     string
 	Port     int
@@ -36,9 +35,6 @@ func (c Config) port() int {
 	return 623
 }
 
-// DialSOL opens a bidirectional SOL byte stream (payload type 1) over
-// RMCP+ cipher suite 3, then suite 17 if Open Session rejects 3.
-// ctx cancel / Close deactivates payload and closes the RMCP+ session.
 func DialSOL(ctx context.Context, cfg Config) (io.ReadWriteCloser, error) {
 	if cfg.Host == "" {
 		return nil, fmt.Errorf("ipmi: empty host")
@@ -134,7 +130,8 @@ func (e openReject) Error() string {
 }
 
 func isOpenReject(err error) bool {
-	_, ok := err.(openReject)
+	var openReject openReject
+	ok := errors.As(err, &openReject)
 	return ok
 }
 
@@ -142,14 +139,14 @@ func (s *sess) getChannelAuth(ctx context.Context) error {
 	req := packLANRequest(netFnApp, cmdGetAuth, s.nextRQ(), []byte{0x0E, 0x84})
 	pkt := packSessionless(req)
 	var last error
-	for try := 0; try < 3; try++ {
+	for range 3 {
 		if err := s.write(ctx, pkt); err != nil {
 			return fmt.Errorf("ipmi: get channel auth: %w", err)
 		}
 		raw, err := s.readUDP(ctx)
 		if err != nil {
 			last = err
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 				continue
 			}
 			if ctx.Err() != nil {
@@ -162,7 +159,7 @@ func (s *sess) getChannelAuth(ctx context.Context) error {
 			last = err
 			continue
 		}
-		_, cc, data, err := parseLANResponse(msg)
+		cc, data, err := parseLANResponse(msg)
 		if err != nil {
 			last = err
 			continue
@@ -182,7 +179,7 @@ func (s *sess) getChannelAuth(ctx context.Context) error {
 		return nil
 	}
 	if last != nil {
-		if ne, ok := last.(net.Error); ok && ne.Timeout() {
+		if ne, ok := errors.AsType[net.Error](last); ok && ne.Timeout() {
 			return fmt.Errorf("ipmi: udp 623 timeout on Get Channel Auth Caps")
 		}
 	}
@@ -200,7 +197,6 @@ func (s *sess) openSession(ctx context.Context, suite cipherSuite) error {
 			s.sidc = 1
 		}
 	} else {
-		// new SIDc allowed on suite 17 retry
 		var b [4]byte
 		_, _ = rand.Read(b[:])
 		s.sidc = binary.LittleEndian.Uint32(b[:])
@@ -267,7 +263,7 @@ func (s *sess) rakpAndActivate(ctx context.Context) error {
 	if len(user) > 16 {
 		user = user[:16]
 	}
-	ulen := byte(len(user))
+	ulen := byte(len(user) & 0xff)
 	role := roleAdminNameOnly
 	tag := s.nextTag()
 	rakp1 := packRAKP1(tag, s.sidm, rc, role, ulen, user)
@@ -342,45 +338,45 @@ func (s *sess) rakpAndActivate(ctx context.Context) error {
 	}
 
 	s.seqOut = 1
-	if _, err := s.ipmiCmd(ctx, cmdSetPriv, []byte{0x04}); err != nil {
+	if err := s.ipmiCmd(ctx, cmdSetPriv, []byte{0x04}); err != nil {
 		return fmt.Errorf("ipmi: set privilege: %w", err)
 	}
-	if _, err := s.ipmiCmd(ctx, cmdAct, []byte{0x01, 0x01, 0xC0, 0x00, 0x00, 0x00}); err != nil {
+	if err := s.ipmiCmd(ctx, cmdAct, []byte{0x01, 0x01, 0xC0, 0x00, 0x00, 0x00}); err != nil {
 		return fmt.Errorf("ipmi: activate payload: %w", err)
 	}
 	return nil
 }
 
-func (s *sess) ipmiCmd(ctx context.Context, cmd byte, data []byte) ([]byte, error) {
+func (s *sess) ipmiCmd(ctx context.Context, cmd byte, data []byte) error {
 	msg := packLANRequest(netFnApp, cmd, s.nextRQ(), data)
 	pt := byte(payloadIPMI | payloadEnc | payloadAuth)
 	pkt, err := packRMCPPlus(pt, s.sidm, s.seqOut, msg, &s.keys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	s.seqOut++
 	if err := s.write(ctx, pkt); err != nil {
-		return nil, err
+		return err
 	}
 	raw, err := s.readUDP(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	plus, err := parseRMCPPlus(raw, &s.keys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if plus.payloadType&0x3F != payloadIPMI {
-		return nil, fmt.Errorf("ipmi: expected IPMI payload, got 0x%02x", plus.payloadType)
+		return fmt.Errorf("ipmi: expected IPMI payload, got 0x%02x", plus.payloadType)
 	}
-	_, cc, resp, err := parseLANResponse(plus.payload)
+	cc, _, err := parseLANResponse(plus.payload)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if cc != ccOK {
-		return nil, fmt.Errorf("ipmi: cmd 0x%02x cc=0x%02x", cmd, cc)
+		return fmt.Errorf("ipmi: cmd 0x%02x cc=0x%02x", cmd, cc)
 	}
-	return resp, nil
+	return nil
 }
 
 func (s *sess) sendSOL(ctx context.Context, seq, ack, accepted, op byte, chars []byte) error {
@@ -396,6 +392,6 @@ func (s *sess) sendSOL(ctx context.Context, seq, ack, accepted, op byte, chars [
 }
 
 func (s *sess) deactivate(ctx context.Context) {
-	_, _ = s.ipmiCmd(ctx, cmdDeact, []byte{0x01, 0x01, 0x00, 0x00, 0x00, 0x00})
-	_, _ = s.ipmiCmd(ctx, cmdClose, le32(s.sidm))
+	_ = s.ipmiCmd(ctx, cmdDeact, []byte{0x01, 0x01, 0x00, 0x00, 0x00, 0x00})
+	_ = s.ipmiCmd(ctx, cmdClose, le32(s.sidm))
 }

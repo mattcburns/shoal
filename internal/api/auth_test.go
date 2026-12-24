@@ -16,7 +16,7 @@ import (
 func TestAPIAuthOpenWhenTokenEmpty(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {
 		t.Fatalf("unexpected 401 when token empty")
@@ -27,28 +27,28 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("want 401 without bearer, got %d", rr.Code)
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("healthz should stay open, got %d", rr.Code)
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("metrics should stay open, got %d", rr.Code)
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
 	req.Header.Set("Authorization", "Bearer secret-token")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {
@@ -67,14 +67,14 @@ func TestAPIAuthProtectsV1Routes(t *testing.T) {
 		"/v1/events/since",
 	} {
 		rr := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
 		s.Handler().ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("%s: want 401 without bearer, got %d", path, rr.Code)
 		}
 
 		rr = httptest.NewRecorder()
-		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
 		req.Header.Set("Authorization", "Bearer secret-token")
 		s.Handler().ServeHTTP(rr, req)
 		if rr.Code == http.StatusUnauthorized {
@@ -87,13 +87,13 @@ func TestAPIAuthProtectsDevicePower(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 	body := strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", body)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", body)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("want 401 without bearer, got %d", rr.Code)
 	}
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`))
 	req.Header.Set("Authorization", "Bearer secret-token")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {
@@ -104,7 +104,7 @@ func TestAPIAuthProtectsDevicePower(t *testing.T) {
 func TestAPIAuthRejectsWrongToken(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/agent/jobs/x", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
 	req.Header.Set("Authorization", "Bearer wrong")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {

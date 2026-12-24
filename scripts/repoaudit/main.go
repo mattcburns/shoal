@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"go/scanner"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const spdxHeader = "// SPDX-License-Identifier: AGPL-3.0-or-later"
+
+var allowedModules = map[string]bool{
+	"golang.org/x/crypto": true,
+	"golang.org/x/sys":    true,
+}
+
+var allowedDirectivePrefixes = []string{
+	"//go:build ",
+	"//go:embed ",
+	"//go:generate ",
+	"//go:noinline",
+	"//go:nosplit",
+	"//go:linkname ",
+}
+
+var illegalWindowsChars = `:*?"<>|`
+
+type violation struct {
+	file   string
+	line   int
+	col    int
+	reason string
+}
+
+func (v violation) String() string {
+	return fmt.Sprintf("%s:%d:%d: %s", filepath.ToSlash(v.file), v.line, v.col, v.reason)
+}
+
+func main() {
+	root := flag.String("root", ".", "repository root to audit")
+	flag.Parse()
+
+	violations, err := auditRepo(*root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "repoaudit: %v\n", err)
+		os.Exit(1)
+	}
+	if len(violations) > 0 {
+		for _, v := range violations {
+			fmt.Fprintln(os.Stderr, v.String())
+		}
+		fmt.Fprintf(os.Stderr, "repoaudit: %d violation(s) found\n", len(violations))
+		os.Exit(1)
+	}
+}
+
+func auditRepo(root string) ([]violation, error) {
+	var violations []violation
+
+	osRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = osRoot.Close() }()
+
+	err = fs.WalkDir(osRoot.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+
+		if strings.ContainsAny(d.Name(), illegalWindowsChars) {
+			violations = append(violations, violation{
+				file:   rel,
+				line:   1,
+				col:    1,
+				reason: fmt.Sprintf("filename contains Windows-illegal character (%q)", d.Name()),
+			})
+		}
+
+		if d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".go") {
+			src, readErr := osRoot.ReadFile(rel)
+			if readErr != nil {
+				return readErr
+			}
+			violations = append(violations, auditGoSource(rel, src)...)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	modBytes, err := osRoot.ReadFile("go.mod")
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	} else {
+		violations = append(violations, auditGoMod(modBytes)...)
+	}
+
+	return violations, nil
+}
+
+func isAllowedDirective(text string) bool {
+	for _, prefix := range allowedDirectivePrefixes {
+		if strings.HasSuffix(prefix, " ") {
+			if strings.HasPrefix(text, prefix) {
+				return true
+			}
+		} else if text == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+func auditGoSource(rel string, src []byte) []violation {
+	fset := token.NewFileSet()
+	file := fset.AddFile(rel, fset.Base(), len(src))
+
+	var s scanner.Scanner
+	var scanErrs []violation
+	s.Init(file, src, func(pos token.Position, msg string) {
+		scanErrs = append(scanErrs, violation{
+			file:   rel,
+			line:   pos.Line,
+			col:    pos.Column,
+			reason: "scan error: " + msg,
+		})
+	}, scanner.ScanComments)
+
+	var violations []violation
+	packageOffset := -1
+	spdxCount := 0
+
+	type commentRec struct {
+		offset int
+		line   int
+		col    int
+		text   string
+	}
+	var comments []commentRec
+
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		p := fset.Position(pos)
+		if tok == token.PACKAGE && packageOffset == -1 {
+			packageOffset = p.Offset
+		}
+		if tok == token.COMMENT {
+			comments = append(comments, commentRec{
+				offset: p.Offset,
+				line:   p.Line,
+				col:    p.Column,
+				text:   lit,
+			})
+		}
+	}
+
+	violations = append(violations, scanErrs...)
+
+	for _, c := range comments {
+		switch {
+		case c.text == spdxHeader:
+			spdxCount++
+			if packageOffset != -1 && c.offset > packageOffset {
+				violations = append(violations, violation{
+					file:   rel,
+					line:   c.line,
+					col:    c.col,
+					reason: "SPDX header must appear before package declaration",
+				})
+			} else if spdxCount > 1 {
+				violations = append(violations, violation{
+					file:   rel,
+					line:   c.line,
+					col:    c.col,
+					reason: "duplicate SPDX header",
+				})
+			}
+		case isAllowedDirective(c.text):
+		default:
+			violations = append(violations, violation{
+				file:   rel,
+				line:   c.line,
+				col:    c.col,
+				reason: fmt.Sprintf("disallowed comment %q", truncate(c.text, 60)),
+			})
+		}
+	}
+
+	if spdxCount == 0 {
+		violations = append(violations, violation{
+			file:   rel,
+			line:   1,
+			col:    1,
+			reason: "missing required SPDX header: " + spdxHeader,
+		})
+	}
+
+	return violations
+}
+
+func auditGoMod(data []byte) []violation {
+	const rel = "go.mod"
+	var violations []violation
+	inRequireBlock := false
+	lineNum := 0
+
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		lineNum++
+		line := sc.Text()
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		if inRequireBlock {
+			if line == ")" {
+				inRequireBlock = false
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				mod := fields[0]
+				if !allowedModules[mod] {
+					violations = append(violations, violation{
+						file:   rel,
+						line:   lineNum,
+						col:    1,
+						reason: fmt.Sprintf("disallowed module dependency %q", mod),
+					})
+				}
+			}
+			continue
+		}
+
+		if after, ok := strings.CutPrefix(line, "require"); ok {
+			rest := strings.TrimSpace(after)
+			if rest == "(" {
+				inRequireBlock = true
+				continue
+			}
+			fields := strings.Fields(rest)
+			if len(fields) >= 2 {
+				mod := fields[0]
+				if !allowedModules[mod] {
+					violations = append(violations, violation{
+						file:   rel,
+						line:   lineNum,
+						col:    1,
+						reason: fmt.Sprintf("disallowed module dependency %q", mod),
+					})
+				}
+			}
+		}
+	}
+
+	return violations
+}
+
+func truncate(s string, maxLen int) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", `\n`)
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
+}

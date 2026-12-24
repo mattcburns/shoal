@@ -101,7 +101,6 @@ func TestReconcileAssetRejectsUnredacted(t *testing.T) {
 }
 
 func TestReconcileAssetPhotoOCRDirect(t *testing.T) {
-	// deepseek-ocr style Free OCR output — no text LLM needed when serial is labeled.
 	fake := &ai.Fake{
 		VisionFn: func(req ai.VisionRequest) (ai.CompletionResponse, error) {
 			if req.User != "Free OCR." {
@@ -144,11 +143,10 @@ func TestReconcileAssetPhotoOCRDirect(t *testing.T) {
 
 func TestReconcileAssetPhotoFailsWithoutSerial(t *testing.T) {
 	fake := &ai.Fake{
-		VisionFn: func(req ai.VisionRequest) (ai.CompletionResponse, error) {
+		VisionFn: func(_ ai.VisionRequest) (ai.CompletionResponse, error) {
 			return ai.CompletionResponse{Content: "a blurry grey rectangle", Model: "moondream"}, nil
 		},
-		ResponseFn: func(req ai.CompletionRequest) (ai.CompletionResponse, error) {
-			// LLM also cannot invent a serial
+		ResponseFn: func(_ ai.CompletionRequest) (ai.CompletionResponse, error) {
 			return ai.CompletionResponse{Content: `{
   "asset": {"serial":"","model":"","vendor":"","bmc_ip":"1.2.3.4"},
   "confidences": [{"field":"bmc_ip","confidence":0.9,"source":"ai","evidence":"hint"}],

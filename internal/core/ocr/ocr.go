@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package ocr implements graphics failure-screen OCR via Core AI CompleteVision.
-// Distinct from Discover asset-label Free OCR (SERIAL/VENDOR/MODEL).
 package ocr
 
 import (
@@ -17,30 +15,24 @@ import (
 	"github.com/mattcburns/shoal/prompts"
 )
 
-// MaxImageBytes is the decoded image size cap (same as Discover photo).
 const MaxImageBytes = 4 << 20
 
-// Result is structured failure-screen OCR output.
 type Result struct {
 	RawText    string  `json:"raw_text"`
 	Summary    string  `json:"summary"`
 	Category   string  `json:"category"`
 	Confidence float64 `json:"confidence"`
 	Evidence   string  `json:"evidence,omitempty"`
-	// Model is the vision model that produced the result (for operators).
-	Model string `json:"model,omitempty"`
-	// LatencyMS is model call latency.
-	LatencyMS int64 `json:"latency_ms,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	LatencyMS  int64   `json:"latency_ms,omitempty"`
 }
 
-// Service runs CompleteVision + decode/validate for failure screens.
 type Service struct {
 	LLM    ai.LLM
 	Log    *slog.Logger
 	Assets prompts.Assets
 }
 
-// New constructs an OCR Service.
 func New(llm ai.LLM, log *slog.Logger) (*Service, error) {
 	if log == nil {
 		log = slog.Default()
@@ -52,7 +44,6 @@ func New(llm ai.LLM, log *slog.Logger) (*Service, error) {
 	return &Service{LLM: llm, Log: log, Assets: assets}, nil
 }
 
-// AnalyzeFailureScreen OCRs image bytes (jpeg/png). Does not log image contents.
 func (s *Service) AnalyzeFailureScreen(ctx context.Context, image []byte, mediaType string) (Result, error) {
 	if s.LLM == nil {
 		return Result{}, fmt.Errorf("ocr: LLM not configured")
@@ -71,8 +62,6 @@ func (s *Service) AnalyzeFailureScreen(ctx context.Context, image []byte, mediaT
 		return Result{}, fmt.Errorf("ocr: unsupported media type %q (want image/jpeg or image/png)", mt)
 	}
 
-	// Step 1: Free OCR only (matches Discover photo / deepseek-ocr best practice).
-	// Do not dump the full schema into the vision prompt — OCR models regurgitate it.
 	start := time.Now()
 	resp, err := s.LLM.CompleteVision(ctx, ai.VisionRequest{
 		CompletionRequest: ai.CompletionRequest{
@@ -96,7 +85,6 @@ func (s *Service) AnalyzeFailureScreen(ctx context.Context, image []byte, mediaT
 		"media_type", mt,
 	)
 
-	// Prefer structured JSON if the model already emitted it.
 	if out, ok := parseOCRContent(resp.Content); ok {
 		out.Model = resp.Model
 		out.LatencyMS = resp.LatencyMS
@@ -112,7 +100,6 @@ func (s *Service) AnalyzeFailureScreen(ctx context.Context, image []byte, mediaT
 		"raw_len", len(text),
 	)
 
-	// Step 2: text model → schema JSON.
 	structured, serr := s.structureOCRText(ctx, text)
 	if serr == nil {
 		structured.Model = resp.Model
@@ -123,14 +110,12 @@ func (s *Service) AnalyzeFailureScreen(ctx context.Context, image []byte, mediaT
 		"err", serr.Error(),
 		"raw_len", len(text),
 	)
-	// Step 3: deterministic heuristic from OCR text (still useful for operators).
 	out := heuristicFromText(text)
 	out.Model = resp.Model
 	out.LatencyMS = resp.LatencyMS
 	return out, nil
 }
 
-// structureOCRText asks the text model to map Free-OCR text into FailureScreenOCR JSON.
 func (s *Service) structureOCRText(ctx context.Context, ocrText string) (Result, error) {
 	user := "Given OCR text from a server failure screen, produce JSON with keys " +
 		"raw_text, summary, category, confidence, evidence.\n" +
@@ -159,10 +144,7 @@ func (s *Service) structureOCRText(ctx context.Context, ocrText string) (Result,
 
 func cleanOCRDump(content string) string {
 	s := strings.TrimSpace(decode.StripCodeFences(content))
-	// Drop common instruction-echo preambles if model mixed task text with OCR.
-	// Prefer quoted screen phrases when present.
 	if i := strings.Index(s, "No bootable"); i >= 0 {
-		// keep from first likely screen phrase
 		return strings.TrimSpace(s[i:])
 	}
 	return s
@@ -198,9 +180,8 @@ func heuristicFromText(text string) Result {
 		cat = "installer_error"
 		conf = 0.6
 	}
-	// Prefer a short screen-like line for summary.
 	summary := truncate(text, 200)
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if len(line) < 4 {
 			continue
@@ -237,7 +218,6 @@ func parseOCRContent(content string) (Result, bool) {
 	return out, true
 }
 
-// ValidateResult checks category and confidence bounds.
 func ValidateResult(r Result) error {
 	switch r.Category {
 	case "boot_error", "media_error", "hardware_error", "auth_error",

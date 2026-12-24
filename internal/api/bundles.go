@@ -13,7 +13,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/bundle"
 )
 
-// WithBundles attaches the unextracted bundle store to the API server.
 func (s *Server) WithBundles(st *bundle.Store) *Server {
 	s.bundleStore = st
 	return s
@@ -66,7 +65,7 @@ func (s *Server) handleBundleExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var tags []string
 	if rawTags := strings.TrimSpace(q.Get("tags")); rawTags != "" {
-		for _, t := range strings.Split(rawTags, ",") {
+		for t := range strings.SplitSeq(rawTags, ",") {
 			if t = strings.TrimSpace(t); t != "" {
 				tags = append(tags, t)
 			}

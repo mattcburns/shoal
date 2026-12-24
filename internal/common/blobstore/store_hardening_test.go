@@ -14,7 +14,7 @@ import (
 )
 
 func TestAllowedHostsSSRFGuard(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("hello artifact"))
 	}))
 	defer srv.Close()
@@ -60,7 +60,6 @@ func TestPinEvictAndLRUBound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Local ISOs cannot be evicted.
 	localMeta, err := st.Fetch(ctx, FetchRequest{Source: "local.iso"})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +68,6 @@ func TestPinEvictAndLRUBound(t *testing.T) {
 		t.Fatalf("expected ErrNotEvictable for local ISO, got %v", err)
 	}
 
-	// Fetch A pinned to job-1, and B unpinned.
 	mA, err := st.Fetch(ctx, FetchRequest{JobID: "job-1", Source: srv.URL + "/a"})
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +80,6 @@ func TestPinEvictAndLRUBound(t *testing.T) {
 		t.Fatalf("expected ErrBlobPinned for pinned blob A, got %v", err)
 	}
 
-	// Fetch C (60 bytes) -> exceeds 120 byte cap -> should evict unpinned B, keeping pinned A.
 	_, err = st.Fetch(ctx, FetchRequest{Source: srv.URL + "/c"})
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +91,6 @@ func TestPinEvictAndLRUBound(t *testing.T) {
 		t.Fatalf("expected pinned blob A to remain cached: %v", err)
 	}
 
-	// Releasing job-1 unpins A so explicit Evict succeeds.
 	st.ReleaseJob("job-1")
 	if err := st.Evict(mA.ID); err != nil {
 		t.Fatalf("Evict after ReleaseJob failed: %v", err)

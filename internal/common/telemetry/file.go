@@ -17,17 +17,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/validate"
 )
 
-// FileStore is a cross-platform, file-backed durable telemetry Store.
-// Time-series streams are appended as JSONL under dir (events.jsonl,
-// sensors.jsonl, firmware.jsonl), and latest power readings are persisted
-// atomically in power.json.
 type FileStore struct {
 	dir string
 	mu  sync.Mutex
 	mem *Memory
 }
 
-// NewFileStore opens (or initializes) a durable telemetry store in dir.
 func NewFileStore(dir string) (*FileStore, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("telemetry: empty store directory")
@@ -99,7 +94,7 @@ func readJSONL(path string, fn func([]byte) error) error {
 		}
 		return err
 	}
-	defer fh.Close()
+	defer func() { _ = fh.Close() }()
 	sc := bufio.NewScanner(fh)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -158,7 +153,6 @@ func (f *FileStore) persistPowerLocked() error {
 	return nil
 }
 
-// WriteEvent validates, persists, and caches a normalized event.
 func (f *FileStore) WriteEvent(ctx context.Context, e models.NormalizedEvent) error {
 	if err := validate.NormalizedEvent(e); err != nil {
 		return err
@@ -180,7 +174,6 @@ func (f *FileStore) WriteEvent(ctx context.Context, e models.NormalizedEvent) er
 	return f.mem.WriteEvent(ctx, e)
 }
 
-// WriteSensor persists and caches a sensor reading.
 func (f *FileStore) WriteSensor(ctx context.Context, r SensorReading) error {
 	if r.DeviceID == "" {
 		return fmt.Errorf("telemetry: sensor device_id required")
@@ -201,7 +194,6 @@ func (f *FileStore) WriteSensor(ctx context.Context, r SensorReading) error {
 	return f.mem.WriteSensor(ctx, r)
 }
 
-// WritePower persists and caches the latest power state for a device.
 func (f *FileStore) WritePower(ctx context.Context, r PowerReading) error {
 	if r.DeviceID == "" {
 		return fmt.Errorf("telemetry: power device_id required")
@@ -222,7 +214,6 @@ func (f *FileStore) WritePower(ctx context.Context, r PowerReading) error {
 	return f.persistPowerLocked()
 }
 
-// WriteFirmware persists and caches one firmware inventory row.
 func (f *FileStore) WriteFirmware(ctx context.Context, c FirmwareComponent) error {
 	if c.DeviceID == "" {
 		return fmt.Errorf("telemetry: firmware device_id required")
@@ -243,22 +234,18 @@ func (f *FileStore) WriteFirmware(ctx context.Context, c FirmwareComponent) erro
 	return f.mem.WriteFirmware(ctx, c)
 }
 
-// LatestPower returns the last written power state for a device.
 func (f *FileStore) LatestPower(ctx context.Context, deviceID string) (PowerReading, error) {
 	return f.mem.LatestPower(ctx, deviceID)
 }
 
-// ListFirmware returns the latest firmware snapshot for a device.
 func (f *FileStore) ListFirmware(ctx context.Context, deviceID string, limit int) ([]FirmwareComponent, error) {
 	return f.mem.ListFirmware(ctx, deviceID, limit)
 }
 
-// ListEvents returns recent events for a device.
 func (f *FileStore) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	return f.mem.ListEvents(ctx, deviceID, since, limit)
 }
 
-// ListSensors returns sensor readings for a device.
 func (f *FileStore) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error) {
 	return f.mem.ListSensors(ctx, deviceID, since, limit)
 }

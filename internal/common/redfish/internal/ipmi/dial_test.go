@@ -5,6 +5,7 @@ package ipmi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -127,7 +128,7 @@ func readN(t *testing.T, r io.Reader, n int, d time.Duration) []byte {
 		t.Fatalf("read timed out waiting for %d bytes", n)
 		return nil
 	case res := <-done:
-		if res.e != nil && res.e != io.EOF && len(res.b) < n {
+		if res.e != nil && !errors.Is(res.e, io.EOF) && len(res.b) < n {
 			t.Fatalf("read: %v", res.e)
 		}
 		return res.b

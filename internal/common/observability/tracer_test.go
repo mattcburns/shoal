@@ -35,7 +35,6 @@ func TestTracerRingEvictionAndRedaction(t *testing.T) {
 		t.Fatalf("expected 1 span for job-2, got %d", len(got))
 	}
 
-	// Verify secret key redaction.
 	tr2 := observability.NewTracer("", 10, "test", nil)
 	sp := tr2.StartSpan("", "", "job-sec", "dev-1", "redfish.request", "CLIENT", map[string]string{
 		"password": "my-secret-password",

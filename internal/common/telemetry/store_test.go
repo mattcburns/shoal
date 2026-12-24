@@ -77,7 +77,7 @@ func TestMemorySensorsSnapshot(t *testing.T) {
 	ctx := context.Background()
 	ts := time.Now().UTC()
 	if err := st.WriteSensor(ctx, telemetry.SensorReading{
-		DeviceID: "d1", TS: ts, Sensor: "Inlet Temp", Value: telemetry.SensorValue(24.5), Unit: "Cel",
+		DeviceID: "d1", TS: ts, Sensor: "Inlet Temp", Value: new(24.5), Unit: "Cel",
 	}); err != nil {
 		t.Fatal(err)
 	}

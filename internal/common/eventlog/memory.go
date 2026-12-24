@@ -8,17 +8,15 @@ import (
 	"sync"
 )
 
-// MemoryStore is an in-memory bounded ring + active-job pin + pub/sub Store.
 type MemoryStore struct {
 	mu      sync.Mutex
 	ringCap int
-	ring    []Event // chronological slice capped at ringCap
+	ring    []Event
 	pinned  map[string][]Event
 	nextSeq uint64
 	notify  chan struct{}
 }
 
-// NewMemoryStore creates an in-memory Store with the given ring buffer capacity.
 func NewMemoryStore(ringCap int) *MemoryStore {
 	if ringCap <= 0 {
 		ringCap = DefaultRingCapacity
@@ -39,7 +37,6 @@ func minInt(a, b int) int {
 	return b
 }
 
-// loadInitial seeds the ring buffer and nextSeq during disk recovery.
 func (m *MemoryStore) loadInitial(events []Event, nextSeq uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -57,7 +54,6 @@ func (m *MemoryStore) loadInitial(events []Event, nextSeq uint64) {
 	m.nextSeq = nextSeq
 }
 
-// LatestSeq returns the highest committed sequence number (0 if empty).
 func (m *MemoryStore) LatestSeq() uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -67,7 +63,6 @@ func (m *MemoryStore) LatestSeq() uint64 {
 	return m.nextSeq - 1
 }
 
-// PinJob retains all events for jobID in memory until UnpinJob is called.
 func (m *MemoryStore) PinJob(jobID string) {
 	if jobID == "" {
 		return
@@ -86,7 +81,6 @@ func (m *MemoryStore) PinJob(jobID string) {
 	m.pinned[jobID] = existing
 }
 
-// UnpinJob releases pinned memory for jobID (recent events remain in the ring).
 func (m *MemoryStore) UnpinJob(jobID string) {
 	if jobID == "" {
 		return
@@ -96,7 +90,6 @@ func (m *MemoryStore) UnpinJob(jobID string) {
 	m.mu.Unlock()
 }
 
-// Append assigns the next monotonic Seq, caches the event, and wakes subscribers.
 func (m *MemoryStore) Append(_ context.Context, e Event) (Event, error) {
 	e = normalize(e)
 	m.mu.Lock()
@@ -110,7 +103,6 @@ func (m *MemoryStore) Append(_ context.Context, e Event) (Event, error) {
 	return e, nil
 }
 
-// commitPrepared inserts an already-sequenced event and wakes subscribers (used by SegmentedFileStore).
 func (m *MemoryStore) commitPrepared(e Event) {
 	m.mu.Lock()
 	if e.Seq >= m.nextSeq {
@@ -125,7 +117,6 @@ func (m *MemoryStore) commitPrepared(e Event) {
 
 func (m *MemoryStore) pushLocked(e Event) {
 	if len(m.ring) >= m.ringCap {
-		// Shift by half or drop oldest while avoiding per-append allocations when steady.
 		copy(m.ring, m.ring[1:])
 		m.ring[len(m.ring)-1] = e
 	} else {
@@ -147,7 +138,6 @@ func (m *MemoryStore) candidateSliceLocked(jobID string) []Event {
 	return m.ring
 }
 
-// Since returns matching events strictly after f.AfterSeq.
 func (m *MemoryStore) Since(_ context.Context, f SinceFilter) (SinceResult, error) {
 	limit := clampLimit(f.Limit)
 	m.mu.Lock()
@@ -183,7 +173,6 @@ func (m *MemoryStore) Since(_ context.Context, f SinceFilter) (SinceResult, erro
 	}, nil
 }
 
-// Wait blocks until an event > f.AfterSeq matches f.Until (or ctx is canceled/deadline exceeded).
 func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error) {
 	limit := clampLimit(f.Limit)
 	until := f.Until
@@ -232,7 +221,6 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 		case <-ctx.Done():
 			err := ctx.Err()
 			if errors.Is(err, context.DeadlineExceeded) {
-				// Return intermediate events collected up to timeout rather than failing hard.
 				snap, _ := m.Since(context.Background(), SinceFilter{
 					JobID:    f.JobID,
 					DeviceID: f.DeviceID,
@@ -253,7 +241,6 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 	}
 }
 
-// History returns up to Limit most recent matching events in chronological order.
 func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, error) {
 	limit := clampLimit(f.Limit)
 	m.mu.Lock()
@@ -279,7 +266,6 @@ func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, erro
 	return matched, nil
 }
 
-// oldestInRing returns whether the ring is empty or its oldest timestamp + seq.
 func (m *MemoryStore) oldestRingSeqTS() (uint64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -289,7 +275,6 @@ func (m *MemoryStore) oldestRingSeqTS() (uint64, bool) {
 	return m.ring[0].Seq, true
 }
 
-// Close is a no-op for MemoryStore.
 func (m *MemoryStore) Close() error { return nil }
 
 var _ Store = (*MemoryStore)(nil)

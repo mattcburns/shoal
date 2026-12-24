@@ -10,22 +10,14 @@ import (
 	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
-// RedfishSOLConfig configures the native Redfish SOL transport shared across
-// all watch sessions (per-job data — BMC URL, system id, credential ref —
-// comes from the WatchSession itself).
 type RedfishSOLConfig struct {
-	NewBMC   redfish.Factory // e.g. redfish.NewBMC
-	Secrets  secrets.Backend // resolves WatchSession.CredentialRef
-	AuthMode string          // mirrors Config.RedfishAuthMode
-	TLSMode  string          // mirrors Config.RedfishTLSMode
-	CAFile   string          // mirrors Config.RedfishCAFile
+	NewBMC   redfish.Factory
+	Secrets  secrets.Backend
+	AuthMode string
+	TLSMode  string
+	CAFile   string
 }
 
-// NewTransportFactory dispatches on session.Transport:
-//   - "redfish_sol" or "": BMC.OpenSOL (line-oriented WS, then SSH attach, then
-//     IPMI 2.0 SOL last resort inside OpenSOL).
-//   - "tcp_sol": raw TCP serial console (for QEMU/KVM lab VMs with sushy-tools).
-//   - anything else: a transport whose Open() always errors.
 func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Transport {
 	return func(session models.WatchSession) Transport {
 		switch session.Transport {

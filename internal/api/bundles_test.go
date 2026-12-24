@@ -30,26 +30,23 @@ func TestBundleEndpoints(t *testing.T) {
 	}
 	h := New(config.Config{}, nil).WithBundles(bs).Handler()
 
-	// 1. Export
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/agent/bundles/export?id=lab-pack&version=1.0.0", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/bundles/export?id=lab-pack&version=1.0.0", http.NoBody))
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/gzip" {
 		t.Fatalf("export status=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 	archive := rec.Body.Bytes()
 
-	// 2. Import raw gzip
 	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/agent/bundles/import", bytes.NewReader(archive))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/bundles/import", bytes.NewReader(archive))
 	req.Header.Set("Content-Type", "application/gzip")
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("import status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3. List
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/agent/bundles", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/bundles", http.NoBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status=%d", rec.Code)
 	}
@@ -61,9 +58,8 @@ func TestBundleEndpoints(t *testing.T) {
 		t.Fatalf("unexpected bundle list: %+v", listResp)
 	}
 
-	// 4. Delete
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v1/agent/bundles/lab-pack@1.0.0", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/agent/bundles/lab-pack@1.0.0", http.NoBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
 	}

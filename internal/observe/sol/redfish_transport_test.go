@@ -32,7 +32,7 @@ func TestRedfishTransportOpenReadsLines(t *testing.T) {
 
 	var got []string
 	deadline := time.After(2 * time.Second)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case l, ok := <-lines:
 			if !ok {
@@ -82,11 +82,6 @@ func TestRedfishTransportOpenRequiresTarget(t *testing.T) {
 	}
 }
 
-// TestRedfishTransportCloseUnblocksScan proves Close() releases a scan loop
-// blocked on a read with no data available — the same contract
-// LibvirtTransport relies on (ctx is only observed between successful scans,
-// not while blocked inside one; closing the underlying stream is what
-// unblocks a pending Read).
 func TestRedfishTransportCloseUnblocksScan(t *testing.T) {
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })

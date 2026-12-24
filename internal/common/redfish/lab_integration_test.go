@@ -14,11 +14,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 )
 
-// Live lab (VM mode): sushy-tools on shoal_lab_vm_host:8001.
-//
-//	SHOAL_BMC_URL=http://192.168.122.100:8001 \
-//	SHOAL_BMC_USERNAME=... SHOAL_BMC_PASSWORD=... \
-//	go test ./internal/common/redfish -tags=integration -count=1 -v
 func TestLabRedfishVirtualMediaBootCleanup(t *testing.T) {
 	base := envOr("SHOAL_BMC_URL", "http://192.168.122.100:8001")
 	user := os.Getenv("SHOAL_BMC_USERNAME")
@@ -27,7 +22,6 @@ func TestLabRedfishVirtualMediaBootCleanup(t *testing.T) {
 		t.Skip("SHOAL_BMC_USERNAME/PASSWORD required")
 	}
 	iso := envOr("SHOAL_ISO_URL", "http://192.168.124.1:8080/shoal-marker.iso")
-	// Prefer node-1 if present; else first system.
 	wantName := envOr("SHOAL_SYSTEM_NAME", "shoal-node-1")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -93,7 +87,6 @@ func TestLabRedfishVirtualMediaBootCleanup(t *testing.T) {
 	}
 	t.Logf("boot after set: %+v", boot)
 	if boot.OverrideTarget != "Cd" && boot.OverrideTarget != "CD" {
-		// sushy uses "Cd"
 		t.Logf("warning: override target is %q (expected Cd)", boot.OverrideTarget)
 	}
 
@@ -101,7 +94,6 @@ func TestLabRedfishVirtualMediaBootCleanup(t *testing.T) {
 		t.Fatalf("power: %v", err)
 	}
 
-	// Mandatory cleanup
 	if err := bmc.CleanupMediaAndBoot(ctx, sysID); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
@@ -115,8 +107,6 @@ func TestLabRedfishVirtualMediaBootCleanup(t *testing.T) {
 	t.Logf("boot after cleanup: %+v", boot)
 }
 
-// TestLabListSELAndSensors exercises Phase 4 Redfish reads. sushy-tools often
-// has empty logs/sensors — empty results are OK; hard errors are not.
 func TestLabListSELAndSensors(t *testing.T) {
 	base := envOr("SHOAL_BMC_URL", "http://192.168.122.100:8001")
 	user := os.Getenv("SHOAL_BMC_USERNAME")
@@ -158,15 +148,6 @@ func TestLabListSELAndSensors(t *testing.T) {
 	t.Logf("sensors: %d", len(sensors))
 }
 
-// TestLabOpenSOLReportsUnsupported exercises OpenSOL's discovery path against
-// the real lab sushy-tools BMC over the network. sushy-tools implements no
-// SOL capability at all (no HostSerialConsole, no WebSocket console), so the
-// only correct outcome is a clean *redfish.SOLUnsupportedError — this proves
-// discovery (system/manager resolution, vendor classification, capability
-// reads) works against a real Redfish service without crashing or hanging,
-// not that SOL streaming itself works (that needs real hardware; see
-// docs/real-hardware-sol-runbook.md). Non-destructive: never touches virtual
-// media, boot override, or power state.
 func TestLabOpenSOLReportsUnsupported(t *testing.T) {
 	base := envOr("SHOAL_BMC_URL", "http://192.168.122.100:8001")
 	user := os.Getenv("SHOAL_BMC_USERNAME")

@@ -1,0 +1,175 @@
+# Security & Code Quality Roadmap
+
+Status: **Phase 0 complete (branch `Linting-Refactor`) — Phases 1–5 planned**
+
+This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, and runtime hardening across `shoal` (`github.com/mattcburns/shoal`). Check off items as PRs land, and promote new CI checks into GitHub Repository Ruleset `#30434241` (`Protect default branch (CI Hard Gates)`) on `~DEFAULT_BRANCH` (`master`) once they are green.
+
+---
+
+## Progress Overview
+
+| Phase | Focus | Status | Primary Tools & Artifacts |
+| --- | --- | --- | --- |
+| **Phase 0** | Baseline Hygiene & CI Hard Gates | Complete (`Linting-Refactor`) | `AGENTS.md`, `scripts/repoaudit`, `.golangci.yml` v2, Go 1.26, `govulncheck`, 6-job `ci.yml`, Ruleset `#30434241` |
+| **Phase 1** | Repo, CI & Supply-Chain Hardening | Planned (Next Up) | SHA-pinned Actions, Dependabot, CodeQL, `actionlint`, `zizmor`, `gitleaks`, `shellcheck`, `hadolint`, `SECURITY.md` |
+| **Phase 2** | Deeper Go Static Analysis & Test Hardening | Planned | `-shuffle=on`, coverage, `sloglint`, `contextcheck`, `exhaustive`, `gocheckcompilerdirectives`, `wastedassign`, `reassign`, `nilaway`, `deadcode`, `repoaudit` security rules |
+| **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Planned | `go test -fuzz`, `testdata/fuzz/`, CI fuzz smoke job |
+| **Phase 4** | Release Integrity, Container Scanning & Posture | Planned | `trivy`, `actions/attest-build-provenance`, `syft` SBOMs, OpenSSF Scorecard |
+| **Phase 5** | Runtime & Application Security Hardening | Planned | Encrypted secrets at rest (`storage-and-secrets.md`), opt-in BMC SSH host key pinning / TOFU |
+
+---
+
+## Phase 0 — Baseline Hygiene & CI Hard Gates
+
+Completed on branch `Linting-Refactor` (ready for PR and merge):
+
+- [x] Ban prose comments and `//nolint` directives in Go code via `AGENTS.md` (allowing only `// SPDX-License-Identifier: AGPL-3.0-or-later` before `package` and standard `//go:*` compiler directives).
+- [x] Strip all non-directive comments across 155 `.go` files using `go/scanner` and `go/format` while preserving SPDX headers, `//go:build`, and `//go:embed`.
+- [x] Add zero-dependency AST & repo hygiene gate (`scripts/repoaudit/main.go` and `scripts/repoaudit/main_test.go`) enforcing SPDX headers, zero prose/`//nolint`/`// +build` comments, minimal `go.mod` allowlist (`golang.org/x/crypto` and `golang.org/x/sys`), and Windows-safe filenames.
+- [x] Configure `.golangci.yml` (v2 schema) with `asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errcheck`, `errorlint`, `exptostd`, `fatcontext`, `gocritic`, `gosec`, `govet`, `ineffassign`, `intrange`, `makezero`, `misspell`, `modernize`, `nilerr`, `noctx`, `revive`, `staticcheck`, `thelper`, `unconvert`, `unparam`, `unused`, `usetesting`, plus `gofmt`/`goimports`.
+- [x] Resolve all 1,000 `golangci-lint` findings down to **0 issues** with narrow file+rule exclusions only for intentional protocol/domain behavior (no `//nolint`).
+- [x] Upgrade `go.mod` to `go 1.26.0`, `golang.org/x/crypto v0.62.0`, and `golang.org/x/sys v0.51.0` to patch 8 reachable `ssh` CVEs (`govulncheck ./...` reports `No vulnerabilities found.`).
+- [x] Align Go version to `1.26` in `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `Dockerfile`, `live-image/Dockerfile`, and `AGENTS.md`.
+- [x] Fix 3 pre-existing Windows test failures (`internal/agent/guestd_test.go`, `internal/primitives/console_guest_test.go`, `internal/cli/primitives_test.go`) so all 36 tested packages pass on Windows.
+- [x] Upgrade `.github/workflows/ci.yml` to 6 hard-gate jobs: `Repo Audit & Hygiene`, `Lint & Static Analysis`, `Vulnerability Scan`, `Test Linux (Race)`, `Test Windows`, and `Cross-Compile (CGO_ENABLED=0)`.
+- [x] Activate GitHub Repository Ruleset `#30434241` (`Protect default branch (CI Hard Gates)`) on `~DEFAULT_BRANCH` (`master`) blocking deletion and force-push, requiring PRs, and requiring all 6 CI checks with strict up-to-date enforcement.
+
+---
+
+## Phase 1 — Repo, CI & Supply-Chain Hardening
+
+Goal: lock down the GitHub repository, workflows, dependencies, shell scripts, and Dockerfiles against supply-chain, secret-leak, and workflow-injection risks.
+
+### GitHub Repository Settings & Disclosure Policy
+- [ ] Enable `dependabot_security_updates` on `mattcburns/shoal`.
+- [ ] Enable `secret_scanning_non_provider_patterns` on `mattcburns/shoal` (in addition to already-enabled `secret_scanning` and `secret_scanning_push_protection`).
+- [ ] Add `SECURITY.md` documenting supported versions, private vulnerability reporting, and response SLA.
+
+### Dependabot & Scheduled Vulnerability Scans
+- [ ] Create `.github/dependabot.yml` covering:
+  - `gomod` (weekly updates for `golang.org/x/crypto` and `golang.org/x/sys`)
+  - `github-actions` (weekly updates for SHA-pinned actions)
+  - `docker` (weekly updates for `Dockerfile` and `live-image/Dockerfile`)
+- [ ] Add a weekly `schedule` cron trigger to `vulncheck` in `.github/workflows/ci.yml` (or a dedicated `.github/workflows/vulncheck.yml`) so newly published CVEs surface even during quiet weeks.
+
+### Workflow Hardening & Static Analysis
+- [ ] Pin every GitHub Action in `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `.github/workflows/live-image.yml` to a full 40-character commit SHA with a version comment (YAML).
+- [ ] Add `.github/workflows/codeql.yml` running CodeQL SAST for both `go` and `actions` on PRs, pushes to `master`, and a weekly schedule.
+- [ ] Add CI checks (and verify clean runs):
+  - [ ] `actionlint` — validates GitHub Actions YAML syntax, expressions, and shell steps.
+  - [ ] `zizmor` — audits workflows for script injection, over-broad `permissions`, and unpinned actions.
+  - [ ] `gitleaks` — scans PR diffs/history for generic BMC passwords, tokens, and private keys.
+  - [ ] `shellcheck` — lints all 4 shell scripts:
+    - `scripts/install.sh` (runs as `root` on operator hosts)
+    - `internal/primitives/script/seeds/deploy-ubuntu-cloud/files/seed-cidata.sh` (runs as `root` during provisioning)
+    - `live-image/build.sh`
+    - `lab/bootstrap.sh`
+  - [ ] `hadolint` — lints `Dockerfile` and `live-image/Dockerfile`.
+
+### Promotion & Verification
+- [ ] Add green Phase 1 jobs (`CodeQL`, workflow/shell/Dockerfile checks, `gitleaks`) as required checks in Ruleset `#30434241`.
+
+---
+
+## Phase 2 — Deeper Go Static Analysis & Test Hardening
+
+Goal: catch interprocedural nil dereferences, dead exported code, logging bugs, context drops, test-order coupling, and Shoal-specific security anti-patterns.
+
+### Test Suite Hardening
+- [ ] Add `-shuffle=on` to `Test Linux (Race)` (`CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./...`) and `Test Windows` (`go test -shuffle=on -count=1 ./...`) in `.github/workflows/ci.yml`.
+- [ ] Enable test coverage collection (`-coverprofile=coverage.out`) and publish a summary/artifact in CI.
+
+### Additional `golangci-lint` Rules
+Enable in `.golangci.yml` and fix all surfaced findings cleanly (no `//nolint` or prose comments):
+- [ ] `sloglint` — enforces consistent `log/slog` key/value pairing and naming.
+- [ ] `contextcheck` — catches functions dropping an in-scope `ctx` and falling back to `context.Background()`.
+- [ ] `exhaustive` — requires exhaustive switches on enum/state types (`JobState`, `VendorID`, `Severity`).
+- [ ] `gocheckcompilerdirectives` — validates all `//go:*` directives to prevent silent typos.
+- [ ] `wastedassign` — flags unused variable assignments.
+- [ ] `reassign` — prevents accidental mutation of package-level sentinel errors.
+
+### Whole-Program & Interprocedural Analyzers
+- [ ] Add `nilaway` (Uber's interprocedural nil-dereference analyzer) as a CI job and resolve findings.
+- [ ] Add `deadcode` (`golang.org/x/tools/cmd/deadcode`) rooted at `./cmd/shoal` and `./cmd/shoal-agent` to catch unreachable exported functions across packages (report-only first, then gate once triaged).
+
+### Custom Shoal Invariants in `scripts/repoaudit`
+- [ ] Extend `scripts/repoaudit/main.go` (and `scripts/repoaudit/main_test.go`) with project-specific AST security rules:
+  - [ ] Ban `http.DefaultClient` and package-level `http.Get`/`http.Post` in non-test code so all outbound HTTP clients configure explicit timeouts.
+  - [ ] Ban raw `os.Open`/`os.Create`/`os.ReadFile` on request-derived paths inside `internal/api/` in favor of `os.OpenRoot`.
+  - [ ] Keep `scripts/repoaudit` passing with zero prose comments and zero third-party dependencies.
+
+### Promotion & Verification
+- [ ] Verify locally and in CI:
+  ```bash
+  go run ./scripts/repoaudit
+  golangci-lint fmt --diff
+  golangci-lint run ./...
+  go run golang.org/x/tools/cmd/deadcode@latest ./cmd/shoal ./cmd/shoal-agent
+  CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./...
+  ```
+
+---
+
+## Phase 3 — Native Go Fuzzing for Untrusted Parsers
+
+Goal: fuzz every binary, network, archive, and serial parser that consumes untrusted input from BMCs, networks, or uploads.
+
+### Fuzz Targets to Add
+- [ ] `internal/common/redfish/internal/ipmi` — `FuzzParseRMCPPlus`, `FuzzParseSessionless`, `FuzzParseLANResponse` (raw UDP BMC input).
+- [ ] `internal/common/seediso` — `FuzzIndexReaderAt` (binary ISO9660 / El Torito images).
+- [ ] `internal/common/redfish` — WebSocket frame parser fuzz target (`ws.go`).
+- [ ] `internal/observe/sol` & `internal/agent` — `FuzzParseLine`, `FuzzParseUplinkDataDetail`, `FuzzDecodeUplinkChunks` (noisy UART/SOL streams).
+- [ ] `internal/primitives/bundle` & `internal/primitives/script` — `FuzzParseAndValidateBundle` (`.tar.gz` archive/zip-bomb safety) and `FuzzParseAndValidateScript` (JSON validation).
+- [ ] `internal/common/redact` — `FuzzRedact` (ensure no panics and zero secret leakage across edge-case inputs).
+
+### CI Integration & Regression Corpus
+- [ ] Commit minimal seed corpora under `testdata/fuzz/<FuzzName>/` for every target so regression cases always run under normal `go test ./...`.
+- [ ] Add a time-boxed CI fuzz smoke job (e.g., `-fuzztime=10s` per target on PRs or nightly longer runs) that uploads failing crashers as workflow artifacts.
+- [ ] Confirm any discovered panics, out-of-bounds slices, or unbounded allocations are fixed with permanent regression seeds.
+
+---
+
+## Phase 4 — Release Integrity, Container Scanning & Posture Scoring
+
+Goal: produce verifiable, attested release artifacts and continuously monitor OS/image vulnerabilities and repository security posture.
+
+- [ ] Add `trivy` vulnerability scanning in CI for both `Dockerfile` and `live-image/Dockerfile` (fail on `HIGH`/`CRITICAL` with fixes available).
+- [ ] Generate SBOMs with `syft` and attach them to releases in `.github/workflows/release.yml` and `.github/workflows/live-image.yml`.
+- [ ] Add Sigstore build provenance attestations (`actions/attest-build-provenance`) for release archives, container images, and `shoal-live` ISOs (set minimal `id-token: write` and `attestations: write` permissions on the attesting jobs only).
+- [ ] Add a weekly OpenSSF Scorecard workflow (`ossf/scorecard-action`) uploading SARIF results to GitHub Code Scanning.
+- [ ] Document artifact verification commands (`gh attestation verify`, `sha256sum -c`) in `README.md` or `SECURITY.md`.
+
+---
+
+## Phase 5 — Runtime & Application Security Hardening
+
+Goal: close remaining runtime security gaps in the Shoal codebase itself.
+
+- [ ] **Encrypt secrets at rest & external backends** (see `docs/design/storage-and-secrets.md`):
+  - Replace plaintext JSON storage in `internal/common/secrets/file.go` (`0o600`) with the `encrypted_file` (AES-256-GCM), `vault`, and `exec` `secrets.Backend` implementations.
+  - Add `redfish.rotate-password` helper primitive and ensure secret handles remain opaque (`secret_ref`) across logs, API responses, and receipts.
+- [ ] **Opt-in BMC SSH host key pinning / TOFU** in `internal/common/redfish/sol_ssh.go`:
+  - Add configurable host key verification mode (`known_hosts` / pin / TOFU / legacy `insecure`) instead of unconditionally using `ssh.InsecureIgnoreHostKey()`.
+  - Remove the `G106` exclusion from `.golangci.yml` if/when insecure mode is cleanly gated, or keep it narrowly scoped to the explicit opt-in path.
+- [ ] Re-audit `.golangci.yml` exclusions quarterly and remove any exclusion no longer strictly required.
+
+---
+
+## Standard Verification Checklist
+
+Run before merging any PR that advances a phase:
+
+```bash
+go run ./scripts/repoaudit
+golangci-lint fmt --diff
+golangci-lint run ./...
+govulncheck ./...
+go mod tidy -diff
+go vet ./...
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+go test -shuffle=on -count=1 ./...
+CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./... # Linux/CGO hosts
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
+```

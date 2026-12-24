@@ -34,7 +34,7 @@ func TestFileStoreRoundTrip(t *testing.T) {
 		DeviceID: "dev-1",
 		TS:       now,
 		Sensor:   "Inlet Temp",
-		Value:    SensorValue(27.5),
+		Value:    new(27.5),
 		Unit:     "C",
 	}); err != nil {
 		t.Fatalf("WriteSensor: %v", err)

@@ -10,7 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/discover"
 )
 
-// WithDiscover attaches the hybrid ingest service (Phase 3).
 func (s *Server) WithDiscover(svc *discover.Service) *Server {
 	s.discover = svc
 	return s

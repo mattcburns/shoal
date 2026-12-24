@@ -14,31 +14,25 @@ import (
 	"github.com/mattcburns/shoal/internal/core/ocr"
 )
 
-// OCRInput is operator or BMC-sourced failure-screen OCR request.
 type OCRInput struct {
 	DeviceID  string
-	JobID     string // optional correlation only (not a lifecycle transition)
+	JobID     string
 	Image     []byte
 	MediaType string
-	// Screenshot from Redfish when Image empty and BMC set.
-	BMC      redfish.BMC
-	SystemID string
-	Kind     redfish.ScreenshotKind
-	// Persist writes a telemetry event when Telemetry is configured.
-	Persist bool
+	BMC       redfish.BMC
+	SystemID  string
+	Kind      redfish.ScreenshotKind
+	Persist   bool
 }
 
-// OCROutput is the OCR result plus optional capture debug and event id.
 type OCROutput struct {
 	Result    ocr.Result          `json:"result"`
 	EventID   string              `json:"event_id,omitempty"`
-	Source    string              `json:"source"`            // file | redfish_dell | redfish_supermicro | …
-	Capture   *redfish.Screenshot `json:"capture,omitempty"` // includes Debug for vendor paths
+	Source    string              `json:"source"`
+	Capture   *redfish.Screenshot `json:"capture,omitempty"`
 	ImageInfo map[string]any      `json:"image_info,omitempty"`
 }
 
-// OCRFailureScreen runs Core vision OCR and optionally persists a graphics_ocr event.
-// Does not modify job lifecycle state.
 func (s *Service) OCRFailureScreen(ctx context.Context, ocrSvc *ocr.Service, in OCRInput) (OCROutput, error) {
 	if in.DeviceID == "" {
 		return OCROutput{}, fmt.Errorf("observe: device_id required")
@@ -61,10 +55,9 @@ func (s *Service) OCRFailureScreen(ctx context.Context, ocrSvc *ocr.Service, in 
 			kind = redfish.ScreenshotCurrent
 		}
 		shot, err := in.BMC.CaptureScreenshot(ctx, in.SystemID, kind)
-		// Always surface capture debug for operators (omit raw image bytes from JSON).
-		cap := shot
-		cap.Image = nil
-		out.Capture = &cap
+		meta := shot
+		meta.Image = nil
+		out.Capture = &meta
 		if err != nil {
 			if s.Log != nil {
 				s.Log.Warn("redfish screenshot failed",
@@ -83,7 +76,6 @@ func (s *Service) OCRFailureScreen(ctx context.Context, ocrSvc *ocr.Service, in 
 						"status", step.StatusCode,
 						"ok", step.OK,
 						"msg", step.Message,
-						// body_preview already sanitized in redfish package
 						"body_preview", step.BodyPreview,
 					)
 				}
@@ -128,7 +120,6 @@ func (s *Service) OCRFailureScreen(ctx context.Context, ocrSvc *ocr.Service, in 
 			Component: "bmc_graphics",
 			Message:   fmt.Sprintf("[%s] %s", res.Category, msg),
 			Timestamp: time.Now().UTC(),
-			// Raw is not persisted by telemetry Store (by design); keep category in message.
 		}
 		if err := s.Telemetry.WriteEvent(ctx, ev); err != nil {
 			return out, fmt.Errorf("observe: write event: %w", err)

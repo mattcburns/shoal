@@ -4,18 +4,10 @@ package redfish
 
 import "encoding/json"
 
-// This file defines hand-rolled decode targets for the DMTF Redfish JSON
-// shapes this package consumes, replacing the equivalent gofish/redfish
-// generated types. Field names/JSON tags intentionally mirror the gofish
-// structs they replace (and the raw Redfish schema) so behavior — same
-// requests, same response mapping — stays identical.
-
-// rfLink is a Redfish "@odata.id" reference, e.g. {"@odata.id": "/redfish/v1/Systems"}.
 type rfLink struct {
 	ODataID string `json:"@odata.id"`
 }
 
-// rfCollection is a Redfish resource collection document.
 type rfCollection struct {
 	ODataID  string   `json:"@odata.id"`
 	Name     string   `json:"Name"`
@@ -24,7 +16,6 @@ type rfCollection struct {
 	NextLink string   `json:"Members@odata.nextLink"`
 }
 
-// rfServiceRoot is the Redfish /redfish/v1 service root document.
 type rfServiceRoot struct {
 	ODataID        string `json:"@odata.id"`
 	ID             string `json:"Id"`
@@ -40,45 +31,29 @@ type rfServiceRoot struct {
 	} `json:"Links"`
 }
 
-// rfStatus mirrors gofish's common.Status.
 type rfStatus struct {
 	Health       string `json:"Health"`
 	HealthRollup string `json:"HealthRollup"`
 	State        string `json:"State"`
 }
 
-// --- ComputerSystem ---
-
-// rfBootFields decodes the two Boot properties Shoal reads.
 type rfBootFields struct {
 	BootSourceOverrideEnabled string `json:"BootSourceOverrideEnabled"`
 	BootSourceOverrideTarget  string `json:"BootSourceOverrideTarget"`
 }
 
-// rfSerialConsoleProtocol mirrors gofish redfish.SerialConsoleProtocol.
 type rfSerialConsoleProtocol struct {
 	ConsoleEntryCommand string `json:"ConsoleEntryCommand"`
 	Port                int    `json:"Port"`
 	ServiceEnabled      bool   `json:"ServiceEnabled"`
 }
 
-// rfHostSerialConsole mirrors gofish redfish.HostSerialConsole
-// (ComputerSystem.SerialConsole).
 type rfHostSerialConsole struct {
 	IPMI   rfSerialConsoleProtocol `json:"IPMI"`
 	SSH    rfSerialConsoleProtocol `json:"SSH"`
 	Telnet rfSerialConsoleProtocol `json:"Telnet"`
 }
 
-// rfComputerSystem mirrors the subset of gofish redfish.ComputerSystem this
-// package reads/writes.
-//
-// Boot is kept as raw JSON (rather than decoded into a struct with only the
-// two fields Shoal reads) so setBoot can PATCH back every property the BMC
-// originally sent, mutating only BootSourceOverrideEnabled/Target -- gofish's
-// SetBoot does the same full-struct round-trip (read live Boot, mutate two
-// fields, PATCH the whole thing back), which matters for BMCs whose Boot
-// PATCH is a full replace rather than a JSON merge-patch.
 type rfComputerSystem struct {
 	ODataID       string              `json:"@odata.id"`
 	ID            string              `json:"Id"`
@@ -100,8 +75,6 @@ type rfComputerSystem struct {
 	} `json:"Actions"`
 }
 
-// bootFields decodes the two Boot properties Shoal reads from the raw Boot
-// JSON captured on the system document.
 func (s *rfComputerSystem) bootFields() rfBootFields {
 	var f rfBootFields
 	if len(s.Boot) > 0 {
@@ -110,18 +83,13 @@ func (s *rfComputerSystem) bootFields() rfBootFields {
 	return f
 }
 
-// --- Manager ---
-
-// rfManagerSerialConsole mirrors gofish redfish.SerialConsole (Manager.SerialConsole).
 type rfManagerSerialConsole struct {
 	ConnectTypesSupported []string `json:"ConnectTypesSupported"`
 	ServiceEnabled        bool     `json:"ServiceEnabled"`
 }
 
-// rfSerialConnectTypeSSH mirrors gofish's SSHSerialConnectTypesSupported enum value.
 const rfSerialConnectTypeSSH = "SSH"
 
-// rfManager mirrors the subset of gofish redfish.Manager this package reads.
 type rfManager struct {
 	ODataID         string                 `json:"@odata.id"`
 	ID              string                 `json:"Id"`
@@ -134,23 +102,15 @@ type rfManager struct {
 	NetworkProtocol rfLink                 `json:"NetworkProtocol"`
 }
 
-// rfProtocolSetting mirrors gofish redfish.NetworkProtocol (one protocol's
-// port/enabled pair inside ManagerNetworkProtocol, e.g. SSH/HTTP/HTTPS).
 type rfProtocolSetting struct {
 	Port            int  `json:"Port"`
 	ProtocolEnabled bool `json:"ProtocolEnabled"`
 }
 
-// rfNetworkProtocolSettings mirrors gofish redfish.NetworkProtocolSettings
-// (the Manager's .../NetworkProtocol resource).
 type rfNetworkProtocolSettings struct {
 	SSH rfProtocolSetting `json:"SSH"`
 }
 
-// --- VirtualMedia ---
-
-// rfVirtualMedia mirrors the subset of gofish redfish.VirtualMedia this
-// package reads/acts on.
 type rfVirtualMedia struct {
 	ODataID    string   `json:"@odata.id"`
 	ID         string   `json:"Id"`
@@ -168,12 +128,8 @@ type rfVirtualMedia struct {
 	} `json:"Actions"`
 }
 
-// --- LogService / LogEntry ---
-
-// rfSELLogEntryType mirrors gofish redfish.SELLogEntryTypes.
 const rfSELLogEntryType = "SEL"
 
-// rfLogService mirrors the subset of gofish redfish.LogService this package reads.
 type rfLogService struct {
 	ODataID      string `json:"@odata.id"`
 	ID           string `json:"Id"`
@@ -182,7 +138,6 @@ type rfLogService struct {
 	Entries      rfLink `json:"Entries"`
 }
 
-// rfLogEntry mirrors the subset of gofish redfish.LogEntry this package reads.
 type rfLogEntry struct {
 	ODataID        string `json:"@odata.id"`
 	ID             string `json:"Id"`
@@ -198,9 +153,6 @@ type rfLogEntry struct {
 	SensorNumber   int    `json:"SensorNumber"`
 }
 
-// --- Chassis / Sensors / Thermal / Power ---
-
-// rfChassis mirrors the subset of gofish redfish.Chassis this package reads.
 type rfChassis struct {
 	ODataID     string `json:"@odata.id"`
 	ID          string `json:"Id"`
@@ -211,7 +163,6 @@ type rfChassis struct {
 	Power       rfLink `json:"Power"`
 }
 
-// rfSensor mirrors the subset of gofish redfish.Sensor this package reads.
 type rfSensor struct {
 	ODataID         string   `json:"@odata.id"`
 	ID              string   `json:"Id"`
@@ -223,14 +174,12 @@ type rfSensor struct {
 	Status          rfStatus `json:"Status"`
 }
 
-// rfThermal mirrors the subset of gofish redfish.Thermal this package reads.
 type rfThermal struct {
 	ODataID      string          `json:"@odata.id"`
 	Temperatures []rfTemperature `json:"Temperatures"`
 	Fans         []rfFan         `json:"Fans"`
 }
 
-// rfTemperature mirrors the subset of gofish redfish.Temperature this package reads.
 type rfTemperature struct {
 	ODataID         string  `json:"@odata.id"`
 	MemberID        string  `json:"MemberId"`
@@ -240,7 +189,6 @@ type rfTemperature struct {
 	PhysicalContext string  `json:"PhysicalContext"`
 }
 
-// rfFan mirrors the subset of gofish redfish.ThermalFan this package reads.
 type rfFan struct {
 	ODataID         string  `json:"@odata.id"`
 	MemberID        string  `json:"MemberId"`
@@ -251,13 +199,11 @@ type rfFan struct {
 	PhysicalContext string  `json:"PhysicalContext"`
 }
 
-// rfPower mirrors the subset of gofish redfish.Power this package reads.
 type rfPower struct {
 	ODataID  string      `json:"@odata.id"`
 	Voltages []rfVoltage `json:"Voltages"`
 }
 
-// rfVoltage mirrors the subset of gofish redfish.Voltage this package reads.
 type rfVoltage struct {
 	ODataID         string  `json:"@odata.id"`
 	MemberID        string  `json:"MemberId"`
@@ -267,16 +213,12 @@ type rfVoltage struct {
 	PhysicalContext string  `json:"PhysicalContext"`
 }
 
-// --- UpdateService / SoftwareInventory ---
-
-// rfUpdateService mirrors the subset of gofish redfish.UpdateService this package reads.
 type rfUpdateService struct {
 	ODataID           string `json:"@odata.id"`
 	FirmwareInventory rfLink `json:"FirmwareInventory"`
 	SoftwareInventory rfLink `json:"SoftwareInventory"`
 }
 
-// rfSoftwareInventory mirrors the subset of gofish redfish.SoftwareInventory this package reads.
 type rfSoftwareInventory struct {
 	ODataID      string   `json:"@odata.id"`
 	ID           string   `json:"Id"`

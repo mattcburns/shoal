@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package ocipull implements a minimal, pure-Go (stdlib-only) OCI Registry v2
-// image puller and local tarball cache. It downloads linux/amd64 container
-// manifests and blobs over HTTP(S), packs them into a docker-archive tarball
-// loadable offline by `podman load -i` inside Shoal's air-gapped live ISO, and
-// caches them on disk so repeat jobs are instant.
 package ocipull
 
 import (
@@ -33,28 +28,22 @@ const (
 	acceptManifestHeaders = mediaTypeOCIManifest + ", " + mediaTypeDockerV2 + ", " + mediaTypeOCIList + ", " + mediaTypeDockerList
 )
 
-// Config configures the OCI puller and local disk cache.
 type Config struct {
-	CacheDir string
-	Username string
-	Password string
-	// Insecure skips TLS verification and allows http:// fallback for lab registries.
-	Insecure bool
-	// TargetOS / TargetArch default to "linux" / "amd64".
+	CacheDir   string
+	Username   string
+	Password   string
+	Insecure   bool
 	TargetOS   string
 	TargetArch string
-	// HTTPClient overrides the default HTTP client (tests).
 	HTTPClient *http.Client
 }
 
-// Client pulls OCI images from v2 registries and caches docker-archive tarballs locally.
 type Client struct {
 	cfg  Config
 	http *http.Client
-	mu   sync.Mutex // serializes pulls to the same cache dir cleanly
+	mu   sync.Mutex
 }
 
-// New constructs an OCI puller Client.
 func New(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.CacheDir) == "" {
 		return nil, fmt.Errorf("ocipull: cache dir required")
@@ -67,23 +56,25 @@ func New(cfg Config) (*Client, error) {
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		baseTr, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			return nil, fmt.Errorf("ocipull: unexpected default transport type %T", http.DefaultTransport)
+		}
+		tr := baseTr.Clone()
 		if cfg.Insecure {
-			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in for lab registries
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		}
 		hc = &http.Client{Transport: tr, Timeout: 10 * time.Minute}
 	}
 	return &Client{cfg: cfg, http: hc}, nil
 }
 
-// PullToCache returns the local path to a cached docker-archive .tar for imageRef,
-// pulling it from its OCI v2 registry on demand if not already cached.
 func (c *Client) PullToCache(ctx context.Context, imageRef string) (string, error) {
 	imageRef = strings.TrimSpace(imageRef)
 	if imageRef == "" {
 		return "", fmt.Errorf("ocipull: empty image ref")
 	}
-	if err := os.MkdirAll(c.cfg.CacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.cfg.CacheDir, 0o750); err != nil {
 		return "", fmt.Errorf("ocipull: mkdir cache: %w", err)
 	}
 
@@ -108,14 +99,12 @@ func (c *Client) PullToCache(ctx context.Context, imageRef string) (string, erro
 	return dst, nil
 }
 
-// InspectActionLabels reads org.shoal.action.* labels from a cached docker-archive
-// tarball without making any network requests. Returns nil when none are present.
 func InspectActionLabels(tarPath string) map[string]string {
 	f, err := os.Open(tarPath)
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	entries := map[string][]byte{}
 	tr := tar.NewReader(f)
@@ -170,20 +159,14 @@ func InspectActionLabels(tarPath string) map[string]string {
 	return out
 }
 
-// Ref is a parsed OCI image reference.
 type Ref struct {
 	Original  string
-	Scheme    string // "https" or "http"
-	Registry  string // host[:port]
-	Repo      string // e.g. "library/alpine" or "shoal/perccli"
-	Reference string // tag or digest
+	Scheme    string
+	Registry  string
+	Repo      string
+	Reference string
 }
 
-// ParseRef splits an image reference such as:
-//   - "nexus.local:5000/shoal/perccli:1.2"
-//   - "http://127.0.0.1:5000/shoal/tool:latest"
-//   - "ghcr.io/org/tool@sha256:..."
-//   - "alpine:3.20" -> registry-1.docker.io / library/alpine : 3.20
 func ParseRef(raw string) (Ref, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -195,12 +178,11 @@ func ParseRef(raw string) (Ref, error) {
 		scheme = "http"
 		raw = strings.TrimPrefix(raw, "http://")
 		orig = raw
-	} else if strings.HasPrefix(raw, "https://") {
-		raw = strings.TrimPrefix(raw, "https://")
+	} else if after, ok := strings.CutPrefix(raw, "https://"); ok {
+		raw = after
 		orig = raw
 	}
 
-	// Split digest or tag.
 	var namePart, refPart string
 	if idx := strings.Index(raw, "@"); idx >= 0 {
 		namePart = raw[:idx]
@@ -283,7 +265,6 @@ func (c *Client) pullAndPack(ctx context.Context, ref Ref, dst string) error {
 		return err
 	}
 
-	// If this is a multi-arch manifest list / OCI index, select target os/arch.
 	if len(manifest.Manifests) > 0 && manifest.Config.Digest == "" {
 		var chosen string
 		for _, m := range manifest.Manifests {
@@ -304,7 +285,6 @@ func (c *Client) pullAndPack(ctx context.Context, ref Ref, dst string) error {
 		return fmt.Errorf("ocipull: manifest for %s missing config or layers", ref.Original)
 	}
 
-	// Download config JSON.
 	cfgBytes, err := c.fetchBlobBytes(ctx, ref, manifest.Config.Digest)
 	if err != nil {
 		return fmt.Errorf("ocipull: config blob %s: %w", manifest.Config.Digest, err)
@@ -324,13 +304,11 @@ func (c *Client) pullAndPack(ctx context.Context, ref Ref, dst string) error {
 
 	tw := tar.NewWriter(tmp)
 
-	// 1. Write config JSON.
 	if err := writeTarBytes(tw, cfgName, cfgBytes); err != nil {
 		cleanup()
 		return err
 	}
 
-	// 2. Stream each layer blob into <hex>/layer.tar.
 	layerPaths := make([]string, 0, len(manifest.Layers))
 	for _, layer := range manifest.Layers {
 		lHex := trimDigestPrefix(layer.Digest)
@@ -342,7 +320,6 @@ func (c *Client) pullAndPack(ctx context.Context, ref Ref, dst string) error {
 		layerPaths = append(layerPaths, lPath)
 	}
 
-	// 3. Write docker-save manifest.json.
 	repoTag := ref.Original
 	if strings.Contains(repoTag, "@") {
 		repoTag = strings.SplitN(repoTag, "@", 2)[0] + ":latest"
@@ -384,7 +361,7 @@ func (c *Client) fetchManifest(ctx context.Context, ref Ref, reference string) (
 	if err != nil {
 		return ociManifest{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return ociManifest{}, fmt.Errorf("ocipull: GET %s: HTTP %d: %s", u, resp.StatusCode, strings.TrimSpace(string(body)))
@@ -402,7 +379,7 @@ func (c *Client) fetchBlobBytes(ctx context.Context, ref Ref, digest string) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -415,7 +392,7 @@ func (c *Client) streamBlobToTar(ctx context.Context, ref Ref, digest string, ex
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -423,7 +400,6 @@ func (c *Client) streamBlobToTar(ctx context.Context, ref Ref, digest string, ex
 	if sz < 0 {
 		sz = expectedSize
 	}
-	// If size is still unknown, spool to a temp file first so tar.Header has exact size.
 	var src io.Reader = resp.Body
 	var spool *os.File
 	if sz < 0 {
@@ -460,7 +436,7 @@ func (c *Client) streamBlobToTar(ctx context.Context, ref Ref, digest string, ex
 }
 
 func (c *Client) doAuthGet(ctx context.Context, targetURL, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
@@ -486,7 +462,7 @@ func (c *Client) doAuthGet(ctx context.Context, targetURL, accept string) (*http
 	if err != nil {
 		return nil, err
 	}
-	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +492,7 @@ func (c *Client) fetchBearerToken(ctx context.Context, challenge string) (string
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
 		return "", err
 	}
@@ -527,7 +503,7 @@ func (c *Client) fetchBearerToken(ctx context.Context, challenge string) (string
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("ocipull: token endpoint HTTP %d", resp.StatusCode)
 	}
@@ -549,7 +525,7 @@ func (c *Client) fetchBearerToken(ctx context.Context, challenge string) (string
 
 func parseAuthParams(s string) map[string]string {
 	out := map[string]string{}
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		part = strings.TrimSpace(part)
 		k, v, ok := strings.Cut(part, "=")
 		if !ok {

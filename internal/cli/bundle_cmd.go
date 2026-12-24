@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ func cmdBundle(args []string) int {
 	switch verb {
 	case "list":
 		fs := flag.NewFlagSet("bundle list", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
+		apiURL, token := addCommonPrimFlags(fs)
 		if fs.Parse(rest) != nil {
 			return 2
 		}
@@ -31,7 +32,7 @@ func cmdBundle(args []string) int {
 
 	case "export":
 		fs := flag.NewFlagSet("bundle export", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
+		apiURL, token := addCommonPrimFlags(fs)
 		id := fs.String("id", "", "optional bundle id (default local-sync)")
 		ver := fs.String("version", "", "optional SemVer version")
 		desc := fs.String("description", "", "optional bundle description")
@@ -61,7 +62,7 @@ func cmdBundle(args []string) int {
 		if enc := q.Encode(); enc != "" {
 			ep += "?" + enc
 		}
-		req, err := http.NewRequest(http.MethodGet, ep, nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ep, http.NoBody)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
@@ -74,7 +75,7 @@ func cmdBundle(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 6
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -84,7 +85,7 @@ func cmdBundle(args []string) int {
 			fmt.Fprintln(os.Stderr, string(data))
 			return 2
 		}
-		if err := os.WriteFile(*outFile, data, 0o644); err != nil {
+		if err := os.WriteFile(*outFile, data, 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "error: write %s: %v\n", *outFile, err)
 			return 1
 		}
@@ -93,7 +94,7 @@ func cmdBundle(args []string) int {
 
 	case "import":
 		fs := flag.NewFlagSet("bundle import", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
+		apiURL, token := addCommonPrimFlags(fs)
 		filePath := fs.String("file", "", "local .tar.gz bundle file path")
 		remoteURL := fs.String("url", "", "remote HTTP(S) .tar.gz bundle URL")
 		remoteToken := fs.String("url-token", "", "optional Bearer token for remote URL")
@@ -119,7 +120,7 @@ func cmdBundle(args []string) int {
 			return 2
 		}
 		ep := strings.TrimRight(*apiURL, "/") + "/v1/agent/bundles/import"
-		req, err := http.NewRequest(http.MethodPost, ep, bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ep, bytes.NewReader(raw))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
@@ -133,7 +134,7 @@ func cmdBundle(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 6
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		out, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode >= 400 {
 			fmt.Fprintln(os.Stderr, string(out))
@@ -144,7 +145,7 @@ func cmdBundle(args []string) int {
 
 	case "sync":
 		fs := flag.NewFlagSet("bundle sync", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
+		apiURL, token := addCommonPrimFlags(fs)
 		from := fs.String("from", "", "peer shoal serve base URL (e.g. https://lab-shoal:8088)")
 		peerToken := fs.String("peer-token", "", "optional Bearer token for peer shoal serve")
 		tags := fs.String("tags", "", "optional comma-separated tag filter")
@@ -174,7 +175,7 @@ func cmdBundle(args []string) int {
 
 	case "remove":
 		fs := flag.NewFlagSet("bundle remove", flag.ContinueOnError)
-		apiURL, token, _ := addCommonPrimFlags(fs)
+		apiURL, token := addCommonPrimFlags(fs)
 		ref := fs.String("ref", "", "bundle ref (<id>@<version> or <id>)")
 		if fs.Parse(rest) != nil {
 			return 2

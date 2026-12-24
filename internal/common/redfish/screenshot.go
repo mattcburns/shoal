@@ -14,17 +14,13 @@ import (
 	"time"
 )
 
-// ScreenshotKind selects which capture to request when the vendor supports it.
 type ScreenshotKind string
 
 const (
-	// ScreenshotCurrent is the live/current server console frame when available.
-	ScreenshotCurrent ScreenshotKind = "current"
-	// ScreenshotLastCrash is the last crash/pre-boot failure screen when available.
+	ScreenshotCurrent   ScreenshotKind = "current"
 	ScreenshotLastCrash ScreenshotKind = "last_crash"
 )
 
-// VendorID is a coarse BMC vendor classification for OEM capture paths.
 type VendorID string
 
 const (
@@ -34,36 +30,28 @@ const (
 	VendorHPE        VendorID = "hpe"
 )
 
-// CaptureDebugStep is one probe/HTTP attempt for operator debugging.
-// Secrets (passwords, tokens) must never appear in Message or BodyPreview.
 type CaptureDebugStep struct {
 	At          time.Time `json:"at"`
-	Phase       string    `json:"phase"` // detect | probe | request | parse
+	Phase       string    `json:"phase"`
 	Vendor      string    `json:"vendor,omitempty"`
 	Method      string    `json:"method,omitempty"`
 	URL         string    `json:"url,omitempty"`
 	StatusCode  int       `json:"status_code,omitempty"`
 	OK          bool      `json:"ok"`
 	Message     string    `json:"message"`
-	BodyPreview string    `json:"body_preview,omitempty"` // truncated, redacted
+	BodyPreview string    `json:"body_preview,omitempty"`
 	ElapsedMS   int64     `json:"elapsed_ms,omitempty"`
 }
 
-// Screenshot is a captured console frame plus rich debug for vendor paths.
 type Screenshot struct {
-	Image     []byte         `json:"image_base64,omitempty"` // filled for API only when needed; CLI omits large blobs
-	MediaType string         `json:"media_type,omitempty"`
-	Vendor    VendorID       `json:"vendor,omitempty"`
-	Kind      ScreenshotKind `json:"kind,omitempty"`
-	// Source describes how the image was obtained (e.g. dell_export_server_screenshot).
-	Source string `json:"source,omitempty"`
-	// Debug is ordered steps useful when OEM paths fail on real hardware.
-	Debug []CaptureDebugStep `json:"debug,omitempty"`
+	Image     []byte             `json:"image_base64,omitempty"`
+	MediaType string             `json:"media_type,omitempty"`
+	Vendor    VendorID           `json:"vendor,omitempty"`
+	Kind      ScreenshotKind     `json:"kind,omitempty"`
+	Source    string             `json:"source,omitempty"`
+	Debug     []CaptureDebugStep `json:"debug,omitempty"`
 }
 
-// CaptureScreenshot tries OEM/documented capture paths (Dell, Supermicro first).
-// Returns a structured error with Debug populated when unsupported or failed.
-// Callers should log Debug at info/debug level (no secrets).
 func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind ScreenshotKind) (Screenshot, error) {
 	if kind == "" {
 		kind = ScreenshotCurrent
@@ -79,7 +67,6 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 		dbg = append(dbg, step)
 	}
 
-	// Multi-system BMCs (lab sushy) need an explicit id; if empty, pick the first and record it.
 	if systemID == "" {
 		systems, lerr := c.ListSystems(ctx)
 		if lerr != nil {
@@ -107,7 +94,6 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 		Message: fmt.Sprintf("system id=%s name=%s manufacturer=%s model=%s", sys.ID, sys.Name, sys.Manufacturer, sys.Model),
 	})
 
-	// List managers for OEM actions and manufacturer hints.
 	var mgrHints []string
 	managers, err := c.managers()
 	if err != nil {
@@ -172,15 +158,6 @@ func detectVendor(parts ...string) VendorID {
 	return VendorUnknown
 }
 
-// --- Dell OEM (public iDRAC Redfish scripting) ---
-// Typical action (iDRAC9+ OEM):
-//
-//	POST .../Managers/{id}/Actions/Oem/EID_674_Manager.ExportServerScreenShot
-//	{"FileType":"ServerScreenShot"|"LastCrashScreenShot"}
-//
-// Response often includes base64 image data or a download URI.
-// Paths are attempted with rich debug; real hardware will refine fixtures.
-
 func (c *client) captureDell(ctx context.Context, kind ScreenshotKind, add func(CaptureDebugStep)) (Screenshot, error) {
 	_ = ctx
 	api, err := c.apiClient()
@@ -191,7 +168,6 @@ func (c *client) captureDell(ctx context.Context, kind ScreenshotKind, add func(
 	if kind == ScreenshotLastCrash {
 		fileType = "LastCrashScreenShot"
 	}
-	// Resolve manager OData IDs from live service.
 	mgrs, err := c.managers()
 	if err != nil {
 		add(CaptureDebugStep{Phase: "probe", Vendor: "dell", OK: false, Message: err.Error()})
@@ -200,7 +176,6 @@ func (c *client) captureDell(ctx context.Context, kind ScreenshotKind, add func(
 	var lastErr error
 	for _, m := range mgrs {
 		base := strings.TrimSuffix(m.ODataID, "/")
-		// Candidate action URIs used across iDRAC versions / docs.
 		actions := []string{
 			base + "/Actions/Oem/EID_674_Manager.ExportServerScreenShot",
 			base + "/Actions/Oem/DellManager.ExportServerScreenShot",
@@ -264,12 +239,6 @@ func (c *client) captureDell(ctx context.Context, kind ScreenshotKind, add func(
 	return Screenshot{Vendor: VendorDell, Kind: kind}, lastErr
 }
 
-// --- Supermicro (public Redfish user guide: Create/Download ScreenCapture) ---
-// Documented flow (version-dependent):
-//  1. Create ScreenCapture (POST OEM action)
-//  2. Download ScreenCapture (GET resulting resource)
-// Paths below are best-effort candidates; debug records every attempt.
-
 func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add func(CaptureDebugStep)) (Screenshot, error) {
 	_ = ctx
 	api, err := c.apiClient()
@@ -281,7 +250,6 @@ func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add
 		add(CaptureDebugStep{Phase: "probe", Vendor: "supermicro", OK: false, Message: err.Error()})
 		return Screenshot{Vendor: VendorSupermicro, Kind: kind}, err
 	}
-	// Prefer crash capture kind when requested.
 	createNames := []string{"ScreenCapture", "CrashScreenCapture"}
 	if kind == ScreenshotLastCrash {
 		createNames = []string{"CrashScreenCapture", "ScreenCapture"}
@@ -290,7 +258,6 @@ func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add
 	for _, m := range mgrs {
 		base := strings.TrimSuffix(m.ODataID, "/")
 		for _, name := range createNames {
-			// Common SuperMicro OEM action patterns (refine with real hardware fixtures).
 			createURLs := []string{
 				base + "/Actions/Oem/SmcManagerActions." + name,
 				base + "/Actions/Oem/SmcManager." + name,
@@ -325,7 +292,6 @@ func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add
 					lastErr = fmt.Errorf("supermicro create %s: HTTP %d", name, resp.StatusCode)
 					continue
 				}
-				// Immediate image in body?
 				if img, mt, perr := parseImagePayload(body, resp.Header.Get("Content-Type")); perr == nil && len(img) > 0 {
 					add(CaptureDebugStep{Phase: "parse", Vendor: "supermicro", OK: true,
 						Message: fmt.Sprintf("image in create response bytes=%d", len(img))})
@@ -334,10 +300,8 @@ func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add
 						Source: "supermicro_" + strings.ToLower(name),
 					}, nil
 				}
-				// Follow download URI from JSON if present.
 				downloadURL := extractDownloadURL(body, base)
 				if downloadURL == "" {
-					// Heuristic download paths.
 					downloadURL = base + "/Oem/Supermicro/" + name + "/Download"
 				}
 				start2 := time.Now()
@@ -389,7 +353,7 @@ func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add
 	return Screenshot{Vendor: VendorSupermicro, Kind: kind}, lastErr
 }
 
-func parseImagePayload(body []byte, contentType string) ([]byte, string, error) {
+func parseImagePayload(body []byte, contentType string) (img []byte, mediaType string, err error) {
 	ct := strings.ToLower(contentType)
 	if strings.Contains(ct, "image/jpeg") || strings.Contains(ct, "image/jpg") {
 		return body, "image/jpeg", nil
@@ -397,32 +361,31 @@ func parseImagePayload(body []byte, contentType string) ([]byte, string, error) 
 	if strings.Contains(ct, "image/png") {
 		return body, "image/png", nil
 	}
-	// Raw magic
 	if len(body) >= 3 && body[0] == 0xff && body[1] == 0xd8 {
 		return body, "image/jpeg", nil
 	}
 	if len(body) >= 4 && body[0] == 0x89 && body[1] == 'P' && body[2] == 'N' && body[3] == 'G' {
 		return body, "image/png", nil
 	}
-	// JSON with base64 field
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err == nil {
 		for _, key := range []string{"ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"} {
-			if v, ok := m[key].(string); ok && v != "" {
-				raw, err := base64.StdEncoding.DecodeString(v)
-				if err != nil {
-					// try raw URL encoding ignore
-					raw, err = base64.RawStdEncoding.DecodeString(v)
-				}
-				if err != nil {
-					return nil, "", fmt.Errorf("base64 decode %s: %w", key, err)
-				}
-				mt := "image/jpeg"
-				if len(raw) >= 4 && raw[0] == 0x89 {
-					mt = "image/png"
-				}
-				return raw, mt, nil
+			v, ok := m[key].(string)
+			if !ok || v == "" {
+				continue
 			}
+			raw, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				raw, err = base64.RawStdEncoding.DecodeString(v)
+			}
+			if err != nil {
+				return nil, "", fmt.Errorf("base64 decode %s: %w", key, err)
+			}
+			mt := "image/jpeg"
+			if len(raw) >= 4 && raw[0] == 0x89 {
+				mt = "image/png"
+			}
+			return raw, mt, nil
 		}
 	}
 	return nil, "", fmt.Errorf("no image payload in response (content-type=%q bytes=%d)", contentType, len(body))
@@ -445,14 +408,12 @@ func extractDownloadURL(body []byte, managerBase string) string {
 }
 
 func sanitizePreview(s string) string {
-	// Never leave password-like fields in debug previews.
 	lower := strings.ToLower(s)
 	for _, bad := range []string{"password", "passwd", "secret", "token", "authorization"} {
 		if strings.Contains(lower, bad) {
 			return "[redacted: body contained sensitive key]"
 		}
 	}
-	// Collapse whitespace for logs.
 	s = string(bytes.Join(bytes.Fields([]byte(s)), []byte(" ")))
 	if len(s) > 400 {
 		return s[:400] + "…"

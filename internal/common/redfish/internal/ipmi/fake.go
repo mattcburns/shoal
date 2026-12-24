@@ -7,13 +7,11 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"sync"
 )
 
-// TestBMC is an in-process RMCP+/SOL responder for DialSOL unit tests.
-// Production code never calls this. HMAC for RAKP 2 is computed here with
-// concatenations written out locally (not DialSOL's kecc2Input).
 type TestBMC struct {
 	Addr *net.UDPAddr
 	conn *net.UDPConn
@@ -26,7 +24,7 @@ type TestBMC struct {
 type TestBMCOptions struct {
 	Username, Password string
 	RejectSuite3       bool
-	Greet              []byte // optional unsolicited SOL bytes after Activate Payload
+	Greet              []byte
 }
 
 func StartTestBMC(opts TestBMCOptions) (*TestBMC, error) {
@@ -40,7 +38,12 @@ func StartTestBMC(opts TestBMCOptions) (*TestBMC, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &TestBMC{Addr: conn.LocalAddr().(*net.UDPAddr), conn: conn, opts: opts}
+	addr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("ipmi: unexpected local addr type %T", conn.LocalAddr())
+	}
+	f := &TestBMC{Addr: addr, conn: conn, opts: opts}
 	go f.serve()
 	return f, nil
 }
@@ -129,7 +132,7 @@ func (f *TestBMC) handleSessionless(addr *net.UDPAddr, pkt []byte) {
 		return
 	}
 	rqseq := msg[4]
-	respData := []byte{0x01, 0x80, 0x00, 0x02} // channel, ext support, enable, RMCP+
+	respData := []byte{0x01, 0x80, 0x00, 0x02}
 	resp := packLANResponse(cmd, rqseq, ccOK, respData)
 	_, _ = f.conn.WriteToUDP(packSessionless(resp), addr)
 }
@@ -257,7 +260,7 @@ func (f *TestBMC) handleIPMI(addr *net.UDPAddr, msg []byte, peer *fakePeer) {
 	peer.seqOut++
 	if cmd == cmdAct && len(f.opts.Greet) > 0 {
 		peer.solSeq = 1
-		out := []byte{peer.solSeq, 0, byte(len(f.opts.Greet)), 0}
+		out := []byte{peer.solSeq, 0, byte(len(f.opts.Greet) & 0xff), 0}
 		out = append(out, f.opts.Greet...)
 		f.replyPlus(addr, payloadSOL|payloadEnc|payloadAuth, peer.sidc, peer.seqOut, out, &peer.keys)
 		peer.seqOut++
@@ -277,13 +280,12 @@ func (f *TestBMC) handleSOL(addr *net.UDPAddr, body []byte, peer *fakePeer) {
 	if peer.solSeq == 0 || peer.solSeq > 15 {
 		peer.solSeq = 1
 	}
-	out := []byte{peer.solSeq, seq, byte(len(chars)), 0}
+	out := []byte{peer.solSeq, seq, byte(len(chars) & 0xff), 0}
 	out = append(out, chars...)
 	f.replyPlus(addr, payloadSOL|payloadEnc|payloadAuth, peer.sidc, peer.seqOut, out, &peer.keys)
 	peer.seqOut++
 }
 
-// Independent concatenations (do not call kecc2Input / deriveKeys).
 func fakeKECC2(suite cipherSuite, password string, sidc, sidm uint32, rc, rm, guid []byte, role, ulen byte, user []byte) []byte {
 	kuid := make([]byte, 20)
 	copy(kuid, password)

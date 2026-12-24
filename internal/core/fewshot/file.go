@@ -16,13 +16,11 @@ import (
 	"time"
 )
 
-// FileStore is an append-only JSONL store under a directory.
 type FileStore struct {
 	Dir string
 	mu  sync.Mutex
 }
 
-// NewFileStore creates a store rooted at dir (must be non-empty).
 func NewFileStore(dir string) (*FileStore, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("fewshot: empty directory")
@@ -43,7 +41,6 @@ func (s *FileStore) pathFor(prompt string) string {
 	return filepath.Join(s.Dir, name+".learned.jsonl")
 }
 
-// Append writes one validated example.
 func (s *FileStore) Append(_ context.Context, ex Example) (Example, error) {
 	if err := ValidateExample(ex); err != nil {
 		return Example{}, err
@@ -66,14 +63,13 @@ func (s *FileStore) Append(_ context.Context, ex Example) (Example, error) {
 	if err != nil {
 		return Example{}, fmt.Errorf("fewshot: open: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		return Example{}, fmt.Errorf("fewshot: write: %w", err)
 	}
 	return ex, nil
 }
 
-// Load returns up to limit most recent examples (oldest→newest for prompt reading).
 func (s *FileStore) Load(_ context.Context, prompt string, limit int) ([]Example, error) {
 	if limit <= 0 {
 		limit = DefaultLoadLimit
@@ -88,7 +84,7 @@ func (s *FileStore) Load(_ context.Context, prompt string, limit int) ([]Example
 		}
 		return nil, fmt.Errorf("fewshot: open: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var all []Example
 	sc := bufio.NewScanner(f)

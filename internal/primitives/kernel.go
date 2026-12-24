@@ -35,22 +35,18 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
-// ImagePuller pulls an OCI container image to a local .tar archive on disk.
 type ImagePuller interface {
 	PullToCache(ctx context.Context, imageRef string) (string, error)
 }
 
-// ReadObservedVirtualISORegistrar registers zero-copy VirtualISOs and invokes onRead
-// whenever an HTTP client (such as a BMC) reads bytes from the mounted image.
 type ReadObservedVirtualISORegistrar interface {
 	RegisterObserved(name string, iso *seediso.VirtualISO, onRead func(offset int64, n int))
 	Unregister(name string)
 }
 
-// KernelOptions configures the agentic capability Kernel.
 type KernelOptions struct {
 	Log                *slog.Logger
-	JobsDir            string // durable directory for AgentJob JSON snapshots
+	JobsDir            string
 	Events             eventlog.Store
 	Blobs              *blobstore.Store
 	Guidance           *guidance.Store
@@ -61,10 +57,10 @@ type KernelOptions struct {
 	OCRService         *ocr.Service
 	VirtualISOs        ReadObservedVirtualISORegistrar
 	ImagePuller        ImagePuller
-	ISOBaseURL         string // e.g. "http://192.168.1.10:8088/iso"
-	HTTPListenAddr     string // fallback for local bmc_url generation when ISOBaseURL empty
+	ISOBaseURL         string
+	HTTPListenAddr     string
 	LiveImageDir       string
-	SerialTransport    string // "redfish_sol" (default) | "tcp_sol"
+	SerialTransport    string
 	SOLLinePace        time.Duration
 	AuthMode           string
 	TLSMode            string
@@ -74,22 +70,19 @@ type KernelOptions struct {
 	Tracer             *observability.Tracer
 }
 
-// OverlaySpec describes one overlay item passed to ComposeISO.
 type OverlaySpec struct {
 	ISOPath    string `json:"iso_path"`
 	BlobID     string `json:"blob_id,omitempty"`
 	InlineText string `json:"inline_text,omitempty"`
 }
 
-// ComposeISORequest synthesizes a zero-copy VirtualISO for an active job.
 type ComposeISORequest struct {
 	JobID       string        `json:"job_id"`
-	Base        string        `json:"base"` // "shoal-live" | "empty" | <blob_id>
+	Base        string        `json:"base"`
 	Overlays    []OverlaySpec `json:"overlays,omitempty"`
 	VolumeLabel string        `json:"volume_label,omitempty"`
 }
 
-// ComposeISOResult describes a newly mounted in-RAM VirtualISO.
 type ComposeISOResult struct {
 	Mount         MountedVirtualISO `json:"mount"`
 	LayoutSummary string            `json:"layout_summary"`
@@ -103,17 +96,15 @@ type mountTracker struct {
 	totalBytes int64
 	firstSeen  atomic.Bool
 	served     atomic.Int64
-	lastBucket atomic.Int32 // 0, 25, 50, 75, 100
+	lastBucket atomic.Int32
 }
 
-// Kernel enforces device leases, safety interceptors, event emission, plan tracking,
-// media composition, OOB verification gates, and guidance persistence.
 type Kernel struct {
-	log         *slog.Logger
-	jobsDir     string
-	events      eventlog.Store
-	blobs       *blobstore.Store
-	guidance    *guidance.Store
+	log             *slog.Logger
+	jobsDir         string
+	events          eventlog.Store
+	blobs           *blobstore.Store
+	guidance        *guidance.Store
 	secrets         secrets.Backend
 	dir             directory.Store
 	newBMC          redfish.Factory
@@ -135,13 +126,12 @@ type Kernel struct {
 
 	mu           sync.Mutex
 	draining     bool
-	jobs         map[string]*AgentJob // jobID -> AgentJob
-	deviceLeases map[string]string    // deviceID -> active jobID
+	jobs         map[string]*AgentJob
+	deviceLeases map[string]string
 	solSessions  map[string]*jobSOLSession
 	verifiers    map[string]VerifierProvider
 }
 
-// NewKernel constructs and recovers a Kernel.
 func NewKernel(opts KernelOptions) (*Kernel, error) {
 	log := opts.Log
 	if log == nil {
@@ -223,8 +213,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	return k, nil
 }
 
-// RegisterVerifier registers an additional VerifierProvider (architectural seam for
-// future KVM OCR, workload-network L3 probes, or non-BMC transports).
 func (k *Kernel) RegisterVerifier(v VerifierProvider) {
 	if v == nil || v.Scheme() == "" {
 		return
@@ -234,19 +222,14 @@ func (k *Kernel) RegisterVerifier(v VerifierProvider) {
 	k.mu.Unlock()
 }
 
-// Events returns the Kernel's underlying causal event store.
 func (k *Kernel) Events() eventlog.Store { return k.events }
 
-// Blobs returns the Kernel's blob store.
 func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
 
-// Guidance returns the Kernel's guidance store.
 func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
 
-// Tracer returns the Kernel's W3C trace ring & optional OTLP exporter.
 func (k *Kernel) Tracer() *observability.Tracer { return k.tracer }
 
-// JobTrace returns the job's TraceID and all recorded spans from the in-memory ring.
 func (k *Kernel) JobTrace(jobID string) (string, []observability.Span, error) {
 	j, err := k.GetJob(jobID)
 	if err != nil {
@@ -276,8 +259,6 @@ func (k *Kernel) startSpan(jobID, name, kind string, attrs map[string]string) *o
 	return k.tracer.StartSpan(traceID, parentID, jobID, devID, name, kind, attrs)
 }
 
-// HasWatch reports whether deviceID currently holds an active job lease (used by
-// background SEL/sensor polling to elevate watch cadence during active jobs).
 func (k *Kernel) HasWatch(deviceID string) bool {
 	if strings.TrimSpace(deviceID) == "" {
 		return false
@@ -288,32 +269,24 @@ func (k *Kernel) HasWatch(deviceID string) bool {
 	return ok
 }
 
-// SetDraining toggles graceful drain mode (rejecting new job leases while allowing
-// in-flight leases and /iso/mounts/* HTTP streams to finish).
 func (k *Kernel) SetDraining(v bool) {
 	k.mu.Lock()
 	k.draining = v
 	k.mu.Unlock()
 }
 
-// IsDraining reports whether the Kernel is currently draining.
 func (k *Kernel) IsDraining() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.draining
 }
 
-// ActiveJobCount returns the number of currently leased jobs.
 func (k *Kernel) ActiveJobCount() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return len(k.deviceLeases)
 }
 
-// ReconcileOrphans recovers active/paused jobs left over from an unclean daemon crash.
-// Jobs with flash_lock=true are marked failed without issuing any power reset/eject;
-// rescue-held jobs are preserved; all other orphaned leases run best-effort BMC
-// CleanupMediaAndBoot (marking cleanup_pending if the BMC is unreachable) and release.
 func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 	k.mu.Lock()
 	var orphans []AgentJob
@@ -399,8 +372,6 @@ func (k *Kernel) cleanupJobBMC(ctx context.Context, j AgentJob) error {
 	return bmc.CleanupMediaAndBoot(cctx, sys.ID)
 }
 
-// SweepPendingCleanups retries BMC VirtualMedia/BootOverride cleanup for any
-// non-leased device flagged with cleanup_pending=true.
 func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
 	if k.dir == nil {
 		return 0
@@ -452,7 +423,6 @@ func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
 	return cleared
 }
 
-// RunCleanupSweeper periodically retries cleanup_pending devices until ctx is canceled.
 func (k *Kernel) RunCleanupSweeper(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 60 * time.Second
@@ -499,8 +469,6 @@ func isLeaseHoldingState(st string) bool {
 	return st == JobStateActive || st == JobStateAwaitingApproval
 }
 
-// StartJob acquires an exclusive safety lease on DeviceID, fingerprints the server
-// over Redfish (best-effort), records lease.acquired, and returns matched guidance.
 func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult, error) {
 	devID := strings.TrimSpace(in.DeviceID)
 	intent := strings.TrimSpace(in.Intent)
@@ -522,7 +490,6 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	sysID := strings.TrimSpace(in.SystemID)
 	credRef := ""
 
-	// Resolve device directory record if registered and enforce active-host maintenance gate.
 	if k.dir != nil {
 		if dev, ok, err := k.lookupDevice(ctx, devID); err == nil && ok {
 			devID = dev.ID
@@ -636,7 +603,6 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	})
 	defer func() { sp.End(nil) }()
 
-	// Best-effort Redfish hardware fingerprint so guidance matches vendor/model immediately.
 	fpTags, detectedSysID := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
 
 	ev, _ := k.events.Append(ctx, eventlog.Event{
@@ -673,7 +639,6 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	}, nil
 }
 
-// GetJob returns a snapshot of an AgentJob.
 func (k *Kernel) GetJob(jobID string) (AgentJob, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -685,7 +650,6 @@ func (k *Kernel) GetJob(jobID string) (AgentJob, error) {
 	return cloneJob(j), nil
 }
 
-// ListJobs returns all AgentJobs newest-first.
 func (k *Kernel) ListJobs(deviceID string) []AgentJob {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -700,7 +664,6 @@ func (k *Kernel) ListJobs(deviceID string) []AgentJob {
 	return out
 }
 
-// SetPlan initializes or updates the dynamic Plan Ledger on an active job.
 func (k *Kernel) SetPlan(ctx context.Context, jobID string, tasks []PlanTask, rationale string) (AgentJob, error) {
 	if len(tasks) == 0 {
 		return AgentJob{}, fmt.Errorf("%w: at least one plan task is required", ErrValidation)
@@ -771,7 +734,6 @@ func (k *Kernel) SetPlan(ctx context.Context, jobID string, tasks []PlanTask, ra
 	return snap, nil
 }
 
-// CheckpointTask updates one task's status and evidence in the Job's Plan Ledger.
 func (k *Kernel) CheckpointTask(ctx context.Context, jobID, taskID, status, evidence string) (AgentJob, error) {
 	status = strings.ToLower(strings.TrimSpace(status))
 	if !validTaskStatus(status) {
@@ -827,7 +789,6 @@ func (k *Kernel) CheckpointTask(ctx context.Context, jobID, taskID, status, evid
 	return snap, nil
 }
 
-// PauseForApproval parks an active job in awaiting_approval when unexpected state is found.
 func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedState string) (AgentJob, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return AgentJob{}, fmt.Errorf("%w: approval prompt is required", ErrValidation)
@@ -862,7 +823,6 @@ func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedSt
 	return k.GetJob(jobID)
 }
 
-// RedfishMap returns the top-level Redfish topology map for the leased BMC.
 func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.ResourceMap, error) {
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
@@ -870,7 +830,7 @@ func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.Resource
 	}
 	bmc, err := k.openJobBMC(ctx, j)
 	if err != nil {
-		return redfish.ResourceMap{}, fmt.Errorf("%w: %v", ErrHardware, err)
+		return redfish.ResourceMap{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
 
@@ -880,12 +840,11 @@ func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.Resource
 	}
 	rm, err := rc.DiscoverMap(ctx)
 	if err != nil {
-		return redfish.ResourceMap{}, fmt.Errorf("%w: %v", ErrHardware, err)
+		return redfish.ResourceMap{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	return rm, nil
 }
 
-// RedfishRequest executes a safety-screened raw Redfish HTTP call against the leased BMC.
 func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.RawHTTPRequest) (redfish.RawHTTPResponse, uint64, error) {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	if method == "" {
@@ -918,7 +877,7 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 
 	bmc, err := k.openJobBMC(ctx, jobCopy)
 	if err != nil {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
 
@@ -928,10 +887,9 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	}
 	resp, err := rc.RawRequest(ctx, req)
 	if err != nil {
-		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %v", ErrHardware, err)
+		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 
-	// Emit mutation & flash_lock events on state-changing Redfish calls.
 	if method != http.MethodGet && method != http.MethodHead {
 		ev, _ := k.events.Append(ctx, eventlog.Event{
 			DeviceID: jobCopy.DeviceID,
@@ -980,7 +938,6 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	return resp, k.events.LatestSeq(), nil
 }
 
-// evaluateRedfishPolicy enforces capability gates and anti-bricking flash_lock at the kernel boundary.
 func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) error {
 	if strings.HasPrefix(subPath, "http://") || strings.HasPrefix(subPath, "https://") || !strings.HasPrefix(subPath, "/redfish") {
 		return fmt.Errorf("%w: path %q must be a relative /redfish/... URI on the leased BMC", ErrValidation, subPath)
@@ -990,12 +947,10 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 	}
 	lp := strings.ToLower(subPath)
 
-	// 1. AccountService credential mutations require explicit allow_credential_mutation.
 	if strings.Contains(lp, "/accountservice") && !j.AllowCredentialMutation {
 		return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
 	}
 
-	// 2. Anti-bricking flash_lock blocks host power resets even when allow_disruptive is true.
 	if strings.Contains(lp, "computersystem.reset") || strings.HasSuffix(lp, "/actions/ chassis.reset") {
 		if j.FlashLock {
 			return fmt.Errorf("%w: flash_lock is active (%s); power resets are blocked to prevent hardware bricking", ErrPolicyBlocked, j.FlashTaskURI)
@@ -1006,7 +961,6 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
-	// 3. Destructive storage volume operations require allow_destructive + allow_disruptive.
 	if strings.Contains(lp, "/volumes") && (method == http.MethodDelete || method == http.MethodPost || strings.Contains(lp, "initialize")) {
 		if !j.AllowDisruptive || !j.AllowDestructive {
 			return fmt.Errorf("%w: storage volume mutation requires allow_disruptive and allow_destructive", ErrPolicyBlocked)
@@ -1014,7 +968,6 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
-	// 4. Other host-affecting mutations require allow_disruptive.
 	if !j.AllowDisruptive {
 		return fmt.Errorf("%w: mutating %s %s requires allow_disruptive", ErrPolicyBlocked, method, subPath)
 	}
@@ -1041,8 +994,6 @@ func isMediaOrBootMutation(method, subPath string, body []byte) bool {
 	return false
 }
 
-// RedfishWaitTask polls a Redfish Task URI to completion, tolerating BMC self-reboots
-// when bmcRebootExpected is true, and clears flash_lock upon completion.
 func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmcRebootExpected bool, pollInterval time.Duration) (map[string]any, error) {
 	taskURI = strings.TrimSpace(taskURI)
 	if !strings.HasPrefix(taskURI, "/redfish/") {
@@ -1062,9 +1013,8 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 		resp, err := k.pollTaskOnce(ctx, j, taskURI)
 		if err != nil {
 			if !bmcRebootExpected {
-				return nil, fmt.Errorf("%w: poll task %s: %v", ErrHardware, taskURI, err)
+				return nil, fmt.Errorf("%w: poll task %s: %w", ErrHardware, taskURI, err)
 			}
-			// Transient BMC reset expected during iLO/iDRAC firmware flash; wait and retry.
 		} else if m, ok := resp.BodyJSON.(map[string]any); ok {
 			state, _ := m["TaskState"].(string)
 			if state == "" {
@@ -1103,7 +1053,7 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: waiting for task %s: %v", ErrTimeout, taskURI, ctx.Err())
+			return nil, fmt.Errorf("%w: waiting for task %s: %w", ErrTimeout, taskURI, ctx.Err())
 		case <-time.After(pollInterval):
 		}
 	}
@@ -1152,7 +1102,6 @@ func (k *Kernel) clearFlashLockIfMatch(ctx context.Context, jobID, devID, taskUR
 	}
 }
 
-// BlobPut stores inline content (resolving any {{secret:<name>}} server-side from secrets.Backend).
 func (k *Kernel) BlobPut(ctx context.Context, jobID, filename string, data []byte, secret bool) (blobstore.Meta, error) {
 	if jobID != "" {
 		if _, err := k.getActiveOrPausedJob(jobID); err != nil {
@@ -1178,7 +1127,7 @@ func (k *Kernel) BlobPut(ctx context.Context, jobID, filename string, data []byt
 		TemplateSecrets: tmplSecrets,
 	})
 	if err != nil {
-		return blobstore.Meta{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return blobstore.Meta{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	return m, nil
 }
@@ -1196,7 +1145,6 @@ func extractSecretPlaceholders(s string) []string {
 	return out
 }
 
-// BlobFetch resolves a local ISO or pulls a remote artifact into CAS.
 func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, filename string) (_ blobstore.Meta, retErr error) {
 	sp := k.startSpan(jobID, "blob.fetch", "CLIENT", map[string]string{"shoal.blob_source": source})
 	defer func() { sp.End(retErr) }()
@@ -1215,7 +1163,7 @@ func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, f
 		Filename:       filename,
 	})
 	if err != nil {
-		return blobstore.Meta{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return blobstore.Meta{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	if jobID != "" {
 		_, _ = k.events.Append(ctx, eventlog.Event{
@@ -1230,8 +1178,6 @@ func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, f
 	return m, nil
 }
 
-// BlobPullOCI pulls an OCI container image to local cache, registers it as a blob,
-// and surfaces any org.shoal.action.* image config labels in Meta.Labels.
 func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (_ blobstore.Meta, retErr error) {
 	sp := k.startSpan(jobID, "blob.pull_oci", "CLIENT", map[string]string{"shoal.image_ref": imageRef})
 	defer func() { sp.End(retErr) }()
@@ -1240,7 +1186,7 @@ func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (_ blo
 	}
 	tarPath, err := k.imagePuller.PullToCache(ctx, strings.TrimSpace(imageRef))
 	if err != nil {
-		return blobstore.Meta{}, fmt.Errorf("%w: oci pull %q: %v", ErrHardware, imageRef, err)
+		return blobstore.Meta{}, fmt.Errorf("%w: oci pull %q: %w", ErrHardware, imageRef, err)
 	}
 	m, err := k.blobs.RegisterDiskFile(tarPath, filepath.Base(tarPath), "oci")
 	if err != nil {
@@ -1255,61 +1201,57 @@ func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (_ blo
 	return m, nil
 }
 
-// BlobEvict removes an unpinned CAS blob from disk.
 func (k *Kernel) BlobEvict(blobID string) error {
 	if err := k.blobs.Evict(blobID); err != nil {
 		if errors.Is(err, blobstore.ErrBlobPinned) {
-			return fmt.Errorf("%w: %v", ErrLeaseConflict, err)
+			return fmt.Errorf("%w: %w", ErrLeaseConflict, err)
 		}
 		if errors.Is(err, blobstore.ErrNotEvictable) {
-			return fmt.Errorf("%w: %v", ErrPolicyBlocked, err)
+			return fmt.Errorf("%w: %w", ErrPolicyBlocked, err)
 		}
-		return fmt.Errorf("%w: %v", ErrNotFound, err)
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return nil
 }
 
-// BlobInspectISO indexes an ISO blob and optionally reads a text config file from inside it.
 func (k *Kernel) BlobInspectISO(blobID, readPath string) (*seediso.BaseISOIndex, string, error) {
 	res, err := k.blobs.Resolve(blobID)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrNotFound, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	if res.DiskPath == "" {
 		idx, err := seediso.IndexReaderAt(bytes.NewReader(res.RAMData), int64(len(res.RAMData)), "")
 		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrValidation, err)
+			return nil, "", fmt.Errorf("%w: %w", ErrValidation, err)
 		}
 		return idx, "", nil
 	}
 	idx, err := seediso.IndexISO(res.DiskPath)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrValidation, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	content := ""
 	if strings.TrimSpace(readPath) != "" {
 		raw, err := seediso.ReadIndexedFile(idx, readPath, 256<<10)
 		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrNotFound, err)
+			return nil, "", fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
 		content = string(raw)
 	}
 	return idx, content, nil
 }
 
-// BlobExpose exposes a blob on Shoal's /iso/ HTTP server with a capability token bound to jobID.
 func (k *Kernel) BlobExpose(jobID, blobID, filename string) (string, blobstore.Exposure, error) {
 	if _, err := k.getActiveOrPausedJob(jobID); err != nil {
 		return "", blobstore.Exposure{}, err
 	}
 	exp, err := k.blobs.Expose(jobID, blobID, filename)
 	if err != nil {
-		return "", blobstore.Exposure{}, fmt.Errorf("%w: %v", ErrNotFound, err)
+		return "", blobstore.Exposure{}, fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return k.buildISOURL(exp.RelPath), exp, nil
 }
 
-// ComposeISO synthesizes a zero-copy VirtualISO in RAM and mounts it on /iso/mounts/<id>.iso.
 func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ ComposeISOResult, retErr error) {
 	sp := k.startSpan(req.JobID, "media.compose_iso", "INTERNAL", map[string]string{"shoal.base": req.Base})
 	defer func() { sp.End(retErr) }()
@@ -1346,14 +1288,14 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 	default:
 		res, err := k.blobs.Resolve(base)
 		if err != nil {
-			return ComposeISOResult{}, fmt.Errorf("%w: resolve base blob %q: %v", ErrNotFound, base, err)
+			return ComposeISOResult{}, fmt.Errorf("%w: resolve base blob %q: %w", ErrNotFound, base, err)
 		}
 		if res.DiskPath == "" {
 			return ComposeISOResult{}, fmt.Errorf("%w: base ISO %q must be a file-backed blob", ErrValidation, base)
 		}
 		idx, err := seediso.IndexISO(res.DiskPath)
 		if err != nil {
-			return ComposeISOResult{}, fmt.Errorf("%w: index base ISO %q: %v", ErrValidation, base, err)
+			return ComposeISOResult{}, fmt.Errorf("%w: index base ISO %q: %w", ErrValidation, base, err)
 		}
 		compOpts.BaseISO = idx
 	}
@@ -1366,7 +1308,7 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 		if strings.TrimSpace(ov.BlobID) != "" {
 			res, err := k.blobs.Resolve(ov.BlobID)
 			if err != nil {
-				return ComposeISOResult{}, fmt.Errorf("%w: resolve overlay blob %q: %v", ErrNotFound, ov.BlobID, err)
+				return ComposeISOResult{}, fmt.Errorf("%w: resolve overlay blob %q: %w", ErrNotFound, ov.BlobID, err)
 			}
 			compOpts.Overlays = append(compOpts.Overlays, seediso.OverlayFile{
 				ISOPath:  isoPath,
@@ -1384,7 +1326,7 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 
 	viso, err := seediso.ComposeVirtualISO(compOpts)
 	if err != nil {
-		return ComposeISOResult{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return ComposeISOResult{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 
 	mountID := "mnt_" + randToken(8)
@@ -1457,11 +1399,8 @@ func (k *Kernel) onMountBytesRead(tr *mountTracker, offset int64, n int) {
 		})
 	}
 	if tr.totalBytes > 0 {
-		pct := int((totalServed * 100) / tr.totalBytes)
-		if pct > 100 {
-			pct = 100
-		}
-		bucket := int32((pct / 25) * 25)
+		pct := min(int((totalServed*100)/tr.totalBytes), 100)
+		bucket := int32(((pct / 25) * 25) & 0x7fffffff)
 		if bucket >= 25 {
 			prev := tr.lastBucket.Load()
 			if bucket > prev && tr.lastBucket.CompareAndSwap(prev, bucket) {
@@ -1490,7 +1429,6 @@ func (k *Kernel) onMountBytesRead(tr *mountTracker, offset int64, n int) {
 	k.mu.Unlock()
 }
 
-// MediaInsert mounts imageURL onto the leased BMC's VirtualMedia CD slot(s) and optionally sets one-time CD boot.
 func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOnce bool) (_ uint64, retErr error) {
 	sp := k.startSpan(jobID, "media.insert", "CLIENT", map[string]string{"shoal.boot_once": fmt.Sprintf("%v", bootOnce)})
 	defer func() { sp.End(retErr) }()
@@ -1513,17 +1451,17 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 
 	bmc, err := k.openJobBMC(ctx, jobCopy)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
 
 	sys, err := bmc.GetSystem(ctx, jobCopy.SystemID)
 	if err != nil {
-		return 0, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: get system: %w", ErrHardware, err)
 	}
 	vms, err := bmc.ListVirtualMedia(ctx, sys.ID)
 	if err != nil {
-		return 0, fmt.Errorf("%w: list virtual media: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: list virtual media: %w", ErrHardware, err)
 	}
 	var cdURIs []string
 	for _, vm := range vms {
@@ -1535,14 +1473,14 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 		return 0, fmt.Errorf("%w: no CD-capable VirtualMedia slot on BMC", ErrHardware)
 	}
 	if err := bmc.InsertVirtualMedia(ctx, cdURIs[0], imageURL); err != nil {
-		return 0, fmt.Errorf("%w: insert media: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: insert media: %w", ErrHardware, err)
 	}
 	for _, extra := range cdURIs[1:] {
 		_ = bmc.InsertVirtualMedia(ctx, extra, imageURL)
 	}
 	if bootOnce {
 		if err := bmc.SetBootOverrideOnceCD(ctx, sys.ID); err != nil {
-			return 0, fmt.Errorf("%w: set one-time CD boot override: %v", ErrHardware, err)
+			return 0, fmt.Errorf("%w: set one-time CD boot override: %w", ErrHardware, err)
 		}
 	}
 
@@ -1566,7 +1504,6 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 	return ev.Seq, nil
 }
 
-// MediaEject ejects all Virtual Media and clears boot overrides on the leased BMC.
 func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr error) {
 	sp := k.startSpan(jobID, "media.eject", "CLIENT", nil)
 	defer func() { sp.End(retErr) }()
@@ -1576,16 +1513,16 @@ func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr
 	}
 	bmc, err := k.openJobBMC(ctx, j)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
 
 	sys, err := bmc.GetSystem(ctx, j.SystemID)
 	if err != nil {
-		return 0, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: get system: %w", ErrHardware, err)
 	}
 	if err := bmc.CleanupMediaAndBoot(ctx, sys.ID); err != nil {
-		return 0, fmt.Errorf("%w: cleanup media and boot: %v", ErrHardware, err)
+		return 0, fmt.Errorf("%w: cleanup media and boot: %w", ErrHardware, err)
 	}
 
 	ev, _ := k.events.Append(ctx, eventlog.Event{
@@ -1598,8 +1535,6 @@ func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr
 	return ev.Seq, nil
 }
 
-// VerifyBMCHygiene checks live Redfish state to prove VirtualMedia is ejected,
-// boot overrides are cleared, and no new Critical SEL entries appeared during the job.
 func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ VerificationAssertion, retErr error) {
 	sp := k.startSpan(jobID, "verify.bmc_hygiene", "CLIENT", nil)
 	defer func() { sp.End(retErr) }()
@@ -1609,17 +1544,17 @@ func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ Verifica
 	}
 	bmc, err := k.openJobBMC(ctx, j)
 	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: %v", ErrHardware, err)
+		return VerificationAssertion{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
 
 	sys, err := bmc.GetSystem(ctx, j.SystemID)
 	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: get system: %v", ErrHardware, err)
+		return VerificationAssertion{}, fmt.Errorf("%w: get system: %w", ErrHardware, err)
 	}
 	vms, err := bmc.ListVirtualMedia(ctx, sys.ID)
 	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: list virtual media: %v", ErrHardware, err)
+		return VerificationAssertion{}, fmt.Errorf("%w: list virtual media: %w", ErrHardware, err)
 	}
 	var stillInserted []string
 	for _, vm := range vms {
@@ -1629,7 +1564,7 @@ func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ Verifica
 	}
 	boot, err := bmc.GetBoot(ctx, sys.ID)
 	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: get boot: %v", ErrHardware, err)
+		return VerificationAssertion{}, fmt.Errorf("%w: get boot: %w", ErrHardware, err)
 	}
 	bootClean := boot.OverrideEnabled == "" || strings.EqualFold(boot.OverrideEnabled, "Disabled") ||
 		(strings.EqualFold(boot.OverrideEnabled, "Continuous") && strings.EqualFold(boot.OverrideTarget, "Hdd"))
@@ -1657,7 +1592,6 @@ func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ Verifica
 	}, true)
 }
 
-// VerifyRedfish asserts dot-separated JSON field expectations on a live Redfish resource.
 func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectations map[string]string) (VerificationAssertion, error) {
 	if len(expectations) == 0 {
 		return VerificationAssertion{}, fmt.Errorf("%w: at least one expectation (key=value) is required", ErrValidation)
@@ -1697,8 +1631,6 @@ func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectat
 	}, false)
 }
 
-// VerifyBootEvidence checks OOB SOL events/markers (or registered VerifierProviders)
-// to prove target OS boot completion.
 func (k *Kernel) VerifyBootEvidence(ctx context.Context, jobID, scheme, solPattern string, params map[string]any) (VerificationAssertion, error) {
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
@@ -1725,7 +1657,7 @@ func (k *Kernel) VerifyBootEvidence(ctx context.Context, jobID, scheme, solPatte
 	}
 	re, err := regexp.Compile(solPattern)
 	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: invalid sol_pattern regex: %v", ErrValidation, err)
+		return VerificationAssertion{}, fmt.Errorf("%w: invalid sol_pattern regex: %w", ErrValidation, err)
 	}
 
 	sinceRes, err := k.events.Since(ctx, eventlog.SinceFilter{
@@ -1798,8 +1730,6 @@ func (k *Kernel) recordAssertion(ctx context.Context, jobID, devID, scheme strin
 	return a, nil
 }
 
-// CompleteJob validates the VerificationReceipt gate, tears down ephemeral mounts/secrets,
-// releases the exclusive device lease, and marks the job completed.
 func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRescue bool) (_ AgentJob, retErr error) {
 	sp := k.startSpan(jobID, "job.complete", "SERVER", map[string]string{"shoal.hold_rescue": fmt.Sprintf("%v", holdRescue)})
 	defer func() { sp.End(retErr) }()
@@ -1913,8 +1843,6 @@ func (k *Kernel) clearCleanupPending(ctx context.Context, deviceID string) {
 	_, _ = k.dir.UpsertDevice(ctx, dev)
 }
 
-// CancelJob aborts an active or paused job, performs best-effort BMC media cleanup
-// (respecting flash_lock), and releases the device lease.
 func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJob, retErr error) {
 	sp := k.startSpan(jobID, "job.cancel", "SERVER", map[string]string{"shoal.reason": reason})
 	defer func() { sp.End(retErr) }()
@@ -1977,7 +1905,6 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	return k.GetJob(jobID)
 }
 
-// SaveGuidance saves a quirk or runbook, requiring a verified job when saving a runbook.
 func (k *Kernel) SaveGuidance(ctx context.Context, jobID string, entry guidance.Entry) (guidance.Entry, error) {
 	var devID string
 	if strings.EqualFold(entry.Kind, guidance.KindRunbook) {
@@ -2009,7 +1936,7 @@ func (k *Kernel) SaveGuidance(ctx context.Context, jobID string, entry guidance.
 
 	saved, err := k.guidance.Save(entry)
 	if err != nil {
-		return guidance.Entry{}, fmt.Errorf("%w: %v", ErrValidation, err)
+		return guidance.Entry{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	_, _ = k.events.Append(ctx, eventlog.Event{
 		DeviceID: devID,
@@ -2038,7 +1965,7 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 	k.blobs.ReleaseJob(jobID)
 }
 
-func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) ([]string, string) {
+func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) (tags []string, detectedSys string) {
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	bmc, err := k.openBMCWith(pctx, bmcURL, credRef)
@@ -2047,8 +1974,7 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 	}
 	defer func() { _ = bmc.Close(context.Background()) }()
 
-	var tags []string
-	detectedSys := wantSysID
+	detectedSys = wantSysID
 	if rc, ok := bmc.(redfish.RawClient); ok {
 		if rm, err := rc.DiscoverMap(pctx); err == nil {
 			if rm.VendorHint != "" && rm.VendorHint != "unknown" {
@@ -2119,7 +2045,10 @@ func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfi
 func (k *Kernel) lookupDevice(ctx context.Context, ref string) (models.DeviceIdentity, bool, error) {
 	id, err := k.dir.ResolveDeviceID(ctx, ref)
 	if err != nil {
-		return models.DeviceIdentity{}, false, nil
+		if errors.Is(err, directory.ErrNotFound) {
+			return models.DeviceIdentity{}, false, nil
+		}
+		return models.DeviceIdentity{}, false, err
 	}
 	d, err := k.dir.GetDevice(ctx, id)
 	if err != nil {

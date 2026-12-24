@@ -14,21 +14,20 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
-// WithObserve attaches the Observe service for device status/events.
 func (s *Server) WithObserve(obs *observe.Service) *Server {
 	s.observe = obs
 	return s
 }
 
-func parseLimit(r *http.Request, def, max int) int {
+func parseLimit(r *http.Request, def int) int {
 	limit := def
 	if v := r.URL.Query().Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	if limit > max {
-		limit = max
+	if limit > maxListLimit {
+		limit = maxListLimit
 	}
 	return limit
 }
@@ -65,7 +64,7 @@ func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
-	limit := parseLimit(r, 50, maxListLimit)
+	limit := parseLimit(r, 50)
 	var since time.Time
 	if v := r.URL.Query().Get("since"); v != "" {
 		if t, err := time.Parse(time.RFC3339, v); err == nil {
@@ -102,7 +101,7 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
-	limit := parseLimit(r, 50, maxListLimit)
+	limit := parseLimit(r, 50)
 	wantState := strings.TrimSpace(r.URL.Query().Get("state"))
 
 	all := s.primitives.ListJobs(id)
@@ -134,7 +133,7 @@ func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
-	limit := parseLimit(r, maxListLimit, maxListLimit)
+	limit := parseLimit(r, maxListLimit)
 	var since time.Time
 	if v := r.URL.Query().Get("since"); v != "" {
 		if t, err := time.Parse(time.RFC3339, v); err == nil {
@@ -171,7 +170,7 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
-	limit := parseLimit(r, maxListLimit, maxListLimit)
+	limit := parseLimit(r, maxListLimit)
 	comps, err := s.observe.ListFirmware(r.Context(), id, limit)
 	if err != nil {
 		if isNotConfiguredErr(err) {

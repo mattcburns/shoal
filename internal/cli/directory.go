@@ -30,7 +30,6 @@ func defaultDeviceStoreDir() string {
 	return defaultDataSubdir("devices")
 }
 
-// buildDirectory opens the local file-backed device directory store.
 func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error) {
 	dir := cfg.DeviceStoreDir
 	if dir == "" {
@@ -46,16 +45,12 @@ func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error
 	return st, nil
 }
 
-func openTelemetryStore(cfg config.Config) (telemetry.Store, func(), error) {
+func openTelemetryStore(cfg config.Config) (telemetry.Store, error) {
 	dir := cfg.TelemetryDir
 	if dir == "" {
 		dir = defaultDataSubdir("telemetry")
 	}
-	st, err := telemetry.NewFileStore(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	return st, nil, nil
+	return telemetry.NewFileStore(dir)
 }
 
 func openSecrets(cfg config.Config) secrets.Backend {

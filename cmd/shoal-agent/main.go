@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Command shoal-agent runs the interactive shoal-guestd Serial-over-LAN (SOL)
-// JSON-RPC responder inside Shoal's air-gapped Linux live image.
 package main
 
 import (
@@ -45,12 +43,12 @@ func run(args []string) int {
 
 	var out io.Writer = os.Stdout
 	if *solOut != "" && *solOut != "-" {
-		f, err := os.OpenFile(*solOut, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(*solOut, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "shoal-agent: open sol-out: %v\n", err)
 			return 1
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		out = io.MultiWriter(os.Stdout, f)
 	}
 
@@ -61,7 +59,7 @@ func run(args []string) int {
 			fmt.Fprintf(os.Stderr, "shoal-agent: open sol-in: %v\n", err)
 			return 1
 		}
-		defer inf.Close()
+		defer func() { _ = inf.Close() }()
 		in = inf
 	}
 
@@ -87,7 +85,7 @@ func readProcCmdline() map[string]string {
 	if err != nil {
 		return out
 	}
-	for _, tok := range strings.Fields(string(b)) {
+	for tok := range strings.FieldsSeq(string(b)) {
 		if k, v, ok := strings.Cut(tok, "="); ok && strings.HasPrefix(k, "shoal.") {
 			out[k] = v
 		}

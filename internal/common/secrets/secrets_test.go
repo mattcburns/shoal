@@ -90,7 +90,6 @@ func TestNormalizedAssetNeverHoldsPassword(t *testing.T) {
 	if strings.Contains(string(raw), pass) {
 		t.Fatalf("password leaked into NormalizedAsset JSON: %s", raw)
 	}
-	// Resolve via ref
 	cred, err := b.Get(ctx, asset.CredentialRef)
 	if err != nil {
 		t.Fatal(err)

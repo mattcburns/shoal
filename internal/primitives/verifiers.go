@@ -12,9 +12,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 )
 
-// VerifyInband evaluates deterministic read-only checks inside shoal-guestd over SOL
-// (e.g. GPT/MBR partition table signature, JSON config syntax, SHA-256, partition labels)
-// and records a SchemeOOBInbandGuest VerificationAssertion on the Job.
 func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.InbandCheckSpec, serialTarget string) (VerificationAssertion, error) {
 	if len(checks) == 0 {
 		return VerificationAssertion{}, fmt.Errorf("%w: at least one inband check is required", ErrValidation)
@@ -24,8 +21,6 @@ func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.
 		return VerificationAssertion{}, err
 	}
 
-	// Note: inband_check is strictly read-only, so permit it even on non-destructive jobs
-	// as long as shoal-guestd is running.
 	sess, err := k.ensureSOLSession(ctx, j, serialTarget)
 	if err != nil {
 		return VerificationAssertion{}, err
@@ -55,8 +50,6 @@ func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.
 	}, false)
 }
 
-// kvmOCRVerifier implements VerifierProvider for SchemeOOBKVM ("oob.kvm"), capturing a
-// live BMC virtual KVM screenshot, running Core vision OCR, and matching kvm_ocr_pattern.
 type kvmOCRVerifier struct {
 	k *Kernel
 }
@@ -70,7 +63,7 @@ func (v *kvmOCRVerifier) Verify(ctx context.Context, job *AgentJob, params map[s
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: invalid kvm_ocr_pattern %q: %v", ErrValidation, pattern, err)
+		return VerificationAssertion{}, fmt.Errorf("%w: invalid kvm_ocr_pattern %q: %w", ErrValidation, pattern, err)
 	}
 
 	shotRes, err := v.k.ConsoleScreenshot(ctx, job.ID, redfish.ScreenshotCurrent, true)

@@ -18,13 +18,12 @@ import (
 	"time"
 )
 
-// FileOptions configures SegmentedFileStore.
 type FileOptions struct {
 	Dir             string
 	RingCapacity    int
 	MaxSegmentBytes int64
 	MaxSegments     int
-	SyncCritical    *bool // defaults to true when nil
+	SyncCritical    *bool
 }
 
 type segmentMeta struct {
@@ -37,8 +36,6 @@ type segmentMeta struct {
 	maxTS  time.Time
 }
 
-// SegmentedFileStore persists causal events across rotating seg-XXXXXX.jsonl files
-// while serving hot Since/Wait queries from an embedded MemoryStore.
 type SegmentedFileStore struct {
 	dir          string
 	maxSegBytes  int64
@@ -54,7 +51,6 @@ type SegmentedFileStore struct {
 	mem *MemoryStore
 }
 
-// NewFileStore opens or initializes a segmented JSONL event store in dir.
 func NewFileStore(opts FileOptions) (*SegmentedFileStore, error) {
 	dir := strings.TrimSpace(opts.Dir)
 	if dir == "" {
@@ -152,7 +148,6 @@ func (s *SegmentedFileStore) recover(ringCap int) error {
 	s.nextSeq = maxSeq + 1
 	s.mem.loadInitial(tailRing, s.nextSeq)
 
-	// Open the latest segment if under maxSegBytes, otherwise open segment 1 (or last+1).
 	targetIdx := 1
 	if len(s.segments) > 0 {
 		last := s.segments[len(s.segments)-1]
@@ -165,15 +160,13 @@ func (s *SegmentedFileStore) recover(ringCap int) error {
 	return s.openActiveSegmentLocked(targetIdx)
 }
 
-// scanSegment reads a JSONL segment. When repairTail is true, a torn/corrupt final line
-// (caused by SIGKILL or power cut) is truncated back to the last valid newline.
 func scanSegment(idx int, path string, repairTail bool) (segmentMeta, []Event, error) {
 	meta := segmentMeta{index: idx, path: path}
 	fh, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		return meta, nil, fmt.Errorf("eventlog: open segment %s: %w", path, err)
 	}
-	defer fh.Close()
+	defer func() { _ = fh.Close() }()
 
 	raw, err := io.ReadAll(fh)
 	if err != nil {
@@ -186,7 +179,6 @@ func scanSegment(idx int, path string, repairTail bool) (segmentMeta, []Event, e
 	for offset < len(raw) {
 		nl := bytes.IndexByte(raw[offset:], '\n')
 		if nl < 0 {
-			// Unterminated trailing bytes at EOF.
 			if repairTail {
 				if err := fh.Truncate(validBytes); err == nil {
 					_ = fh.Sync()
@@ -205,7 +197,6 @@ func scanSegment(idx int, path string, repairTail bool) (segmentMeta, []Event, e
 		var ev Event
 		if uerr := json.Unmarshal(line, &ev); uerr != nil {
 			if repairTail && nextOffset == len(raw) {
-				// Corrupt final line only: truncate safely.
 				if err := fh.Truncate(validBytes); err == nil {
 					_ = fh.Sync()
 				}
@@ -272,7 +263,6 @@ func (s *SegmentedFileStore) enforceRetentionLocked() {
 	}
 }
 
-// Append writes an event durably to the active JSONL segment and broadcasts it in memory.
 func (s *SegmentedFileStore) Append(_ context.Context, e Event) (Event, error) {
 	e = normalize(e)
 
@@ -319,21 +309,17 @@ func (s *SegmentedFileStore) Append(_ context.Context, e Event) (Event, error) {
 		lastMeta.maxTS = e.TS
 	}
 
-	// Commit to memory under writeMu so ring ordering strictly matches Seq order.
 	s.mem.commitPrepared(e)
 	s.writeMu.Unlock()
 	return e, nil
 }
 
-// Since delegates hot incremental reads to the embedded MemoryStore, falling back
-// to segment scan only when AfterSeq predates the in-memory ring window.
 func (s *SegmentedFileStore) Since(ctx context.Context, f SinceFilter) (SinceResult, error) {
 	oldestSeq, hasRing := s.mem.oldestRingSeqTS()
 	if !hasRing || f.AfterSeq+1 >= oldestSeq {
 		return s.mem.Since(ctx, f)
 	}
 
-	// Cold catch-up across older sealed segments.
 	limit := clampLimit(f.Limit)
 	s.writeMu.Lock()
 	segs := make([]segmentMeta, len(s.segments))
@@ -371,12 +357,10 @@ func (s *SegmentedFileStore) Since(ctx context.Context, f SinceFilter) (SinceRes
 	return SinceResult{Events: out, LatestSeq: latest, HasMore: hasMore}, nil
 }
 
-// Wait delegates reactive blocking waits to the embedded MemoryStore.
 func (s *SegmentedFileStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error) {
 	return s.mem.Wait(ctx, f)
 }
 
-// History queries recent events across memory or sealed disk segments.
 func (s *SegmentedFileStore) History(ctx context.Context, f HistoryFilter) ([]Event, error) {
 	s.writeMu.Lock()
 	segs := make([]segmentMeta, len(s.segments))
@@ -422,7 +406,7 @@ func readSegmentEvents(path string, fn func(Event) bool) (bool, error) {
 		}
 		return false, err
 	}
-	defer fh.Close()
+	defer func() { _ = fh.Close() }()
 	sc := bufio.NewScanner(fh)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -441,16 +425,12 @@ func readSegmentEvents(path string, fn func(Event) bool) (bool, error) {
 	return true, sc.Err()
 }
 
-// LatestSeq returns the highest committed sequence number.
 func (s *SegmentedFileStore) LatestSeq() uint64 { return s.mem.LatestSeq() }
 
-// PinJob pins all events for an active job in RAM.
 func (s *SegmentedFileStore) PinJob(jobID string) { s.mem.PinJob(jobID) }
 
-// UnpinJob releases pinned RAM for a completed job.
 func (s *SegmentedFileStore) UnpinJob(jobID string) { s.mem.UnpinJob(jobID) }
 
-// Close flushes and closes the active segment file.
 func (s *SegmentedFileStore) Close() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

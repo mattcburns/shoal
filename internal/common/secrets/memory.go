@@ -7,18 +7,15 @@ import (
 	"sync"
 )
 
-// Memory is an in-process Backend for tests and lab stubs.
 type Memory struct {
 	mu    sync.RWMutex
 	store map[string]Credential
 }
 
-// NewMemory returns an empty in-memory secret backend.
 func NewMemory() *Memory {
 	return &Memory{store: make(map[string]Credential)}
 }
 
-// Put stores cred under ref.
 func (m *Memory) Put(_ context.Context, ref string, cred Credential) error {
 	if err := ValidateRef(ref); err != nil {
 		return err
@@ -29,7 +26,6 @@ func (m *Memory) Put(_ context.Context, ref string, cred Credential) error {
 	return nil
 }
 
-// Get resolves ref.
 func (m *Memory) Get(_ context.Context, ref string) (Credential, error) {
 	if err := ValidateRef(ref); err != nil {
 		return Credential{}, err
@@ -43,7 +39,6 @@ func (m *Memory) Get(_ context.Context, ref string) (Credential, error) {
 	return c, nil
 }
 
-// Delete removes ref.
 func (m *Memory) Delete(_ context.Context, ref string) error {
 	if err := ValidateRef(ref); err != nil {
 		return err

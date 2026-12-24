@@ -18,7 +18,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/seediso"
 )
 
-// ISOFileInfo describes one file exposed by the built-in HTTP ISO server.
 type ISOFileInfo struct {
 	Name    string `json:"name"`
 	Size    int64  `json:"size"`
@@ -31,32 +30,26 @@ type registeredISO struct {
 	onRead func(offset int64, n int)
 }
 
-// VirtualISORegistry holds active zero-copy per-job VirtualISOs served over /iso/
-// (plus optional capability-scoped blob exposures).
 type VirtualISORegistry struct {
 	mu    sync.RWMutex
 	isos  map[string]registeredISO
 	blobs *blobstore.Store
 }
 
-// NewVirtualISORegistry constructs an empty VirtualISORegistry.
 func NewVirtualISORegistry() *VirtualISORegistry {
 	return &VirtualISORegistry{isos: map[string]registeredISO{}}
 }
 
-// SetBlobStore enables serving capability-exposed blobs at /iso/blobs/<token>/<filename>.
 func (r *VirtualISORegistry) SetBlobStore(bs *blobstore.Store) {
 	r.mu.Lock()
 	r.blobs = bs
 	r.mu.Unlock()
 }
 
-// Register exposes iso at /iso/<name> (e.g. "jobs/<jobID>.iso").
 func (r *VirtualISORegistry) Register(name string, iso *seediso.VirtualISO) {
 	r.RegisterObserved(name, iso, nil)
 }
 
-// RegisterObserved exposes iso at /iso/<name> and invokes onRead whenever HTTP GET bytes are served.
 func (r *VirtualISORegistry) RegisterObserved(name string, iso *seediso.VirtualISO, onRead func(offset int64, n int)) {
 	key := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, "\\", "/")), "/")
 	r.mu.Lock()
@@ -64,7 +57,6 @@ func (r *VirtualISORegistry) RegisterObserved(name string, iso *seediso.VirtualI
 	r.mu.Unlock()
 }
 
-// Unregister removes a virtual ISO once a job terminates and media is ejected.
 func (r *VirtualISORegistry) Unregister(name string) {
 	key := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, "\\", "/")), "/")
 	r.mu.Lock()
@@ -72,7 +64,6 @@ func (r *VirtualISORegistry) Unregister(name string) {
 	r.mu.Unlock()
 }
 
-// Get returns a registered VirtualISO by relative path.
 func (r *VirtualISORegistry) Get(name string) (*seediso.VirtualISO, bool) {
 	r.mu.RLock()
 	ent, ok := r.isos[name]
@@ -137,13 +128,10 @@ func (o *observedReadSeeker) Read(p []byte) (int, error) {
 
 func (o *observedReadSeeker) Close() error { return o.inner.Close() }
 
-// NewISOHandler serves static media files from dir with full HTTP Range / HEAD support.
 func NewISOHandler(dir string) http.Handler {
 	return NewISOHandlerWithVirtual(dir, nil)
 }
 
-// NewISOHandlerWithVirtual serves registered zero-copy VirtualISOs and capability-scoped
-// blobs first, falling back to static media files in dir (when dir is non-empty).
 func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler {
 	cleanDir := ""
 	if strings.TrimSpace(dir) != "" {
@@ -172,12 +160,11 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 			return
 		}
 
-		// 1. Zero-copy VirtualISO registry lookup.
 		if reg != nil {
 			if ent, ok := reg.getEntry(rel); ok {
 				w.Header().Set("Content-Type", "application/octet-stream")
 				rawReader := ent.iso.NewReader()
-				defer rawReader.Close()
+				defer func() { _ = rawReader.Close() }()
 				var rs io.ReadSeeker = rawReader
 				if r.Method == http.MethodGet && ent.onRead != nil {
 					rs = &observedReadSeeker{inner: rawReader, onRead: ent.onRead}
@@ -186,10 +173,9 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 				return
 			}
 
-			// 2. Capability-exposed blob lookup (/iso/blobs/<token>/<filename>).
-			if strings.HasPrefix(rel, "blobs/") {
+			if after, ok := strings.CutPrefix(rel, "blobs/"); ok {
 				if bs := reg.blobStore(); bs != nil {
-					rest := strings.TrimPrefix(rel, "blobs/")
+					rest := after
 					parts := strings.SplitN(rest, "/", 2)
 					if len(parts) == 2 {
 						if res, exp, ok := bs.LookupExposure(parts[0], parts[1]); ok {
@@ -200,7 +186,7 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 									http.NotFound(w, r)
 									return
 								}
-								defer f.Close()
+								defer func() { _ = f.Close() }()
 								http.ServeContent(w, r, exp.Filename, exp.CreatedAt, f)
 								return
 							}
@@ -212,29 +198,23 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 			}
 		}
 
-		// 3. Fallback to static file on disk.
 		if cleanDir == "" {
 			http.NotFound(w, r)
 			return
 		}
-		fullPath := filepath.Join(cleanDir, filepath.FromSlash(rel))
-		absBase, err1 := filepath.Abs(cleanDir)
-		absTarget, err2 := filepath.Abs(fullPath)
-		if err1 != nil || err2 != nil {
-			http.NotFound(w, r)
-			return
-		}
-		if absTarget != absBase && !strings.HasPrefix(absTarget, absBase+string(filepath.Separator)) {
-			http.NotFound(w, r)
-			return
-		}
-
-		f, err := os.Open(absTarget)
+		root, err := os.OpenRoot(cleanDir)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		defer f.Close()
+		defer func() { _ = root.Close() }()
+
+		f, err := root.Open(filepath.FromSlash(rel))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer func() { _ = f.Close() }()
 
 		info, err := f.Stat()
 		if err != nil || info.IsDir() {

@@ -10,7 +10,6 @@ import (
 
 func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 	dir := t.TempDir()
-	// Create a synthetic dual-boot base ISO on disk via BuildBootableVirtualISO.
 	liveDir := filepath.Join(dir, "live")
 	if err := os.MkdirAll(liveDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -60,7 +59,6 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 		t.Fatalf("origCfg = %q", string(origCfg))
 	}
 
-	// Overlay patched boot.cfg + nested /efi/boot/boot.cfg + /KS.CFG zero-copy!
 	overlaid, err := ComposeVirtualISO(ComposeOptions{
 		BaseISO: idx,
 		Overlays: []OverlayFile{
@@ -73,7 +71,6 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 		t.Fatalf("ComposeVirtualISO: %v", err)
 	}
 
-	// Re-index the in-memory VirtualISO directly via ReadAt!
 	ovIdx, err := IndexReaderAt(overlaid, overlaid.Size(), "")
 	if err != nil {
 		t.Fatalf("IndexReaderAt overlaid: %v", err)
@@ -82,7 +79,6 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 		t.Fatalf("overlaid lost boot entries: bios=%+v uefi=%+v", ovIdx.BIOSBoot, ovIdx.UEFIBoot)
 	}
 
-	// Verify unchanged kernel payload still reads accurately via fileOffset slice from base ISO.
 	var foundKS, foundNested, foundKernel bool
 	for _, f := range ovIdx.Files {
 		buf := make([]byte, f.Size)
@@ -113,7 +109,6 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 }
 
 func TestComposeVirtualISO_Level3MultiExtentOver4GiB(t *testing.T) {
-	// Verify >4 GiB file produces ISO9660 Level 3 multi-extent directory records without allocating 5 GB on disk.
 	const fiveGiB int64 = 5 * (1 << 30)
 	viso, err := ComposeVirtualISO(ComposeOptions{
 		VolumeID: "WIN_STREAM",

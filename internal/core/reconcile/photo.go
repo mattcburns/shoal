@@ -10,8 +10,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 )
 
-// OCR prompt for vision models. deepseek-ocr responds best to "Free OCR."
-// Generic VLMs still produce a caption that may contain readable tokens.
 const photoOCRPrompt = "Free OCR."
 
 var (
@@ -20,7 +18,6 @@ var (
 	reLabeledModel  = regexp.MustCompile(`(?i)\b(?:model|sku|part(?:\s*number)?)\s*[:#\-]?\s*([^\n,;]+)`)
 )
 
-// ocrFields are identity values parsed from OCR/caption text.
 type ocrFields struct {
 	Serial  string
 	Vendor  string
@@ -28,7 +25,6 @@ type ocrFields struct {
 	RawText string
 }
 
-// parseOCRIdentity extracts SERIAL/VENDOR/MODEL style labels from OCR text.
 func parseOCRIdentity(desc string) ocrFields {
 	out := ocrFields{RawText: strings.TrimSpace(desc)}
 	if out.RawText == "" {
@@ -47,7 +43,7 @@ func parseOCRIdentity(desc string) ocrFields {
 		out.Model = cleanOCRToken(m[1])
 	}
 
-	for _, line := range strings.Split(norm, "\n") {
+	for line := range strings.SplitSeq(norm, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -102,8 +98,6 @@ func cleanOCRToken(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// resultFromOCR builds a NormalizationResult from parsed OCR + operator BMC IP.
-// Requires a real serial from OCR — never invents placeholders.
 func resultFromOCR(ocr ocrFields, bmcIP string) (models.NormalizationResult, error) {
 	if ocr.Serial == "" {
 		return models.NormalizationResult{}, errNoSerialFromPhoto(ocr.RawText)
@@ -142,14 +136,8 @@ func excerpt(text, needle string) string {
 		return "photo ocr"
 	}
 	if i := strings.Index(strings.ToLower(text), strings.ToLower(needle)); i >= 0 {
-		start := i - 20
-		if start < 0 {
-			start = 0
-		}
-		end := i + len(needle) + 20
-		if end > len(text) {
-			end = len(text)
-		}
+		start := max(i-20, 0)
+		end := min(i+len(needle)+20, len(text))
 		return strings.TrimSpace(text[start:end])
 	}
 	return needle

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package cli implements flag-based subcommands for the shoal binary.
 package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,10 +36,8 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
-// Version is the application version string (overridable via -ldflags).
 var Version = "0.8.0"
 
-// Run dispatches subcommands. args should be os.Args[1:].
 func Run(args []string) int {
 	if len(args) < 1 {
 		printUsage(os.Stderr)
@@ -91,7 +89,7 @@ func Run(args []string) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `shoal — cross-platform BMC-centric bare-metal lifecycle
+	_, _ = fmt.Fprintf(w, `shoal — cross-platform BMC-centric bare-metal lifecycle
 
 Usage:
   shoal <command> [flags]
@@ -126,7 +124,7 @@ Examples:
 }
 
 func cmdVersion(w io.Writer) int {
-	fmt.Fprintln(w, Version)
+	_, _ = fmt.Fprintln(w, Version)
 	return 0
 }
 
@@ -168,7 +166,6 @@ func cmdServe(args []string) int {
 	ctx, stop := notifyContext(context.Background())
 	defer stop()
 
-	// Discover + optional AI / few-shot learning.
 	var fsStore fewshot.Store
 	var rec reconcile.Reconciler
 	var ocrSvc *ocr.Service
@@ -283,12 +280,9 @@ func cmdServe(args []string) int {
 	}
 
 	var telemStore telemetry.Store
-	if ts, tCloser, err := openTelemetryStore(cfg); err != nil {
+	if ts, err := openTelemetryStore(cfg); err != nil {
 		log.Error("telemetry store open failed; observe events/poll disabled", "err", err.Error())
 	} else {
-		if tCloser != nil {
-			defer tCloser()
-		}
 		telemStore = ts
 	}
 
@@ -341,7 +335,7 @@ func cmdServe(args []string) int {
 	topMux := http.NewServeMux()
 	topMux.Handle("/", srvAPI.Handler())
 	if cfg.ISODir != "" {
-		if err := os.MkdirAll(cfg.ISODir, 0o755); err != nil {
+		if err := os.MkdirAll(cfg.ISODir, 0o750); err != nil {
 			log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
 		}
 	}
@@ -386,7 +380,7 @@ func cmdServe(args []string) int {
 		}
 		return 0
 	case err := <-errCh:
-		if err != nil && err != http.ErrServerClosed {
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server error", "err", err.Error())
 			return 1
 		}
@@ -394,10 +388,6 @@ func cmdServe(args []string) int {
 	}
 }
 
-// seedPollTargets registers BMC endpoints from the device directory and durable
-// Primitives Kernel jobs for background SEL/sensor polling, always preferring
-// each device's/job's stored CredentialRef over global SHOAL_BMC_* defaults so
-// real iDRAC/iLO BMCs are never locked out by wrong fallback credentials.
 func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs observe.JobSource, cfg config.Config, sec secrets.Backend) {
 	if p == nil {
 		return

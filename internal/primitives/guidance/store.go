@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package guidance manages agent- and operator-editable Markdown knowledge
-// files (hardware quirks and proven runbooks) for in-context agent guidance.
 package guidance
 
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,10 +21,9 @@ const (
 	KindRunbook = "runbook"
 )
 
-// Entry represents one stored guidance document in ~/.shoal/knowledge/{quirks,runbooks}/.
 type Entry struct {
 	ID              string    `json:"id"`
-	Kind            string    `json:"kind"` // "quirk" | "runbook"
+	Kind            string    `json:"kind"`
 	Title           string    `json:"title,omitempty"`
 	Tags            []string  `json:"tags"`
 	VerifiedCount   int       `json:"verified_count"`
@@ -41,7 +39,6 @@ var (
 	secretLeakRe = regexp.MustCompile(`(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----|authorization:\s*bearer\s+\S+|bmc_password\s*[:=]\s*\S+|password\s*[:=]\s*["']?[^\s"'{}]{4,})`)
 )
 
-// feedbackOverride is persisted in knowledge/.feedback.json for Layer 1 read-only entries.
 type feedbackOverride struct {
 	VerifiedCount   int       `json:"verified_count"`
 	LastVerifiedJob string    `json:"last_verified_job,omitempty"`
@@ -50,22 +47,19 @@ type feedbackOverride struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-// Store manages Markdown guidance documents on disk (Layer 2) merged over an
-// optional read-only Layer 1 bundle overlay with a local .feedback.json sidecar.
 type Store struct {
 	dir      string
 	mu       sync.RWMutex
-	entries  map[string]Entry            // Layer 2 local entries
-	feedback map[string]feedbackOverride // .feedback.json sidecar over Layer 1
-	overlay  func() map[string]Entry     // Layer 1 read-only bundle entries
+	entries  map[string]Entry
+	feedback map[string]feedbackOverride
+	overlay  func() map[string]Entry
 }
 
-// New opens or initializes a Guidance Store under dir.
 func New(dir string) (*Store, error) {
 	dir = strings.TrimSpace(dir)
 	if dir != "" {
 		for _, sub := range []string{"quirks", "runbooks"} {
-			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o750); err != nil {
 				return nil, fmt.Errorf("guidance: mkdir %s: %w", sub, err)
 			}
 		}
@@ -76,28 +70,22 @@ func New(dir string) (*Store, error) {
 		feedback: make(map[string]feedbackOverride),
 	}
 	if dir != "" {
-		if err := s.load(); err != nil {
-			return nil, err
-		}
+		s.load()
 		s.loadFeedback()
 	}
 	return s, nil
 }
 
-// SetOverlay attaches a Layer 1 read-only provider (e.g. unextracted bundle store).
 func (s *Store) SetOverlay(fn func() map[string]Entry) {
 	s.mu.Lock()
 	s.overlay = fn
 	s.mu.Unlock()
 }
 
-// ParseMarkdown parses a Markdown guidance document with YAML-like frontmatter.
 func ParseMarkdown(raw string) (Entry, error) { return parseMarkdown(raw) }
 
-// FormatMarkdown renders an Entry into canonical Markdown with frontmatter.
 func FormatMarkdown(e Entry) string { return formatMarkdown(e) }
 
-// ContainsSecretLeak reports whether text appears to contain unredacted credentials.
 func ContainsSecretLeak(text string) bool {
 	checkText := strings.ReplaceAll(text, "{{secret:", "{{placeholder:")
 	return secretLeakRe.MatchString(checkText)
@@ -156,13 +144,10 @@ func (s *Store) mergedLocked() map[string]Entry {
 			out[id] = e
 		}
 	}
-	for id, e := range s.entries {
-		out[id] = e
-	}
+	maps.Copy(out, s.entries)
 	return out
 }
 
-// ListAll returns all guidance entries across Layer 2 (local) and Layer 1 (bundles).
 func (s *Store) ListAll() []Entry {
 	s.mu.RLock()
 	merged := s.mergedLocked()
@@ -175,7 +160,7 @@ func (s *Store) ListAll() []Entry {
 	return out
 }
 
-func (s *Store) load() error {
+func (s *Store) load() {
 	for _, pair := range []struct {
 		sub  string
 		kind string
@@ -209,10 +194,8 @@ func (s *Store) load() error {
 			s.entries[e.ID] = e
 		}
 	}
-	return nil
 }
 
-// Save validates, scrubs against accidental secret leakage, and persists an Entry.
 func (s *Store) Save(e Entry) (Entry, error) {
 	e.ID = strings.ToLower(strings.TrimSpace(e.ID))
 	if !slugRe.MatchString(e.ID) {
@@ -226,7 +209,6 @@ func (s *Store) Save(e Entry) (Entry, error) {
 	if e.Body == "" {
 		return Entry{}, fmt.Errorf("guidance: markdown body is required")
 	}
-	// Reject accidental plaintext credential persistence (while allowing {{secret:...}} or $VAR placeholders).
 	checkText := strings.ReplaceAll(e.Body, "{{secret:", "{{placeholder:")
 	if secretLeakRe.MatchString(checkText) {
 		return Entry{}, fmt.Errorf("guidance: body appears to contain unredacted credentials or private keys")
@@ -253,7 +235,6 @@ func (s *Store) Save(e Entry) (Entry, error) {
 	return e, nil
 }
 
-// Get retrieves one guidance entry by ID (Layer 2 local overrides Layer 1 bundle).
 func (s *Store) Get(id string) (Entry, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -262,9 +243,6 @@ func (s *Store) Get(id string) (Entry, bool) {
 	return e, ok
 }
 
-// Feedback updates verification confidence or flags outdated guidance.
-// For Layer 1 read-only bundle entries, feedback is persisted to .feedback.json
-// without mutating the immutable bundle archive.
 func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	outcome = strings.ToLower(strings.TrimSpace(outcome))
@@ -315,7 +293,6 @@ func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 	return e, nil
 }
 
-// Search ranks guidance entries matching query keywords and/or tags.
 func (s *Store) Search(query string, tags []string, includeOutdated bool, limit int) []Entry {
 	if limit <= 0 {
 		limit = 20
@@ -390,7 +367,6 @@ func (s *Store) Search(query string, tags []string, includeOutdated bool, limit 
 	return out
 }
 
-// Match retrieves relevant quirks and runbooks for a server's Redfish hardware fingerprint + job intent.
 func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Entry {
 	if limit <= 0 {
 		limit = 10
@@ -461,7 +437,7 @@ func significantWords(s string) []string {
 		"into": true, "from": true, "that": true, "this": true, "server": true, "node": true,
 	}
 	var out []string
-	for _, f := range strings.Fields(strings.ToLower(s)) {
+	for f := range strings.FieldsSeq(strings.ToLower(s)) {
 		w := strings.Trim(f, ",.;:()[]\"'")
 		if len(w) >= 3 && !stop[w] {
 			out = append(out, w)
@@ -549,7 +525,7 @@ func parseMarkdown(raw string) (Entry, error) {
 	after = strings.TrimPrefix(after, "\n")
 	e.Body = strings.TrimSpace(after)
 
-	for _, line := range strings.Split(fm, "\n") {
+	for line := range strings.SplitSeq(fm, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -591,7 +567,7 @@ func parseMarkdown(raw string) (Entry, error) {
 }
 
 func extractFirstHeading(body string) string {
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "#") {
 			return strings.TrimSpace(strings.TrimLeft(t, "#"))

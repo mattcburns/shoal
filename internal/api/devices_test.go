@@ -90,7 +90,7 @@ func TestDeviceStatusAndEvents(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithObserve(obs).WithPrimitives(k)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n1/status", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n1/status", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -104,7 +104,7 @@ func TestDeviceStatusAndEvents(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices/n1/events?limit=5", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n1/events?limit=5", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("events %d %s", rr.Code, rr.Body.String())
@@ -122,7 +122,7 @@ func TestDeviceEventsLimitClamped(t *testing.T) {
 	store := telemetry.NewMemory()
 	ctx := context.Background()
 	const maxListLimit = 200
-	for i := 0; i < maxListLimit+10; i++ {
+	for i := range maxListLimit + 10 {
 		_ = store.WriteEvent(ctx, models.NormalizedEvent{
 			DeviceID: "n1", Message: "hello", Severity: "info",
 			Timestamp: time.Now().UTC().Add(time.Duration(i) * time.Millisecond),
@@ -132,7 +132,7 @@ func TestDeviceEventsLimitClamped(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n1/events?limit=99999", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n1/events?limit=99999", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -152,7 +152,7 @@ func TestDeviceEventsWithoutTelemetry(t *testing.T) {
 	obs := observe.New(nil, nil, nil, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/x/events", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/x/events", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rr.Code)
@@ -193,7 +193,7 @@ func TestDeviceJobs(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithPrimitives(k)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n2/jobs", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n2/jobs", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -210,7 +210,7 @@ func TestDeviceJobs(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices/n2/jobs?state=canceled", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n2/jobs?state=canceled", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	body.Jobs = nil
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
@@ -221,7 +221,7 @@ func TestDeviceJobs(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices/unknown/jobs", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/unknown/jobs", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	var empty map[string]any
 	if err := json.Unmarshal(rr.Body.Bytes(), &empty); err != nil {
@@ -235,7 +235,7 @@ func TestDeviceJobs(t *testing.T) {
 func TestDeviceJobsWithoutKernel(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/x/jobs", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/x/jobs", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rr.Code)
@@ -247,13 +247,13 @@ func TestDeviceSensors(t *testing.T) {
 	ctx := context.Background()
 	ts := time.Now().UTC()
 	_ = store.WriteSensor(ctx, telemetry.SensorReading{
-		DeviceID: "n3", TS: ts, Sensor: "Inlet Temp", Value: telemetry.SensorValue(24.5), Unit: "Cel",
+		DeviceID: "n3", TS: ts, Sensor: "Inlet Temp", Value: new(24.5), Unit: "Cel",
 	})
 	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n3/sensors", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n3/sensors", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -268,7 +268,7 @@ func TestDeviceSensors(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices/unknown/sensors", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/unknown/sensors", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	body = nil
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
@@ -283,7 +283,7 @@ func TestDeviceSensorsWithoutTelemetry(t *testing.T) {
 	obs := observe.New(nil, nil, nil, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/x/sensors", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/x/sensors", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", rr.Code)
@@ -302,7 +302,7 @@ func TestDeviceFirmwareAndPolledPower(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n4/firmware", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n4/firmware", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -317,7 +317,7 @@ func TestDeviceFirmwareAndPolledPower(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/v1/devices/n4/status", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n4/status", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	var st models.DeviceStatus
 	if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil {
@@ -350,7 +350,7 @@ func TestDeviceStatusUpstreamError(t *testing.T) {
 	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/status", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n5/status", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
@@ -360,7 +360,7 @@ func TestDeviceEventsUpstreamError(t *testing.T) {
 	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/events", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n5/events", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
@@ -370,7 +370,7 @@ func TestDeviceSensorsUpstreamError(t *testing.T) {
 	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/sensors", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n5/sensors", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
@@ -380,7 +380,7 @@ func TestDeviceFirmwareUpstreamError(t *testing.T) {
 	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/devices/n5/firmware", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n5/firmware", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }

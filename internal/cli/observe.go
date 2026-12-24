@@ -79,13 +79,10 @@ func cmdObserveStatus(args []string) int {
 		watchSrc = k
 	}
 
-	telem, telemCloser, err := openTelemetryStore(cfg)
+	telem, err := openTelemetryStore(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
 		return 1
-	}
-	if telemCloser != nil {
-		defer telemCloser()
 	}
 
 	svc := observe.New(log, jobSrc, telem, watchSrc)
@@ -166,16 +163,12 @@ func cmdObservePoll(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	telem, closer, err := openTelemetryStore(cfg)
+	telem, err := openTelemetryStore(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
 		return 1
 	}
-	if closer != nil {
-		defer closer()
-	}
 
-	// Deterministic normalize only (no ai.Fake). Core reconciler optional later.
 	p := poll.New(log, telem, redfish.NewBMC)
 	res, err := p.PollOnce(ctx, poll.Target{
 		DeviceID: *deviceID,
@@ -253,15 +246,11 @@ func cmdObserveOCR(args []string) int {
 
 	doPersist := *persist && !*noPersist
 	var telem telemetry.Store
-	var closer func()
 	if doPersist {
-		telem, closer, err = openTelemetryStore(cfg)
+		telem, err = openTelemetryStore(cfg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
 			return 1
-		}
-		if closer != nil {
-			defer closer()
 		}
 	}
 
@@ -320,7 +309,6 @@ func cmdObserveOCR(args []string) int {
 	_ = enc.Encode(out)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ocr: %v\n", err)
-		// Capture debug already in JSON when redfish path used.
 		return 1
 	}
 	return 0
@@ -347,9 +335,6 @@ func cmdObservePower(args []string) int {
 		fmt.Fprintln(os.Stderr, "observe power: -device-id, -bmc-url, and -reset-type required")
 		return 2
 	}
-	// Same validation the HTTP API applies (POST /v1/devices/{id}/power) before
-	// it dispatches to the BMC, so an invalid reset_type can't reach hardware
-	// unchecked just because it came in via the CLI instead of the API.
 	if err := api.ValidateDevicePower(*resetType, *bmcURL); err != nil {
 		fmt.Fprintf(os.Stderr, "observe power: %v\n", err)
 		return 2

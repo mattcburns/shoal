@@ -23,7 +23,7 @@ func TestParseLine(t *testing.T) {
 		{
 			name: "progress",
 			line: "SHOAL|1|41|2026-06-19T04:10:11Z|IMAGE_WRITE|65|OK|writing rootfs to /dev/nvme0n1",
-			ok:   true, phase: "IMAGE_WRITE", state: "OK", percent: intPtr(65), seq: 41,
+			ok:   true, phase: "IMAGE_WRITE", state: "OK", percent: new(65), seq: 41,
 		},
 		{
 			name: "heartbeat",
@@ -33,12 +33,12 @@ func TestParseLine(t *testing.T) {
 		{
 			name: "done",
 			line: "SHOAL|1|43|2026-06-19T04:11:02Z|DONE|100|OK|reboot pending",
-			ok:   true, phase: "DONE", state: "OK", percent: intPtr(100), seq: 43,
+			ok:   true, phase: "DONE", state: "OK", percent: new(100), seq: 43,
 		},
 		{
 			name: "noise prefix",
 			line: "[    2.1] SHOAL|1|1|2026-06-19T04:10:00Z|BOOT|0|OK|starting",
-			ok:   true, phase: "BOOT", state: "OK", percent: intPtr(0), seq: 1,
+			ok:   true, phase: "BOOT", state: "OK", percent: new(0), seq: 1,
 		},
 		{name: "ignore non marker", line: "login:", ok: false},
 		{name: "bad version", line: "SHOAL|2|1|2026-06-19T04:10:00Z|BOOT|0|OK|x", ok: false},
@@ -62,9 +62,6 @@ func TestParseLine(t *testing.T) {
 				}
 			} else if m.Percent == nil || *m.Percent != *tc.percent {
 				t.Fatalf("percent mismatch")
-			}
-			if m.Timestamp.IsZero() || m.Timestamp.Location() != time.UTC {
-				// UTC after parse
 			}
 		})
 	}
@@ -115,7 +112,6 @@ func TestFormatMarkerLine(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
-	// Round-trip through ParseLine.
 	parsed, ok := sol.ParseLine(got)
 	if !ok {
 		t.Fatal("parse failed")
@@ -133,5 +129,3 @@ func mustTime(t *testing.T, s string) time.Time {
 	}
 	return ts
 }
-
-func intPtr(v int) *int { return &v }

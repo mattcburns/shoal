@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// OpenAICompat is an OpenAI-compatible chat completions client (cloud path).
 type OpenAICompat struct {
 	BaseURL     string
 	APIKey      string
@@ -23,7 +22,6 @@ type OpenAICompat struct {
 	HTTP        *http.Client
 }
 
-// NewOpenAICompat constructs a cloud client. baseURL should include /v1 if required by the provider.
 func NewOpenAICompat(baseURL, apiKey, textModel, visionModel string) *OpenAICompat {
 	return &OpenAICompat{
 		BaseURL:     strings.TrimRight(baseURL, "/"),
@@ -41,7 +39,7 @@ type oaiChatRequest struct {
 
 type oaiMessage struct {
 	Role    string `json:"role"`
-	Content any    `json:"content"` // string or []contentPart
+	Content any    `json:"content"`
 }
 
 type oaiContentPart struct {
@@ -67,7 +65,6 @@ type oaiChatResponse struct {
 	} `json:"usage"`
 }
 
-// Complete implements LLM.
 func (c *OpenAICompat) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
 	model := req.Model
 	if model == "" {
@@ -84,7 +81,6 @@ func (c *OpenAICompat) Complete(ctx context.Context, req CompletionRequest) (Com
 	return c.chat(ctx, model, msgs)
 }
 
-// CompleteVision implements LLM with image_url content parts.
 func (c *OpenAICompat) CompleteVision(ctx context.Context, req VisionRequest) (CompletionResponse, error) {
 	if len(req.Image) == 0 {
 		return CompletionResponse{}, fmt.Errorf("ai/cloud: empty image")
@@ -144,7 +140,7 @@ func (c *OpenAICompat) chat(ctx context.Context, model string, msgs []oaiMessage
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("ai/cloud: chat: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return CompletionResponse{}, err
