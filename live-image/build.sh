@@ -23,8 +23,8 @@ if [[ ! -x "$AGENT_BIN" ]]; then
   exit 1
 fi
 
-KERNEL="$(ls -1 /boot/vmlinuz-* | sort -V | tail -n 1)"
-KVER="$(basename "$KERNEL" | sed 's/^vmlinuz-//')"
+KERNEL="$(printf '%s\n' /boot/vmlinuz-* | sort -V | tail -n 1)"
+KVER="${KERNEL##*/vmlinuz-}"
 MOD_DIR="/lib/modules/${KVER}"
 echo "Building Shoal live image (flavor=$FLAVOR, kver=$KVER)"
 
@@ -63,7 +63,8 @@ copy_mod() {
   cp "$path" "$INITRD_ROOT/lib/modules/$KVER/$rel"
   local deps
   deps="$(modinfo -k "$KVER" -F depends "$mod" 2>/dev/null | tr ',' ' ' || true)"
-  for d in $deps; do
+  read -ra dep_arr <<< "$deps"
+  for d in "${dep_arr[@]}"; do
     copy_mod "$d"
   done
 }

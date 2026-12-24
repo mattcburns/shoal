@@ -11,7 +11,7 @@ This roadmap tracks security, static analysis, fuzzing, supply-chain integrity, 
 | Phase | Focus | Status | Primary Tools & Artifacts |
 | --- | --- | --- | --- |
 | **Phase 0** | Baseline Hygiene & CI Hard Gates | Complete (`Linting-Refactor`) | `AGENTS.md`, `scripts/repoaudit`, `.golangci.yml` v2, Go 1.26, `govulncheck`, 6-job `ci.yml`, Ruleset `#30434241` |
-| **Phase 1** | Repo, CI & Supply-Chain Hardening | Planned (Next Up) | SHA-pinned Actions, Dependabot, CodeQL, `actionlint`, `zizmor`, `gitleaks`, `shellcheck`, `hadolint`, `SECURITY.md` |
+| **Phase 1** | Repo, CI & Supply-Chain Hardening | In Progress (PR #1) | SHA-pinned Actions, Dependabot, CodeQL, `actionlint`, `zizmor`, `gitleaks`, `shellcheck`, `hadolint`, `SECURITY.md` |
 | **Phase 2** | Deeper Go Static Analysis & Test Hardening | Planned | `-shuffle=on`, coverage, `sloglint`, `contextcheck`, `exhaustive`, `gocheckcompilerdirectives`, `wastedassign`, `reassign`, `nilaway`, `deadcode`, `repoaudit` security rules |
 | **Phase 3** | Native Go Fuzzing for Untrusted Parsers | Planned | `go test -fuzz`, `testdata/fuzz/`, CI fuzz smoke job |
 | **Phase 4** | Release Integrity, Container Scanning & Posture | Planned | `trivy`, `actions/attest-build-provenance`, `syft` SBOMs, OpenSSF Scorecard |
@@ -41,30 +41,30 @@ Completed on branch `Linting-Refactor` (ready for PR and merge):
 Goal: lock down the GitHub repository, workflows, dependencies, shell scripts, and Dockerfiles against supply-chain, secret-leak, and workflow-injection risks.
 
 ### GitHub Repository Settings & Disclosure Policy
-- [ ] Enable `dependabot_security_updates` on `mattcburns/shoal`.
-- [ ] Enable `secret_scanning_non_provider_patterns` on `mattcburns/shoal` (in addition to already-enabled `secret_scanning` and `secret_scanning_push_protection`).
-- [ ] Add `SECURITY.md` documenting supported versions, private vulnerability reporting, and response SLA.
+- [x] Enable `dependabot_security_updates` on `mattcburns/shoal`.
+- [ ] Enable `secret_scanning_non_provider_patterns` on `mattcburns/shoal` (in addition to already-enabled `secret_scanning` and `secret_scanning_push_protection`). _(API returned 200 unchanged; requires enabling in GitHub UI if available for the account/plan.)_
+- [x] Add `SECURITY.md` documenting supported versions, private vulnerability reporting, and response SLA.
 
 ### Dependabot & Scheduled Vulnerability Scans
-- [ ] Create `.github/dependabot.yml` covering:
+- [x] Create `.github/dependabot.yml` covering:
   - `gomod` (weekly updates for `golang.org/x/crypto` and `golang.org/x/sys`)
   - `github-actions` (weekly updates for SHA-pinned actions)
   - `docker` (weekly updates for `Dockerfile` and `live-image/Dockerfile`)
-- [ ] Add a weekly `schedule` cron trigger to `vulncheck` in `.github/workflows/ci.yml` (or a dedicated `.github/workflows/vulncheck.yml`) so newly published CVEs surface even during quiet weeks.
+- [x] Add a weekly `schedule` cron trigger to `vulncheck` in `.github/workflows/ci.yml` (or a dedicated `.github/workflows/vulncheck.yml`) so newly published CVEs surface even during quiet weeks.
 
 ### Workflow Hardening & Static Analysis
-- [ ] Pin every GitHub Action in `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `.github/workflows/live-image.yml` to a full 40-character commit SHA with a version comment (YAML).
-- [ ] Add `.github/workflows/codeql.yml` running CodeQL SAST for both `go` and `actions` on PRs, pushes to `master`, and a weekly schedule.
-- [ ] Add CI checks (and verify clean runs):
-  - [ ] `actionlint` — validates GitHub Actions YAML syntax, expressions, and shell steps.
-  - [ ] `zizmor` — audits workflows for script injection, over-broad `permissions`, and unpinned actions.
-  - [ ] `gitleaks` — scans PR diffs/history for generic BMC passwords, tokens, and private keys.
-  - [ ] `shellcheck` — lints all 4 shell scripts:
+- [x] Pin every GitHub Action in `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `.github/workflows/live-image.yml` to a full 40-character commit SHA with a version comment (YAML).
+- [x] Add `.github/workflows/codeql.yml` running CodeQL SAST for both `go` and `actions` on PRs, pushes to `master`, and a weekly schedule.
+- [x] Add CI checks (and verify clean runs):
+  - [x] `actionlint` — validates GitHub Actions YAML syntax, expressions, and shell steps.
+  - [x] `zizmor` — audits workflows for script injection, over-broad `permissions`, and unpinned actions.
+  - [x] `gitleaks` — scans PR diffs/history for generic BMC passwords, tokens, and private keys.
+  - [x] `shellcheck` — lints all 4 shell scripts:
     - `scripts/install.sh` (runs as `root` on operator hosts)
     - `internal/primitives/script/seeds/deploy-ubuntu-cloud/files/seed-cidata.sh` (runs as `root` during provisioning)
     - `live-image/build.sh`
     - `lab/bootstrap.sh`
-  - [ ] `hadolint` — lints `Dockerfile` and `live-image/Dockerfile`.
+  - [x] `hadolint` — lints `Dockerfile` and `live-image/Dockerfile`.
 
 ### Promotion & Verification
 - [ ] Add green Phase 1 jobs (`CodeQL`, workflow/shell/Dockerfile checks, `gitleaks`) as required checks in Ruleset `#30434241`.

@@ -15,26 +15,31 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-live-image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build live ISO and live-image bundle artifacts
+        env:
+          SHOAL_LIVE_FLAVOR: ${{ github.event.inputs.flavor || 'containers' }}
         run: |
           mkdir -p dist
           docker buildx build \
             --file live-image/Dockerfile \
             --target artifacts \
-            --build-arg "SHOAL_LIVE_FLAVOR=${{ github.event.inputs.flavor || 'containers' }}" \
+            --build-arg "SHOAL_LIVE_FLAVOR=${SHOAL_LIVE_FLAVOR}" \
             --output type=local,dest=dist \
             .
           mv dist/SHA256SUMS dist/shoal-live-SHA256SUMS
@@ -47,7 +52,7 @@ jobs:
           xorriso -indev dist/shoal-live-amd64.iso -report_el_torito plain
 
       - name: Upload live-image artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shoal-live-amd64-${{ github.event.inputs.flavor || 'containers' }}
           path: |
@@ -57,7 +62,7 @@ jobs:
 
       - name: Attach artifacts to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: |
             dist/shoal-live-amd64.iso
