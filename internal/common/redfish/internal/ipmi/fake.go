@@ -128,7 +128,7 @@ func (f *TestBMC) handleSessionless(addr *net.UDPAddr, pkt []byte) {
 		return
 	}
 	data := msg[6 : len(msg)-1]
-	if len(data) < 2 || data[0] != 0x0E || data[1] != 0x84 {
+	if len(data) < 2 || data[0] != 0x8E || data[1] != 0x04 {
 		return
 	}
 	rqseq := msg[4]

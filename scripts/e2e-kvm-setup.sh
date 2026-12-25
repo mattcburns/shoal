@@ -223,7 +223,7 @@ PYEOF
 
   local e2e_user="admin"
   local e2e_pass
-  e2e_pass="$(openssl rand -hex 12)"
+  e2e_pass="$(openssl rand -hex 8)"
 
   htpasswd -nbB "$e2e_user" "$e2e_pass" > "${BASE_DIR}/auth.htpasswd"
   cat > "${BASE_DIR}/sushy.conf" <<EOF

@@ -448,6 +448,15 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			args = append(args, "-system-id", cfg.systemID)
 		}
 		code, out, errOut := runShoal(t, cfg, args...)
+		if code != 3 || !strings.Contains(errOut, "policy_blocked") {
+			t.Fatalf("expected exit 3 policy_blocked without maintenance_mode, got code=%d err=%s out=%s", code, errOut, out)
+		}
+		code, out, errOut = runShoal(t, cfg, "device", "set-state", "-api", daemon.apiURL, "-token", daemon.token,
+			"-id", "E2ESN001", "-maintenance", "true", "-maintenance-reason", "tier2 e2e")
+		if code != 0 {
+			t.Fatalf("device set-state maintenance failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		code, out, errOut = runShoal(t, cfg, args...)
 		if code != 0 {
 			t.Fatalf("job start failed code=%d err=%s out=%s", code, errOut, out)
 		}

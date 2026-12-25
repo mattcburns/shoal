@@ -136,7 +136,7 @@ func isOpenReject(err error) bool {
 }
 
 func (s *sess) getChannelAuth(ctx context.Context) error {
-	req := packLANRequest(netFnApp, cmdGetAuth, s.nextRQ(), []byte{0x0E, 0x84})
+	req := packLANRequest(netFnApp, cmdGetAuth, s.nextRQ(), []byte{0x8E, 0x04})
 	pkt := packSessionless(req)
 	var last error
 	for range 3 {
@@ -182,6 +182,7 @@ func (s *sess) getChannelAuth(ctx context.Context) error {
 		if ne, ok := errors.AsType[net.Error](last); ok && ne.Timeout() {
 			return fmt.Errorf("ipmi: udp 623 timeout on Get Channel Auth Caps")
 		}
+		return fmt.Errorf("ipmi: get channel auth: %w", last)
 	}
 	return fmt.Errorf("ipmi: udp 623 timeout on Get Channel Auth Caps")
 }
