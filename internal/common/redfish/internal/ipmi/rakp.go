@@ -114,10 +114,10 @@ func kecc3Input(rm []byte, sidc uint32, role, ulen byte, user []byte) []byte {
 	return out
 }
 
-func icvInput(rm []byte, sidc uint32, guid []byte) []byte {
+func icvInput(rc []byte, sidm uint32, guid []byte) []byte {
 	out := make([]byte, 0, 16+4+16)
-	out = append(out, rm...)
-	out = append(out, le32(sidc)...)
+	out = append(out, rc...)
+	out = append(out, le32(sidm)...)
 	out = append(out, guid...)
 	return out
 }
@@ -148,8 +148,8 @@ func (k sessionKeys) kecc3(rm []byte, sidc uint32, role, ulen byte, user []byte)
 	return k.suite.hmacSum(k.kuid, kecc3Input(rm, sidc, role, ulen, user))
 }
 
-func (k sessionKeys) icv(rm []byte, sidc uint32, guid []byte) []byte {
-	sum := k.suite.hmacSum(k.sik, icvInput(rm, sidc, guid))
+func (k sessionKeys) icv(rc []byte, sidm uint32, guid []byte) []byte {
+	sum := k.suite.hmacSum(k.sik, icvInput(rc, sidm, guid))
 	return sum[:k.suite.authCodeSize()]
 }
 

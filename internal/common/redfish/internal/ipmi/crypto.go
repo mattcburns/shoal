@@ -46,28 +46,25 @@ func decryptPayload(key, ivct []byte) ([]byte, error) {
 }
 
 func confidentialityPad(payload []byte) []byte {
-	n := (aes.BlockSize - ((len(payload) + 2) % aes.BlockSize)) % aes.BlockSize
-	out := make([]byte, 0, len(payload)+n+2)
+	n := (aes.BlockSize - ((len(payload) + 1) % aes.BlockSize)) % aes.BlockSize
+	out := make([]byte, 0, len(payload)+n+1)
 	out = append(out, payload...)
 	for i := 1; i <= n; i++ {
 		out = append(out, byte(i))
 	}
-	out = append(out, byte(n), nextHeaderIPMI)
+	out = append(out, byte(n))
 	return out
 }
 
 func stripConfidentialityPad(plain []byte) ([]byte, error) {
-	if len(plain) < 2 {
+	if len(plain) < 1 {
 		return nil, fmt.Errorf("ipmi: confidentiality trailer truncated")
 	}
-	if plain[len(plain)-1] != nextHeaderIPMI {
-		return nil, fmt.Errorf("ipmi: confidentiality next-header")
-	}
-	padLen := int(plain[len(plain)-2])
-	if padLen < 0 || padLen > aes.BlockSize || len(plain) < padLen+2 {
+	padLen := int(plain[len(plain)-1])
+	if padLen < 0 || padLen >= aes.BlockSize || len(plain) < padLen+1 {
 		return nil, fmt.Errorf("ipmi: confidentiality pad length")
 	}
-	return plain[:len(plain)-2-padLen], nil
+	return plain[:len(plain)-1-padLen], nil
 }
 
 func macEqual(a, b []byte) bool { return hmac.Equal(a, b) }

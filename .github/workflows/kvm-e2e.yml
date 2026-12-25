@@ -1,0 +1,138 @@
+name: KVM E2E (VirtualBMC)
+
+on:
+  pull_request:
+    paths:
+      - "internal/primitives/**"
+      - "internal/common/redfish/**"
+      - "internal/common/seediso/**"
+      - "internal/observe/sol/**"
+      - "internal/agent/**"
+      - "internal/api/mcp*.go"
+      - "internal/api/iso_server.go"
+      - "cmd/shoal-agent/**"
+      - "live-image/**"
+      - "test/e2e/**"
+      - "scripts/e2e-kvm-setup.sh"
+      - ".github/workflows/kvm-e2e.yml"
+  schedule:
+    - cron: "37 7 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: kvm-e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  kvm-e2e:
+    name: KVM E2E (sushy-tools + vbmc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+
+      - name: Restore cached shoal-live bundle
+        id: live-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/shoal-live-image-amd64.tar.gz
+          key: shoal-live-containers-${{ hashFiles('live-image/**', 'cmd/shoal-agent/**', 'internal/agent/**') }}
+
+      - name: Set up Docker Buildx
+        if: steps.live-cache.outputs.cache-hit != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build shoal-live image bundle
+        if: steps.live-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker buildx build \
+            --file live-image/Dockerfile \
+            --target artifacts \
+            --build-arg SHOAL_LIVE_FLAVOR=containers \
+            --output type=local,dest=dist \
+            .
+          ls -lh dist/shoal-live-image-amd64.tar.gz
+
+      - name: Extract shoal-live bundle
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/shoal-live
+          tar -xzf dist/shoal-live-image-amd64.tar.gz -C /tmp/shoal-live
+          ls -lh /tmp/shoal-live
+
+      - name: Install KVM, libvirt, OVMF, sushy-tools, and virtualbmc
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-kvm \
+            qemu-utils \
+            libvirt-daemon-system \
+            libvirt-clients \
+            libvirt-dev \
+            ovmf \
+            apache2-utils \
+            python3-venv \
+            python3-dev \
+            pkg-config \
+            gcc
+          sudo python3 -m venv /opt/shoal-e2e-venv
+          sudo /opt/shoal-e2e-venv/bin/pip install --upgrade pip
+          sudo /opt/shoal-e2e-venv/bin/pip install \
+            sushy-tools \
+            virtualbmc \
+            libvirt-python \
+            passlib \
+            bcrypt
+
+      - name: Build shoal binary
+        run: CGO_ENABLED=0 go build -o /tmp/shoal-e2e-bin ./cmd/shoal
+
+      - name: Start virtual BMC, SOL mux, and UEFI KVM node
+        run: |
+          set -euo pipefail
+          sudo ./scripts/e2e-kvm-setup.sh setup /tmp/shoal-e2e.env
+          sudo chown "$(id -u):$(id -g)" /tmp/shoal-e2e.env
+
+      - name: Run Tier 2 E2E suites (IPMI vbmc + KVM Redfish/SOL/MCP)
+        env:
+          SHOAL_E2E_LIVE_IMAGE_DIR: /tmp/shoal-live
+          SHOAL_E2E_BIN: /tmp/shoal-e2e-bin
+          SHOAL_E2E_ARTIFACT_DIR: /tmp/shoal-e2e-artifacts
+        run: |
+          set -euo pipefail
+          set -a
+          # shellcheck disable=SC1091
+          source /tmp/shoal-e2e.env
+          set +a
+          go test -tags=e2e -v -count=1 -timeout 12m \
+            ./internal/common/redfish/internal/ipmi \
+            ./test/e2e
+
+      - name: Collect E2E diagnostic logs
+        if: always()
+        run: |
+          mkdir -p /tmp/shoal-e2e-artifacts/infra
+          sudo cp -a /var/lib/libvirt/images/shoal-e2e/logs/. /tmp/shoal-e2e-artifacts/infra/ 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" /tmp/shoal-e2e-artifacts 2>/dev/null || true
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-e2e-artifacts
+          path: /tmp/shoal-e2e-artifacts
+          retention-days: 7
+          if-no-files-found: ignore

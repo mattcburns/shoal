@@ -136,7 +136,7 @@ func isOpenReject(err error) bool {
 }
 
 func (s *sess) getChannelAuth(ctx context.Context) error {
-	req := packLANRequest(netFnApp, cmdGetAuth, s.nextRQ(), []byte{0x0E, 0x84})
+	req := packLANRequest(netFnApp, cmdGetAuth, s.nextRQ(), []byte{0x8E, 0x04})
 	pkt := packSessionless(req)
 	var last error
 	for range 3 {
@@ -182,6 +182,7 @@ func (s *sess) getChannelAuth(ctx context.Context) error {
 		if ne, ok := errors.AsType[net.Error](last); ok && ne.Timeout() {
 			return fmt.Errorf("ipmi: udp 623 timeout on Get Channel Auth Caps")
 		}
+		return fmt.Errorf("ipmi: get channel auth: %w", last)
 	}
 	return fmt.Errorf("ipmi: udp 623 timeout on Get Channel Auth Caps")
 }
@@ -255,6 +256,13 @@ func packOpenSession(tag byte, sidc uint32, suite cipherSuite) []byte {
 }
 
 func (s *sess) rakpAndActivate(ctx context.Context) error {
+	if err := s.rakpAuth(ctx); err != nil {
+		return err
+	}
+	return s.activateSOL(ctx)
+}
+
+func (s *sess) rakpAuth(ctx context.Context) error {
 	rc := make([]byte, 16)
 	if _, err := rand.Read(rc); err != nil {
 		return err
@@ -333,7 +341,7 @@ func (s *sess) rakpAndActivate(ctx context.Context) error {
 	if p[1] != 0 {
 		return fmt.Errorf("ipmi: rakp4 status=0x%02x", p[1])
 	}
-	if !macEqual(p[8:8+icvN], s.keys.icv(rm, s.sidc, guid)) {
+	if !macEqual(p[8:8+icvN], s.keys.icv(rc, s.sidm, guid)) {
 		return fmt.Errorf("ipmi: rakp4 icv mismatch")
 	}
 
@@ -341,6 +349,10 @@ func (s *sess) rakpAndActivate(ctx context.Context) error {
 	if err := s.ipmiCmd(ctx, cmdSetPriv, []byte{0x04}); err != nil {
 		return fmt.Errorf("ipmi: set privilege: %w", err)
 	}
+	return nil
+}
+
+func (s *sess) activateSOL(ctx context.Context) error {
 	if err := s.ipmiCmd(ctx, cmdAct, []byte{0x01, 0x01, 0xC0, 0x00, 0x00, 0x00}); err != nil {
 		return fmt.Errorf("ipmi: activate payload: %w", err)
 	}

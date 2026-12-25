@@ -69,7 +69,7 @@ func TestRAKPVectors_Suite3_SpecConcat(t *testing.T) {
 		"K1":    keys.k1,
 		"K2":    keys.k2,
 		"KECC3": keys.kecc3(f.rm, f.sidc, f.role, ulen, f.user),
-		"ICV":   keys.icv(f.rm, f.sidc, f.guid),
+		"ICV":   keys.icv(f.rc, f.sidm, f.guid),
 	}
 	expect := map[string][]byte{
 		"KECC2": mustHex(t, "54 4B 64 66 E8 50 C4 58 68 36 4B 78 D5 54 49 94 DA 87 F2 6F"),
@@ -77,7 +77,7 @@ func TestRAKPVectors_Suite3_SpecConcat(t *testing.T) {
 		"K1":    mustHex(t, "A5 21 F2 FD 18 6A 52 0B 69 BB BE 4A BF 08 88 D7 07 CA 1B D5"),
 		"K2":    mustHex(t, "37 B1 6B 63 17 04 EB 2E 8F 07 DC E9 0A D8 33 26 33 0F 02 1F"),
 		"KECC3": mustHex(t, "3E FC 2F F3 C6 0F E8 D1 BF 8D BC E2 A8 89 BA 13 4B BC 1B 12"),
-		"ICV":   mustHex(t, "11 B3 EF E0 68 BA 03 20 21 C7 CE 98"),
+		"ICV":   mustHex(t, "71 E9 DF 49 01 E7 04 A4 16 3F A8 BE"),
 	}
 	for name, got := range want {
 		if !bytes.Equal(got, expect[name]) {
@@ -107,7 +107,7 @@ func TestRAKPVectors_Suite17_SpecConcat(t *testing.T) {
 		"K1":    keys.k1,
 		"K2":    keys.k2,
 		"KECC3": keys.kecc3(f.rm, f.sidc, f.role, ulen, f.user),
-		"ICV":   keys.icv(f.rm, f.sidc, f.guid),
+		"ICV":   keys.icv(f.rc, f.sidm, f.guid),
 	}
 	expect := map[string][]byte{
 		"KECC2": mustHex(t, "3E 4F EE 78 D3 3E F5 CB DA 8A C4 7C 22 24 30 05 20 A4 6D 0B C0 F1 C8 F2 4A 6D 18 0E E5 D7 9D 6B"),
@@ -115,7 +115,7 @@ func TestRAKPVectors_Suite17_SpecConcat(t *testing.T) {
 		"K1":    mustHex(t, "04 DB 8E 56 06 A1 85 A5 94 56 BD 35 42 9C 1C 0D 28 40 34 6F A9 2B ED 0E 29 7E D8 02 45 F3 E9 0A"),
 		"K2":    mustHex(t, "5A 1E 6F C5 7F E6 39 71 95 B8 51 20 75 96 A8 7E 2D 59 16 AE 4A 0D 37 66 44 76 CF F6 63 B6 94 8B"),
 		"KECC3": mustHex(t, "AC 03 00 4E 0B CF F6 CF D6 2A CC EE 91 15 4E E1 22 83 16 37 D2 53 7D B6 8D C5 FA 51 C4 2C 78 96"),
-		"ICV":   mustHex(t, "78 85 08 20 28 E4 00 E3 CF 5B 93 F2 6A 99 76 4E"),
+		"ICV":   mustHex(t, "33 E6 FC 78 43 4C 02 62 BC E6 E9 37 B9 7D C9 1B"),
 	}
 	for name, got := range want {
 		if !bytes.Equal(got, expect[name]) {
