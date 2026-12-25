@@ -134,7 +134,7 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 	rel := r.pos - ext.start
 
 	if ext.path != "" {
-		f, err := os.Open(ext.path)
+		f, err := openRootFile(ext.path)
 		if err != nil {
 			return 0, fmt.Errorf("seediso: open backing file %s: %w", ext.path, err)
 		}

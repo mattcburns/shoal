@@ -31,7 +31,7 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 }
 
 func requiresAPIAuth(path string) bool {
-	return strings.HasPrefix(path, "/v1/")
+	return strings.HasPrefix(path, "/v1/") || path == "/mcp"
 }
 
 func bearerToken(h string) string {

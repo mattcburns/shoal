@@ -73,11 +73,16 @@ func (s *Server) Handler() http.Handler {
 	return s.withAPIAuth(withHTTPMetrics(s.mux))
 }
 
+func (s *Server) mcpEnabled() bool {
+	return !s.cfg.MCPDisabled && s.primitives != nil
+}
+
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /v1/guide", s.handleGuide)
+	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 	s.mux.HandleFunc("POST /v1/discover/ingest", s.handleDiscoverIngest)
 	s.mux.HandleFunc("POST /v1/discover/confirm", s.handleDiscoverConfirm)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)

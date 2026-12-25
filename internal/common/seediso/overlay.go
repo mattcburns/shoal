@@ -40,8 +40,28 @@ type BaseISOIndex struct {
 	Files    []IndexedFile `json:"files"`
 }
 
+func openRootFile(p string) (*os.File, error) {
+	clean := filepath.Clean(p)
+	root, err := os.OpenRoot(filepath.Dir(clean))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Open(filepath.Base(clean))
+}
+
+func statRootFile(p string) (os.FileInfo, error) {
+	clean := filepath.Clean(p)
+	root, err := os.OpenRoot(filepath.Dir(clean))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Stat(filepath.Base(clean))
+}
+
 func IndexISO(isoPath string) (*BaseISOIndex, error) {
-	f, err := os.Open(isoPath)
+	f, err := openRootFile(isoPath)
 	if err != nil {
 		return nil, fmt.Errorf("seediso: open iso: %w", err)
 	}
@@ -343,7 +363,7 @@ func ReadIndexedFile(idx *BaseISOIndex, wantPath string, maxBytes int64) ([]byte
 	if matched.Size > maxBytes {
 		return nil, fmt.Errorf("seediso: file %q (%d bytes) exceeds max read limit (%d bytes)", matched.Path, matched.Size, maxBytes)
 	}
-	f, err := os.Open(idx.Path)
+	f, err := openRootFile(idx.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -571,7 +591,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 		case ov.Size > 0:
 			sz = ov.Size
 		case ov.DiskPath != "":
-			st, err := os.Stat(ov.DiskPath)
+			st, err := statRootFile(ov.DiskPath)
 			if err != nil {
 				return nil, fmt.Errorf("seediso: stat overlay %s: %w", ov.DiskPath, err)
 			}

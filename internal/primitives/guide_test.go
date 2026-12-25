@@ -33,7 +33,7 @@ func TestCatalogCompletenessAndUniqueness(t *testing.T) {
 	if !slices.IsSorted(groups) {
 		t.Fatalf("CatalogGroups not sorted: %v", groups)
 	}
-	for _, want := range []string{"admin", "blob", "bundle", "console", "device", "discover", "events", "guest", "guidance", "guide", "job", "media", "observe", "plan", "primitives", "redfish", "script", "secrets", "verify"} {
+	for _, want := range []string{"admin", "blob", "bundle", "console", "device", "discover", "events", "guest", "guidance", "guide", "job", "mcp", "media", "observe", "plan", "primitives", "redfish", "script", "secrets", "verify"} {
 		if !slices.Contains(groups, want) {
 			t.Errorf("missing catalog group %q in %v", want, groups)
 		}

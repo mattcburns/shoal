@@ -1,6 +1,6 @@
 # Design: Streamable HTTP MCP Interface (`/mcp`) for Remote AI Agents
 
-**Status:** Proposed  
+**Status:** Implemented  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [../api.md](../api.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md)  
 **Scope:** Exposing a pure-Go, zero-dependency **Model Context Protocol (MCP) Streamable HTTP** endpoint (`POST /mcp`) directly on `shoal serve` so remote, hosted, or sandboxed AI agents can operate bare-metal servers without installing the `shoal` CLI or writing custom REST glue.
 
@@ -77,12 +77,12 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 
 ---
 
-## 5. Implementation Outline
+## 5. Implementation Summary
 
-- **`internal/api/mcp.go` (~350–400 LOC pure Go stdlib):**
-  - JSON-RPC 2.0 dispatcher + Streamable HTTP handler registered at `POST /mcp` (opt-out via `SHOAL_MCP_ENABLED=false`, enabled by default whenever `Primitives` is enabled).
-  - Reuses existing `Server.primitives`, `Server.scriptStore`, `Server.scriptRunner`, `Server.directory`, and `withAPIAuth`.
-- **`internal/cli/mcp_cmd.go` (~60 LOC):**
-  - `shoal mcp -api <url> [-token <tok>]` stdio-to-HTTP bridge for local stdio-only MCP clients.
-- **Tests (`internal/api/mcp_test.go`):**
-  - Verify `initialize`, `tools/list`, `tools/call` (`device_list`, `script_run` of `inspect-hardware`, `job_start`/`job_cancel`), `resources/read`, auth enforcement, and `isError` policy-blocked mapping.
+- **`internal/api/mcp.go` + `internal/api/mcp_tools.go`:**
+  - Pure-Go stdlib JSON-RPC 2.0 dispatcher + Streamable HTTP handler registered at `POST /mcp` (enabled by default whenever `Primitives` is enabled; opt out via `SHOAL_MCP_ENABLED=false`).
+  - Reuses `Server.primitives`, `Server.scriptStore`, `Server.scriptRunner`, `Server.directory`, `buildGuideDocument`, and `withAPIAuth`.
+- **`internal/cli/mcp_cmd.go`:**
+  - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
+- **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (16 curated tools including `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `trace`, `primitives`), Bearer auth, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.

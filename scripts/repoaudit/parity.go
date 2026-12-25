@@ -334,6 +334,7 @@ func parseCLISurface(osRoot *os.Root) (cmds map[string]string, usageText string,
 		"version": true,
 		"serve":   true,
 		"guide":   true,
+		"mcp":     true,
 	}
 	for cmd, handler := range cmds {
 		if singleVerbCmds[cmd] || handler == "" {

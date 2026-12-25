@@ -4,6 +4,8 @@ package api
 
 import (
 	"cmp"
+	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -176,33 +178,16 @@ func toGuideJobSummary(j *primitives.AgentJob) *primitives.GuideJobSummary {
 	}
 }
 
-func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
-	format, ok := s.resolveGuideFormat(r)
-	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "invalid format (want json or markdown)",
-			"code":  "validation_error",
-		})
-		return
-	}
-	q := r.URL.Query()
-	sections := parseCSVQuery(q.Get("sections"))
-	group := strings.TrimSpace(q.Get("group"))
-	deviceRef := strings.TrimSpace(q.Get("device"))
-	jobID := strings.TrimSpace(q.Get("job"))
-	includeBody := parseBoolQuery(q.Get("include_body"))
-
+func (s *Server) buildGuideDocument(ctx context.Context, sections []string, group, deviceRef, jobID string, includeBody bool) (primitives.GuideDocument, error) {
 	var job *primitives.AgentJob
 	var jobSummary *primitives.GuideJobSummary
 	if jobID != "" {
-		k := s.requireKernel(w)
-		if k == nil {
-			return
+		if s.primitives == nil {
+			return primitives.GuideDocument{}, fmt.Errorf("%w: primitives kernel is not enabled on this server", primitives.ErrDraining)
 		}
-		j, err := k.GetJob(jobID)
+		j, err := s.primitives.GetJob(jobID)
 		if err != nil {
-			writePrimitiveErr(w, err)
-			return
+			return primitives.GuideDocument{}, err
 		}
 		job = &j
 		jobSummary = toGuideJobSummary(job)
@@ -212,19 +197,15 @@ func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
 	var devices []primitives.GuideDeviceSummary
 	if deviceRef != "" {
 		if s.directory != nil {
-			d, err := s.directory.GetDevice(r.Context(), deviceRef)
+			d, err := s.directory.GetDevice(ctx, deviceRef)
 			if err != nil {
-				writeJSON(w, http.StatusNotFound, map[string]any{
-					"error": "device not found: " + deviceRef,
-					"code":  "not_found",
-				})
-				return
+				return primitives.GuideDocument{}, fmt.Errorf("%w: device not found: %s", primitives.ErrNotFound, deviceRef)
 			}
 			devTags = deviceFingerprintTags(d)
 			devices = []primitives.GuideDeviceSummary{toGuideDeviceSummary(d)}
 		}
 	} else if s.directory != nil {
-		all, err := s.directory.ListDevices(r.Context())
+		all, err := s.directory.ListDevices(ctx)
 		if err == nil {
 			slices.SortFunc(all, func(a, b models.DeviceIdentity) int {
 				return cmp.Compare(a.ID, b.ID)
@@ -245,6 +226,7 @@ func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
 		ISOBaseURLConfigured: strings.TrimSpace(s.cfg.ISOBaseURL) != "",
 		AuthEnabled:          strings.TrimSpace(s.cfg.APIToken) != "",
 		TLSEnabled:           strings.TrimSpace(s.cfg.TLSCertFile) != "" && strings.TrimSpace(s.cfg.TLSKeyFile) != "",
+		MCPEnabled:           s.mcpEnabled(),
 		TLSPQCMode:           s.cfg.TLSPQCMode,
 		BMCTLSPQCMode:        s.cfg.BMCTLSPQCMode,
 		SecretsBackend:       s.cfg.SecretsBackend,
@@ -254,7 +236,7 @@ func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
 		rt.ActiveJobs = s.primitives.ActiveJobCount()
 	}
 
-	doc, err := primitives.BuildGuide(primitives.GuideBuildInput{
+	return primitives.BuildGuide(primitives.GuideBuildInput{
 		ShoalVersion: versionOrDev(s.version),
 		Mode:         "online",
 		Sections:     sections,
@@ -265,6 +247,26 @@ func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
 		ActiveJob:    jobSummary,
 		Runtime:      rt,
 	})
+}
+
+func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
+	format, ok := s.resolveGuideFormat(r)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "invalid format (want json or markdown)",
+			"code":  "validation_error",
+		})
+		return
+	}
+	q := r.URL.Query()
+	doc, err := s.buildGuideDocument(
+		r.Context(),
+		parseCSVQuery(q.Get("sections")),
+		strings.TrimSpace(q.Get("group")),
+		strings.TrimSpace(q.Get("device")),
+		strings.TrimSpace(q.Get("job")),
+		parseBoolQuery(q.Get("include_body")),
+	)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

@@ -343,14 +343,20 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 	if absTarget != absBase && !strings.HasPrefix(absTarget, absBase+string(filepath.Separator)) {
 		return Meta{}, fmt.Errorf("blobstore: path %q escapes SHOAL_ISO_DIR", src)
 	}
-	st, err := os.Stat(absTarget)
+	isoRoot, err := os.OpenRoot(s.isoDir)
+	if err != nil {
+		return Meta{}, fmt.Errorf("blobstore: open SHOAL_ISO_DIR: %w", err)
+	}
+	defer func() { _ = isoRoot.Close() }()
+	relSlash := filepath.ToSlash(cleanRel)
+	st, err := isoRoot.Stat(relSlash)
 	if err != nil || st.IsDir() {
 		return Meta{}, fmt.Errorf("blobstore: local file %q not found in SHOAL_ISO_DIR", src)
 	}
 
 	hexSum := ""
 	if wantSHA != "" {
-		f, err := os.Open(absTarget)
+		f, err := isoRoot.Open(relSlash)
 		if err != nil {
 			return Meta{}, err
 		}
@@ -586,18 +592,44 @@ func (s *Store) Evict(blobID string) error {
 	if _, ok := s.localRefs[id]; ok {
 		return fmt.Errorf("%w: %s", ErrNotEvictable, id)
 	}
-	if _, ok := s.casMeta[id]; !ok {
+	meta, ok := s.casMeta[id]
+	if !ok {
 		return fmt.Errorf("blobstore: unknown blob %q", id)
 	}
 	if len(s.pins[id]) > 0 {
 		return fmt.Errorf("%w: %s", ErrBlobPinned, id)
 	}
-	hexSum := strings.TrimPrefix(id, "sha256:")
-	_ = os.Remove(s.casFilePath(hexSum))
-	_ = os.Remove(s.casMetaPath(hexSum))
+	hexSum := meta.SHA256
+	if hexSum == "" {
+		hexSum = strings.TrimPrefix(meta.ID, "sha256:")
+	}
+	s.removeCASFilesLocked(hexSum)
 	delete(s.casMeta, id)
 	delete(s.pins, id)
 	return nil
+}
+
+func (s *Store) removeCASFilesLocked(hexSum string) {
+	safeHex, ok := safeHexDigest(hexSum)
+	if !ok || s.dir == "" {
+		return
+	}
+	casRoot, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = casRoot.Close() }()
+	_ = casRoot.Remove("sha256/" + safeHex)
+	_ = casRoot.Remove("sha256/" + safeHex + ".meta.json")
+}
+
+func safeHexDigest(raw string) (string, bool) {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	decoded, err := hex.DecodeString(clean)
+	if err != nil || len(decoded) != sha256.Size {
+		return "", false
+	}
+	return hex.EncodeToString(decoded), true
 }
 
 func (s *Store) CacheBytes() int64 {
@@ -641,9 +673,12 @@ func (s *Store) evictLRUFor(incomingBytes int64) {
 		if total+incomingBytes <= s.maxCacheBytes {
 			break
 		}
-		hexSum := strings.TrimPrefix(c.id, "sha256:")
-		_ = os.Remove(s.casFilePath(hexSum))
-		_ = os.Remove(s.casMetaPath(hexSum))
+		meta := s.casMeta[c.id]
+		hexSum := meta.SHA256
+		if hexSum == "" {
+			hexSum = strings.TrimPrefix(meta.ID, "sha256:")
+		}
+		s.removeCASFilesLocked(hexSum)
 		delete(s.casMeta, c.id)
 		delete(s.pins, c.id)
 		total -= c.size
@@ -663,8 +698,15 @@ func (s *Store) Resolve(blobID string) (ResolvedSource, error) {
 	}
 	if cas, ok := s.casMeta[id]; ok {
 		s.mu.RUnlock()
-		hexSum := strings.TrimPrefix(id, "sha256:")
-		return ResolvedSource{Meta: cas, DiskPath: s.casFilePath(hexSum)}, nil
+		hexSum := cas.SHA256
+		if hexSum == "" {
+			hexSum = strings.TrimPrefix(cas.ID, "sha256:")
+		}
+		safeHex, valid := safeHexDigest(hexSum)
+		if !valid {
+			return ResolvedSource{}, fmt.Errorf("blobstore: invalid digest for blob %q", blobID)
+		}
+		return ResolvedSource{Meta: cas, DiskPath: s.casFilePath(safeHex)}, nil
 	}
 	s.mu.RUnlock()
 	return ResolvedSource{}, fmt.Errorf("blobstore: unknown blob %q", blobID)
@@ -754,10 +796,6 @@ func (s *Store) ReleaseJob(jobID string) {
 
 func (s *Store) casFilePath(hexSum string) string {
 	return filepath.Join(s.dir, "sha256", hexSum)
-}
-
-func (s *Store) casMetaPath(hexSum string) string {
-	return filepath.Join(s.dir, "sha256", hexSum+".meta.json")
 }
 
 func (s *Store) saveCASMeta(hexSum string, m Meta) {

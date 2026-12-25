@@ -5,6 +5,7 @@
 | Path Prefix | Purpose | Auth (`SHOAL_API_TOKEN`) |
 |---|---|---|
 | `/v1/*` | JSON API (Primitives Kernel, Events, Devices, Discovery, Observe) | Optional `Authorization: Bearer <token>` |
+| `/mcp` | Streamable HTTP MCP endpoint (`POST /mcp`, JSON-RPC 2.0) | Optional `Authorization: Bearer <token>` |
 | `/iso/*` | Built-in HTTP ISO, `VirtualISO`, and capability-blob server (`GET`/`HEAD`/`Range`) | **Open** (so BMCs can mount Redfish Virtual Media directly) |
 | `/healthz`, `/readyz`, `/metrics` | Liveness, readiness, Prometheus-style counters | Open |
 
@@ -118,3 +119,14 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
   ```json
   { "bmc_endpoint": "https://192.168.1.100", "reset_type": "ForceRestart" }
   ```
+
+---
+
+## Model Context Protocol (`POST /mcp`)
+
+Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`) and enabled by default whenever the Primitives Kernel is active (disable with `SHOAL_MCP_ENABLED=false`). Echoes or generates `Mcp-Session-Id` on `initialize`. Local stdio-only MCP clients can connect via `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]`.
+
+- **Methods:** `initialize`, `notifications/initialized` (`202`), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`.
+- **16 curated tools:** `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `guest_boot_live`, `guest_rpc`, `verify`.
+- **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`).
+- **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.
