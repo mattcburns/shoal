@@ -1,0 +1,15 @@
+{
+  "@odata.id": "/redfish/v1/Managers/bmc/LogServices/EventLog/Entries",
+  "@odata.type": "#LogEntryCollection.LogEntryCollection",
+  "Name": "Event Log Entries",
+  "Members@odata.count": 1,
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Managers/bmc/LogServices/EventLog/Entries/1",
+      "Id": "1",
+      "Severity": "OK",
+      "Message": "OpenBMC ready.",
+      "Created": "2026-01-01T00:00:00Z"
+    }
+  ]
+}

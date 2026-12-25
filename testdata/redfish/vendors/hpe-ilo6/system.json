@@ -1,0 +1,29 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1",
+  "@odata.type": "#ComputerSystem.v1_17_0.ComputerSystem",
+  "Id": "1",
+  "Name": "Computer System",
+  "Manufacturer": "HPE",
+  "Model": "ProLiant DL380 Gen11",
+  "SerialNumber": "HPE380G11",
+  "PowerState": "On",
+  "Boot": {
+    "BootSourceOverrideEnabled": "Disabled",
+    "BootSourceOverrideTarget": "None",
+    "BootSourceOverrideTarget@Redfish.AllowableValues": ["None", "Pxe", "Cd", "Hdd", "UefiTarget"]
+  },
+  "Bios": { "@odata.id": "/redfish/v1/Systems/1/Bios" },
+  "Storage": { "@odata.id": "/redfish/v1/Systems/1/Storage" },
+  "EthernetInterfaces": { "@odata.id": "/redfish/v1/Systems/1/EthernetInterfaces" },
+  "Oem": {
+    "Hpe": {
+      "BootMode": "Uefi"
+    }
+  },
+  "Actions": {
+    "#ComputerSystem.Reset": {
+      "target": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset",
+      "ResetType@Redfish.AllowableValues": ["On", "ForceOff", "GracefulShutdown", "ForceRestart", "PowerCycle"]
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "@odata.id": "/redfish/v1/Systems/system",
+  "@odata.type": "#ComputerSystem.v1_18_0.ComputerSystem",
+  "Id": "system",
+  "Name": "system",
+  "Manufacturer": "OpenBMC",
+  "Model": "YosemiteV4",
+  "SerialNumber": "OBMC0001",
+  "PowerState": "On",
+  "VirtualMedia": { "@odata.id": "/redfish/v1/Systems/system/VirtualMedia" },
+  "Boot": {
+    "BootSourceOverrideEnabled": "Disabled",
+    "BootSourceOverrideTarget": "None",
+    "BootSourceOverrideTarget@Redfish.AllowableValues": ["None", "Pxe", "Cd", "Hdd"]
+  },
+  "Bios": { "@odata.id": "/redfish/v1/Systems/system/Bios" },
+  "Storage": { "@odata.id": "/redfish/v1/Systems/system/Storage" },
+  "EthernetInterfaces": { "@odata.id": "/redfish/v1/Systems/system/EthernetInterfaces" },
+  "Actions": {
+    "#ComputerSystem.Reset": {
+      "target": "/redfish/v1/Systems/system/Actions/ComputerSystem.Reset",
+      "ResetType@Redfish.AllowableValues": ["On", "ForceOff", "GracefulShutdown", "ForceRestart", "PowerCycle"]
+    }
+  }
+}

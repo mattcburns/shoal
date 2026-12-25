@@ -1,0 +1,14 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1",
+  "@odata.type": "#Manager.v1_14_0.Manager",
+  "Id": "1",
+  "Name": "Manager",
+  "FirmwareVersion": "1.55",
+  "VirtualMedia": { "@odata.id": "/redfish/v1/Managers/1/VirtualMedia" },
+  "LogServices": { "@odata.id": "/redfish/v1/Managers/1/LogServices" },
+  "Oem": {
+    "Hpe": {
+      "VirtualSerialPortEnabled": true
+    }
+  }
+}

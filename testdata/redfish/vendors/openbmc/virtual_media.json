@@ -1,0 +1,18 @@
+{
+  "@odata.id": "/redfish/v1/Systems/system/VirtualMedia/Slot_0",
+  "@odata.type": "#VirtualMedia.v1_5_0.VirtualMedia",
+  "Id": "Slot_0",
+  "Name": "Virtual Media Slot 0",
+  "MediaTypes": ["CD", "USBStick"],
+  "Inserted": false,
+  "Image": "",
+  "ConnectedVia": "NotConnected",
+  "Actions": {
+    "#VirtualMedia.InsertMedia": {
+      "target": "/redfish/v1/Systems/system/VirtualMedia/Slot_0/Actions/VirtualMedia.InsertMedia"
+    },
+    "#VirtualMedia.EjectMedia": {
+      "target": "/redfish/v1/Systems/system/VirtualMedia/Slot_0/Actions/VirtualMedia.EjectMedia"
+    }
+  }
+}

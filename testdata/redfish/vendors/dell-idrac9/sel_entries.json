@@ -1,0 +1,15 @@
+{
+  "@odata.id": "/redfish/v1/Managers/iDRAC.Embedded.1/LogServices/Sel/Entries",
+  "@odata.type": "#LogEntryCollection.LogEntryCollection",
+  "Name": "System Event Log Entries",
+  "Members@odata.count": 1,
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Managers/iDRAC.Embedded.1/LogServices/Sel/Entries/1",
+      "Id": "1",
+      "Severity": "OK",
+      "Message": "System boot completed normally.",
+      "Created": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
