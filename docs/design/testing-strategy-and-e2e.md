@@ -1,6 +1,6 @@
 # Design & Implementation Plan: 4-Tier Testing Strategy (Vendor Redfish Contracts, KVM CI & Remote Lab)
 
-**Status:** Tier 0 & Tier 1 Implemented; Tier 2 & Tier 3 Planned  
+**Status:** Tier 0, Tier 1 & Tier 2 Implemented; Tier 3 Planned  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [../bmc-compatibility.md](../bmc-compatibility.md), [../../lab/README.md](../../lab/README.md), [mcp-interface.md](./mcp-interface.md)  
 **Scope:** Defining a fast, high-signal 4-tier testing pyramid spanning every-PR static/unit gates, anonymized vendor Redfish contract suites, nested-KVM GitHub Actions E2E tests (`sushy-tools` + `virtualbmc`), and full OS provisioning on a dedicated Ubuntu 26.04 Xeon laptop driven remotely from a Chromebook.
 
@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | **0. Unit, Race, Fuzz, Security & Parity** | Every PR in GitHub CI | ~1–2 min | Implemented | Races (`-race`), CodeQL, Trivy, `govulncheck`, `deadcode`, 12 native Go fuzz targets, and API/CLI/`shoal guide`/MCP/docs/`SHOAL_*`/CRUD parity (`scripts/repoaudit`) |
 | **1. Vendor Redfish Contract Suite** | Every PR in `go test` | `<1s` | Implemented | Dell iDRAC9, HPE iLO6, Supermicro X13, and OpenBMC quirks (`ETag` `412`/`428` retry, Basic & Session auth, Manager- vs System-scoped `VirtualMedia`, OEM boot overrides, `Continuous+Hdd` fallback, async `202` `TaskService` + `flash_lock`, `AccountService` password rotation, `VerifyBMCHygiene` + Critical SEL) |
-| **2. GitHub Actions KVM + `sushy-tools` + `vbmc` E2E** | Path-filtered PRs + nightly + `workflow_dispatch` | ~2–4 min | Planned | Real OVMF UEFI (and optional SeaBIOS) El Torito boot, HTTP `Range` serving, `media.first_byte_read`, live Linux `shoal-guestd` UART framing, `SIGKILL` orphan recovery, MCP `script_run`, and external IPMI 2.0 RMCP+ interop |
+| **2. GitHub Actions KVM + `sushy-tools` + `vbmc` E2E** | Path-filtered PRs + nightly + `workflow_dispatch` | ~2–4 min | Implemented | Real OVMF UEFI El Torito boot, HTTP `Range` serving, `media.first_byte_read`, live Linux `shoal-guestd` UART framing, `SIGKILL` orphan recovery, MCP `POST /mcp` + `shoal mcp`, and external IPMI 2.0 RMCP+ interop |
 | **3. Full OS Provisioning & Fleet Lab** | Pre-release & OS/hardware recipe changes | 10–30 min | Planned | Multi-GB OS installs (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Secure Boot, air-gapped `podman` hardware containers, OCI registry, S3, and OTel/Grafana |
 
 ---
@@ -32,7 +32,7 @@
 
 ---
 
-## 3. Tier 2 — GitHub Actions KVM E2E Plan (Next Up)
+## 3. Tier 2 — GitHub Actions KVM E2E (Implemented)
 
 - **Location:** `test/e2e/` (`//go:build e2e`) + `.github/workflows/kvm-e2e.yml` on `ubuntu-24.04` runners (nested `/dev/kvm`, 4 vCPUs, 16 GB RAM).
 - **Triggers:** `paths:` filter covering `internal/primitives/**`, `internal/common/redfish/**`, `internal/common/seediso/**`, `internal/observe/sol/**`, `internal/agent/**`, `cmd/shoal-agent/**`, and `live-image/**`, plus nightly cron and `workflow_dispatch`.

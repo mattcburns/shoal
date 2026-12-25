@@ -255,6 +255,13 @@ func packOpenSession(tag byte, sidc uint32, suite cipherSuite) []byte {
 }
 
 func (s *sess) rakpAndActivate(ctx context.Context) error {
+	if err := s.rakpAuth(ctx); err != nil {
+		return err
+	}
+	return s.activateSOL(ctx)
+}
+
+func (s *sess) rakpAuth(ctx context.Context) error {
 	rc := make([]byte, 16)
 	if _, err := rand.Read(rc); err != nil {
 		return err
@@ -341,6 +348,10 @@ func (s *sess) rakpAndActivate(ctx context.Context) error {
 	if err := s.ipmiCmd(ctx, cmdSetPriv, []byte{0x04}); err != nil {
 		return fmt.Errorf("ipmi: set privilege: %w", err)
 	}
+	return nil
+}
+
+func (s *sess) activateSOL(ctx context.Context) error {
 	if err := s.ipmiCmd(ctx, cmdAct, []byte{0x01, 0x01, 0xC0, 0x00, 0x00, 0x00}); err != nil {
 		return fmt.Errorf("ipmi: activate payload: %w", err)
 	}
