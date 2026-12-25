@@ -36,22 +36,25 @@ type primClient struct {
 	errOut  io.Writer
 }
 
-func addCommonPrimFlags(fs *flag.FlagSet) (apiURL, token *string) {
-	defURL := strings.TrimSpace(os.Getenv("SHOAL_API_URL"))
-	if defURL == "" {
-		addr := strings.TrimSpace(os.Getenv("SHOAL_HTTP_ADDR"))
-		switch {
-		case addr == "":
-			defURL = "http://localhost:8088"
-		case strings.HasPrefix(addr, ":"):
-			defURL = "http://localhost" + addr
-		case strings.HasPrefix(addr, "http://"), strings.HasPrefix(addr, "https://"):
-			defURL = addr
-		default:
-			defURL = "http://" + addr
-		}
+func defaultAPIURL() string {
+	if defURL := strings.TrimSpace(os.Getenv("SHOAL_API_URL")); defURL != "" {
+		return defURL
 	}
-	apiURL = fs.String("api", defURL, "Shoal daemon base URL (or SHOAL_API_URL)")
+	addr := strings.TrimSpace(os.Getenv("SHOAL_HTTP_ADDR"))
+	switch {
+	case addr == "":
+		return "http://localhost:8088"
+	case strings.HasPrefix(addr, ":"):
+		return "http://localhost" + addr
+	case strings.HasPrefix(addr, "http://"), strings.HasPrefix(addr, "https://"):
+		return addr
+	default:
+		return "http://" + addr
+	}
+}
+
+func addCommonPrimFlags(fs *flag.FlagSet) (apiURL, token *string) {
+	apiURL = fs.String("api", defaultAPIURL(), "Shoal daemon base URL (or SHOAL_API_URL)")
 	token = fs.String("token", os.Getenv("SHOAL_API_TOKEN"), "API Bearer token (or SHOAL_API_TOKEN)")
 	_ = fs.Bool("json", true, "emit structured JSON output")
 	return apiURL, token
@@ -203,7 +206,7 @@ func cmdPrimitives(args []string) int {
 
 func cmdAgentJob(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal job <start|status|list|complete|cancel> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal job <start|status|list|trace|complete|cancel> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -268,6 +271,20 @@ func cmdAgentJob(args []string) int {
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
 		return c.doJSON(http.MethodGet, "/v1/agent/jobs"+q, nil)
 
+	case "trace":
+		fs := flag.NewFlagSet("job trace", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *jobID == "" && fs.NArg() > 0 {
+			*jobID = fs.Arg(0)
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Second)
+		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/trace", nil)
+
 	case "complete":
 		fs := flag.NewFlagSet("job complete", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
@@ -299,7 +316,7 @@ func cmdAgentJob(args []string) int {
 		})
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal job <start|status|list|complete|cancel> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal job <start|status|list|trace|complete|cancel> [flags]\n")
 		return 2
 	}
 }
@@ -1226,7 +1243,7 @@ func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
 
 func cmdGuidance(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback|delete> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -1346,8 +1363,26 @@ func cmdGuidance(args []string) int {
 			"note":    *note,
 		})
 
+	case "delete":
+		fs := flag.NewFlagSet("guidance delete", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "guidance entry ID")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "error: -id is required")
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 15*time.Second)
+		return c.doJSON(http.MethodDelete, "/v1/agent/guidance/"+url.PathEscape(*id), nil)
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback|delete> [flags]\n")
 		return 2
 	}
 }

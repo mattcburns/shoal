@@ -120,6 +120,12 @@ func auditRepo(root string) ([]violation, error) {
 		violations = append(violations, auditGoMod(modBytes)...)
 	}
 
+	parityViolations, err := auditParity(osRoot)
+	if err != nil {
+		return nil, err
+	}
+	violations = append(violations, parityViolations...)
+
 	return violations, nil
 }
 

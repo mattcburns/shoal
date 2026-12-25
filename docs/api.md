@@ -33,7 +33,8 @@ Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_LIVE_IMAGE_DIR` is configure
 
 See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture, safety invariants, and CLI usage (`shoal <group> <verb>`). Error responses return structured JSON (`{"code":"...","error":"..."}`) mapped deterministically to HTTP status codes (`400`/`404` → CLI exit `2`, `401`/`403` → exit `3`, `409` → exit `4`, `408`/`504` → exit `5`, `502`/`503` → exit `6`).
 
-### Self-Discovery
+### Self-Discovery & Agent Context
+- **`GET /v1/guide[?format=json|markdown&sections=<csv>&group=<group>&device=<id>&job=<id>&include_body=true]`** — Single-command AI agent context loader aggregating overview, workflow, safety invariants, exit codes, key `SHOAL_*` configuration, `primitives.Catalog()`, operator scripts, guidance memory, devices, active job summary, and runtime status. Honors `Accept: text/markdown` and omits secrets/`credential_ref`.
 - **`GET /v1/primitives[?group=<group>]`** — Machine-readable catalog of all primitives, CLI flags, capability gates, and examples.
 - **`GET /v1/primitives/{name}`** — Detailed specification for a single primitive (e.g. `guest.boot-live`, `verify.inband`).
 
@@ -56,6 +57,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/agent/jobs/{id}/redfish/map`** — Fast Redfish topology discovery (`Systems`, `Managers`, `Chassis`, `UpdateService`, `VirtualMedia`, `AllowableValues`).
 - **`POST /v1/agent/jobs/{id}/redfish/request`** — Brokered `GET`/`POST`/`PATCH`/`DELETE` pinned to the leased BMC (auto `If-Match` `ETag` retry, secret redaction, `allow_disruptive` & `flash_lock` enforcement).
 - **`POST /v1/agent/jobs/{id}/redfish/wait-task`** — Poll a Redfish `Task` URI to terminal state (with optional `bmc_reboot_expected: true` tolerance).
+- **`POST /v1/agent/jobs/{id}/redfish/rotate-password`** — Rotate a BMC `AccountService` account password (`generate` or `from_secret_blob`) and atomically persist the updated credential to the configured secrets backend (requires `allow_credential_mutation`).
 - **`GET /v1/agent/blobs`**, **`POST /v1/agent/blobs/put`** (`secret: true` for RAM-only secrets + `{{secret:name}}` interpolation), **`POST /v1/agent/blobs/fetch`**, **`POST /v1/agent/blobs/pull-oci`** (surfaces `org.shoal.action.*` OCI labels in `labels`), **`GET /v1/agent/blobs/{id}/inspect-iso[?read_path=...]`**, **`DELETE /v1/agent/blobs/{id}`** (evict unpinned CAS blob), **`POST /v1/agent/blobs/expose`**.
 - **`POST /v1/agent/jobs/{id}/media/compose-iso`** (`base: "shoal-live" | "empty" | "<blob_id>"` + `overlays[]`), **`POST /v1/agent/jobs/{id}/media/insert`**, **`POST /v1/agent/jobs/{id}/media/eject`**.
 - **`GET /v1/agent/jobs/{id}/console/read`**, **`POST /v1/agent/jobs/{id}/console/expect`**, **`POST /v1/agent/jobs/{id}/console/send`**, **`POST /v1/agent/jobs/{id}/console/screenshot`** (`run_ocr: true`).
@@ -64,7 +66,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 ### OOB Verification, Guidance & Operator Scripts (`/v1/agent/*`)
 - **`POST /v1/agent/jobs/{id}/verify/bmc-hygiene`** (`oob.bmc_hygiene`), **`POST /v1/agent/jobs/{id}/verify/redfish`** (`oob.redfish`), **`POST /v1/agent/jobs/{id}/verify/inband`** (`oob.inband_guest`: `file_exists`, `file_sha256`, `file_contains`, `json_valid`, `gpt_or_mbr`, `partlabel_exists`, `cmd_zero`), **`POST /v1/agent/jobs/{id}/verify/boot-evidence`** (`oob.sol` / `oob.kvm`).
-- **`GET /v1/agent/jobs/{id}/guidance`**, **`GET /v1/agent/guidance[?q=...&tags=...]`**, **`GET /v1/agent/guidance/{id}`**, **`POST /v1/agent/guidance`** (saves Markdown `quirk` or verified `runbook` under `SHOAL_DATA_DIR/knowledge/`), **`POST /v1/agent/guidance/{id}/feedback`** (`helped` | `outdated`).
+- **`GET /v1/agent/jobs/{id}/guidance`**, **`GET /v1/agent/guidance[?q=...&tags=...]`**, **`GET /v1/agent/guidance/{id}`**, **`POST /v1/agent/guidance`** (saves Markdown `quirk` or verified `runbook` under `SHOAL_DATA_DIR/knowledge/`), **`DELETE /v1/agent/guidance/{id}`** (removes a local entry; returns `409` for bundle-provided entries), **`POST /v1/agent/guidance/{id}/feedback`** (`helped` | `outdated`).
 - **`GET /v1/agent/scripts/schema`** — Embedded Draft 2020-12 JSON Schema (`script.v1.json`) for operator scripts.
 - **`GET /v1/agent/scripts[?tag=...&match_job=<id>]`**, **`GET /v1/agent/scripts/{id}`** — List, rank against a job's hardware fingerprint & intent, or inspect built-in Layer 0 seed packs (`inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Layer 1 bundles, and local Layer 2 overrides (`$SHOAL_DATA_DIR/scripts/`).
 - **`POST /v1/agent/scripts/validate`**, **`POST /v1/agent/scripts`**, **`DELETE /v1/agent/scripts/{id}`** — Validate, save, or delete Layer 2 operator scripts + companion `files/`.
@@ -86,6 +88,8 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
     "bmc_ip": "192.168.1.100"
   }
   ```
+- **`GET /v1/devices/{id}`** — Fetch a single device identity record by ID, serial, or name.
+- **`DELETE /v1/devices/{id}`** — Delete a device identity record from the local directory.
 - **`PATCH /v1/devices/{id}/state`** — Update a device's resting lifecycle state (`enroll` | `manageable` | `available` | `active` | `rescue`) and/or `maintenance_mode` / `maintenance_reason`.
 - **`GET /v1/devices/{id}/credentials`** — Non-secret view (`username`, `has_password`, `credential_ref`, `bmc_ip`). Never returns passwords.
 - **`PUT /v1/devices/{id}/credentials`** — Store or update BMC username/password in the local secrets store (`~/.shoal/secrets/`). Omitting `password` on update keeps the existing stored password.

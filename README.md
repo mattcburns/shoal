@@ -62,7 +62,7 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 
 | Domain | CLI / Surface | What It Does |
 |---|---|---|
-| **Primitives Kernel** | `shoal primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| guidance \| script \| bundle \| secrets`<br>`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*` | Self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), segmented causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, and encrypted secret rekeying. |
+| **Primitives Kernel** | `shoal guide \| primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| guidance \| script \| bundle \| device \| secrets`<br>`/v1/guide`, `/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`, `/v1/devices*` | Single-command agent context loader (`shoal guide` / `GET /v1/guide`), self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), segmented causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, device inventory CRUD, and encrypted secret rekeying. |
 | **Discover** | `shoal discover probe \| ingest \| confirm`<br>`POST /v1/discover/ingest`, `/confirm` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI fallback & photo vision ingest, local JSONL few-shot learning loop. |
 | **Observe** | `shoal observe status \| poll \| ocr \| power`<br>`GET /v1/devices/{id}/status\|events\|jobs\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), host power control, Redfish screenshot capture + vision OCR. |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`). |
@@ -108,6 +108,7 @@ docker run -d --name shoal --restart unless-stopped \
 ```bash
 go test ./...
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
+go run ./cmd/shoal guide
 go run ./cmd/shoal primitives list
 ```
 
@@ -121,7 +122,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `telemetry`, `secrets`, `fewshot`, and `oci-cache`. Individual `SHOAL_*_DIR` vars override it. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `telemetry`, `secrets`, `fewshot`, and `oci-cache`. Override individually with `SHOAL_DEVICE_STORE_DIR`, `SHOAL_JOBS_DIR`, `SHOAL_EVENTS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_KNOWLEDGE_DIR`, `SHOAL_TELEMETRY_DIR`, `SHOAL_SECRETS_DIR`, or `SHOAL_FEWSHOT_DIR`. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI primitive commands (`job`, `events`, `redfish`, `guest`, etc.). |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*`. Does **not** gate `/iso/`. |
@@ -132,6 +133,9 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job VirtualISOs. |
 | `SHOAL_OCI_USERNAME` / `SHOAL_OCI_PASSWORD` | *(empty)* | Optional registry credentials (Basic or Bearer token exchange) for private Nexus / OCI registries. |
 | `SHOAL_OCI_INSECURE` | `false` | Allow insecure TLS / self-signed certificates for lab OCI registries. |
+| `SHOAL_ARTIFACT_ALLOWED_HOSTS` | *(empty)* | Comma-separated host allowlist for remote `blob.fetch` artifact downloads (SSRF guard). |
+| `SHOAL_ARTIFACT_CACHE_MAX_GB` | `0` | Maximum CAS blob cache size in GiB before LRU eviction (`0` disables cap). |
+| `SHOAL_ARTIFACT_USER` / `SHOAL_ARTIFACT_PASS` / `SHOAL_ARTIFACT_BEARER_TOKEN` / `SHOAL_ARTIFACT_CA_FILE` | *(empty)* | Optional authentication credentials and custom CA PEM bundle for remote artifact downloads. |
 | `SHOAL_SERIAL_TRANSPORT` | `redfish_sol` | Default SOL transport: `redfish_sol` (real BMCs) or `tcp_sol` (KVM/QEMU lab). |
 | `SHOAL_SOL_DEBUG_DIR` | *(empty)* | Opt-in directory to tee raw per-session SOL console bytes for debugging (off by default). |
 | `SHOAL_REDFISH_AUTH_MODE` | `basic` | `basic` or `session`. |
@@ -139,7 +143,9 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_REDFISH_CA_FILE` | *(empty)* | PEM CA bundle when `SHOAL_REDFISH_TLS_MODE=custom_ca`. |
 | `SHOAL_SECRETS_BACKEND` | `encrypted_file` | Secret store backend: `encrypted_file` (AES-256-GCM), `vault` (KV v2), or `exec` (external helper). |
 | `SHOAL_SECRETS_KEY` / `SHOAL_SECRETS_KEY_FILE` | *(auto `master.key`)* | 32-byte hex/base64 encryption key (or file path) for `encrypted_file`; set `SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY=true` to refuse auto-generation. |
-| `SHOAL_VAULT_ADDR` | *(empty)* | Vault / OpenBao base URL when `SHOAL_SECRETS_BACKEND=vault` (with `SHOAL_VAULT_TOKEN`, `SHOAL_VAULT_TOKEN_FILE`, or AppRole `ROLE_ID`+`SECRET_ID`). |
+| `SHOAL_SECRETS_CMD` / `SHOAL_SECRETS_CACHE_TTL` | *(empty)* / `60s` | External helper executable for `SHOAL_SECRETS_BACKEND=exec`, and in-RAM secret cache TTL. |
+| `SHOAL_VAULT_ADDR` | *(empty)* | Vault / OpenBao base URL when `SHOAL_SECRETS_BACKEND=vault` (with `SHOAL_VAULT_TOKEN`, `SHOAL_VAULT_TOKEN_FILE`, or AppRole `SHOAL_VAULT_ROLE_ID` + `SHOAL_VAULT_SECRET_ID`). |
+| `SHOAL_VAULT_MOUNT` / `SHOAL_VAULT_PREFIX` / `SHOAL_VAULT_NAMESPACE` / `SHOAL_VAULT_CA_FILE` | `secret` / `shoal/bmc` / *(empty)* / *(empty)* | Optional Vault KV v2 mount path, key prefix, namespace header, and custom CA PEM bundle. |
 | `SHOAL_TLS_PQC_MODE` / `SHOAL_BMC_TLS_PQC_MODE` | `hybrid` | TLS key-exchange policy for non-BMC / BMC outbound peers: `hybrid` (TLS 1.2+ with Go 1.26 ML-KEM hybrid default) or `strict_pq` (TLS 1.3 + ML-KEM hybrid only). |
 | `SHOAL_TLS_CERT_FILE` / `SHOAL_TLS_KEY_FILE` / `SHOAL_TLS_CLIENT_CA_FILE` | *(empty)* | Native TLS 1.3 listener (and optional mTLS client CA) for `shoal serve`. |
 | `SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT` / `SHOAL_BMC_SSH_STRICT_HOST_KEY` | *(empty)* / `false` | Pin BMC SSH SOL host key (`SHA256:...`); strict mode fails closed when unpinned. |
@@ -149,6 +155,10 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_POLL_IDLE_INTERVAL` | `5m` | Background SEL/sensor/firmware/power poll interval. |
 | `SHOAL_POLL_WATCH_INTERVAL` | `30s` | Elevated poll interval while an active job lease is open on a device. |
 | `SHOAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `SHOAL_LOG_FORMAT` | `json` | Structured log format: `json` or `text`. |
+| `SHOAL_OTLP_ENDPOINT` / `SHOAL_TRACE_RING_SIZE` | *(empty)* / `200` | Optional OTLP/HTTP trace export URL and in-memory job trace ring buffer capacity. |
+| `SHOAL_PPROF_ENABLED` | `false` | Mount Go `pprof` profiling endpoints under `/debug/pprof/` (protected by `SHOAL_API_TOKEN`). |
+| `SHOAL_DRAIN_TIMEOUT` | `30m` | Maximum wait time for active jobs and VirtualISO streams during graceful drain. |
 | `SHOAL_AI_PROVIDER` | *(empty)* | Optional: `ollama` or `cloud` (OpenAI-compatible). |
 | `SHOAL_AI_MODEL` / `SHOAL_AI_VISION_MODEL` | *(empty)* | Text and optional vision model names. |
 | `SHOAL_OLLAMA_URL` | *(empty)* | Ollama base URL (e.g. `http://localhost:11434`). |
@@ -195,7 +205,7 @@ internal/
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
 lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
 prompts/                  # Embedded AI prompts, JSON schemas, and few-shot seeds
-scripts/repoaudit/        # Zero-dependency AST, SPDX, go.mod, crypto/PQC, and Windows-filename CI gate
+scripts/repoaudit/        # Zero-dependency AST, SPDX, go.mod, crypto/PQC, Windows-filename, parity & CRUD CI gate
 .github/workflows/        # CI, CodeQL, OpenSSF Scorecard, release, and live-image workflows
 docs/                     # Quickstart, Primitives Kernel, Live Image, API, BMC Compatibility, and Design guides
 ```

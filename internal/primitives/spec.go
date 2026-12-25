@@ -2,7 +2,10 @@
 
 package primitives
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type FlagSpec struct {
 	Name        string `json:"name"`
@@ -36,9 +39,49 @@ var stdExitCodes = map[int]string{
 func Catalog() []PrimitiveSpec {
 	specs := []PrimitiveSpec{
 		{
+			Name:       "guide.get",
+			Group:      "guide",
+			CLI:        "shoal guide [-format markdown|json] [-json] [-offline|-online] [-sections <csv>] [-group <group>] [-device <id>] [-job <id>] [-include-body]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/guide",
+			Summary:    "Load a single consolidated AI agent context bundle (overview, workflow, safety invariants, config, primitives, scripts, guidance, devices, active job, and runtime status) with offline fallback.",
+			Flags: []FlagSpec{
+				{Name: "-format", Type: "string", Description: "Output format: markdown (default) or json"},
+				{Name: "-json", Type: "bool", Description: "Emit structured JSON (shorthand for -format json)"},
+				{Name: "-offline", Type: "bool", Description: "Render embedded offline guide without contacting shoal serve"},
+				{Name: "-online", Type: "bool", Description: "Require live shoal serve response (exit 6 if unreachable)"},
+				{Name: "-sections", Type: "string", Description: "Comma-separated section filter (overview,workflow,safety,exit_codes,config,primitives,scripts,guidance,devices,job,runtime)"},
+				{Name: "-group", Type: "string", Description: "Filter primitives section to a single command group"},
+				{Name: "-device", Type: "string", Description: "Scope devices, scripts, and guidance to a specific device ID"},
+				{Name: "-job", Type: "string", Description: "Scope active job, scripts, and guidance to a specific job ID"},
+				{Name: "-include-body", Type: "bool", Description: "Include full Markdown body text for matched guidance entries"},
+			},
+			Examples: []string{
+				`shoal guide`,
+				`shoal guide -json -sections overview,safety,primitives`,
+				`shoal guide -job agjob_123 -include-body`,
+			},
+		},
+		{
+			Name:       "primitives.list",
+			Group:      "primitives",
+			CLI:        "shoal primitives list [-group <group>] [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/primitives",
+			Summary:    "List the machine-readable catalog of Shoal primitives, CLI commands, HTTP endpoints, and capability gates.",
+		},
+		{
+			Name:       "primitives.describe",
+			Group:      "primitives",
+			CLI:        "shoal primitives describe <name> [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/primitives/{name}",
+			Summary:    "Describe a single primitive including flags, examples, capability gates, and exit codes.",
+		},
+		{
 			Name:       "job.start",
 			Group:      "job",
-			CLI:        "shoal job start -device <id> -intent <text> [-allow-disruptive] [-allow-destructive] [-json]",
+			CLI:        "shoal job start -device <id> -intent <text> [-allow-disruptive] [-allow-destructive] [-allow-credential-mutation] [-maintenance-override] [-idempotency-key <key>] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs",
 			Summary:    "Acquire an exclusive safety lease on a device, fingerprint hardware via Redfish, and return matched in-context guidance.",
@@ -48,10 +91,29 @@ func Catalog() []PrimitiveSpec {
 				{Name: "-bmc-url", Type: "string", Description: "BMC URL override when device is not yet in directory"},
 				{Name: "-allow-disruptive", Type: "bool", Description: "Permit host resets, boot overrides, and BIOS/storage mutations"},
 				{Name: "-allow-destructive", Type: "bool", Description: "Permit disk wipes, volume deletes, and OS overwrites"},
+				{Name: "-allow-credential-mutation", Type: "bool", Description: "Permit BMC AccountService password updates"},
+				{Name: "-maintenance-override", Type: "bool", Description: "Override active-host maintenance_mode gate"},
+				{Name: "-idempotency-key", Type: "string", Description: "Optional idempotency key for safe retries"},
 			},
 			Examples: []string{
 				`shoal job start -device shoal-node-1 -intent "Provision Ubuntu 24.04 on smallest disk" -allow-disruptive -allow-destructive -json`,
 			},
+		},
+		{
+			Name:       "job.list",
+			Group:      "job",
+			CLI:        "shoal job list [-device <id>] [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/jobs",
+			Summary:    "List active and historical agent jobs, optionally filtered by device ID.",
+		},
+		{
+			Name:       "job.trace",
+			Group:      "job",
+			CLI:        "shoal job trace -job <job_id> [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/jobs/{id}/trace",
+			Summary:    "Inspect the W3C distributed trace waterfall (trace_id and spans) for a job from the in-memory trace ring.",
 		},
 		{
 			Name:       "job.status",
@@ -127,6 +189,14 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Update a plan task's status and attach concise evidence to the Job & Event Ledgers.",
 		},
 		{
+			Name:       "plan.pause",
+			Group:      "plan",
+			CLI:        "shoal plan pause -job <job_id> -prompt <text> [-detected-state <text>] [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/jobs/{id}/plan/pause",
+			Summary:    "Pause an active job in awaiting_approval state when unexpected hardware or disk state requires operator confirmation.",
+		},
+		{
 			Name:       "redfish.map",
 			Group:      "redfish",
 			CLI:        "shoal redfish map -job <job_id> [-json]",
@@ -165,6 +235,14 @@ func Catalog() []PrimitiveSpec {
 			Capabilities: []string{"allow_credential_mutation"},
 		},
 		{
+			Name:       "blob.list",
+			Group:      "blob",
+			CLI:        "shoal blob list [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/blobs",
+			Summary:    "List cached content-addressed blobs and their metadata.",
+		},
+		{
 			Name:       "blob.put",
 			Group:      "blob",
 			CLI:        "shoal blob put -job <job_id> -name <filename> [-data <text> | -file <path> | -stdin] [-secret] [-json]",
@@ -179,6 +257,22 @@ func Catalog() []PrimitiveSpec {
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/blobs/fetch",
 			Summary:    "Resolve a local SHOAL_ISO_DIR image zero-copy or pull and SHA-256 verify a remote HTTP/presigned artifact into CAS.",
+		},
+		{
+			Name:       "blob.pull-oci",
+			Group:      "blob",
+			CLI:        "shoal blob pull-oci [-job <job_id>] -image <ref> [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/blobs/pull-oci",
+			Summary:    "Pull an OCI container image into the local blob cache for air-gapped guest execution (surfacing org.shoal.action.* labels).",
+		},
+		{
+			Name:       "blob.evict",
+			Group:      "blob",
+			CLI:        "shoal blob evict -blob <blob_id> [-json]",
+			HTTPMethod: "DELETE",
+			HTTPPath:   "/v1/agent/blobs/{id}",
+			Summary:    "Evict an unpinned blob from the local CAS cache.",
 		},
 		{
 			Name:       "blob.inspect-iso",
@@ -359,6 +453,14 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Search stored Markdown quirks and runbooks in ~/.shoal/knowledge/ by keyword and tags.",
 		},
 		{
+			Name:       "guidance.get",
+			Group:      "guidance",
+			CLI:        "shoal guidance get -id <slug> [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/guidance/{id}",
+			Summary:    "Fetch a single guidance quirk or runbook entry including its full Markdown body.",
+		},
+		{
 			Name:       "guidance.save",
 			Group:      "guidance",
 			CLI:        "shoal guidance save [-job <job_id>] -id <slug> -kind <quirk|runbook> -tags <csv> [-body <md> | -file <path> | -stdin] [-json]",
@@ -374,11 +476,307 @@ func Catalog() []PrimitiveSpec {
 			HTTPPath:   "/v1/agent/guidance/{id}/feedback",
 			Summary:    "Increment verified_count when guidance helped or flag outdated guidance when firmware/hardware behavior changed.",
 		},
+		{
+			Name:       "guidance.delete",
+			Group:      "guidance",
+			CLI:        "shoal guidance delete -id <slug> [-json]",
+			HTTPMethod: "DELETE",
+			HTTPPath:   "/v1/agent/guidance/{id}",
+			Summary:    "Delete a local guidance quirk or runbook entry (bundle-provided entries are read-only).",
+		},
+		{
+			Name:       "script.schema",
+			Group:      "script",
+			CLI:        "shoal script schema [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/scripts/schema",
+			Summary:    "Return the embedded JSON Schema (script.v1.json) for portable operator scripts.",
+		},
+		{
+			Name:       "script.list",
+			Group:      "script",
+			CLI:        "shoal script list [-tag <tag> | -match-job <job_id>] [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/scripts",
+			Summary:    "List available Layer 0/1/2 operator scripts, optionally filtered by tag or ranked against a job.",
+		},
+		{
+			Name:       "script.show",
+			Group:      "script",
+			CLI:        "shoal script show -id <id> [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/scripts/{id}",
+			Summary:    "Inspect a single operator script definition and its companion files.",
+		},
+		{
+			Name:       "script.validate",
+			Group:      "script",
+			CLI:        "shoal script validate -file <path> [-local] [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/scripts/validate",
+			Summary:    "Validate a script.json package locally or via shoal serve without persisting it.",
+		},
+		{
+			Name:       "script.save",
+			Group:      "script",
+			CLI:        "shoal script save -file <path> [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/scripts",
+			Summary:    "Persist a validated Layer 2 operator script and companion files/ directory.",
+		},
+		{
+			Name:         "script.run",
+			Group:        "script",
+			CLI:          "shoal script run -id <id> -device <id> [-param k=v...] [-on-error pause|cleanup_and_fail] [-dry-run] [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/agent/scripts/{id}/run",
+			Summary:      "Execute a validated operator script on the Primitives Kernel with PlanLedger checkpoints and parameter interpolation.",
+			Capabilities: []string{"depends on script.capabilities (allow_disruptive / allow_destructive / allow_credential_mutation)"},
+		},
+		{
+			Name:       "script.delete",
+			Group:      "script",
+			CLI:        "shoal script delete -id <id> [-json]",
+			HTTPMethod: "DELETE",
+			HTTPPath:   "/v1/agent/scripts/{id}",
+			Summary:    "Delete a local Layer 2 operator script override.",
+		},
+		{
+			Name:       "bundle.list",
+			Group:      "bundle",
+			CLI:        "shoal bundle list [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/bundles",
+			Summary:    "List installed Layer 1 immutable .tar.gz content bundles.",
+		},
+		{
+			Name:       "bundle.schema",
+			Group:      "bundle",
+			CLI:        "GET /v1/agent/bundles/schema",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/bundles/schema",
+			Summary:    "Return the embedded JSON Schema (bundle_manifest.v1.json) for content bundles.",
+		},
+		{
+			Name:       "bundle.export",
+			Group:      "bundle",
+			CLI:        "shoal bundle export -out <path.tar.gz> [-id <id>] [-version <ver>] [-tags <csv>]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/agent/bundles/export",
+			Summary:    "Export local scripts and guidance as an immutable .tar.gz content bundle.",
+		},
+		{
+			Name:       "bundle.import",
+			Group:      "bundle",
+			CLI:        "shoal bundle import [-file <path.tar.gz> | -url <url>] [-url-token <tok>] [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/bundles/import",
+			Summary:    "Import an immutable .tar.gz content bundle from a local file or remote HTTP(S) URL.",
+		},
+		{
+			Name:       "bundle.sync",
+			Group:      "bundle",
+			CLI:        "shoal bundle sync -from <peer-url> [-peer-token <tok>] [-tags <csv>] [-id <id>] [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/bundles/import",
+			Summary:    "Pull and import scripts and guidance from a peer shoal serve instance.",
+		},
+		{
+			Name:       "bundle.remove",
+			Group:      "bundle",
+			CLI:        "shoal bundle remove -ref <id[@ver]> [-json]",
+			HTTPMethod: "DELETE",
+			HTTPPath:   "/v1/agent/bundles/{ref}",
+			Summary:    "Remove an installed Layer 1 content bundle by reference.",
+		},
+		{
+			Name:       "device.list",
+			Group:      "device",
+			CLI:        "shoal device list [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices",
+			Summary:    "List known bare-metal devices and their resting lifecycle and maintenance states.",
+		},
+		{
+			Name:       "device.get",
+			Group:      "device",
+			CLI:        "shoal device get -id <id> [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}",
+			Summary:    "Fetch a single device identity record by ID, serial, or name.",
+		},
+		{
+			Name:       "device.upsert",
+			Group:      "device",
+			CLI:        "shoal device upsert -name <name> -serial <serial> [-vendor <v>] [-model <m>] [-bmc-ip <ip>] [-credential-ref <ref>] [-json]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/devices",
+			Summary:    "Create or update a device identity record in the local directory.",
+		},
+		{
+			Name:       "device.delete",
+			Group:      "device",
+			CLI:        "shoal device delete -id <id> [-json]",
+			HTTPMethod: "DELETE",
+			HTTPPath:   "/v1/devices/{id}",
+			Summary:    "Remove a device identity record from the local directory.",
+		},
+		{
+			Name:       "device.set-state",
+			Group:      "device",
+			CLI:        "shoal device set-state -id <id> [-state <state>] [-maintenance <true|false>] [-maintenance-reason <text>] [-json]",
+			HTTPMethod: "PATCH",
+			HTTPPath:   "/v1/devices/{id}/state",
+			Summary:    "Update a device resting lifecycle state (enroll|manageable|available|active|rescue) or maintenance_mode flag.",
+		},
+		{
+			Name:       "device.credentials-get",
+			Group:      "device",
+			CLI:        "shoal device credentials-get -id <id> [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}/credentials",
+			Summary:    "Return non-secret BMC credential metadata (username, has_password, credential_ref, bmc_ip).",
+		},
+		{
+			Name:       "device.credentials-put",
+			Group:      "device",
+			CLI:        "shoal device credentials-put -id <id> -username <user> [-password <pass>] [-bmc-ip <ip>] [-json]",
+			HTTPMethod: "PUT",
+			HTTPPath:   "/v1/devices/{id}/credentials",
+			Summary:    "Store or update BMC credentials in the configured secrets backend.",
+		},
+		{
+			Name:       "discover.probe",
+			Group:      "discover",
+			CLI:        "shoal discover probe -bmc-url <url> [-bmc-user <user>] [-bmc-pass <pass>] [-system-id <id>]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/discover/ingest",
+			Summary:    "Probe a live Redfish BMC endpoint and normalize asset identity metadata.",
+		},
+		{
+			Name:       "discover.ingest",
+			Group:      "discover",
+			CLI:        "shoal discover ingest -file <path> [-kind redfish|csv|photo]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/discover/ingest",
+			Summary:    "Ingest Redfish JSON, CSV rows, or a photo through the deterministic and optional AI reconciliation pipeline.",
+		},
+		{
+			Name:       "discover.confirm",
+			Group:      "discover",
+			CLI:        "shoal discover confirm -file <path>",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/discover/confirm",
+			Summary:    "Record an operator-confirmed asset normalization into the local few-shot learning store.",
+		},
+		{
+			Name:       "observe.status",
+			Group:      "observe",
+			CLI:        "shoal observe status -device-id <id> [-events <N>] [-bmc-url <url>]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}/status",
+			Summary:    "Read aggregated device status, active job phase, and optional recent telemetry events.",
+		},
+		{
+			Name:       "observe.events",
+			Group:      "observe",
+			CLI:        "GET /v1/devices/{id}/events",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}/events",
+			Summary:    "List recent normalized SEL and OCR events for a device.",
+		},
+		{
+			Name:       "observe.jobs",
+			Group:      "observe",
+			CLI:        "GET /v1/devices/{id}/jobs",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}/jobs",
+			Summary:    "List Primitives Kernel job history for a device.",
+		},
+		{
+			Name:       "observe.sensors",
+			Group:      "observe",
+			CLI:        "GET /v1/devices/{id}/sensors",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}/sensors",
+			Summary:    "Return the latest thermal and power sensor snapshot or time-series for a device.",
+		},
+		{
+			Name:       "observe.firmware",
+			Group:      "observe",
+			CLI:        "GET /v1/devices/{id}/firmware",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/devices/{id}/firmware",
+			Summary:    "Return the latest Redfish FirmwareInventory snapshot for a device.",
+		},
+		{
+			Name:       "observe.poll",
+			Group:      "observe",
+			CLI:        "shoal observe poll -device-id <id> -bmc-url <url>",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/devices/{id}/poll",
+			Summary:    "Poll a BMC for SEL events, thermal/PSU sensors, firmware inventory, and power state.",
+		},
+		{
+			Name:       "observe.ocr",
+			Group:      "observe",
+			CLI:        "shoal observe ocr -bmc-url <url>",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/agent/jobs/{id}/console/screenshot",
+			Summary:    "Capture a BMC virtual KVM frame and run vision OCR to diagnose silent console stalls.",
+		},
+		{
+			Name:         "observe.power",
+			Group:        "observe",
+			CLI:          "shoal observe power -device-id <id> -action <On|GracefulShutdown|ForceOff|ForceRestart|PowerCycle>",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/devices/{id}/power",
+			Summary:      "Send a Redfish power reset action to a managed device.",
+			Capabilities: []string{"allow_disruptive (when invoked through leased job)"},
+		},
+		{
+			Name:       "secrets.rekey",
+			Group:      "secrets",
+			CLI:        "shoal secrets rekey [-dir <path>] [-new-key <k> | -new-key-file <p> | -generate -update-master-key]",
+			HTTPMethod: "CLI",
+			HTTPPath:   "local:encrypted_file",
+			Summary:    "Re-encrypt all local AES-256-GCM secret files under a new key (and optionally rotate master.key).",
+		},
+		{
+			Name:       "admin.readyz",
+			Group:      "admin",
+			CLI:        "GET /readyz",
+			HTTPMethod: "GET",
+			HTTPPath:   "/readyz",
+			Summary:    "Check daemon readiness and draining status (returns 503 while draining).",
+		},
+		{
+			Name:       "admin.drain",
+			Group:      "admin",
+			CLI:        "POST /v1/admin/drain",
+			HTTPMethod: "POST",
+			HTTPPath:   "/v1/admin/drain",
+			Summary:    "Enter graceful drain mode, rejecting new job leases while allowing active jobs and VirtualISO streams to finish.",
+		},
 	}
 	for i := range specs {
 		specs[i].ExitCodes = stdExitCodes
 	}
 	return specs
+}
+
+func CatalogGroups() []string {
+	seen := make(map[string]struct{})
+	var groups []string
+	for _, sp := range Catalog() {
+		if _, ok := seen[sp.Group]; ok {
+			continue
+		}
+		seen[sp.Group] = struct{}{}
+		groups = append(groups, sp.Group)
+	}
+	slices.Sort(groups)
+	return groups
 }
 
 func Describe(name string) (PrimitiveSpec, bool) {
