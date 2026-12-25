@@ -1,0 +1,15 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1/LogServices/IML/Entries",
+  "@odata.type": "#LogEntryCollection.LogEntryCollection",
+  "Name": "Integrated Management Log",
+  "Members@odata.count": 1,
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Managers/1/LogServices/IML/Entries/1",
+      "Id": "1",
+      "Severity": "OK",
+      "Message": "System power restored.",
+      "Created": "2026-01-01T00:00:00Z"
+    }
+  ]
+}

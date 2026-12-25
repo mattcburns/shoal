@@ -436,8 +436,10 @@ func (c *client) ListVirtualMedia(_ context.Context, systemID string) ([]Virtual
 		}
 	}
 
-	if len(out) == 0 && systemID == "" {
-		managers, err = c.managers()
+	if len(out) == 0 && (systemID == "" || len(managers) == 1) {
+		if len(managers) == 0 {
+			managers, err = c.managers()
+		}
 		if err == nil {
 			for _, m := range managers {
 				vms, vmErr := fetchCollection[rfVirtualMedia](api, m.VirtualMedia.ODataID)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,19 +60,36 @@ func (a *rfAPI) resolve(path string) string {
 }
 
 func (a *rfAPI) Get(path string) (*http.Response, error) {
-	return a.do(http.MethodGet, path, nil)
+	return a.do(http.MethodGet, path, nil, nil)
 }
 
 func (a *rfAPI) Post(path string, payload any) (*http.Response, error) {
-	return a.do(http.MethodPost, path, payload)
+	return a.do(http.MethodPost, path, payload, nil)
 }
 
 func (a *rfAPI) Patch(path string, payload any) (*http.Response, error) {
-	return a.do(http.MethodPatch, path, payload)
+	resp, err := a.do(http.MethodPatch, path, payload, nil)
+	if err == nil {
+		return resp, nil
+	}
+	var httpErr *rfHTTPError
+	if !errors.As(err, &httpErr) || (httpErr.StatusCode != http.StatusPreconditionFailed && httpErr.StatusCode != http.StatusPreconditionRequired) {
+		return nil, err
+	}
+	getResp, gerr := a.Get(path)
+	if gerr != nil {
+		return nil, err
+	}
+	etag := strings.TrimSpace(getResp.Header.Get("ETag"))
+	_ = getResp.Body.Close()
+	if etag == "" {
+		return nil, err
+	}
+	return a.do(http.MethodPatch, path, payload, map[string]string{"If-Match": etag})
 }
 
 func (a *rfAPI) Delete(path string) (*http.Response, error) {
-	return a.do(http.MethodDelete, path, nil)
+	return a.do(http.MethodDelete, path, nil, nil)
 }
 
 func (a *rfAPI) acquire() error {
@@ -85,7 +103,7 @@ func (a *rfAPI) acquire() error {
 
 func (a *rfAPI) release() { <-a.sem }
 
-func (a *rfAPI) do(method, path string, payload any) (*http.Response, error) {
+func (a *rfAPI) do(method, path string, payload any, extraHeaders map[string]string) (*http.Response, error) {
 	if path == "" {
 		return nil, fmt.Errorf("redfish: unable to execute request, no target provided")
 	}
@@ -104,6 +122,9 @@ func (a *rfAPI) do(method, path string, payload any) (*http.Response, error) {
 	req.Header.Set("Accept", "application/json")
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
 	}
 	if a.sessionToken != "" {
 		req.Header.Set("X-Auth-Token", a.sessionToken)

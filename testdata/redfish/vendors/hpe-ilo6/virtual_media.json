@@ -1,0 +1,18 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1/VirtualMedia/2",
+  "@odata.type": "#VirtualMedia.v1_5_0.VirtualMedia",
+  "Id": "2",
+  "Name": "Virtual DVD",
+  "MediaTypes": ["CD", "DVD"],
+  "Inserted": false,
+  "Image": "",
+  "ConnectedVia": "NotConnected",
+  "Actions": {
+    "#VirtualMedia.InsertMedia": {
+      "target": "/redfish/v1/Managers/1/VirtualMedia/2/Actions/VirtualMedia.InsertMedia"
+    },
+    "#VirtualMedia.EjectMedia": {
+      "target": "/redfish/v1/Managers/1/VirtualMedia/2/Actions/VirtualMedia.EjectMedia"
+    }
+  }
+}

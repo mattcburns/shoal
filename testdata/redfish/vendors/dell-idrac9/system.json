@@ -1,0 +1,24 @@
+{
+  "@odata.id": "/redfish/v1/Systems/System.Embedded.1",
+  "@odata.type": "#ComputerSystem.v1_18_0.ComputerSystem",
+  "Id": "System.Embedded.1",
+  "Name": "System",
+  "Manufacturer": "Dell Inc.",
+  "Model": "PowerEdge R750",
+  "SerialNumber": "D9R7501",
+  "PowerState": "On",
+  "Boot": {
+    "BootSourceOverrideEnabled": "Disabled",
+    "BootSourceOverrideTarget": "None",
+    "BootSourceOverrideTarget@Redfish.AllowableValues": ["None", "Pxe", "Cd", "UsbCd", "Hdd", "BiosSetup"]
+  },
+  "Bios": { "@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios" },
+  "Storage": { "@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage" },
+  "EthernetInterfaces": { "@odata.id": "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces" },
+  "Actions": {
+    "#ComputerSystem.Reset": {
+      "target": "/redfish/v1/Systems/System.Embedded.1/Actions/ComputerSystem.Reset",
+      "ResetType@Redfish.AllowableValues": ["On", "ForceOff", "GracefulShutdown", "ForceRestart", "PowerCycle"]
+    }
+  }
+}

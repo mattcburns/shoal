@@ -1,0 +1,23 @@
+{
+  "@odata.id": "/redfish/v1/",
+  "@odata.type": "#ServiceRoot.v1_15_0.ServiceRoot",
+  "Id": "RootService",
+  "Name": "Supermicro X13 Root Service",
+  "RedfishVersion": "1.15.0",
+  "UUID": "00000000-0000-0000-0000-00000000a130",
+  "Systems": { "@odata.id": "/redfish/v1/Systems" },
+  "Managers": { "@odata.id": "/redfish/v1/Managers" },
+  "Chassis": { "@odata.id": "/redfish/v1/Chassis" },
+  "AccountService": { "@odata.id": "/redfish/v1/AccountService" },
+  "UpdateService": { "@odata.id": "/redfish/v1/UpdateService" },
+  "TaskService": { "@odata.id": "/redfish/v1/TaskService" },
+  "SessionService": { "@odata.id": "/redfish/v1/SessionService" },
+  "Links": {
+    "Sessions": { "@odata.id": "/redfish/v1/SessionService/Sessions" }
+  },
+  "Oem": {
+    "Supermicro": {
+      "ProductName": "X13"
+    }
+  }
+}
