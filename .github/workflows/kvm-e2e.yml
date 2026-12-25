@@ -78,6 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-kvm \
+            qemu-utils \
             libvirt-daemon-system \
             libvirt-clients \
             libvirt-dev \

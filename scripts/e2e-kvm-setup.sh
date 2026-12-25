@@ -242,8 +242,7 @@ EOF
 
   local bmc_url="http://127.0.0.1:${BMC_PORT}"
   local sys_id=""
-  local i
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     local resp
     resp="$(curl -fsS -u "${e2e_user}:${e2e_pass}" "${bmc_url}/redfish/v1/Systems" 2>/dev/null || true)"
     if [[ -n "$resp" ]]; then
