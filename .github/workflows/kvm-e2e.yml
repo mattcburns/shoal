@@ -101,7 +101,10 @@ jobs:
         run: CGO_ENABLED=0 go build -o /tmp/shoal-e2e-bin ./cmd/shoal
 
       - name: Start virtual BMC, SOL mux, and UEFI KVM node
-        run: sudo ./scripts/e2e-kvm-setup.sh setup /tmp/shoal-e2e.env
+        run: |
+          set -euo pipefail
+          sudo ./scripts/e2e-kvm-setup.sh setup /tmp/shoal-e2e.env
+          sudo chown "$(id -u):$(id -g)" /tmp/shoal-e2e.env
 
       - name: Run Tier 2 E2E suites (IPMI vbmc + KVM Redfish/SOL/MCP)
         env:
