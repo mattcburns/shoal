@@ -25,10 +25,81 @@ import (
 )
 
 var (
-	ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
-	ansiOSCRe = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	ansiESCRe = regexp.MustCompile(`\x1b[\x40-\x5f]`)
+	ansiCSIRe          = regexp.MustCompile(`\x1b\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
+	ansiOSCRe          = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	ansiESCRe          = regexp.MustCompile(`\x1b[\x40-\x5f]`)
+	destructiveShellRe = regexp.MustCompile("(?i)(?:^|[\\s;|&`(\"'/])(wipefs|sgdisk|blkdiscard|sfdisk|mkfs(?:\\.[a-z0-9]+)?|mke2fs|mkswap|shred)(?:$|[\\s;|&`)\"'])|of=/dev/")
 )
+
+func isDestructiveGuestExec(cmd string, args []string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(cmd)))
+	if strings.HasPrefix(base, "mkfs.") {
+		return true
+	}
+	switch base {
+	case "wipefs", "sgdisk", "blkdiscard", "sfdisk", "mkswap", "shred", "mke2fs", "mkfs":
+		return true
+	case "dd":
+		for _, a := range args {
+			if strings.Contains(strings.ToLower(a), "of=/dev/") {
+				return true
+			}
+		}
+		return false
+	case "parted", "fdisk":
+		return !isReadOnlyPartitionCmd(base, args)
+	case "nvme":
+		for _, a := range args {
+			switch strings.ToLower(strings.TrimSpace(a)) {
+			case "format", "sanitize", "delete-ns", "create-ns":
+				return true
+			}
+		}
+		return false
+	case "mdadm":
+		for _, a := range args {
+			t := strings.TrimSpace(a)
+			lt := strings.ToLower(t)
+			if t == "-C" || lt == "--zero-superblock" || lt == "--create" || lt == "--stop" {
+				return true
+			}
+		}
+		return false
+	case "sh", "bash", "ash", "dash":
+		return destructiveShellRe.MatchString(strings.Join(args, " "))
+	default:
+		return false
+	}
+}
+
+func isReadOnlyPartitionCmd(base string, args []string) bool {
+	hasList := false
+	for _, raw := range args {
+		a := strings.ToLower(strings.TrimSpace(raw))
+		if a == "" {
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			if a == "-l" || a == "--list" {
+				hasList = true
+				continue
+			}
+			if base == "parted" && (a == "-m" || a == "--machine" || a == "-s" || a == "--script") {
+				continue
+			}
+			return false
+		}
+		if base == "parted" && a == "print" {
+			hasList = true
+			continue
+		}
+		if strings.HasPrefix(a, "/dev/") {
+			continue
+		}
+		return false
+	}
+	return hasList
+}
 
 func StripANSI(s string) string {
 	s = ansiOSCRe.ReplaceAllString(s, "")
@@ -940,6 +1011,10 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 	if method == "stream_image" && !j.AllowDestructive {
 		k.mu.Unlock()
 		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.stream-image requires allow_destructive", ErrPolicyBlocked)
+	}
+	if method == "exec" && !j.AllowDestructive && isDestructiveGuestExec(req.Command, req.Args) {
+		k.mu.Unlock()
+		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.exec (%s) requires allow_destructive", ErrPolicyBlocked, strings.TrimSpace(req.Command))
 	}
 	if firmwareFlash {
 		j.FlashLock = true

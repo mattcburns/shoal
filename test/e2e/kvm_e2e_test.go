@@ -217,20 +217,28 @@ func copyArtifacts(t *testing.T, dataDir, dstDir string) {
 	})
 }
 
-func runShoal(t *testing.T, cfg e2eConfig, args ...string) (code int, stdout, stderr string) {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), cfg.shoalBin, args...)
+func runShoalCtx(ctx context.Context, cfg e2eConfig, args ...string) (code int, stdout, stderr string, err error) {
+	cmd := exec.CommandContext(ctx, cfg.shoalBin, args...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	err := cmd.Run()
+	err = cmd.Run()
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			return exitErr.ExitCode(), outBuf.String(), errBuf.String()
+			return exitErr.ExitCode(), outBuf.String(), errBuf.String(), nil
 		}
+		return -1, outBuf.String(), errBuf.String(), err
+	}
+	return 0, outBuf.String(), errBuf.String(), nil
+}
+
+func runShoal(t *testing.T, cfg e2eConfig, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	code, out, errOut, err := runShoalCtx(t.Context(), cfg, args...)
+	if err != nil {
 		t.Fatalf("exec shoal %v: %v", args, err)
 	}
-	return 0, outBuf.String(), errBuf.String()
+	return code, out, errOut
 }
 
 func postMCPTool(t *testing.T, p *shoalProc, name string, args map[string]any) (text string, isErr bool) {
@@ -471,7 +479,9 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		jobID := started.Job.ID
 		t.Cleanup(func() {
 			if t.Failed() {
-				_, _, _ = runShoal(t, cfg, "job", "cancel", "-api", daemon.apiURL, "-token", daemon.token, "-job", jobID, "-reason", "e2e cleanup")
+				cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_, _, _, _ = runShoalCtx(cctx, cfg, "job", "cancel", "-api", daemon.apiURL, "-token", daemon.token, "-job", jobID, "-reason", "e2e cleanup")
 			}
 		})
 
@@ -486,17 +496,26 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			t.Fatalf("expected media.first_byte_read & guest.ready events, code=%d err=%s out=%s", code, errOut, evOut)
 		}
 
-		if code, _, errOut = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token,
+		var lsblkOut string
+		if code, lsblkOut, errOut = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token,
 			"-job", jobID, "--", "lsblk", "-J"); code != 0 {
 			t.Fatalf("guest exec lsblk failed code=%d err=%s", code, errOut)
+		}
+		var lsblkResp struct {
+			Response struct {
+				Stdout string `json:"stdout"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(lsblkOut), &lsblkResp); err != nil || !strings.Contains(lsblkResp.Response.Stdout, `"ro": true`) {
+			t.Fatalf("expected ro: true in lsblk output, err=%v out=%s", err, lsblkOut)
 		}
 		if code, _, errOut = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token,
 			"-job", jobID, "--", "lspci", "-nn"); code != 0 {
 			t.Fatalf("guest exec lspci failed code=%d err=%s", code, errOut)
 		}
-		if code, _, _ = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token,
-			"-job", jobID, "--", "wipefs", "-a", "/dev/vda"); code != 3 {
-			t.Fatalf("expected exit 3 policy block on wipefs without allow-destructive, got %d", code)
+		if code, _, errOut = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token,
+			"-job", jobID, "--", "wipefs", "-a", "/dev/vda"); code != 3 || !strings.Contains(errOut, "policy_blocked") {
+			t.Fatalf("expected exit 3 policy_blocked on wipefs without allow-destructive, got code=%d err=%s", code, errOut)
 		}
 		if code, _, _ = runShoal(t, cfg, "job", "complete", "-api", daemon.apiURL, "-token", daemon.token,
 			"-job", jobID, "-summary", "premature"); code == 0 {
@@ -555,7 +574,9 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		jobID := started.Job.ID
 		t.Cleanup(func() {
 			if t.Failed() {
-				_, _, _ = runShoal(t, cfg, "job", "cancel", "-api", daemon.apiURL, "-token", daemon.token, "-job", jobID, "-reason", "e2e cleanup")
+				cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_, _, _, _ = runShoalCtx(cctx, cfg, "job", "cancel", "-api", daemon.apiURL, "-token", daemon.token, "-job", jobID, "-reason", "e2e cleanup")
 			}
 		})
 
