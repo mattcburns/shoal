@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func cmdDevice(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put> [flags]")
+		return 2
+	}
+	switch args[0] {
+	case "list":
+		fs := flag.NewFlagSet("device list", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/devices", nil)
+
+	case "get":
+		fs := flag.NewFlagSet("device get", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "device ID, serial, or name")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "error: -id is required")
+			return 2
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/devices/"+url.PathEscape(*id), nil)
+
+	case "upsert":
+		fs := flag.NewFlagSet("device upsert", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		name := fs.String("name", "", "device hostname or display name")
+		serial := fs.String("serial", "", "device serial number")
+		vendor := fs.String("vendor", "", "hardware vendor")
+		model := fs.String("model", "", "hardware model")
+		bmcIP := fs.String("bmc-ip", "", "BMC IP address or host")
+		credRef := fs.String("credential-ref", "", "optional secrets credential_ref handle")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPost, "/v1/devices", map[string]any{
+			"name":           *name,
+			"serial":         *serial,
+			"vendor":         *vendor,
+			"model":          *model,
+			"bmc_ip":         *bmcIP,
+			"credential_ref": *credRef,
+		})
+
+	case "delete":
+		fs := flag.NewFlagSet("device delete", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "device ID, serial, or name")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "error: -id is required")
+			return 2
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodDelete, "/v1/devices/"+url.PathEscape(*id), nil)
+
+	case "set-state":
+		fs := flag.NewFlagSet("device set-state", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "device ID, serial, or name")
+		state := fs.String("state", "", "lifecycle state (enroll|manageable|available|active|rescue|failed)")
+		maint := fs.String("maintenance", "", "optional maintenance_mode boolean (true|false)")
+		reason := fs.String("maintenance-reason", "", "optional maintenance reason")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "error: -id is required")
+			return 2
+		}
+		payload := map[string]any{}
+		if strings.TrimSpace(*state) != "" {
+			payload["state"] = strings.TrimSpace(*state)
+		}
+		if strings.TrimSpace(*maint) != "" {
+			b, err := strconv.ParseBool(strings.TrimSpace(*maint))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error: invalid -maintenance %q (want true or false)\n", *maint)
+				return 2
+			}
+			payload["maintenance_mode"] = b
+		}
+		if strings.TrimSpace(*reason) != "" {
+			payload["maintenance_reason"] = strings.TrimSpace(*reason)
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPatch, "/v1/devices/"+url.PathEscape(*id)+"/state", payload)
+
+	case "credentials-get":
+		fs := flag.NewFlagSet("device credentials-get", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "device ID, serial, or name")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "error: -id is required")
+			return 2
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/devices/"+url.PathEscape(*id)+"/credentials", nil)
+
+	case "credentials-put":
+		fs := flag.NewFlagSet("device credentials-put", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		id := fs.String("id", "", "device ID, serial, or name")
+		username := fs.String("username", "", "BMC username")
+		password := fs.String("password", "", "BMC password")
+		bmcIP := fs.String("bmc-ip", "", "optional BMC IP address")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "error: -id is required")
+			return 2
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPut, "/v1/devices/"+url.PathEscape(*id)+"/credentials", map[string]any{
+			"username": *username,
+			"password": *password,
+			"bmc_ip":   *bmcIP,
+		})
+
+	default:
+		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put> [flags]")
+		return 2
+	}
+}

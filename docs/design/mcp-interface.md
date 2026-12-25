@@ -60,6 +60,7 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
+- `shoal://guide` — Consolidated agent context guide from `GET /v1/guide` / `primitives.BuildGuide`.
 - `shoal://scripts/{id}` — Full `script.json` + companion templates.
 - `shoal://guidance/{id}` — Markdown hardware quirk or verified runbook.
 - `shoal://jobs/{id}/trace` — W3C distributed trace waterfall from the in-memory trace ring.

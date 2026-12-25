@@ -34,6 +34,12 @@ type Server struct {
 	scriptRunner *script.Runner
 	bundleStore  *bundle.Store
 	onDrain      func()
+	version      string
+}
+
+func (s *Server) WithVersion(v string) *Server {
+	s.version = v
+	return s
 }
 
 func (s *Server) WithDrainHook(fn func()) *Server {
@@ -71,10 +77,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.mux.HandleFunc("GET /v1/guide", s.handleGuide)
 	s.mux.HandleFunc("POST /v1/discover/ingest", s.handleDiscoverIngest)
 	s.mux.HandleFunc("POST /v1/discover/confirm", s.handleDiscoverConfirm)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)
 	s.mux.HandleFunc("POST /v1/devices", s.handleCreateDevice)
+	s.mux.HandleFunc("GET /v1/devices/{id}", s.handleGetDevice)
+	s.mux.HandleFunc("DELETE /v1/devices/{id}", s.handleDeleteDevice)
 	s.mux.HandleFunc("PATCH /v1/devices/{id}/state", s.handlePatchDeviceState)
 	s.mux.HandleFunc("GET /v1/devices/{id}/status", s.handleDeviceStatus)
 	s.mux.HandleFunc("GET /v1/devices/{id}/events", s.handleDeviceEvents)

@@ -32,7 +32,8 @@ This architecture separates **deterministic safety & transport mechanics** (enfo
 ### 2.1 Daemon State + Stateless CLI Architecture
 Long-lived physical I/O handles live inside `shoal serve`, while an AI agent or operator drives discrete stateless CLI commands (`shoal <group> <verb> -json`):
 - **Why a daemon is required:** A zero-copy `VirtualISO` must remain registered in RAM serving HTTP `206 Partial Content` `Range` reads to the BMC across minutes of UEFI/OS boot, and Serial-over-LAN (`SOL`) must continuously buffer UART output, answer `SHOAL_NACK` retransmits, and detect markers *between* CLI invocations.
-- **Self-Discovery:** Any agent can learn the entire surface offline or online with zero pre-loaded documentation:
+- **Self-Discovery:** Any agent can bootstrap full context in one command or inspect individual primitives offline or online with zero pre-loaded documentation:
+  - `shoal guide [-format markdown|json] [-json] [-offline|-online] [-sections <csv>] [-group <group>] [-device <id>] [-job <id>] [-include-body]` → Single-command AI agent context loader combining overview, workflow, safety invariants, exit codes, key `SHOAL_*` config, primitives, operator scripts, guidance memory, devices, active job summary, and runtime status (auto-falls back to embedded offline mode when `shoal serve` is unreachable unless `-online`, `-device`, or `-job` is passed).
   - `shoal primitives list [-group <group>]` → Full machine-readable catalog.
   - `shoal primitives describe <name>` → Exact flags, input/output schemas, capability requirements, and examples.
 - **Deterministic CLI Exit Codes:**
@@ -48,7 +49,7 @@ flowchart TB
     AGENT["AI Agent (e.g. Gemini CLI) or Operator<br/>Discrete `shoal <group> <verb> -json` calls"]
 
     subgraph CLI["Stateless CLI Client (`internal/cli/primitives_cmd.go`)"]
-        CMD["primitives · job · plan · events · redfish · blob · media · guest · console · verify · guidance"]
+        CMD["guide · primitives · job · plan · events · redfish · blob · media · guest · console · verify · guidance · script · bundle · device · secrets"]
     end
 
     AGENT <-->|"JSON stdout + exit codes 0..6"| CMD

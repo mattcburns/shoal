@@ -82,6 +82,74 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, d)
 }
 
+func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
+	if s.directory == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "device directory not configured",
+		})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		return
+	}
+	resolved, err := s.directory.ResolveDeviceID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, directory.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			return
+		}
+		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
+		return
+	}
+	dev, err := s.directory.GetDevice(r.Context(), resolved)
+	if err != nil {
+		if errors.Is(err, directory.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			return
+		}
+		writeUpstreamError(w, s.log, "get device", err, "device_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, dev)
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	if s.directory == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "device directory not configured",
+		})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		return
+	}
+	resolved, err := s.directory.ResolveDeviceID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, directory.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			return
+		}
+		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
+		return
+	}
+	if err := s.directory.DeleteDevice(r.Context(), resolved); err != nil {
+		if errors.Is(err, directory.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			return
+		}
+		writeUpstreamError(w, s.log, "delete device", err, "device_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"id":      resolved,
+	})
+}
+
 type patchDeviceStateRequest struct {
 	State             string `json:"state,omitempty"`
 	MaintenanceMode   *bool  `json:"maintenance_mode,omitempty"`

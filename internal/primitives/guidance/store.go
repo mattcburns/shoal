@@ -4,6 +4,7 @@ package guidance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -35,8 +36,10 @@ type Entry struct {
 }
 
 var (
-	slugRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
-	secretLeakRe = regexp.MustCompile(`(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----|authorization:\s*bearer\s+\S+|bmc_password\s*[:=]\s*\S+|password\s*[:=]\s*["']?[^\s"'{}]{4,})`)
+	ErrNotFound       = errors.New("guidance entry not found")
+	ErrBundleReadOnly = errors.New("cannot delete guidance entry provided by an immutable bundle")
+	slugRe            = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+	secretLeakRe      = regexp.MustCompile(`(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----|authorization:\s*bearer\s+\S+|bmc_password\s*[:=]\s*\S+|password\s*[:=]\s*["']?[^\s"'{}]{4,})`)
 )
 
 type feedbackOverride struct {
@@ -241,6 +244,43 @@ func (s *Store) Get(id string) (Entry, bool) {
 	merged := s.mergedLocked()
 	e, ok := merged[strings.ToLower(strings.TrimSpace(id))]
 	return e, ok
+}
+
+func (s *Store) Delete(id string) error {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !slugRe.MatchString(id) {
+		return fmt.Errorf("guidance: id %q must match %s", id, slugRe.String())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, isLocal := s.entries[id]
+	if !isLocal {
+		if _, inMerged := s.mergedLocked()[id]; inMerged {
+			return ErrBundleReadOnly
+		}
+		return ErrNotFound
+	}
+	delete(s.entries, id)
+	if _, hasFB := s.feedback[id]; hasFB {
+		delete(s.feedback, id)
+		_ = s.saveFeedbackLocked()
+	}
+	if s.dir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return fmt.Errorf("guidance: open root %s: %w", s.dir, err)
+	}
+	defer func() { _ = root.Close() }()
+	sub := "quirks"
+	if e.Kind == KindRunbook {
+		sub = "runbooks"
+	}
+	if err := root.Remove(sub + "/" + id + ".md"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("guidance: remove %s: %w", id, err)
+	}
+	return nil
 }
 
 func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {

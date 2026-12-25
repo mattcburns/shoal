@@ -53,6 +53,8 @@ func Run(args []string) int {
 		return cmdDiscover(args[1:])
 	case "observe":
 		return cmdObserve(args[1:])
+	case "guide":
+		return cmdGuide(args[1:])
 	case "primitives":
 		return cmdPrimitives(args[1:])
 	case "job":
@@ -79,6 +81,8 @@ func Run(args []string) int {
 		return cmdScript(args[1:])
 	case "bundle":
 		return cmdBundle(args[1:])
+	case "device":
+		return cmdDevice(args[1:])
 	case "secrets":
 		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
@@ -104,22 +108,25 @@ Commands:
   observe    Monitoring: status | poll | ocr | power
 
 Primitives Kernel (CLI -> shoal serve):
+  guide      Single-command AI agent context loader (online + offline fallback)
   primitives Self-discovery: list | describe <name>
-  job        Device lease & receipt: start | status | list | complete | cancel
+  job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task
-  blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose
+  redfish    Authenticated BMC access: map | request | wait-task | rotate-password
+  blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
   guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
-  guidance   In-context memory: match | search | get | save | feedback
+  guidance   In-context memory: match | search | get | save | feedback | delete
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
+  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put
   secrets    Encrypted local secrets maintenance: rekey
 
 Examples:
+  shoal guide
   shoal serve -addr :8088 -iso-dir ./isos
   shoal discover probe -bmc-url https://192.168.1.100 -bmc-user root -bmc-pass …
   shoal observe poll -device-id node-1 -bmc-url https://192.168.1.100
@@ -152,7 +159,7 @@ func cmdServe(args []string) int {
 	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 
-	srvAPI := api.New(cfg, log)
+	srvAPI := api.New(cfg, log).WithVersion(Version)
 	if cfg.PprofEnabled {
 		srvAPI.WithPprof()
 		log.Warn("pprof debug endpoints enabled at /debug/pprof/")

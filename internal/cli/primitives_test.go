@@ -36,6 +36,21 @@ func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	os.Stdout = wOut
 	os.Stderr = wErr
 
+	outCh := make(chan string, 1)
+	errCh := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rOut)
+		_ = rOut.Close()
+		outCh <- buf.String()
+	}()
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rErr)
+		_ = rErr.Close()
+		errCh <- buf.String()
+	}()
+
 	code = cli.Run(args)
 
 	_ = wOut.Close()
@@ -43,12 +58,7 @@ func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	os.Stdout = origOut
 	os.Stderr = origErr
 
-	var outBuf, errBuf bytes.Buffer
-	_, _ = io.Copy(&outBuf, rOut)
-	_, _ = io.Copy(&errBuf, rErr)
-	_ = rOut.Close()
-	_ = rErr.Close()
-	return code, outBuf.String(), errBuf.String()
+	return code, <-outCh, <-errCh
 }
 
 func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {

@@ -78,6 +78,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("GET /v1/agent/guidance", s.handleAgentGuidanceSearch)
 	s.mux.HandleFunc("GET /v1/agent/guidance/{id}", s.handleAgentGuidanceGet)
 	s.mux.HandleFunc("POST /v1/agent/guidance", s.handleAgentGuidanceSave)
+	s.mux.HandleFunc("DELETE /v1/agent/guidance/{id}", s.handleAgentGuidanceDelete)
 	s.mux.HandleFunc("POST /v1/agent/guidance/{id}/feedback", s.handleAgentGuidanceFeedback)
 }
 
@@ -1041,5 +1042,28 @@ func (s *Server) handleAgentGuidanceFeedback(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entry":      updated,
 		"latest_seq": k.Events().LatestSeq(),
+	})
+}
+
+func (s *Server) handleAgentGuidanceDelete(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	id := r.PathValue("id")
+	if err := k.Guidance().Delete(id); err != nil {
+		switch {
+		case errors.Is(err, guidance.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
+		case errors.Is(err, guidance.ErrBundleReadOnly):
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "conflict"})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"id":      strings.ToLower(strings.TrimSpace(id)),
 	})
 }

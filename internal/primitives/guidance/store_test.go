@@ -2,7 +2,10 @@
 
 package guidance
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestGuidanceSaveMatchFeedbackAndSecretGuard(t *testing.T) {
 	dir := t.TempDir()
@@ -54,5 +57,41 @@ func TestGuidanceSaveMatchFeedbackAndSecretGuard(t *testing.T) {
 	}
 	if got := st2.Match([]string{"vendor:dell"}, "boot", 5); len(got) != 0 {
 		t.Fatalf("expected outdated entry excluded from Match, got %+v", got)
+	}
+}
+
+func TestStoreDelete(t *testing.T) {
+	dir := t.TempDir()
+	st, err := New(dir)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := st.Save(Entry{
+		ID:   "local-quirk",
+		Kind: KindQuirk,
+		Tags: []string{"vendor:dell"},
+		Body: "local quirk body",
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := st.Feedback("local-quirk", "job-1", "helped", ""); err != nil {
+		t.Fatalf("Feedback: %v", err)
+	}
+	st.SetOverlay(func() map[string]Entry {
+		return map[string]Entry{
+			"bundle-quirk": {ID: "bundle-quirk", Kind: KindQuirk, Body: "from bundle"},
+		}
+	})
+	if err := st.Delete("local-quirk"); err != nil {
+		t.Fatalf("Delete local: %v", err)
+	}
+	if _, ok := st.Get("local-quirk"); ok {
+		t.Fatalf("expected local-quirk deleted")
+	}
+	if err := st.Delete("missing-quirk"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	if err := st.Delete("bundle-quirk"); !errors.Is(err, ErrBundleReadOnly) {
+		t.Fatalf("expected ErrBundleReadOnly, got %v", err)
 	}
 }

@@ -4,6 +4,23 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 
 ---
 
+## Development Directives
+
+1. **Full-Surface Parity (API, CLI, `shoal guide`, MCP & Docs):**
+   - Every new or changed capability must be:
+     - Implemented in the HTTP JSON API (`/v1/*` in `internal/api/`).
+     - Exposed in the CLI (`internal/cli/`, including `printUsage` in `internal/cli/cli.go`) with structured `-json` output and deterministic exit codes.
+     - Updated in **`shoal guide` / `GET /v1/guide`** (`internal/primitives/guide.go`, `internal/api/guide.go`, `internal/cli/guide_cmd.go`) and **`primitives.Catalog()`** in `internal/primitives/spec.go` (backing `GET /v1/primitives[/{name}]`, `shoal primitives list | describe`, and `shoal guide`) whenever features, flags, config vars, workflows, safety rules, or runtime fields change. Use `shoal guidance` to record operational hardware/OS quirks and verified runbooks when a feature introduces new hardware or OS workflows.
+     - Exposed in the MCP server (`POST /mcp` and `shoal mcp` once `docs/design/mcp-interface.md` is implemented).
+     - Documented in `docs/api.md`, `docs/primitives-kernel.md`, `README.md` (including `SHOAL_*` env vars), `AGENTS.md`, and relevant `docs/design/*.md` files.
+2. **Composable Primitives & Configurability Over Hardcoded Paths:**
+   - Decompose features into explicit configuration options (`SHOAL_*` environment variables, CLI flags, and structured API request fields) and discrete, orthogonal, individually invocable actions/tools rather than monolithic workflows or hardcoded paths/assumptions.
+   - Higher-level automations (such as Operator Scripts in `internal/primitives/script/seeds/`) must compose those atomic primitives and keep paths, targets, timeouts, and parameters configurable so operators and agents can script, override, and debug steps dynamically without modifying Go code or relying on hardcoded paths.
+3. **Complete Action & Lifecycle Coverage (e.g., Full CRUD):**
+   - Whenever a feature manages a resource or domain entity, expose all expected standard operations (such as create, read/get, list, update, delete/remove — plus validate/filter/describe where applicable) consistently across the API, CLI, `shoal guide` / `primitives.Catalog()`, MCP, and docs so operators and agents can script and debug full lifecycles dynamically without missing verbs or workarounds.
+
+---
+
 ## Architecture Map
 
 - `cmd/shoal/` — Main single binary (`shoal serve`, CLI subcommands).
@@ -20,7 +37,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 - `internal/core/` — Optional AI provider clients (`ai/`: Ollama / OpenAI-compatible), `fewshot`, `ocr`, and `reconcile`.
 - `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `tlsutil` (PQC-aware TLS + handshake telemetry), `validate`.
 - `prompts/` — Embedded AI prompts, few-shot seeds, and JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
-- `scripts/repoaudit/` — Zero-dependency AST, SPDX, `go.mod`, crypto/PQC, and Windows-filename CI gate.
+- `scripts/repoaudit/` — Zero-dependency AST, SPDX, `go.mod`, crypto/PQC, Windows-filename, surface-parity (API/CLI/`shoal guide`/docs/`SHOAL_*`), and CRUD CI gate.
 - `live-image/` — `shoal-live` ISO build assets.
 - `packaging/` & `scripts/install.sh` — `systemd` unit (`shoal.service`), environment template, and release installer script.
 - `lab/ansible/` — Local KVM + `sushy-tools` + `otel-lgtm` test lab.
