@@ -55,6 +55,8 @@ func Run(args []string) int {
 		return cmdObserve(args[1:])
 	case "guide":
 		return cmdGuide(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "primitives":
 		return cmdPrimitives(args[1:])
 	case "job":
@@ -109,6 +111,7 @@ Commands:
 
 Primitives Kernel (CLI -> shoal serve):
   guide      Single-command AI agent context loader (online + offline fallback)
+  mcp        Stdio-to-HTTP MCP bridge for local MCP clients (forwards to POST /mcp)
   primitives Self-discovery: list | describe <name>
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history

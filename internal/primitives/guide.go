@@ -174,6 +174,7 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 	return []ConfigEnvSpec{
 		{Name: "SHOAL_API_URL", Default: "http://localhost:8088", Purpose: "Base URL for shoal CLI commands talking to shoal serve"},
 		{Name: "SHOAL_API_TOKEN", Purpose: "Bearer token for /v1/* API authentication"},
+		{Name: "SHOAL_MCP_ENABLED", Default: "true", Purpose: "Enable Streamable HTTP MCP endpoint at POST /mcp"},
 		{Name: "SHOAL_HTTP_ADDR", Default: ":8088", Purpose: "Listen address for shoal serve"},
 		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for jobs, events, blobs, devices, scripts, bundles, knowledge, and secrets"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},

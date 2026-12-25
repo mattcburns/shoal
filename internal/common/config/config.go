@@ -78,6 +78,7 @@ type Config struct {
 	OTLPEndpoint              string
 	TraceRingSize             int
 	PprofEnabled              bool
+	MCPDisabled               bool
 	PollIdleInterval          time.Duration
 	PollWatchInterval         time.Duration
 	EventRetentionDays        int
@@ -185,6 +186,13 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_PPROF_ENABLED: %w", err)
 		}
 		c.PprofEnabled = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_MCP_ENABLED")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_MCP_ENABLED: %w", err)
+		}
+		c.MCPDisabled = !b
 	}
 	drain, err := envDuration("SHOAL_DRAIN_TIMEOUT", 30*time.Minute)
 	if err != nil {

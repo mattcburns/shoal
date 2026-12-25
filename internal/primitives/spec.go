@@ -758,6 +758,22 @@ func Catalog() []PrimitiveSpec {
 			HTTPPath:   "/v1/admin/drain",
 			Summary:    "Enter graceful drain mode, rejecting new job leases while allowing active jobs and VirtualISO streams to finish.",
 		},
+		{
+			Name:       "mcp.endpoint",
+			Group:      "mcp",
+			CLI:        "shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]",
+			HTTPMethod: "POST",
+			HTTPPath:   "/mcp",
+			Summary:    "Pure-Go Streamable HTTP MCP endpoint (16 curated tools + 5 on-demand resources) with shoal mcp stdio bridge.",
+			Flags: []FlagSpec{
+				{Name: "-api", Type: "string", Description: "Shoal daemon base URL (or SHOAL_API_URL)"},
+				{Name: "-token", Type: "string", Description: "API Bearer token (or SHOAL_API_TOKEN)"},
+				{Name: "-timeout", Type: "duration", Description: "Per-request HTTP timeout (default 5m)"},
+			},
+			Examples: []string{
+				`shoal mcp -api http://localhost:8088`,
+			},
+		},
 	}
 	for i := range specs {
 		specs[i].ExitCodes = stdExitCodes

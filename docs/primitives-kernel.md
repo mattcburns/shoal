@@ -49,7 +49,7 @@ flowchart TB
     AGENT["AI Agent (e.g. Gemini CLI) or Operator<br/>Discrete `shoal <group> <verb> -json` calls"]
 
     subgraph CLI["Stateless CLI Client (`internal/cli/primitives_cmd.go`)"]
-        CMD["guide · primitives · job · plan · events · redfish · blob · media · guest · console · verify · guidance · script · bundle · device · secrets"]
+        CMD["guide · mcp · primitives · job · plan · events · redfish · blob · media · guest · console · verify · guidance · script · bundle · device · secrets"]
     end
 
     AGENT <-->|"JSON stdout + exit codes 0..6"| CMD

@@ -11,7 +11,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
      - Implemented in the HTTP JSON API (`/v1/*` in `internal/api/`).
      - Exposed in the CLI (`internal/cli/`, including `printUsage` in `internal/cli/cli.go`) with structured `-json` output and deterministic exit codes.
      - Updated in **`shoal guide` / `GET /v1/guide`** (`internal/primitives/guide.go`, `internal/api/guide.go`, `internal/cli/guide_cmd.go`) and **`primitives.Catalog()`** in `internal/primitives/spec.go` (backing `GET /v1/primitives[/{name}]`, `shoal primitives list | describe`, and `shoal guide`) whenever features, flags, config vars, workflows, safety rules, or runtime fields change. Use `shoal guidance` to record operational hardware/OS quirks and verified runbooks when a feature introduces new hardware or OS workflows.
-     - Exposed in the MCP server (`POST /mcp` and `shoal mcp` once `docs/design/mcp-interface.md` is implemented).
+     - Exposed in the MCP server (`POST /mcp` in `internal/api/mcp.go` / `mcp_tools.go` and `shoal mcp` in `internal/cli/mcp_cmd.go`).
      - Documented in `docs/api.md`, `docs/primitives-kernel.md`, `README.md` (including `SHOAL_*` env vars), `AGENTS.md`, and relevant `docs/design/*.md` files.
 2. **Composable Primitives & Configurability Over Hardcoded Paths:**
    - Decompose features into explicit configuration options (`SHOAL_*` environment variables, CLI flags, and structured API request fields) and discrete, orthogonal, individually invocable actions/tools rather than monolithic workflows or hardcoded paths/assumptions.
@@ -111,7 +111,6 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
   - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `rotate-password`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` helper primitive remains a future addition).
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, and daily event/telemetry JSONL retention pruning.
-- **Proposed (Next Up):**
-  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (~16 curated tools + resources) and `shoal mcp` stdio bridge.
+  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 curated tools + 5 on-demand resources) and `shoal mcp` stdio bridge.
 - **Exploratory / Longer-Horizon (Lower Priority):**
   - `inband-http-transport.md` — Optional BYO-iPXE + in-band HTTPS `shoal-guestd` transport. Do not over-complicate near-term work for this; just respect its lightweight guardrails.
