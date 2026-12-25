@@ -226,7 +226,7 @@ func (f *TestBMC) handleRAKP3(addr *net.UDPAddr, p []byte, peer *fakePeer) {
 		return
 	}
 	tag := p[0]
-	icv := fakeICV(peer.suite, peer.keys.sik, peer.rm, peer.sidc, peer.guid)
+	icv := fakeICV(peer.suite, peer.keys.sik, peer.rc, peer.sidm, peer.guid)
 	resp := make([]byte, 0, 8+len(icv))
 	resp = append(resp, tag, 0x00, 0x00, 0x00)
 	resp = append(resp, le32(peer.sidc)...)
@@ -324,10 +324,10 @@ func fakeDerive(suite cipherSuite, password string, rc, rm []byte, role, ulen by
 	}
 }
 
-func fakeICV(suite cipherSuite, sik, rm []byte, sidc uint32, guid []byte) []byte {
+func fakeICV(suite cipherSuite, sik, rc []byte, sidm uint32, guid []byte) []byte {
 	var in []byte
-	in = append(in, rm...)
-	in = append(in, le32(sidc)...)
+	in = append(in, rc...)
+	in = append(in, le32(sidm)...)
 	in = append(in, guid...)
 	sum := fakeHMAC(suite, sik, in)
 	n := 12

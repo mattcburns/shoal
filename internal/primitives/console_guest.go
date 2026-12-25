@@ -129,19 +129,20 @@ type jobSOLSession struct {
 	deviceID string
 	rawFile  *os.File
 
-	mu           sync.Mutex
-	trans        sol.Transport
-	cancel       context.CancelFunc
-	connected    bool
-	cleanBytes   []byte
-	lines        []string
-	lastActivity time.Time
-	guestReady   bool
-	guestHello   agent.GuestHello
-	pendingRPCs  map[string]*pendingGuestRPC
-	rpcMu        sync.Mutex
-	notify       chan struct{}
-	linePace     time.Duration
+	mu              sync.Mutex
+	trans           sol.Transport
+	cancel          context.CancelFunc
+	connected       bool
+	cleanBytes      []byte
+	lines           []string
+	lastActivity    time.Time
+	guestReady      bool
+	guestMarkerSeen bool
+	guestHello      agent.GuestHello
+	pendingRPCs     map[string]*pendingGuestRPC
+	rpcMu           sync.Mutex
+	notify          chan struct{}
+	linePace        time.Duration
 }
 
 const maxRAMConsoleBytes = 512 << 10
@@ -221,6 +222,10 @@ func (k *Kernel) ingestSOLLine(runCtx context.Context, sess *jobSOLSession, rawL
 
 	sess.mu.Lock()
 	sess.lastActivity = now
+	if isMarker {
+		sess.guestMarkerSeen = true
+		sess.broadcastLocked()
+	}
 	if sess.rawFile != nil {
 		_, _ = sess.rawFile.WriteString(rawLine + "\n")
 	}
@@ -883,6 +888,7 @@ func (k *Kernel) waitForGuestReady(ctx context.Context, sess *jobSOLSession, j A
 			return h, nil
 		}
 		conn := sess.connected
+		markerSeen := sess.guestMarkerSeen
 		ch := sess.notify
 		sess.mu.Unlock()
 
@@ -896,6 +902,9 @@ func (k *Kernel) waitForGuestReady(ctx context.Context, sess *jobSOLSession, j A
 		case <-ctx.Done():
 			return agent.GuestHello{}, fmt.Errorf("%w: timed out waiting for shoal-guestd GUEST_READY over SOL", ErrTimeout)
 		case <-pingTicker.C:
+			if !markerSeen {
+				continue
+			}
 			pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			if resp, err := k.sendGuestRPCOnSession(pctx, sess, agent.GuestRPCRequest{Method: "ping"}); err == nil && resp.OK && resp.Hello != nil {
 				cancel()

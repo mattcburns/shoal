@@ -288,7 +288,8 @@ cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
 CMDLINE="console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 quiet"
 
 cat > "$WORK/grub.cfg" <<EOF
-set timeout=1
+set timeout_style=hidden
+set timeout=0
 set default=0
 menuentry "Shoal Live Agent (${FLAVOR})" {
     search --no-floppy --file --set=root /boot/vmlinuz

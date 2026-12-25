@@ -469,6 +469,11 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			t.Fatalf("decode job start: err=%v out=%s", err, out)
 		}
 		jobID := started.Job.ID
+		t.Cleanup(func() {
+			if t.Failed() {
+				_, _, _ = runShoal(t, cfg, "job", "cancel", "-api", daemon.apiURL, "-token", daemon.token, "-job", jobID, "-reason", "e2e cleanup")
+			}
+		})
 
 		code, out, errOut = runShoal(t, cfg, "guest", "boot-live", "-api", daemon.apiURL, "-token", daemon.token,
 			"-job", jobID, "-serial-target", cfg.serialTarget, "-timeout", "4m")
@@ -548,6 +553,11 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			t.Fatalf("decode MCP job_start: err=%v txt=%s", err, txt)
 		}
 		jobID := started.Job.ID
+		t.Cleanup(func() {
+			if t.Failed() {
+				_, _, _ = runShoal(t, cfg, "job", "cancel", "-api", daemon.apiURL, "-token", daemon.token, "-job", jobID, "-reason", "e2e cleanup")
+			}
+		})
 
 		gzData := buildMiniGPTGzip(t)
 		txt, isErr = postMCPTool(t, daemon, "blob_stage", map[string]any{

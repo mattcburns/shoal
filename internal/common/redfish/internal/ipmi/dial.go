@@ -341,7 +341,7 @@ func (s *sess) rakpAuth(ctx context.Context) error {
 	if p[1] != 0 {
 		return fmt.Errorf("ipmi: rakp4 status=0x%02x", p[1])
 	}
-	if !macEqual(p[8:8+icvN], s.keys.icv(rm, s.sidc, guid)) {
+	if !macEqual(p[8:8+icvN], s.keys.icv(rc, s.sidm, guid)) {
 		return fmt.Errorf("ipmi: rakp4 icv mismatch")
 	}
 

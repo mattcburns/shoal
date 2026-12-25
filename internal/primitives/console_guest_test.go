@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,5 +154,84 @@ func TestKernelGuestBootLiveExecStreamPutGetAndConsoleExpect(t *testing.T) {
 	expRes, err := kern.ConsoleExpect(ctx, jobID, []string{`exp-node-01 login:`}, []string{`Kernel panic`}, time.Second, "")
 	if err != nil || !expRes.Matched {
 		t.Fatalf("ConsoleExpect failed: %+v err=%v", expRes, err)
+	}
+}
+
+func TestWaitForGuestReadyDoesNotTransmitDuringBoot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	guestInR, hostW := io.Pipe()
+	hostR, guestOutW := io.Pipe()
+	defer func() {
+		_ = hostW.Close()
+		_ = guestOutW.Close()
+		_ = guestInR.Close()
+		_ = hostR.Close()
+	}()
+
+	var written atomic.Int64
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := guestInR.Read(buf)
+			if n > 0 {
+				written.Add(int64(n))
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	evStore := eventlog.NewMemoryStore(64)
+	blobs, _ := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	kern, err := NewKernel(KernelOptions{
+		JobsDir:     t.TempDir(),
+		Events:      evStore,
+		Blobs:       blobs,
+		VirtualISOs: newTestVisoReg(),
+		NewBMC:      func(redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
+		NewSOLTransport: func(models.WatchSession) sol.Transport {
+			return sol.NewDuplexTransport(hostR, hostW)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewKernel: %v", err)
+	}
+
+	startRes, err := kern.StartJob(ctx, StartJobInput{
+		DeviceID:        "node-grub-1",
+		BMCEndpoint:     "https://10.0.0.88",
+		Intent:          "boot without interrupting grub",
+		AllowDisruptive: true,
+	})
+	if err != nil {
+		t.Fatalf("StartJob: %v", err)
+	}
+	jobID := startRes.Job.ID
+	defer func() { _, _ = kern.CancelJob(context.Background(), jobID, "test complete") }()
+
+	sess, err := kern.ensureSOLSession(ctx, startRes.Job, "")
+	if err != nil {
+		t.Fatalf("ensureSOLSession: %v", err)
+	}
+
+	go func() {
+		_, _ = io.WriteString(guestOutW, "Welcome to GRUB!\r\nGNU GRUB version 2.06\r\n")
+		time.Sleep(3300 * time.Millisecond)
+		em := agent.NewEmitter(guestOutW)
+		_ = em.EmitStructured("GUEST_READY", 100, "OK", base64.StdEncoding.EncodeToString([]byte(`{"os":"linux","arch":"amd64"}`)))
+	}()
+
+	hello, err := kern.waitForGuestReady(ctx, sess, startRes.Job, "")
+	if err != nil {
+		t.Fatalf("waitForGuestReady: %v", err)
+	}
+	if hello.OS != "linux" {
+		t.Fatalf("unexpected hello: %+v", hello)
+	}
+	if got := written.Load(); got != 0 {
+		t.Fatalf("expected 0 bytes written to SOL before first SHOAL marker, got %d", got)
 	}
 }
