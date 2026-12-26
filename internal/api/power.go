@@ -45,6 +45,9 @@ func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
+		return
+	}
 	var req DevicePowerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})

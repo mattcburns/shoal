@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
@@ -30,6 +31,11 @@ type mcpToolSpec struct {
 
 func mcpToolCatalog() []mcpToolSpec {
 	return []mcpToolSpec{
+		{
+			Name:        "whoami",
+			Description: "Return the authenticated principal identity, roles, device-label scopes, permissions, and capability ceilings.",
+			InputSchema: objSchema(map[string]any{}, nil),
+		},
 		{
 			Name:        "device_list",
 			Description: "List known bare-metal servers (id, vendor, model, lifecycle_state, maintenance_mode, cleanup_pending) without exposing credentials.",
@@ -282,8 +288,42 @@ func parseToolDuration(raw string, def time.Duration) time.Duration {
 	return def
 }
 
-func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawMessage) (res any, found bool, err error) {
+func mcpToolPermission(name string) string {
 	switch name {
+	case "whoami":
+		return ""
+	case "device_list":
+		return auth.PermDeviceRead
+	case "device_set_state":
+		return auth.PermDeviceWrite
+	case "script_list":
+		return auth.PermScriptRead
+	case "script_run":
+		return auth.PermScriptRun
+	case "job_start":
+		return auth.PermJobStart
+	case "job_status", "redfish_map":
+		return auth.PermJobRead
+	case "events_wait":
+		return auth.PermEventRead
+	default:
+		return auth.PermJobManage
+	}
+}
+
+func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawMessage) (res any, found bool, err error) {
+	if perm := mcpToolPermission(name); perm != "" {
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(perm) {
+			return nil, true, fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, perm)
+		}
+	}
+	switch name {
+	case "whoami":
+		p, ok := auth.PrincipalFromContext(ctx)
+		if !ok {
+			return nil, true, fmt.Errorf("%w: unauthorized", primitives.ErrPolicyBlocked)
+		}
+		return p, true, nil
 	case "device_list":
 		res, err = s.mcpDeviceList(ctx, rawArgs)
 	case "device_set_state":
@@ -343,17 +383,24 @@ func (s *Server) mcpDeviceList(ctx context.Context, raw json.RawMessage) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.MatchesDevice(d.Labels) {
+			return nil, fmt.Errorf("%w: device %q is outside principal scope", primitives.ErrPolicyBlocked, d.ID)
+		}
 		return map[string]any{"devices": []primitives.GuideDeviceSummary{toGuideDeviceSummary(d)}}, nil
 	}
 	all, err := s.directory.ListDevices(ctx)
 	if err != nil {
 		return nil, err
 	}
+	p, hasPrincipal := auth.PrincipalFromContext(ctx)
 	slices.SortFunc(all, func(a, b models.DeviceIdentity) int {
 		return cmp.Compare(a.ID, b.ID)
 	})
 	out := make([]primitives.GuideDeviceSummary, 0, len(all))
 	for _, d := range all {
+		if hasPrincipal && !p.MatchesDevice(d.Labels) {
+			continue
+		}
 		out = append(out, toGuideDeviceSummary(d))
 	}
 	return map[string]any{"devices": out}, nil
@@ -386,6 +433,9 @@ func (s *Server) mcpDeviceSetState(ctx context.Context, raw json.RawMessage) (an
 	dev, err := s.directory.GetDevice(ctx, resolved)
 	if err != nil {
 		return nil, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.MatchesDevice(dev.Labels) {
+		return nil, fmt.Errorf("%w: device %q is outside principal scope", primitives.ErrPolicyBlocked, dev.ID)
 	}
 	if st := strings.TrimSpace(args.State); st != "" {
 		ls := models.LifecycleState(strings.ToLower(st))

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/api"
+	"github.com/mattcburns/shoal/internal/common/audit"
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
@@ -84,6 +86,10 @@ func Run(args []string) int {
 		return cmdVendor(args[1:])
 	case "device":
 		return cmdDevice(args[1:])
+	case "auth":
+		return cmdAuth(args[1:])
+	case "audit":
+		return cmdAudit(args[1:])
 	case "secrets":
 		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
@@ -126,6 +132,8 @@ Primitives Kernel (CLI -> shoal serve):
   bundle     Unextracted content bundles: list | export | import | sync | remove
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
   device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put
+  auth       Access control & RBAC: whoami | key | role | oidc-mapping
+  audit      Security audit log: query
   secrets    Encrypted local secrets maintenance: rekey
 
 Examples:
@@ -183,6 +191,50 @@ func cmdServe(args []string) int {
 		vendorReg = profiles.DefaultRegistry()
 	}
 	srvAPI.WithVendors(vendorReg)
+	authStore, aErr := openAuthStore(cfg)
+	if aErr != nil {
+		log.Error("auth store unavailable", "err", aErr.Error())
+		return 1
+	}
+	var oidcVerifier *auth.OIDCVerifier
+	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
+		ov, oErr := auth.NewOIDCVerifier(auth.OIDCConfig{
+			Issuer:     cfg.OIDCIssuer,
+			Audience:   cfg.OIDCAudience,
+			JWKSURL:    cfg.OIDCJWKSURL,
+			RolesClaim: cfg.OIDCRolesClaim,
+			ScopeClaim: cfg.OIDCScopeClaim,
+			CAFile:     cfg.OIDCCAFile,
+			TLSPQCMode: cfg.TLSPQCMode,
+		})
+		if oErr != nil {
+			log.Error("OIDC verifier configuration invalid", "err", oErr.Error())
+			return 1
+		}
+		oidcVerifier = ov
+		log.Info("OIDC JWT bearer verification enabled", "issuer", cfg.OIDCIssuer, "audience", cfg.OIDCAudience)
+	}
+	authenticator := auth.NewAuthenticator(auth.Config{
+		StaticAPIToken: cfg.APIToken,
+		AuthRequired:   cfg.AuthRequired,
+		Store:          authStore,
+		OIDC:           oidcVerifier,
+	})
+	srvAPI.WithAuth(authStore, authenticator)
+	if !authenticator.AuthActive() {
+		log.Warn("authentication is disabled (no SHOAL_API_TOKEN, API keys, or OIDC issuer configured); running in anonymous local dev mode")
+	} else if cfg.AuthRequired && cfg.APIToken == "" && oidcVerifier == nil && !authStore.HasKeys() {
+		log.Warn("SHOAL_AUTH_REQUIRED=true with no configured auth sources; all /v1/* and /mcp requests will fail closed with 401")
+	}
+	var auditStore audit.Store
+	if audFS, audErr := openAuditStore(cfg, log); audErr != nil {
+		log.Warn("audit file store unavailable; falling back to memory", "err", audErr.Error())
+		auditStore = audit.NewMemoryStore(4096)
+	} else {
+		auditStore = audFS
+	}
+	defer func() { _ = auditStore.Close() }()
+	srvAPI.WithAudit(auditStore)
 	credsSvc := deviceCreds{secrets: secretBackend, dir: dirStore}
 	srvAPI.WithDeviceCredentials(credsSvc)
 	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC, vendorProfiles: vendorReg})
@@ -364,8 +416,8 @@ func cmdServe(args []string) int {
 		httpSrv.TLSConfig = tlsCfg
 	}
 
-	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 {
-		go runRetentionPruner(ctx, log, evStore, telemStore, primKernel, cfg)
+	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
+		go runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
 	}
 
 	errCh := make(chan error, 1)
@@ -499,7 +551,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 	}
 }
 
-func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.Store, telemStore telemetry.Store, kern *primitives.Kernel, cfg config.Config) {
+func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.Store, telemStore telemetry.Store, auditStore audit.Store, kern *primitives.Kernel, cfg config.Config) {
 	pruneOnce := func() {
 		now := time.Now().UTC()
 		if evFS, ok := evStore.(*eventlog.SegmentedFileStore); ok && cfg.EventRetentionDays > 0 {
@@ -526,6 +578,14 @@ func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.
 				log.Warn("telemetry retention prune failed", "err", err.Error())
 			} else if dropped > 0 {
 				log.Info("pruned expired telemetry samples", "count", dropped, "retention_days", cfg.TelemetryRetentionDays)
+			}
+		}
+		if auditStore != nil && cfg.AuditRetentionDays > 0 {
+			cutoff := now.AddDate(0, 0, -cfg.AuditRetentionDays)
+			if pruned, err := auditStore.PruneOlderThan(cutoff); err != nil {
+				log.Warn("audit retention prune failed", "err", err.Error())
+			} else if pruned > 0 {
+				log.Info("pruned expired audit segments", "count", pruned, "retention_days", cfg.AuditRetentionDays)
 			}
 		}
 	}

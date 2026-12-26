@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -100,7 +101,7 @@ func (f *FileStore) ListDevices(_ context.Context) ([]models.DeviceIdentity, err
 	defer f.mu.RUnlock()
 	out := make([]models.DeviceIdentity, 0, len(f.devices))
 	for _, d := range f.devices {
-		out = append(out, d)
+		out = append(out, cloneDevice(d))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -114,7 +115,7 @@ func (f *FileStore) GetDevice(_ context.Context, id string) (models.DeviceIdenti
 	if !ok {
 		return models.DeviceIdentity{}, fmt.Errorf("directory: get %q: %w", id, ErrNotFound)
 	}
-	return d, nil
+	return cloneDevice(d), nil
 }
 
 func (f *FileStore) UpsertDevice(_ context.Context, d models.DeviceIdentity) (string, error) {
@@ -136,6 +137,7 @@ func (f *FileStore) UpsertDevice(_ context.Context, d models.DeviceIdentity) (st
 		}
 	}
 	d.ID = id
+	d = cloneDevice(d)
 
 	prev, existed := f.devices[id]
 	f.devices[id] = d
@@ -231,6 +233,13 @@ func generateID() string {
 	}
 	n := idFallbackCounter.Add(1)
 	return fmt.Sprintf("dev-fallback-%d-%d", time.Now().UnixNano(), n)
+}
+
+func cloneDevice(d models.DeviceIdentity) models.DeviceIdentity {
+	if d.Labels != nil {
+		d.Labels = maps.Clone(d.Labels)
+	}
+	return d
 }
 
 var _ Store = (*FileStore)(nil)

@@ -7,7 +7,6 @@ This guide walks through developing, testing, and running Shoal on **Windows (Po
 - **Go 1.26+** (`go version`)
 - No Postgres, NetBox, nginx, Docker, or Linux host tools are required to develop, test, or run `shoal` and `shoal-agent`.
 - *(Optional)* Docker Buildx or GitHub Actions to build the bootable `shoal-live-image-amd64.tar.gz` bundle.
-- *(Optional)* Ollama or an OpenAI-compatible API key for AI asset reconciliation and KVM failure-screen OCR.
 
 ---
 
@@ -45,7 +44,7 @@ Endpoints now live:
 - **Primitives & JSON API:** `http://localhost:8088/v1/primitives`, `http://localhost:8088/v1/agent/jobs`, `http://localhost:8088/v1/devices`, etc.
 - **Built-in HTTP ISO & VirtualISO Server:** `http://localhost:8088/iso/` (returns JSON listing; individual files and composed VirtualISOs support `HEAD` and `Range` `206 Partial Content` for Redfish Virtual Media)
 
-> **Optional auth:** Set `SHOAL_API_TOKEN=your-secret` to require `Authorization: Bearer your-secret` on `/v1/*`. `/iso/*` stays unauthenticated so BMCs can mount Virtual Media directly.
+> **Optional auth:** Create scoped API keys with `shoal auth key create`, configure OIDC/JWT verification via `SHOAL_OIDC_*`, or set `SHOAL_API_TOKEN=your-secret` for bootstrap/compatibility `Authorization: Bearer` auth on `/v1/*` and `/mcp`. `/iso/*`, `/v1/boot/*`, and `/v1/guest/*` stay unauthenticated so BMCs and live guests can mount Virtual Media and boot directly.
 
 ---
 

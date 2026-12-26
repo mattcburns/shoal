@@ -23,10 +23,20 @@ func cmdDevice(args []string) int {
 		fs := flag.NewFlagSet("device list", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
+		var labels stringSliceFlag
+		fs.Var(&labels, "label", "repeatable label filter k=v")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/devices", nil)
+		p := "/v1/devices"
+		if len(labels) > 0 {
+			q := url.Values{}
+			for _, l := range labels {
+				q.Add("label", l)
+			}
+			p += "?" + q.Encode()
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, p, nil)
 
 	case "get":
 		fs := flag.NewFlagSet("device get", flag.ContinueOnError)
@@ -55,17 +65,28 @@ func cmdDevice(args []string) int {
 		model := fs.String("model", "", "hardware model")
 		bmcIP := fs.String("bmc-ip", "", "BMC IP address or host")
 		credRef := fs.String("credential-ref", "", "optional secrets credential_ref handle")
+		var labels stringSliceFlag
+		fs.Var(&labels, "label", "repeatable device label k=v")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPost, "/v1/devices", map[string]any{
+		labelMap, err := parseKVSlice([]string(labels))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 2
+		}
+		body := map[string]any{
 			"name":           *name,
 			"serial":         *serial,
 			"vendor":         *vendor,
 			"model":          *model,
 			"bmc_ip":         *bmcIP,
 			"credential_ref": *credRef,
-		})
+		}
+		if len(labelMap) > 0 {
+			body["labels"] = labelMap
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPost, "/v1/devices", body)
 
 	case "delete":
 		fs := flag.NewFlagSet("device delete", flag.ContinueOnError)
@@ -92,6 +113,9 @@ func cmdDevice(args []string) int {
 		state := fs.String("state", "", "lifecycle state (enroll|manageable|available|active|rescue|failed)")
 		maint := fs.String("maintenance", "", "optional maintenance_mode boolean (true|false)")
 		reason := fs.String("maintenance-reason", "", "optional maintenance reason")
+		var labels, removeLabels stringSliceFlag
+		fs.Var(&labels, "label", "repeatable device label k=v to set")
+		fs.Var(&removeLabels, "remove-label", "repeatable device label key to remove")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -113,6 +137,17 @@ func cmdDevice(args []string) int {
 		}
 		if strings.TrimSpace(*reason) != "" {
 			payload["maintenance_reason"] = strings.TrimSpace(*reason)
+		}
+		if len(labels) > 0 {
+			labelMap, err := parseKVSlice([]string(labels))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				return 2
+			}
+			payload["labels"] = labelMap
+		}
+		if len(removeLabels) > 0 {
+			payload["remove_labels"] = []string(removeLabels)
 		}
 		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPatch, "/v1/devices/"+url.PathEscape(*id)+"/state", payload)
 

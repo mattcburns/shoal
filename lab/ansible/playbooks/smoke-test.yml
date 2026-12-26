@@ -11,6 +11,9 @@
 #      - Read `/shoal/work/vars.json` (`shoal guest get-file`) & stream `.raw.gz` image (`shoal guest stream-image`)
 #      - Run deterministic in-band & OOB BMC hygiene verifications (`shoal verify inband`, `shoal media eject`, `shoal verify bmc-hygiene`)
 #      - Issue signed `VerificationReceipt` (`shoal job complete`)
+#   4. Phase 1 deterministic kernel API, MCP (`tools/list`), and CLI parity (`confirm` 404, incomplete ingest 422)
+#   5. Phase 2 vendor behavior profiles CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override & fallback
+#   6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, append-only audit log, and anonymous-mode restoration
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
@@ -277,3 +280,122 @@
     - name: Print Layer 5 vendor profile smoke summary
       ansible.builtin.debug:
         var: layer5_result.stdout_lines
+
+    - name: "Layer 6: Verify Phase 3 scoped RBAC, device labels, MCP whoami/filtering, and audit log"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          BASE="http://{{ lab_shoal_http_addr }}"
+          ADMIN_KEY_ID=""
+          VIEWER_KEY_ID=""
+          PROV_KEY_ID=""
+          ADMIN_TOK=""
+          VIEWER_TOK=""
+          PROV_TOK=""
+          LAB_DEV_ID=""
+          OTHER_DEV_ID=""
+          CLEANED_UP=0
+
+          cleanup() {
+            if [[ "$CLEANED_UP" -eq 1 ]]; then
+              return 0
+            fi
+            CLEANED_UP=1
+            if [[ -n "$ADMIN_TOK" ]]; then
+              [[ -n "$LAB_DEV_ID" ]] && shoal device delete -id "$LAB_DEV_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+              [[ -n "$OTHER_DEV_ID" ]] && shoal device delete -id "$OTHER_DEV_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+              [[ -n "$VIEWER_KEY_ID" ]] && shoal auth key delete -id "$VIEWER_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+              [[ -n "$PROV_KEY_ID" ]] && shoal auth key delete -id "$PROV_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+              [[ -n "$ADMIN_KEY_ID" ]] && shoal auth key delete -id "$ADMIN_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          ADMIN_JSON="$(shoal auth key create -name smoke-admin -roles admin -selector '*=*')"
+          ADMIN_KEY_ID="$(echo "$ADMIN_JSON" | jq -r '.key.key_id')"
+          ADMIN_TOK="$(echo "$ADMIN_JSON" | jq -r '.token')"
+
+          shoal auth whoami -token "$ADMIN_TOK" | jq -e --arg id "key:${ADMIN_KEY_ID}" '.principal_id == $id' >/dev/null
+
+          LAB_JSON="$(shoal device upsert -name rbac-lab-node -serial SN-RBAC-LAB -bmc-ip 192.0.2.249 -label rack=r1 -label env=lab -token "$ADMIN_TOK")"
+          LAB_DEV_ID="$(echo "$LAB_JSON" | jq -r '.id')"
+          shoal device set-state -id "$LAB_DEV_ID" -label tier=canary -token "$ADMIN_TOK" >/dev/null
+          shoal device set-state -id "$LAB_DEV_ID" -remove-label tier -token "$ADMIN_TOK" >/dev/null
+
+          OTHER_JSON="$(shoal device upsert -name rbac-other-node -serial SN-RBAC-OTHER -bmc-ip 192.0.2.250 -label rack=r2 -label env=prod -token "$ADMIN_TOK")"
+          OTHER_DEV_ID="$(echo "$OTHER_JSON" | jq -r '.id')"
+
+          VIEWER_JSON="$(shoal auth key create -name smoke-viewer -roles viewer -selector '*=*' -token "$ADMIN_TOK")"
+          VIEWER_KEY_ID="$(echo "$VIEWER_JSON" | jq -r '.key.key_id')"
+          VIEWER_TOK="$(echo "$VIEWER_JSON" | jq -r '.token')"
+
+          PROV_JSON="$(shoal auth key create -name smoke-prov -roles provisioner -selector rack=r1 -selector env=lab -token "$ADMIN_TOK")"
+          PROV_KEY_ID="$(echo "$PROV_JSON" | jq -r '.key.key_id')"
+          PROV_TOK="$(echo "$PROV_JSON" | jq -r '.token')"
+
+          V_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${VIEWER_TOK}" -H "Content-Type: application/json" \
+            -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"blocked\",\"allow_disruptive\":true}" \
+            "${BASE}/v1/agent/jobs")"
+          if [[ "$V_CODE" != "403" ]]; then
+            echo "Expected 403 for viewer disruptive job start, got ${V_CODE}" >&2
+            exit 1
+          fi
+
+          shoal device list -token "$PROV_TOK" | jq -e '
+            [.devices[].name] as $names |
+            (($names | index("rbac-lab-node")) != null) and (($names | index("rbac-other-node")) == null)
+          ' >/dev/null
+
+          OOS_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
+            -d "{\"device_id\":\"${OTHER_DEV_ID}\",\"intent\":\"cross-scope\",\"allow_disruptive\":true}" \
+            "${BASE}/v1/agent/jobs")"
+          if [[ "$OOS_CODE" != "403" ]]; then
+            echo "Expected 403 for out-of-scope provisioner job start, got ${OOS_CODE}" >&2
+            exit 1
+          fi
+
+          CRED_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
+            -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"cred-mut\",\"allow_credential_mutation\":true}" \
+            "${BASE}/v1/agent/jobs")"
+          if [[ "$CRED_CODE" != "403" ]]; then
+            echo "Expected 403 for provisioner credential mutation, got ${CRED_CODE}" >&2
+            exit 1
+          fi
+
+          IN_SCOPE_JOB="$(shoal job start -device "$LAB_DEV_ID" -system-id "{{ smoke_node }}" -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -intent "Phase 3 scoped RBAC check" -allow-disruptive -token "$PROV_TOK")"
+          IN_JOB_ID="$(echo "$IN_SCOPE_JOB" | jq -r '.job.job_id')"
+          shoal job cancel -job "$IN_JOB_ID" -reason "phase3 cleanup" -token "$PROV_TOK" >/dev/null
+          echo "$IN_SCOPE_JOB" | jq -e --arg id "key:${PROV_KEY_ID}" '.job.created_by == $id' >/dev/null
+
+          MCP_WHOAMI="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' \
+            "${BASE}/mcp")"
+          echo "$MCP_WHOAMI" | jq -e --arg id "key:${PROV_KEY_ID}" '.result.content[0].text | fromjson | .principal_id == $id' >/dev/null
+
+          MCP_DEVS="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_list","arguments":{}}}' \
+            "${BASE}/mcp")"
+          echo "$MCP_DEVS" | jq -e '.result.content[0].text | fromjson | ([.devices[].name] as $names | (($names | index("rbac-lab-node")) != null) and (($names | index("rbac-other-node")) == null))' >/dev/null
+
+          AUDIT_OUT="$(shoal audit query -decision deny -limit 50 -token "$ADMIN_TOK")"
+          echo "$AUDIT_OUT" | jq -e --arg v "key:${VIEWER_KEY_ID}" 'any(.events[]; .principal_id == $v and .decision == "deny")' >/dev/null
+          if echo "$AUDIT_OUT" | grep -qF "$VIEWER_TOK"; then
+            echo "Audit log leaked plaintext viewer API key token!" >&2
+            exit 1
+          fi
+
+          cleanup
+          curl -fsS "${BASE}/v1/auth/whoami" | jq -e '.auth_mode == "anonymous"' >/dev/null
+
+          echo "Layer 6 scoped RBAC, device labels, MCP whoami/filtering, and audit log checks passed"
+      register: layer6_result
+      changed_when: false
+
+    - name: Print Layer 6 RBAC and audit smoke summary
+      ansible.builtin.debug:
+        var: layer6_result.stdout_lines

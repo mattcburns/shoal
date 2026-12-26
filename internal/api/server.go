@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/pprof"
 
+	"github.com/mattcburns/shoal/internal/common/audit"
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
@@ -35,8 +37,24 @@ type Server struct {
 	scriptRunner   *script.Runner
 	bundleStore    *bundle.Store
 	vendorProfiles *profiles.Registry
+	authStore      *auth.Store
+	authenticator  *auth.Authenticator
+	auditStore     audit.Store
 	onDrain        func()
 	version        string
+}
+
+func (s *Server) WithAuth(st *auth.Store, a *auth.Authenticator) *Server {
+	s.authStore = st
+	if a != nil {
+		s.authenticator = a
+	}
+	return s
+}
+
+func (s *Server) WithAudit(st audit.Store) *Server {
+	s.auditStore = st
+	return s
 }
 
 func (s *Server) WithVersion(v string) *Server {
@@ -66,6 +84,10 @@ func New(cfg config.Config, log *slog.Logger) *Server {
 		cfg: cfg,
 		log: log,
 		mux: http.NewServeMux(),
+		authenticator: auth.NewAuthenticator(auth.Config{
+			StaticAPIToken: cfg.APIToken,
+			AuthRequired:   cfg.AuthRequired,
+		}),
 	}
 	s.routes()
 	return s
@@ -105,6 +127,8 @@ func (s *Server) routes() {
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()
 	s.registerVendorRoutes()
+	s.registerAuthRoutes()
+	s.registerAuditRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mattcburns/shoal/internal/common/audit"
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
@@ -163,6 +165,40 @@ func openVendorRegistry(cfg config.Config) (*profiles.Registry, error) {
 		dir = defaultDataSubdir("vendors")
 	}
 	return profiles.NewRegistry(dir)
+}
+
+func openAuthStore(cfg config.Config) (*auth.Store, error) {
+	dir := cfg.AuthDir
+	if dir == "" {
+		dir = defaultDataSubdir("auth")
+	}
+	return auth.NewStore(dir)
+}
+
+func openAuditStore(cfg config.Config, log *slog.Logger) (*audit.SegmentedFileStore, error) {
+	dir := cfg.AuditDir
+	if dir == "" {
+		dir = defaultDataSubdir("audit")
+	}
+	st, err := audit.NewFileStore(audit.FileOptions{Dir: dir})
+	if err != nil {
+		return nil, err
+	}
+	var fwds []audit.Forwarder
+	if cfg.AuditWebhookURL != "" {
+		fwds = append(fwds, audit.NewWebhookForwarder(cfg.AuditWebhookURL, cfg.AuditWebhookToken, log))
+	}
+	if cfg.AuditSyslogAddr != "" {
+		if sf, serr := audit.NewSyslogForwarder(cfg.AuditSyslogAddr, log); serr == nil {
+			fwds = append(fwds, sf)
+		} else if log != nil {
+			log.Warn("audit syslog forwarder disabled", "err", serr.Error())
+		}
+	}
+	if len(fwds) > 0 {
+		st.SetForwarders(fwds...)
+	}
+	return st, nil
 }
 
 func jobsDir(cfg config.Config) string {

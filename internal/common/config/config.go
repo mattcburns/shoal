@@ -67,6 +67,20 @@ type Config struct {
 	BlobsDir                  string
 	KnowledgeDir              string
 	VendorsDir                string
+	AuthDir                   string
+	AuthRequired              bool
+	MetricsPublic             bool
+	OIDCIssuer                string
+	OIDCAudience              string
+	OIDCJWKSURL               string
+	OIDCRolesClaim            string
+	OIDCScopeClaim            string
+	OIDCCAFile                string
+	AuditDir                  string
+	AuditRetentionDays        int
+	AuditWebhookURL           string
+	AuditWebhookToken         string
+	AuditSyslogAddr           string
 	APIToken                  string
 	DrainTimeout              time.Duration
 	OTLPEndpoint              string
@@ -141,6 +155,18 @@ func Load() (Config, error) {
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
 		KnowledgeDir:             sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
 		VendorsDir:               sub("SHOAL_VENDORS_DIR", "vendors"),
+		AuthDir:                  sub("SHOAL_AUTH_DIR", "auth"),
+		OIDCIssuer:               strings.TrimSpace(os.Getenv("SHOAL_OIDC_ISSUER")),
+		OIDCAudience:             strings.TrimSpace(os.Getenv("SHOAL_OIDC_AUDIENCE")),
+		OIDCJWKSURL:              strings.TrimSpace(os.Getenv("SHOAL_OIDC_JWKS_URL")),
+		OIDCRolesClaim:           strings.TrimSpace(envOr("SHOAL_OIDC_ROLES_CLAIM", "roles")),
+		OIDCScopeClaim:           strings.TrimSpace(os.Getenv("SHOAL_OIDC_SCOPE_CLAIM")),
+		OIDCCAFile:               strings.TrimSpace(os.Getenv("SHOAL_OIDC_CA_FILE")),
+		AuditDir:                 sub("SHOAL_AUDIT_DIR", "audit"),
+		AuditRetentionDays:       365,
+		AuditWebhookURL:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_WEBHOOK_URL")),
+		AuditWebhookToken:        strings.TrimSpace(os.Getenv("SHOAL_AUDIT_WEBHOOK_TOKEN")),
+		AuditSyslogAddr:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_SYSLOG_ADDR")),
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,
@@ -232,6 +258,27 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_TELEMETRY_RETENTION_DAYS must be >= 0")
 		}
 		c.TelemetryRetentionDays = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_AUTH_REQUIRED")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_AUTH_REQUIRED: %w", err)
+		}
+		c.AuthRequired = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_METRICS_PUBLIC")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: SHOAL_METRICS_PUBLIC: %w", err)
+		}
+		c.MetricsPublic = b
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_AUDIT_RETENTION_DAYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_AUDIT_RETENTION_DAYS must be >= 0")
+		}
+		c.AuditRetentionDays = n
 	}
 	if v := os.Getenv("SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY"); v != "" {
 		b, err := strconv.ParseBool(v)

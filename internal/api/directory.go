@@ -5,12 +5,58 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"regexp"
 	"strings"
 
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
 )
+
+var labelKeyRe = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,63}$`)
+
+func validateLabels(labels map[string]string) error {
+	for k, v := range labels {
+		if !labelKeyRe.MatchString(k) {
+			return errors.New("invalid label key: " + k)
+		}
+		if len(v) > 128 {
+			return errors.New("label value too long for key: " + k)
+		}
+	}
+	return nil
+}
+
+func parseLabelFilters(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string)
+	for _, raw := range values {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(raw, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || !labelKeyRe.MatchString(k) {
+			return nil, errors.New("invalid label filter (expected k=v): " + raw)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+func matchesAllLabels(devLabels, filter map[string]string) bool {
+	for k, want := range filter {
+		if devLabels[k] != want {
+			return false
+		}
+	}
+	return true
+}
 
 func (s *Server) WithDirectory(store directory.Store) *Server {
 	s.directory = store
@@ -24,28 +70,42 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	labelFilters, err := parseLabelFilters(r.URL.Query()["label"])
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	list, err := s.directory.ListDevices(r.Context())
 	if err != nil {
 		writeUpstreamError(w, s.log, "list devices", err)
 		return
 	}
+	p, hasPrincipal := auth.PrincipalFromContext(r.Context())
+	filtered := make([]models.DeviceIdentity, 0, len(list))
+	for _, d := range list {
+		if hasPrincipal && !p.MatchesDevice(d.Labels) {
+			continue
+		}
+		if len(labelFilters) > 0 && !matchesAllLabels(d.Labels, labelFilters) {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
 	limit := parseLimit(r, maxListLimit)
-	if len(list) > limit {
-		list = list[:limit]
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
 	}
-	if list == nil {
-		list = []models.DeviceIdentity{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": filtered})
 }
 
 type createDeviceRequest struct {
-	Name          string `json:"name"`
-	Serial        string `json:"serial"`
-	Vendor        string `json:"vendor"`
-	Model         string `json:"model"`
-	BMCIP         string `json:"bmc_ip"`
-	CredentialRef string `json:"credential_ref"`
+	Name          string            `json:"name"`
+	Serial        string            `json:"serial"`
+	Vendor        string            `json:"vendor"`
+	Model         string            `json:"model"`
+	BMCIP         string            `json:"bmc_ip"`
+	CredentialRef string            `json:"credential_ref"`
+	Labels        map[string]string `json:"labels,omitempty"`
 }
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +124,10 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if err := validateLabels(req.Labels); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	d := models.DeviceIdentity{
 		Name:           req.Name,
 		Serial:         req.Serial,
@@ -71,6 +135,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		Model:          req.Model,
 		BMCIP:          req.BMCIP,
 		CredentialRef:  req.CredentialRef,
+		Labels:         maps.Clone(req.Labels),
 		LifecycleState: models.StateDiscovered,
 	}
 	id, err := s.directory.UpsertDevice(r.Context(), d)
@@ -112,6 +177,9 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamError(w, s.log, "get device", err, "device_id", id)
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, resolved) {
+		return
+	}
 	writeJSON(w, http.StatusOK, dev)
 }
 
@@ -136,6 +204,9 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, resolved) {
+		return
+	}
 	if err := s.directory.DeleteDevice(r.Context(), resolved); err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
@@ -151,9 +222,11 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchDeviceStateRequest struct {
-	State             string `json:"state,omitempty"`
-	MaintenanceMode   *bool  `json:"maintenance_mode,omitempty"`
-	MaintenanceReason string `json:"maintenance_reason,omitempty"`
+	State             string            `json:"state,omitempty"`
+	MaintenanceMode   *bool             `json:"maintenance_mode,omitempty"`
+	MaintenanceReason string            `json:"maintenance_reason,omitempty"`
+	Labels            map[string]string `json:"labels,omitempty"`
+	RemoveLabels      []string          `json:"remove_labels,omitempty"`
 }
 
 func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +264,13 @@ func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) 
 		writeUpstreamError(w, s.log, "get device", err, "device_id", id)
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, resolved) {
+		return
+	}
+	if err := validateLabels(req.Labels); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	if st := strings.TrimSpace(req.State); st != "" {
 		ls := models.LifecycleState(strings.ToLower(st))
 		if !models.IsValidRestingState(ls) {
@@ -208,6 +288,24 @@ func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) 
 		}
 	} else if reason := strings.TrimSpace(req.MaintenanceReason); reason != "" && dev.MaintenanceMode {
 		dev.MaintenanceReason = reason
+	}
+	if len(req.Labels) > 0 || len(req.RemoveLabels) > 0 {
+		if dev.Labels == nil {
+			dev.Labels = make(map[string]string)
+		}
+		for k, v := range req.Labels {
+			if v == "" {
+				delete(dev.Labels, k)
+			} else {
+				dev.Labels[k] = v
+			}
+		}
+		for _, k := range req.RemoveLabels {
+			delete(dev.Labels, k)
+		}
+		if len(dev.Labels) == 0 {
+			dev.Labels = nil
+		}
 	}
 	if _, err := s.directory.UpsertDevice(r.Context(), dev); err != nil {
 		writeUpstreamError(w, s.log, "update device state", err, "device_id", id)

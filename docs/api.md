@@ -2,12 +2,13 @@
 
 `shoal serve` exposes its control plane and Virtual Media server from a single stdlib `net/http` listener (default `:8088`):
 
-| Path Prefix | Purpose | Auth (`SHOAL_API_TOKEN`) |
+| Path Prefix | Purpose | Auth (`SHOAL_API_TOKEN`, API keys, OIDC) |
 |---|---|---|
-| `/v1/*` | JSON API (Primitives Kernel, Events, Devices, Discovery, Observe) | Optional `Authorization: Bearer <token>` |
-| `/mcp` | Streamable HTTP MCP endpoint (`POST /mcp`, JSON-RPC 2.0) | Optional `Authorization: Bearer <token>` |
-| `/iso/*` | Built-in HTTP ISO, `VirtualISO`, and capability-blob server (`GET`/`HEAD`/`Range`) | **Open** (so BMCs can mount Redfish Virtual Media directly) |
-| `/healthz`, `/readyz`, `/metrics` | Liveness, readiness, Prometheus-style counters | Open |
+| `/v1/*` | JSON API (Primitives Kernel, Events, Devices, Discovery, Observe, Auth, Audit) | Scoped RBAC (`auth.Principal`: API key, OIDC JWT, or `SHOAL_API_TOKEN`) |
+| `/mcp` | Streamable HTTP MCP endpoint (`POST /mcp`, JSON-RPC 2.0) | Scoped RBAC (`auth.Principal`: API key, OIDC JWT, or `SHOAL_API_TOKEN`) |
+| `/iso/*`, `/v1/boot/*`, `/v1/guest/*` | Built-in HTTP ISO, `VirtualISO`, capability blobs, and guest bootstrap endpoints | **Open** for `/iso/*` (capability tokens on `/iso/blobs/<tok>`) |
+| `/healthz`, `/readyz` | Liveness and readiness probes | Open |
+| `/metrics` | Prometheus-style counters | RBAC when auth is enabled unless `SHOAL_METRICS_PUBLIC=true` |
 
 ---
 
@@ -81,20 +82,21 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 ## Devices & Credentials (`/v1/devices*`)
 
-- **`GET /v1/devices`** — List all devices in the local directory (`~/.shoal/devices/devices.json`).
-- **`POST /v1/devices`** — Create or update a device identity record.
+- **`GET /v1/devices[?label=k=v]`** — List devices matching optional repeatable `label=k=v` filters and scoped to the caller's `device_selector`.
+- **`POST /v1/devices`** — Create or update a device identity record (including optional `labels`).
   ```json
   {
     "name": "r750-01",
     "serial": "C784MH3",
     "vendor": "Dell Inc.",
     "model": "PowerEdge R750",
-    "bmc_ip": "192.168.1.100"
+    "bmc_ip": "192.168.1.100",
+    "labels": {"site": "iad1", "env": "staging"}
   }
   ```
-- **`GET /v1/devices/{id}`** — Fetch a single device identity record by ID, serial, or name.
-- **`DELETE /v1/devices/{id}`** — Delete a device identity record from the local directory.
-- **`PATCH /v1/devices/{id}/state`** — Update a device's resting lifecycle state (`enroll` | `manageable` | `available` | `active` | `rescue`) and/or `maintenance_mode` / `maintenance_reason`.
+- **`GET /v1/devices/{id}`** — Fetch a single device identity record by ID, serial, or name (enforces principal scope).
+- **`DELETE /v1/devices/{id}`** — Delete a device identity record from the local directory (enforces principal scope).
+- **`PATCH /v1/devices/{id}/state`** — Update a device's resting lifecycle state (`enroll` | `manageable` | `available` | `active` | `rescue`), `maintenance_mode` / `maintenance_reason`, `labels`, and/or `remove_labels`.
 - **`GET /v1/devices/{id}/credentials`** — Non-secret view (`username`, `has_password`, `credential_ref`, `bmc_ip`). Never returns passwords.
 - **`PUT /v1/devices/{id}/credentials`** — Store or update BMC username/password in the local secrets store (`~/.shoal/secrets/`). Omitting `password` on update keeps the existing stored password.
 
@@ -124,11 +126,21 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 ---
 
+## Access Control, Scoped RBAC & Auditing (`/v1/auth/*`, `/v1/audit`)
+
+- **`GET /v1/auth/whoami`** — Return the authenticated principal identity, roles, device-label scopes, permissions, and capability ceilings.
+- **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation).
+- **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins).
+- **`GET /v1/auth/oidc-mappings`**, **`POST /v1/auth/oidc-mappings`**, **`GET /v1/auth/oidc-mappings/{id}`**, **`PUT /v1/auth/oidc-mappings/{id}`**, **`DELETE /v1/auth/oidc-mappings/{id}`** — Manage declarative OIDC claim-to-role/scope mappings for pure-Go JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`).
+- **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=]`** — Query the dedicated append-only segmented JSONL audit log (`$SHOAL_AUDIT_DIR`, separate from operational `eventlog`).
+
+---
+
 ## Model Context Protocol (`POST /mcp`)
 
-Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`) and enabled by default whenever the Primitives Kernel is active (disable with `SHOAL_MCP_ENABLED=false`). Echoes or generates `Mcp-Session-Id` on `initialize`. Local stdio-only MCP clients can connect via `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]`.
+Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API keys, or OIDC JWT) and enabled by default whenever the Primitives Kernel is active (disable with `SHOAL_MCP_ENABLED=false`). Echoes or generates `Mcp-Session-Id` on `initialize`. Local stdio-only MCP clients can connect via `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]`.
 
 - **Methods:** `initialize`, `notifications/initialized` (`202`), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`.
-- **17 curated tools:** `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`.
+- **18 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`.
 - **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`), `shoal://vendors/{id}` (`application/json`).
 - **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.

@@ -75,15 +75,16 @@ type GuideMemorySummary struct {
 }
 
 type GuideDeviceSummary struct {
-	ID              string `json:"id"`
-	Name            string `json:"name,omitempty"`
-	Serial          string `json:"serial,omitempty"`
-	Vendor          string `json:"vendor,omitempty"`
-	Model           string `json:"model,omitempty"`
-	LifecycleState  string `json:"lifecycle_state"`
-	MaintenanceMode bool   `json:"maintenance_mode,omitempty"`
-	CleanupPending  bool   `json:"cleanup_pending,omitempty"`
-	HasBMCIP        bool   `json:"has_bmc_ip,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name,omitempty"`
+	Serial          string            `json:"serial,omitempty"`
+	Vendor          string            `json:"vendor,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	LifecycleState  string            `json:"lifecycle_state"`
+	MaintenanceMode bool              `json:"maintenance_mode,omitempty"`
+	CleanupPending  bool              `json:"cleanup_pending,omitempty"`
+	HasBMCIP        bool              `json:"has_bmc_ip,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
 }
 
 type GuideJobSummary struct {
@@ -181,6 +182,12 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_HTTP_ADDR", Default: ":8088", Purpose: "Listen address for shoal serve"},
 		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for jobs, events, blobs, devices, scripts, bundles, vendors, knowledge, and secrets"},
 		{Name: "SHOAL_VENDORS_DIR", Default: "$SHOAL_DATA_DIR/vendors", Purpose: "Directory for Layer 2 local vendor_profile.v1.json overrides"},
+		{Name: "SHOAL_AUTH_DIR", Default: "$SHOAL_DATA_DIR/auth", Purpose: "Directory for scoped API keys, custom roles, and OIDC claim mappings"},
+		{Name: "SHOAL_AUTH_REQUIRED", Default: "false", Purpose: "Fail closed when no API token, API keys, or OIDC issuer are configured"},
+		{Name: "SHOAL_METRICS_PUBLIC", Default: "false", Purpose: "Allow unauthenticated Prometheus scrapes on /metrics when auth is enabled"},
+		{Name: "SHOAL_OIDC_ISSUER", Purpose: "OIDC issuer URL enabling pure-Go JWT Bearer verification and JWKS discovery"},
+		{Name: "SHOAL_AUDIT_DIR", Default: "$SHOAL_DATA_DIR/audit", Purpose: "Directory for segmented append-only security audit JSONL files"},
+		{Name: "SHOAL_AUDIT_RETENTION_DAYS", Default: "365", Purpose: "Audit log segment retention days (0 disables pruning)"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},

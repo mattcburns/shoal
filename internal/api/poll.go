@@ -46,6 +46,9 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
+		return
+	}
 	var req DevicePollRequest
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {

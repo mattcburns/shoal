@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
@@ -170,9 +171,9 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if newBMC == nil {
 		newBMC = redfish.NewBMC
 	}
-	auth := opts.AuthMode
-	if auth == "" {
-		auth = "basic"
+	authMode := opts.AuthMode
+	if authMode == "" {
+		authMode = "basic"
 	}
 	tlsMode := opts.TLSMode
 	if tlsMode == "" {
@@ -208,7 +209,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		liveImgDir:      strings.TrimSpace(opts.LiveImageDir),
 		serialTransport: strings.TrimSpace(opts.SerialTransport),
 		solLinePace:     opts.SOLLinePace,
-		authMode:        auth,
+		authMode:        authMode,
 		tlsMode:         tlsMode,
 		tlsPQCMode:      opts.TLSPQCMode,
 		caFile:          opts.CAFile,
@@ -487,6 +488,48 @@ func isLeaseHoldingState(st string) bool {
 	return st == JobStateActive || st == JobStateAwaitingApproval
 }
 
+func (k *Kernel) deviceLabels(ctx context.Context, deviceID string) map[string]string {
+	if k.dir == nil || strings.TrimSpace(deviceID) == "" {
+		return nil
+	}
+	if dev, ok, err := k.lookupDevice(ctx, deviceID); err == nil && ok {
+		return dev.Labels
+	}
+	return nil
+}
+
+func (k *Kernel) AuthorizeDevice(ctx context.Context, deviceID string) error {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	if p.MatchesDevice(k.deviceLabels(ctx, deviceID)) {
+		return nil
+	}
+	return fmt.Errorf("%w: device %q is outside principal scope", ErrPolicyBlocked, deviceID)
+}
+
+func (k *Kernel) AuthorizeJob(ctx context.Context, jobID string) error {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	k.mu.Lock()
+	j, exists := k.jobs[strings.TrimSpace(jobID)]
+	devID := ""
+	if exists {
+		devID = j.DeviceID
+	}
+	k.mu.Unlock()
+	if !exists {
+		return nil
+	}
+	if p.MatchesDevice(k.deviceLabels(ctx, devID)) {
+		return nil
+	}
+	return fmt.Errorf("%w: job %q device %q is outside principal scope", ErrPolicyBlocked, jobID, devID)
+}
+
 func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult, error) {
 	devID := strings.TrimSpace(in.DeviceID)
 	intent := strings.TrimSpace(in.Intent)
@@ -507,10 +550,12 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	bmcURL := strings.TrimSpace(in.BMCEndpoint)
 	sysID := strings.TrimSpace(in.SystemID)
 	credRef := ""
+	var devLabels map[string]string
 
 	if k.dir != nil {
 		if dev, ok, err := k.lookupDevice(ctx, devID); err == nil && ok {
 			devID = dev.ID
+			devLabels = dev.Labels
 			if (dev.LifecycleState == models.StateActive || dev.LifecycleState == models.StateProvisioned) &&
 				!dev.MaintenanceMode && !in.MaintenanceOverride &&
 				(in.AllowDisruptive || in.AllowDestructive) {
@@ -544,6 +589,27 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	}
 	if bmcURL == "" {
 		return StartJobResult{}, fmt.Errorf("%w: bmc_endpoint is required (device %q has no registered BMC address)", ErrValidation, devID)
+	}
+
+	createdBy := ""
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if !p.HasPermission(auth.PermJobStart) {
+			return StartJobResult{}, fmt.Errorf("%w: principal %q lacks %s permission", ErrPolicyBlocked, p.ID, auth.PermJobStart)
+		}
+		var reqCaps []string
+		if in.AllowDisruptive {
+			reqCaps = append(reqCaps, auth.CapDisruptive)
+		}
+		if in.AllowDestructive {
+			reqCaps = append(reqCaps, auth.CapDestructive)
+		}
+		if in.AllowCredentialMutation {
+			reqCaps = append(reqCaps, auth.CapBMCAuthMutation)
+		}
+		if allowed, reason := p.AllowsCapabilities(devLabels, reqCaps); !allowed {
+			return StartJobResult{}, fmt.Errorf("%w: %s", ErrPolicyBlocked, reason)
+		}
+		createdBy = p.ID
 	}
 
 	jobID := "agjob_" + randToken(8)
@@ -605,6 +671,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		AllowDestructive:        in.AllowDestructive,
 		AllowCredentialMutation: in.AllowCredentialMutation,
 		MaintenanceOverride:     in.MaintenanceOverride,
+		CreatedBy:               createdBy,
 		IdempotencyKey:          idemKey,
 		TraceID:                 traceID,
 		RootSpanID:              rootSpanID,
@@ -1990,6 +2057,9 @@ func (k *Kernel) recordAssertion(ctx context.Context, jobID, devID, scheme strin
 }
 
 func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRescue bool) (_ AgentJob, retErr error) {
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return AgentJob{}, err
+	}
 	sp := k.startSpan(jobID, "job.complete", "SERVER", map[string]string{"shoal.hold_rescue": fmt.Sprintf("%v", holdRescue)})
 	defer func() { sp.End(retErr) }()
 	k.mu.Lock()
@@ -2103,6 +2173,9 @@ func (k *Kernel) clearCleanupPending(ctx context.Context, deviceID string) {
 }
 
 func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJob, retErr error) {
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return AgentJob{}, err
+	}
 	sp := k.startSpan(jobID, "job.cancel", "SERVER", map[string]string{"shoal.reason": reason})
 	defer func() { sp.End(retErr) }()
 	k.mu.Lock()
