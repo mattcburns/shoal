@@ -114,7 +114,7 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, and daily event/telemetry JSONL retention pruning.
   - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 curated tools + 5 on-demand resources) and `shoal mcp` stdio bridge.
   - `testing-strategy-and-e2e.md` — 4-tier testing plan (Tier 0 CI gates, Tier 1 vendor Redfish contract suite & Tier 2 GitHub `/dev/kvm` + `sushy-tools` + `vbmc` E2E implemented; Tier 3 cross-distro local/remote KVM lab (`apt` + `pacman`) documented in `lab/LOCAL_SETUP.md`).
-- **Planned (Phased Roadmap):**
+- **Planned (Phased Roadmap — see [`implementation-roadmap.md`](docs/design/implementation-roadmap.md) for task checklists, PR breakdown & exit gates):**
   - **Phase 1 — `deterministic-kernel-ai-removal.md`:** Clean cutover removing local AI/OCR/few-shot/reconcile packages and prompts; upgrades screenshots to agent-consumable blobs + native MCP `image` blocks and keeps discovery strictly deterministic.
   - **Phase 2 — `vendor-behavior-as-data.md`:** Declarative `vendor_profile.v1.json` 3-layer overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`) replacing hardcoded Dell/HPE/Supermicro Go branches for boot, SOL, screenshots, Secure Boot, CC BIOS attributes, and sanitization.
   - **Phase 3 — `access-control-rbac-audit.md`:** Scoped API keys, pure-Go OIDC/JWT Bearer verification, device-label-scoped RBAC with capability ceilings across HTTP & MCP, and dedicated append-only audit log with optional webhook/syslog forwarding.
