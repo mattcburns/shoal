@@ -265,3 +265,43 @@ func TestSetBootOverrideOncePXE(t *testing.T) {
 		t.Fatalf("unexpected boot patch: %+v", patched)
 	}
 }
+
+func TestSetBootOverrideOnceCDOmitsBootMode(t *testing.T) {
+	var patched map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"@odata.id":"/redfish/v1/","Systems":{"@odata.id":"/redfish/v1/Systems"},"Managers":{"@odata.id":"/redfish/v1/Managers"}}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Members":[{"@odata.id":"/redfish/v1/Systems/1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems/1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			_ = json.NewDecoder(r.Body).Decode(&patched)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"@odata.id":"/redfish/v1/Systems/1","Id":"1","Boot":{"BootSourceOverrideEnabled":"Disabled","BootSourceOverrideTarget":"None","BootSourceOverrideMode":"UEFI"}}`)
+	})
+	mux.HandleFunc("/redfish/v1/Managers", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Members":[]}`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c := openFakeClient(t, ts.URL)
+	if err := c.SetBootOverrideOnceCD(context.Background(), "1"); err != nil {
+		t.Fatalf("SetBootOverrideOnceCD: %v", err)
+	}
+	boot, _ := patched["Boot"].(map[string]any)
+	if boot["BootSourceOverrideEnabled"] != "Once" || boot["BootSourceOverrideTarget"] != "Cd" {
+		t.Fatalf("unexpected boot patch: %+v", patched)
+	}
+	if _, hasMode := boot["BootSourceOverrideMode"]; hasMode {
+		t.Fatalf("expected BootSourceOverrideMode to be omitted, got %+v", patched)
+	}
+}

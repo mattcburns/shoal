@@ -160,6 +160,7 @@ lab_nodes:
   - name: shoal-uefi-2
     archetype: uefi
     firmware: uefi
+    tpm: true
     vcpus: 4
     memory_mb: 4096
     cdrom_bus: sata
@@ -175,6 +176,7 @@ lab_nodes:
   - name: shoal-secboot-1
     archetype: uefi-secboot
     firmware: uefi-secboot
+    tpm: true
     vcpus: 4
     memory_mb: 8192
     cdrom_bus: sata

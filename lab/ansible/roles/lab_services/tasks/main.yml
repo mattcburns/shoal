@@ -42,11 +42,15 @@
     path: "{{ lab_services_dir }}/auth.htpasswd"
     mode: "0640"
 
+- name: Detect host OVMF firmware paths for sushy-tools
+  ansible.builtin.include_tasks: "{{ role_path }}/../libvirt_infra/tasks/detect_ovmf.yml"
+
 - name: Render sushy-conf.py
   ansible.builtin.template:
     src: sushy-conf.py.j2
     dest: "{{ lab_services_dir }}/sushy-conf.py"
     mode: "0644"
+  register: sushy_conf_render
 
 - name: Render SeaweedFS S3 credentials config
   ansible.builtin.template:
@@ -73,6 +77,12 @@
     project_src: "{{ lab_services_dir }}"
     state: present
     remove_orphans: true
+
+- name: Restart sushy-tools when sushy-conf.py changes
+  ansible.builtin.command:
+    cmd: docker restart shoal-sushy-tools
+  when: sushy_conf_render.changed
+  changed_when: true
 
 - name: Wait for sushy-tools Redfish Systems endpoint to become healthy
   ansible.builtin.uri:

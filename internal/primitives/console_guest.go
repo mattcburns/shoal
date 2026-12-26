@@ -1199,13 +1199,21 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		k.mu.Unlock()
 		return agent.GuestRPCResponse{}, 0, err
 	}
-	if method != "ping" && method != "get_file" && method != "inband_check" && !j.AllowDisruptive {
+	if method != "ping" && method != "get_file" && method != "inband_check" && method != "tpm_attest" && method != "cc_probe" && method != "cc_attest" && !j.AllowDisruptive {
 		k.mu.Unlock()
 		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.%s requires allow_disruptive", ErrPolicyBlocked, method)
 	}
 	if method == "stream_image" && !j.AllowDestructive {
 		k.mu.Unlock()
 		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.stream-image requires allow_destructive", ErrPolicyBlocked)
+	}
+	if method == "stream_image" && j.RequireAttestation && !j.Attested {
+		k.mu.Unlock()
+		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.stream-image requires passing attestation (require_attestation=true)", ErrPolicyBlocked)
+	}
+	if (method == "sanitize" || method == "tpm_clear") && (!j.AllowDestructive || !j.AllowSanitize) {
+		k.mu.Unlock()
+		return agent.GuestRPCResponse{}, 0, fmt.Errorf("%w: guest.%s requires allow_destructive and allow_sanitize", ErrPolicyBlocked, method)
 	}
 	if method == "exec" && !j.AllowDestructive && isDestructiveGuestExec(req.Command, req.Args) {
 		k.mu.Unlock()

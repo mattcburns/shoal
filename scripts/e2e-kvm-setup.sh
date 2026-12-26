@@ -10,8 +10,10 @@ ENV_OUT="${2:-/tmp/shoal-e2e.env}"
 BASE_DIR="/var/lib/libvirt/images/shoal-e2e"
 POOL_NAME="shoal-e2e-pool"
 VM_NAME="shoal-e2e-uefi"
+SECBOOT_VM_NAME="shoal-e2e-secboot"
 BMC_PORT="${SHOAL_E2E_BMC_PORT:-18001}"
 SERIAL_PORT="${SHOAL_E2E_SERIAL_PORT:-14401}"
+SECBOOT_SERIAL_PORT="${SHOAL_E2E_SECBOOT_SERIAL_PORT:-14402}"
 IPMI_PORT="${SHOAL_E2E_IPMI_PORT:-6230}"
 VENV_DIR="${SHOAL_E2E_VENV:-/opt/shoal-e2e-venv}"
 
@@ -19,6 +21,7 @@ find_ovmf() {
   local pairs=(
     "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd"
     "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd"
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd"
   )
   for pair in "${pairs[@]}"; do
     local code="${pair%%:*}"
@@ -28,7 +31,23 @@ find_ovmf() {
       return 0
     fi
   done
-  echo "error: OVMF firmware files not found under /usr/share/OVMF" >&2
+  echo "error: OVMF firmware files not found" >&2
+  return 1
+}
+
+find_ovmf_secboot() {
+  local pairs=(
+    "/usr/share/OVMF/OVMF_CODE_4M.ms.fd:/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
+    "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd:/usr/share/edk2/x64/OVMF_VARS.ms.4m.fd"
+  )
+  for pair in "${pairs[@]}"; do
+    local code="${pair%%:*}"
+    local vars="${pair##*:}"
+    if [[ -f "$code" && -f "$vars" ]]; then
+      printf '%s:%s\n' "$code" "$vars"
+      return 0
+    fi
+  done
   return 1
 }
 
@@ -39,8 +58,10 @@ teardown() {
     "${VENV_DIR}/bin/vbmc" delete "$VM_NAME" 2>/dev/null || true
   fi
   pkill -f "vbmcd" 2>/dev/null || true
-  virsh destroy "$VM_NAME" 2>/dev/null || true
-  virsh undefine "$VM_NAME" --nvram 2>/dev/null || virsh undefine "$VM_NAME" 2>/dev/null || true
+  for vm in "$VM_NAME" "$SECBOOT_VM_NAME"; do
+    virsh destroy "$vm" 2>/dev/null || true
+    virsh undefine "$vm" --nvram 2>/dev/null || virsh undefine "$vm" 2>/dev/null || true
+  done
   virsh pool-destroy "$POOL_NAME" 2>/dev/null || true
   virsh pool-undefine "$POOL_NAME" 2>/dev/null || true
   rm -rf "$BASE_DIR"
@@ -218,8 +239,82 @@ async def main():
 asyncio.run(main())
 PYEOF
 
+  local secboot_enabled=0
+  local secboot_code=""
+  local secboot_vars_src=""
+  local secboot_vars_dst=""
+  local secboot_sol_sock="${BASE_DIR}/sol/${SECBOOT_VM_NAME}-com1.sock"
+  if command -v swtpm >/dev/null 2>&1; then
+    local sb_pair
+    if sb_pair="$(find_ovmf_secboot)"; then
+      secboot_enabled=1
+      secboot_code="${sb_pair%%:*}"
+      secboot_vars_src="${sb_pair##*:}"
+      secboot_vars_dst="${BASE_DIR}/nvram/${SECBOOT_VM_NAME}_VARS.fd"
+      cp "$secboot_vars_src" "$secboot_vars_dst"
+      qemu-img create -f qcow2 "${BASE_DIR}/pool/${SECBOOT_VM_NAME}-disk0.qcow2" 128M >/dev/null
+      virsh destroy "$SECBOOT_VM_NAME" 2>/dev/null || true
+      virsh undefine "$SECBOOT_VM_NAME" --nvram 2>/dev/null || virsh undefine "$SECBOOT_VM_NAME" 2>/dev/null || true
+      cat > "${BASE_DIR}/${SECBOOT_VM_NAME}.xml" <<EOF
+<domain type='kvm'>
+  <name>${SECBOOT_VM_NAME}</name>
+  <memory unit='MiB'>1536</memory>
+  <vcpu placement='static'>2</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <loader readonly='yes' secure='yes' type='pflash'>${secboot_code}</loader>
+    <nvram template='${secboot_vars_src}'>${secboot_vars_dst}</nvram>
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+    <smm state='on'/>
+  </features>
+  <cpu mode='host-passthrough' check='none'/>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='${BASE_DIR}/pool/${SECBOOT_VM_NAME}-disk0.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <target dev='sdz' bus='sata'/>
+      <readonly/>
+    </disk>
+    <controller type='sata' index='0'/>
+    <controller type='usb' index='0' model='qemu-xhci' ports='4'/>
+    <serial type='unix'>
+      <source mode='bind' path='${secboot_sol_sock}'/>
+      <target port='0'/>
+    </serial>
+    <console type='unix'>
+      <source mode='bind' path='${secboot_sol_sock}'/>
+      <target type='serial' port='0'/>
+    </console>
+    <memballoon model='virtio'/>
+    <tpm model='tpm-crb'>
+      <backend type='emulator' version='2.0'/>
+    </tpm>
+  </devices>
+</domain>
+EOF
+      virsh define "${BASE_DIR}/${SECBOOT_VM_NAME}.xml" >/dev/null
+    fi
+  fi
+
   nohup python3 "${BASE_DIR}/shoal-e2e-sol-mux.py" "$SERIAL_PORT" "$sol_sock" \
     > "${BASE_DIR}/logs/sol-mux.log" 2>&1 &
+  if [[ "$secboot_enabled" -eq 1 ]]; then
+    nohup python3 "${BASE_DIR}/shoal-e2e-sol-mux.py" "$SECBOOT_SERIAL_PORT" "$secboot_sol_sock" \
+      > "${BASE_DIR}/logs/sol-mux-secboot.log" 2>&1 &
+  fi
 
   local e2e_user="admin"
   local e2e_pass
@@ -236,25 +331,58 @@ SUSHY_EMULATOR_LIBVIRT_URI = "qemu:///system"
 SUSHY_EMULATOR_FEATURE_SET = "full"
 SUSHY_EMULATOR_STORAGE_POOL = "${POOL_NAME}"
 EOF
+  if [[ "$secboot_enabled" -eq 1 ]]; then
+    cat >> "${BASE_DIR}/sushy.conf" <<EOF
+SUSHY_EMULATOR_BOOT_LOADER_MAP = {
+    "UEFI": {"x86_64": "${secboot_code}"},
+    "Legacy": {"x86_64": None},
+}
+SUSHY_EMULATOR_SECURE_BOOT_ENABLED_NVRAM = "${secboot_vars_src}"
+SUSHY_EMULATOR_SECURE_BOOT_DISABLED_NVRAM = "${ovmf_vars_src}"
+EOF
+  fi
 
   nohup "${VENV_DIR}/bin/sushy-emulator" --config "${BASE_DIR}/sushy.conf" \
     > "${BASE_DIR}/logs/sushy.log" 2>&1 &
 
   local bmc_url="http://127.0.0.1:${BMC_PORT}"
   local sys_id=""
+  local secboot_sys_id=""
   for _ in $(seq 1 30); do
     local resp
     resp="$(curl -fsS -u "${e2e_user}:${e2e_pass}" "${bmc_url}/redfish/v1/Systems" 2>/dev/null || true)"
     if [[ -n "$resp" ]]; then
-      sys_id="$(printf '%s' "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); m=d.get("Members",[]); print(m[0]["@odata.id"].rsplit("/",1)[-1] if m else "")' 2>/dev/null || true)"
-      if [[ -n "$sys_id" ]]; then
+      local resolved
+      resolved="$(printf '%s' "$resp" | E2E_URL="$bmc_url" E2E_AUTH="${e2e_user}:${e2e_pass}" E2E_VM="$VM_NAME" E2E_SB_VM="$SECBOOT_VM_NAME" python3 -c '
+import base64, json, os, sys, urllib.request
+d = json.load(sys.stdin)
+auth = base64.b64encode(os.environ["E2E_AUTH"].encode()).decode()
+found = {}
+for m in d.get("Members", []):
+    uri = m.get("@odata.id", "")
+    if not uri:
+        continue
+    req = urllib.request.Request(os.environ["E2E_URL"] + uri, headers={"Authorization": "Basic " + auth})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        sys_doc = json.loads(r.read().decode())
+    found[sys_doc.get("Name", "")] = sys_doc.get("Id", uri.rsplit("/", 1)[-1])
+print(found.get(os.environ["E2E_VM"], "") + "|" + found.get(os.environ["E2E_SB_VM"], ""))
+' 2>/dev/null || true)"
+      sys_id="${resolved%%|*}"
+      secboot_sys_id="${resolved#*|}"
+      if [[ -n "$sys_id" && ( "$secboot_enabled" -eq 0 || -n "$secboot_sys_id" ) ]]; then
         break
       fi
     fi
     sleep 1
   done
   if [[ -z "$sys_id" ]]; then
-    echo "error: sushy-emulator did not expose VM system id after 30s" >&2
+    echo "error: sushy-emulator did not expose VM system id for ${VM_NAME} after 30s" >&2
+    cat "${BASE_DIR}/logs/sushy.log" >&2 || true
+    exit 1
+  fi
+  if [[ "$secboot_enabled" -eq 1 && -z "$secboot_sys_id" ]]; then
+    echo "error: sushy-emulator did not expose VM system id for ${SECBOOT_VM_NAME} after 30s" >&2
     cat "${BASE_DIR}/logs/sushy.log" >&2 || true
     exit 1
   fi
@@ -278,12 +406,14 @@ SHOAL_E2E_BMC_USER=${e2e_user}
 SHOAL_E2E_BMC_PASS=${e2e_pass}
 SHOAL_E2E_SYSTEM_ID=${sys_id}
 SHOAL_E2E_SERIAL_TARGET=127.0.0.1:${SERIAL_PORT}
+SHOAL_E2E_SECBOOT_SYSTEM_ID=${secboot_sys_id}
+SHOAL_E2E_SECBOOT_SERIAL_TARGET=$( [[ "$secboot_enabled" -eq 1 ]] && printf '127.0.0.1:%s' "$SECBOOT_SERIAL_PORT" || true )
 SHOAL_E2E_IPMI_HOST=127.0.0.1
 SHOAL_E2E_IPMI_PORT=${IPMI_PORT}
 SHOAL_E2E_IPMI_USER=${e2e_user}
 SHOAL_E2E_IPMI_PASS=${e2e_pass}
 EOF
-  echo "E2E environment ready: system_id=${sys_id}, bmc=${bmc_url}, serial=127.0.0.1:${SERIAL_PORT}, ipmi=127.0.0.1:${IPMI_PORT}"
+  echo "E2E environment ready: system_id=${sys_id}, secboot_system_id=${secboot_sys_id:-disabled}, bmc=${bmc_url}, serial=127.0.0.1:${SERIAL_PORT}, ipmi=127.0.0.1:${IPMI_PORT}"
 }
 
 case "$CMD" in

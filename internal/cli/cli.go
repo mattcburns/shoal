@@ -26,14 +26,18 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/security"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/bundle"
+	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 	"github.com/mattcburns/shoal/internal/primitives/script"
+	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
 var Version = "0.8.0"
@@ -90,6 +94,16 @@ func Run(args []string) int {
 		return cmdAuth(args[1:])
 	case "audit":
 		return cmdAudit(args[1:])
+	case "security":
+		return cmdSecurity(args[1:])
+	case "attest":
+		return cmdAttest(args[1:])
+	case "sanitize":
+		return cmdSanitize(args[1:])
+	case "trust-bundle":
+		return cmdTrustBundle(args[1:])
+	case "cc":
+		return cmdCC(args[1:])
 	case "secrets":
 		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
@@ -121,12 +135,12 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | rotate-password
+  redfish    Authenticated BMC access: map | request | wait-task | rotate-password | secure-boot | sanitize
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
-  guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file
-  verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
+  guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file | sanitize
+  verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence | confidential-compute
   guidance   In-context memory: match | search | get | save | feedback | delete
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
@@ -134,6 +148,11 @@ Primitives Kernel (CLI -> shoal serve):
   device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
+  security   Security signing metadata: signing-key
+  attest     TPM 2.0 attestation: tpm | policy | receipt
+  sanitize   NIST SP 800-88 sanitization: run | redfish | cert
+  trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
+  cc         Confidential computing: configure | probe | attest
   secrets    Encrypted local secrets maintenance: rekey
 
 Examples:
@@ -284,6 +303,34 @@ func cmdServe(args []string) int {
 			tlsCertSHA256 = pin
 		}
 	}
+	receiptSigner, rsErr := security.NewReceiptSignerFromFile(cfg.ReceiptSigningKeyFile)
+	if rsErr != nil {
+		log.Error("receipt signing key configuration invalid", "err", rsErr.Error())
+		return 1
+	}
+	if !receiptSigner.Enabled() {
+		log.Warn(security.StartupSigningDisabledLog)
+	}
+	tbStore, tbErr := trustbundle.NewStore(cfg.TrustBundlesDir)
+	if tbErr != nil {
+		log.Warn("trust bundle store unavailable", "err", tbErr.Error())
+	}
+	attestReceiptsDir := ""
+	if cfg.DataDir != "" {
+		attestReceiptsDir = filepath.Join(cfg.DataDir, "attest-receipts")
+	}
+	attStore, attErr := attest.NewStore(cfg.AttestPoliciesDir, attestReceiptsDir)
+	if attErr != nil {
+		log.Warn("attest store unavailable", "err", attErr.Error())
+	}
+	attVer := attest.NewVerifier(attest.VerifierOptions{
+		ExternalURL: cfg.AttestVerifierURL,
+		ExternalCmd: cfg.AttestVerifierCmd,
+	})
+	sanStore, sanErr := sanitize.NewStore(cfg.SanitizationDir)
+	if sanErr != nil {
+		log.Warn("sanitization store unavailable", "err", sanErr.Error())
+	}
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                   log,
 		JobsDir:               jobsDir(cfg),
@@ -315,6 +362,12 @@ func cmdServe(args []string) int {
 		DefaultBMCUsername:    cfg.BMCUsername,
 		DefaultBMCPassword:    cfg.BMCPassword,
 		Tracer:                tracer,
+		ReceiptSigner:         receiptSigner,
+		TrustBundles:          tbStore,
+		AttestStore:           attStore,
+		AttestVerifier:        attVer,
+		SanitizeStore:         sanStore,
+		AuditStore:            auditStore,
 	})
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())

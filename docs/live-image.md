@@ -80,7 +80,8 @@ To package proprietary vendor CLI tools (`perccli`, `storcli`, `mlxup`, custom h
 All Linux packaging is isolated inside [`live-image/Dockerfile`](../live-image/Dockerfile) and [`live-image/build.sh`](../live-image/build.sh):
 
 ### Flavors (`SHOAL_LIVE_FLAVOR`)
-- **`containers` (default):** Minimal Debian `glibc` squashfs rootfs (`live/filesystem.squashfs`) with `podman`, `crun`, `udev`, `gdisk` (`sgdisk`), `dosfstools`, `e2fsprogs`, `btrfs-progs`, `zstd`, `efibootmgr`, `nvme-cli`, `smartmontools`, `pciutils`, `ethtool`, `ipmitool`, `iproute2`, `ca-certificates`, and `shoal-agent`.
+- **`containers` (default):** Minimal Debian `glibc` squashfs rootfs (`live/filesystem.squashfs` + `dm-verity` Merkle tree `live/filesystem.squashfs.verity`) with `podman`, `crun`, `udev`, `gdisk` (`sgdisk`), `dosfstools`, `e2fsprogs`, `btrfs-progs`, `zstd`, `efibootmgr`, `nvme-cli`, `smartmontools`, `pciutils`, `ethtool`, `ipmitool`, `iproute2`, `cryptsetup-bin` (`veritysetup`), `hdparm`, `sg3-utils`, `mokutil`, `sbsigntool`, `ca-certificates`, and `shoal-agent`. Includes TPM 2.0 (`tpm_tis`, `tpm_crb`), `dm_verity`, and CC (`ccp`, `sev-guest`, `tdx-guest`) kernel modules.
+- **Secure Boot UEFI chain:** Uses Debian's Microsoft-signed `shimx64.efi.signed` + `mmx64.efi` + `grubx64.efi.signed` (or optional customer-PK signing via `SHOAL_LIVE_SIGN_KEY` + `SHOAL_LIVE_SIGN_CERT`). Initramfs `/init` opens `filesystem.squashfs` through `dm-verity` using the embedded root hash and records verification state in `/etc/shoal-verity.status`.
 - **`slim`:** Fast-boot initramfs only (`busybox-static` + `shoal-agent` + storage modules) for lightweight inspection and image streaming without container runtime overhead.
 
 ### Outputs

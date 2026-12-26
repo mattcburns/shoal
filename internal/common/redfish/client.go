@@ -4,7 +4,6 @@ package redfish
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -274,15 +273,10 @@ func (c *client) setBoot(sys *rfComputerSystem, enabled, target string) error {
 	if err != nil {
 		return err
 	}
-	var boot map[string]any
-	if len(sys.Boot) > 0 {
-		_ = json.Unmarshal(sys.Boot, &boot)
+	boot := map[string]any{
+		"BootSourceOverrideEnabled": enabled,
+		"BootSourceOverrideTarget":  target,
 	}
-	if boot == nil {
-		boot = map[string]any{}
-	}
-	boot["BootSourceOverrideEnabled"] = enabled
-	boot["BootSourceOverrideTarget"] = target
 	resp, err := api.Patch(sys.ODataID, map[string]any{"Boot": boot})
 	if err != nil {
 		return err

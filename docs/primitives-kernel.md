@@ -36,6 +36,7 @@ Long-lived physical I/O handles live inside `shoal serve`, while an AI agent or 
   - `shoal guide [-format markdown|json] [-json] [-offline|-online] [-sections <csv>] [-group <group>] [-device <id>] [-job <id>] [-include-body]` → Single-command AI agent context loader combining overview, workflow, safety invariants, exit codes, key `SHOAL_*` config, primitives, operator scripts, guidance memory, devices, active job summary, and runtime status (auto-falls back to embedded offline mode when `shoal serve` is unreachable unless `-online`, `-device`, or `-job` is passed).
   - `shoal primitives list [-group <group>]` → Full machine-readable catalog.
   - `shoal primitives describe <name>` → Exact flags, input/output schemas, capability requirements, and examples.
+  - Phase 5 security primitives: `shoal security signing-key`, `shoal redfish secure-boot`, `shoal attest tpm|policy|receipt`, `shoal sanitize run|redfish|cert`, `shoal trust-bundle schema|list|get|import|put|export|verify|delete`, `shoal cc configure|probe|attest`, and `shoal verify confidential-compute`. Jobs also support `-allow-sanitize` and `-require-attestation` (gates secret `blob.put` and `guest.stream-image`).
 - **Deterministic CLI Exit Codes:**
   - `0` = Success
   - `2` = Validation / Usage / Not Found (`400` / `404`)

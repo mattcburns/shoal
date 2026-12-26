@@ -151,7 +151,7 @@
       for b in /sys/block/*; do
         dev="$(basename "$b")"
         case "$dev" in
-          loop*|ram*|sr*|zram*) continue ;;
+          loop*|ram*|sr*|zram*|dm-*) continue ;;
         esac
         FIRST_DISK="/dev/${dev}"
         break

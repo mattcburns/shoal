@@ -100,8 +100,9 @@ This resets `shoal-uefi-1` to blank and verifies:
 5. **Layer 5:** Phase 2 declarative vendor behavior profile CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override, and fallback to `generic-redfish`.
 6. **Layer 6:** Phase 3 scoped RBAC, device labels (`-label` / `-remove-label`), MCP `whoami`/filtered `device_list`, append-only audit log deny recording with no secret leakage, and clean restoration of anonymous local-dev mode.
 7. **Layer 7:** Phase 4 `dual` guest transport over the live `e1000e` transit NIC (`shoal guest boot-live -transport dual -net-mode static`), streaming `blob:<id>` over HTTPS directly to `/dev/sda`, >128 KiB untruncated stdout over HTTPS, transparent SOL fallback on HTTPS disconnect (`guest.transport_fallback`), and BYO-iPXE `/v1/boot/{ipxe,kernel,initrd}` endpoints.
+8. **Layer 8:** Phase 5 Confidential Computing, Secure Boot, `dm-verity`, TPM 2.0 attestation (`swtpm` `/dev/tpmrm0` on `shoal-secboot-1`), CC probe, and NIST SP 800-88 `clear` sanitization + Certificate of Sanitization (JSON, Markdown, MCP resources, and `receipt_signing_disabled` warning).
 
-Expected: Playbook finishes with `failed=0` and prints the Layer 3–7 summaries ending with `Layer 7 dual guest transport, HTTPS blob streaming, SOL fallback, and BYO-iPXE checks passed`.
+Expected: Playbook finishes with `failed=0` and prints the Layer 3–8 summaries ending with `Layer 8 Secure Boot, dm-verity, swtpm TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization passed`.
 
 ---
 

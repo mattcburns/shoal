@@ -1,0 +1,72 @@
+{
+  "$schema": "shoal://schemas/script.v1.json",
+  "schema_version": 1,
+  "id": "deprovision-sanitize-nist800-88",
+  "version": "1.0.0",
+  "title": "NIST SP 800-88 Clear/Purge Sanitization with Certificate of Sanitization",
+  "description": "Boots shoal-live, performs NIST SP 800-88 Clear or Purge across target drives with optional platform state purge (TPM clear, UEFI reset, BMC hygiene), verifies zeroed samples, emits a durable Certificate of Sanitization, ejects media, and verifies BMC hygiene.",
+  "tags": ["lifecycle:deprovision", "security:sanitize", "compliance:nist-800-88", "transport:oob_bmc"],
+  "capabilities": {
+    "allow_disruptive": true,
+    "allow_destructive": true,
+    "allow_sanitize": true
+  },
+  "params": {
+    "level": {
+      "type": "string",
+      "default": "clear",
+      "pattern": "^(clear|purge)$",
+      "description": "NIST SP 800-88 sanitization level: clear or purge."
+    },
+    "method": {
+      "type": "string",
+      "default": "",
+      "description": "Optional explicit purge method override (nvme-crypto-erase, nvme-block-erase, hdparm-security-erase, sg-sanitize-crypto, opal-psid, zero-overwrite)."
+    },
+    "include_platform": {
+      "type": "boolean",
+      "default": true,
+      "description": "Also clear TPM 2.0 state, reset custom UEFI variables, and verify BMC hygiene."
+    },
+    "sample_count": {
+      "type": "integer",
+      "default": 8,
+      "description": "Number of sector-aligned readback verification samples per drive."
+    }
+  },
+  "steps": [
+    {
+      "id": "boot-live",
+      "title": "Boot target into shoal-live responder",
+      "primitive": "guest.boot-live",
+      "with": { "timeout": "3m" }
+    },
+    {
+      "id": "sanitize-media",
+      "title": "Run NIST SP 800-88 sanitization and emit Certificate of Sanitization",
+      "primitive": "guest.sanitize",
+      "with": {
+        "level": "{{param.level}}",
+        "method": "{{param.method}}",
+        "include_platform": "{{param.include_platform}}",
+        "sample_count": "{{param.sample_count}}"
+      },
+      "register": {
+        "cert_id": "$.certificate.cert_id"
+      }
+    },
+    {
+      "id": "eject-media",
+      "title": "Eject VirtualMedia and clear boot override",
+      "primitive": "media.eject",
+      "with": {}
+    },
+    {
+      "id": "verify-hygiene",
+      "title": "Verify BMC hygiene receipt",
+      "primitive": "verify.bmc-hygiene",
+      "with": {}
+    }
+  ],
+  "on_error": "cleanup_and_fail"
+}
