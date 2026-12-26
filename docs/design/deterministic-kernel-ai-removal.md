@@ -1,6 +1,6 @@
 # Design: Deterministic Kernel & Local AI Layer Removal
 
-**Status:** Planned (Phase 1 — Next)  
+**Status:** Implemented (Phase 1)  
 **Related:** [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [mcp-interface.md](./mcp-interface.md), [../primitives-kernel.md](../primitives-kernel.md), [../api.md](../api.md)  
 **Scope:** Cleanly removing Shoal's embedded local AI, OCR, reconciliation, and few-shot learning layer so Shoal becomes a 100% deterministic bare-metal capability kernel. Vision analysis, unstructured asset extraction, and reasoning move exclusively to the calling operator or AI agent over CLI, REST, and MCP.
 
@@ -51,7 +51,7 @@ Remove from `internal/common/config/config.go`, `packaging/systemd/shoal.env.exa
 - **Verifiers (`internal/primitives/verifiers.go`):** Remove `kvmOCRVerifier` (`SchemeOOBKVM`). Screenshot capture remains an atomic primitive; interpretation moves to the caller agent.
 - **Console screenshot (`internal/primitives/console_guest.go`):** Remove the `-ocr` flag and `OCR *ocr.Result` field from `ConsoleScreenshotResult`.
 - **Observe (`internal/observe/ocr.go`, `internal/cli/observe.go`):** Replace `OCRFailureScreen` / `shoal observe ocr` with deterministic `CaptureScreenshot` / `shoal observe screenshot`.
-- **Discover (`internal/discover/service.go`, `internal/discover/confirm.go`, `internal/cli/discover.go`):** Remove `Reconciler` and `FewShot` dependencies, remove `photo` ingest kind, and remove the AI fallback branch on deterministic ingest.
+- **Discover (`internal/discover/service.go`, `internal/discover/confirm.go`, `internal/discover/validate.go`, `internal/cli/discover.go`, `internal/api/server.go`):** Remove `Reconciler` and `FewShot` dependencies, remove `photo` ingest kind, remove the AI fallback branch on deterministic ingest, and cleanly remove `discover confirm` (`POST /v1/discover/confirm` and `shoal discover confirm`) since it only wrote to the removed few-shot store.
 - **Poll (`internal/observe/poll/poller.go`):** Remove unused `internal/core/reconcile` import.
 - **CLI root (`internal/cli/cli.go`):** Remove AI/OCR/fewshot/reconcile wiring and update `printUsage`.
 - **Tests (`internal/primitives/multirun_test.go`, `internal/discover/service_test.go`, etc.):** Delete AI/OCR mocks and test deterministic behavior directly.
@@ -95,8 +95,8 @@ Shoal captures raw PNG/JPEG screenshots deterministically over Redfish (migrated
 `internal/discover` stays clean and strictly deterministic:
 - **`shoal discover probe`** — Probes live Redfish BMC endpoints and normalizes `SystemInfo` directly.
 - **`shoal discover ingest`** — Supports deterministic `redfish_json` and `csv` adapters only. The `photo` ingest kind is removed.
-- **Structured validation errors:** When required asset fields (`serial`, `vendor`, `model`, `bmc_ip`) are missing or fail `gate.Accept`, Shoal returns a structured error listing the missing/invalid fields and the redacted raw payload so the calling agent can extract or normalize them and resubmit via `POST /v1/discover/ingest` or `POST /v1/devices`.
-- **`shoal discover confirm`** — Persists operator/agent-confirmed assets to `directory.Store` and credentials to `secrets.Backend` without writing few-shot JSONL examples.
+- **Structured validation errors:** When required asset fields (`serial`, `bmc_ip`) are missing or fail `gate.Accept`, Shoal returns HTTP `422` with a structured `missing_fields` error, `partial` asset, and redacted raw payload so the calling agent can extract or normalize them and resubmit via `POST /v1/discover/ingest` or `POST /v1/devices`.
+- **`discover confirm` removed:** `POST /v1/discover/confirm` and `shoal discover confirm` existed solely to write to the removed few-shot store and are removed outright; confirmed assets are persisted directly via `POST /v1/devices`.
 
 ---
 

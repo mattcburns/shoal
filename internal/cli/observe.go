@@ -15,9 +15,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/core/ai"
-	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -25,7 +22,7 @@ import (
 
 func cmdObserve(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal observe <status|poll|ocr|power> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal observe <status|poll|screenshot|power> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -33,8 +30,8 @@ func cmdObserve(args []string) int {
 		return cmdObserveStatus(args[1:])
 	case "poll":
 		return cmdObservePoll(args[1:])
-	case "ocr":
-		return cmdObserveOCR(args[1:])
+	case "screenshot":
+		return cmdObserveScreenshot(args[1:])
 	case "power":
 		return cmdObservePower(args[1:])
 	default:
@@ -207,122 +204,88 @@ func cmdObservePoll(args []string) int {
 	return 0
 }
 
-func cmdObserveOCR(args []string) int {
+func cmdObserveScreenshot(args []string) int {
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		return 1
 	}
-	fs := flag.NewFlagSet("observe ocr", flag.ContinueOnError)
+	fs := flag.NewFlagSet("observe screenshot", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	deviceID := fs.String("device-id", "", "device id (required)")
-	file := fs.String("file", "", "screenshot file (png/jpeg); preferred for lab")
-	jobID := fs.String("job-id", "", "optional job id for correlation only")
-	bmcURL := fs.String("bmc-url", "", "Redfish base URL for vendor screenshot capture (Dell/Supermicro)")
+	bmcURL := fs.String("bmc-url", "", "Redfish base URL (required)")
 	bmcUser := fs.String("bmc-user", cfg.BMCUsername, "BMC username")
 	bmcPass := fs.String("bmc-pass", cfg.BMCPassword, "BMC password")
 	systemID := fs.String("system-id", "", "Redfish system id")
-	kind := fs.String("screenshot-kind", "current", "current|last_crash (vendor-dependent)")
-	persist := fs.Bool("persist", true, "write graphics_ocr telemetry event when DSN set")
-	noPersist := fs.Bool("no-persist", false, "skip telemetry write even if DSN set")
+	kind := fs.String("kind", "current", "current | last_crash")
+	outFile := fs.String("out", "", "optional path to write raw PNG/JPEG image bytes")
+	inline := fs.Bool("inline", false, "include image_base64 in JSON output")
+	jsonOut := fs.Bool("json", false, "emit structured JSON (default)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *deviceID == "" {
-		fmt.Fprintln(os.Stderr, "observe ocr: -device-id required")
-		return 2
-	}
-	if *file == "" && *bmcURL == "" {
-		fmt.Fprintln(os.Stderr, "observe ocr: provide -file and/or -bmc-url")
+	_ = jsonOut
+	if *deviceID == "" || *bmcURL == "" {
+		fmt.Fprintln(os.Stderr, "observe screenshot: -device-id and -bmc-url required")
 		return 2
 	}
 
 	log := newLogger(cfg.LogLevel)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	llm, err := ai.NewFromConfig(cfg)
-	if err != nil || llm == nil {
-		fmt.Fprintf(os.Stderr, "observe ocr: AI required (SHOAL_AI_PROVIDER / vision model): %v\n", err)
-		return 1
-	}
-	ocrSvc, err := ocr.New(llm, log)
+	bmc, err := redfish.NewBMC(redfish.Config{
+		BaseURL:               *bmcURL,
+		Username:              *bmcUser,
+		Password:              *bmcPass,
+		AuthMode:              cfg.RedfishAuthMode,
+		TLSMode:               cfg.RedfishTLSMode,
+		TLSPQCMode:            cfg.BMCTLSPQCMode,
+		CAFile:                cfg.RedfishCAFile,
+		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
+		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
+		SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ocr: %v\n", err)
+		fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
 		return 1
 	}
+	if err := bmc.Open(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "bmc open: %v\n", err)
+		return 1
+	}
+	defer func() { _ = bmc.Close(context.Background()) }()
 
-	doPersist := *persist && !*noPersist
-	var telem telemetry.Store
-	if doPersist {
-		telem, err = openTelemetryStore(cfg)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
-			return 1
-		}
+	shotKind := redfish.ScreenshotCurrent
+	switch strings.ToLower(strings.TrimSpace(*kind)) {
+	case "last_crash", "crash":
+		shotKind = redfish.ScreenshotLastCrash
 	}
 
-	in := observe.OCRInput{
+	svc := observe.New(log, nil, nil, nil)
+	out, rawBytes, err := svc.CaptureScreenshot(ctx, observe.ScreenshotInput{
 		DeviceID: *deviceID,
-		JobID:    *jobID,
-		Persist:  doPersist,
+		BMC:      bmc,
+		SystemID: *systemID,
+		Kind:     shotKind,
+		Inline:   *inline,
+	})
+	if err != nil {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		fmt.Fprintf(os.Stderr, "screenshot: %v\n", err)
+		return 1
 	}
-	if *file != "" {
-		b, err := os.ReadFile(*file)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read file: %v\n", err)
+	if *outFile != "" {
+		if werr := os.WriteFile(*outFile, rawBytes, 0o600); werr != nil {
+			fmt.Fprintf(os.Stderr, "write %s: %v\n", *outFile, werr)
 			return 1
 		}
-		in.Image = b
-		lower := strings.ToLower(*file)
-		switch {
-		case strings.HasSuffix(lower, ".png"):
-			in.MediaType = "image/png"
-		case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
-			in.MediaType = "image/jpeg"
-		}
 	}
-	if *bmcURL != "" && len(in.Image) == 0 {
-		bmc, err := redfish.NewBMC(redfish.Config{
-			BaseURL:               *bmcURL,
-			Username:              *bmcUser,
-			Password:              *bmcPass,
-			AuthMode:              cfg.RedfishAuthMode,
-			TLSMode:               cfg.RedfishTLSMode,
-			TLSPQCMode:            cfg.BMCTLSPQCMode,
-			CAFile:                cfg.RedfishCAFile,
-			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
-			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
-			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
-			return 1
-		}
-		if err := bmc.Open(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "bmc open: %v\n", err)
-			return 1
-		}
-		defer func() { _ = bmc.Close(context.Background()) }()
-		in.BMC = bmc
-		in.SystemID = *systemID
-		switch strings.ToLower(*kind) {
-		case "last_crash", "crash":
-			in.Kind = redfish.ScreenshotLastCrash
-		default:
-			in.Kind = redfish.ScreenshotCurrent
-		}
-	}
-
-	svc := observe.New(log, nil, telem, nil)
-	out, err := svc.OCRFailureScreen(ctx, ocrSvc, in)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(out)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ocr: %v\n", err)
-		return 1
-	}
 	return 0
 }
 

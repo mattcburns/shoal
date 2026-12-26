@@ -41,7 +41,7 @@ Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
 
 | Phase | Design Doc | Status | Recommended PRs | Key Dependency |
 |---|---|---|---|---|
-| **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Planned | 1 PR | — |
+| **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Implemented | 1 PR | — |
 | **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Planned | 2 PRs | Phase 1 |
 | **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Planned | 2 PRs | Phase 2 |
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Planned | 2 PRs | Phase 3 |
@@ -89,15 +89,15 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md)  
 **Recommended PR:** `feat(kernel): remove local AI/OCR layer and expose native MCP screenshot images`
 
-- [ ] Delete `internal/core/ai/`, `internal/core/ocr/`, `internal/core/fewshot/`, `internal/core/reconcile/` and their tests.
-- [ ] Delete `prompts/failure_screen_ocr.v1.md`, `prompts/reconcile_asset.v1.md`, `prompts/fewshot/*.jsonl`, `prompts/schemas/failure_screen_ocr.v1.json`, `prompts/schemas/normalization_result.v1.json`.
-- [ ] Remove `SHOAL_AI_PROVIDER`, `SHOAL_AI_MODEL`, `SHOAL_AI_VISION_MODEL`, `SHOAL_OLLAMA_URL`, `SHOAL_CLOUD_AI_BASE_URL`, `SHOAL_CLOUD_AI_API_KEY`, `SHOAL_FEWSHOT_DIR` from `internal/common/config/config.go`, `packaging/systemd/shoal.env.example`, and `README.md`.
-- [ ] Remove `kvmOCRVerifier` (`SchemeOOBKVM`) from `internal/primitives/verifiers.go` and `-ocr` flags / `OCR` field from `internal/primitives/console_guest.go`.
-- [ ] Replace `internal/observe/ocr.go` / `shoal observe ocr` with deterministic `CaptureScreenshot` / `shoal observe screenshot` (`?inline=true` / `-inline`).
-- [ ] Expose MCP `console_screenshot` returning both structured JSON metadata and native MCP `image` content blocks (`internal/api/mcp_tools.go`).
-- [ ] Strip `photo` ingest kind, `Reconciler`, and `FewShot` from `internal/discover/` and `internal/observe/poll/poller.go`; return structured missing-field validation errors.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `internal/cli/cli.go` `printUsage`, and clean up affected tests.
-- [ ] **Exit Gate:** `grep -rn "internal/core/ai\|internal/core/ocr\|internal/core/fewshot\|internal/core/reconcile" cmd/ internal/ scripts/` returns zero matches; full verification suite passes.
+- [x] Delete `internal/core/ai/`, `internal/core/ocr/`, `internal/core/fewshot/`, `internal/core/reconcile/` and their tests.
+- [x] Delete `prompts/failure_screen_ocr.v1.md`, `prompts/reconcile_asset.v1.md`, `prompts/fewshot/*.jsonl`, `prompts/schemas/failure_screen_ocr.v1.json`, `prompts/schemas/normalization_result.v1.json`.
+- [x] Remove `SHOAL_AI_PROVIDER`, `SHOAL_AI_MODEL`, `SHOAL_AI_VISION_MODEL`, `SHOAL_OLLAMA_URL`, `SHOAL_CLOUD_AI_BASE_URL`, `SHOAL_CLOUD_AI_API_KEY`, `SHOAL_FEWSHOT_DIR` from `internal/common/config/config.go`, `packaging/systemd/shoal.env.example`, and `README.md`.
+- [x] Remove `kvmOCRVerifier` (`SchemeOOBKVM`) from `internal/primitives/verifiers.go` and `-ocr` flags / `OCR` field from `internal/primitives/console_guest.go`.
+- [x] Replace `internal/observe/ocr.go` / `shoal observe ocr` with deterministic `CaptureScreenshot` / `shoal observe screenshot` (`?inline=true` / `-inline`).
+- [x] Expose MCP `console_screenshot` returning both structured JSON metadata and native MCP `image` content blocks (`internal/api/mcp_tools.go`).
+- [x] Strip `photo` ingest kind, `Reconciler`, `FewShot`, and `discover confirm` from `internal/discover/`, `internal/api/`, `internal/cli/`, and `internal/observe/poll/poller.go`; return structured missing-field validation errors.
+- [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `internal/cli/cli.go` `printUsage`, and clean up affected tests.
+- [x] **Exit Gate:** `grep -rn "internal/core/ai\|internal/core/ocr\|internal/core/fewshot\|internal/core/reconcile" cmd/ internal/ scripts/` returns zero matches; full verification suite passes.
 
 ---
 

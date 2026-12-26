@@ -4,9 +4,9 @@ package cli
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -18,15 +18,12 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/core/ai"
-	"github.com/mattcburns/shoal/internal/core/fewshot"
-	"github.com/mattcburns/shoal/internal/core/reconcile"
 	"github.com/mattcburns/shoal/internal/discover"
 )
 
 func cmdDiscover(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal discover <probe|ingest|confirm> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal discover <probe|ingest> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -34,8 +31,6 @@ func cmdDiscover(args []string) int {
 		return cmdDiscoverProbe(args[1:])
 	case "ingest":
 		return cmdDiscoverIngest(args[1:])
-	case "confirm":
-		return cmdDiscoverConfirm(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown discover subcommand %q\n", args[0])
 		return 2
@@ -112,7 +107,7 @@ func cmdDiscoverIngest(args []string) int {
 
 	fs := flag.NewFlagSet("discover ingest", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	kind := fs.String("kind", "", "redfish_json | csv | photo")
+	kind := fs.String("kind", "", "redfish_json | csv")
 	file := fs.String("file", "", "input file path")
 	bmcIP := fs.String("bmc-ip", "", "BMC IP (optional operator hint)")
 	bmcUser := fs.String("bmc-user", cfg.BMCUsername, "BMC username to stash")
@@ -152,10 +147,8 @@ func cmdDiscoverIngest(args []string) int {
 			return 1
 		}
 		in.CSVRow = row
-	case "photo":
-		in.PhotoBase64 = base64.StdEncoding.EncodeToString(raw)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown kind %q\n", *kind)
+		fmt.Fprintf(os.Stderr, "unknown kind %q (want redfish_json or csv)\n", *kind)
 		return 2
 	}
 
@@ -166,99 +159,17 @@ func cmdDiscoverIngest(args []string) int {
 	}
 	got, err := svc.Ingest(context.Background(), in)
 	if err != nil {
+		if mfErr, ok := errors.AsType[*discover.MissingFieldsError](err); ok {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"error":          mfErr.Error(),
+				"missing_fields": mfErr.MissingFields,
+				"partial":        mfErr.Partial,
+				"redacted_input": mfErr.RedactedInput,
+			})
+			fmt.Fprintf(os.Stderr, "ingest: %v\n", err)
+			return 2
+		}
 		fmt.Fprintf(os.Stderr, "ingest: %v\n", err)
-		return 1
-	}
-	_ = json.NewEncoder(os.Stdout).Encode(got)
-	return 0
-}
-
-func cmdDiscoverConfirm(args []string) int {
-	cfg, err := config.Load()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 1
-	}
-	log := newLogger(cfg.LogLevel)
-
-	fs := flag.NewFlagSet("discover confirm", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	file := fs.String("file", "", "JSON ConfirmRequest file")
-	kind := fs.String("kind", "", "redfish_json | csv | photo (with -input and -result)")
-	inputPath := fs.String("input", "", "JSON map of redacted input")
-	resultPath := fs.String("result", "", "JSON NormalizationResult (or full IngestResult)")
-	deviceID := fs.String("device-id", "", "optional correlation id")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-
-	var req discover.ConfirmRequest
-	switch {
-	case *file != "":
-		raw, err := os.ReadFile(*file)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read: %v\n", err)
-			return 1
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			fmt.Fprintf(os.Stderr, "json: %v\n", err)
-			return 1
-		}
-	case *kind != "" && *inputPath != "" && *resultPath != "":
-		req.Kind = *kind
-		inRaw, err := os.ReadFile(*inputPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "input: %v\n", err)
-			return 1
-		}
-		if err := json.Unmarshal(inRaw, &req.Input); err != nil {
-			fmt.Fprintf(os.Stderr, "input json: %v\n", err)
-			return 1
-		}
-		resRaw, err := os.ReadFile(*resultPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "result: %v\n", err)
-			return 1
-		}
-		var wrap struct {
-			models.NormalizationResult
-			Asset       models.NormalizedAsset      `json:"asset"`
-			Confidences []models.FieldConfidence    `json:"confidences"`
-			NeedsReview bool                        `json:"needs_review"`
-			Result      *models.NormalizationResult `json:"result"`
-		}
-		if err := json.Unmarshal(resRaw, &wrap); err != nil {
-			fmt.Fprintf(os.Stderr, "result json: %v\n", err)
-			return 1
-		}
-		switch {
-		case wrap.Result != nil:
-			req.Result = *wrap.Result
-		case wrap.Asset.Serial != "":
-			req.Result = models.NormalizationResult{
-				Asset:       wrap.Asset,
-				Confidences: wrap.Confidences,
-				NeedsReview: wrap.NeedsReview,
-			}
-		default:
-			req.Result = wrap.NormalizationResult
-		}
-	default:
-		fmt.Fprintln(os.Stderr, "discover confirm requires -file OR (-kind -input -result)")
-		return 2
-	}
-	if *deviceID != "" {
-		req.DeviceID = *deviceID
-	}
-
-	svc, err := openDiscoverService(cfg, log)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "discover: %v\n", err)
-		return 1
-	}
-	got, err := svc.Confirm(context.Background(), req)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "confirm: %v\n", err)
 		return 1
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(got)
@@ -269,26 +180,6 @@ func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service
 	if log == nil {
 		log = newLogger(cfg.LogLevel)
 	}
-	var fsStore fewshot.Store
-	if cfg.FewShotDir != "" {
-		st, err := fewshot.NewFileStore(cfg.FewShotDir)
-		if err != nil {
-			return nil, fmt.Errorf("fewshot: %w", err)
-		}
-		fsStore = st
-	}
-
-	llm, err := ai.NewFromConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	var rec reconcile.Reconciler
-	if llm != nil {
-		rec, err = reconcile.NewWithFewShot(llm, log, fsStore)
-		if err != nil {
-			return nil, err
-		}
-	}
 	dirStore, err := buildDirectory(cfg, log)
 	if err != nil {
 		log.Warn("device directory unavailable", "err", err.Error())
@@ -298,7 +189,7 @@ func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service
 	if err != nil {
 		return nil, err
 	}
-	return discover.NewWithFewShot(log, rec, sec, dirStore, fsStore), nil
+	return discover.New(log, sec, dirStore), nil
 }
 
 func parseCSVRow(raw []byte) (map[string]string, error) {

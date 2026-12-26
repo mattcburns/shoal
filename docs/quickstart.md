@@ -163,27 +163,9 @@ If you have an x86_64 Ubuntu (`apt`) or Arch/CachyOS (`pacman`) KVM host, follow
 
 ---
 
-## 6. Optional: Enable AI Asset Reconciliation & Failure-Screen OCR
+## 6. Inspecting KVM Screenshots & Agent Vision
 
-All AI features use pure-Go `net/http` clients (no external SDKs):
-
-**Local Ollama:**
-```bash
-export SHOAL_AI_PROVIDER=ollama
-export SHOAL_OLLAMA_URL=http://localhost:11434
-export SHOAL_AI_MODEL=llama3.2:3b
-export SHOAL_AI_VISION_MODEL=llama3.2-vision:11b
-```
-
-**Cloud OpenAI-compatible:**
-```bash
-export SHOAL_AI_PROVIDER=cloud
-export SHOAL_CLOUD_AI_BASE_URL=https://api.openai.com/v1
-export SHOAL_CLOUD_AI_API_KEY=sk-...
-export SHOAL_AI_MODEL=gpt-4o-mini
-export SHOAL_AI_VISION_MODEL=gpt-4o
-```
-
-Once configured, you can run:
-- `shoal discover ingest -kind photo -file rack-label.jpg` (vision asset ingest)
-- `shoal observe ocr -device-id <id> -bmc-url https://...` or `shoal console screenshot -job <job_id> -ocr` (Redfish screenshot capture + failure-screen OCR)
+Shoal is a 100% deterministic bare-metal kernel—screenshot analysis and visual diagnostics are performed by your own AI agent or operator:
+- `shoal observe screenshot -device-id <id> -bmc-url https://... -out screen.png` (standalone raw capture)
+- `shoal console screenshot -job <job_id> [-inline] [-out screen.png]` (leased job capture stored in `blobstore`)
+- MCP tool `console_screenshot` returns structured JSON metadata **plus** a native MCP `image` content block for direct multimodal inspection.

@@ -11,10 +11,8 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/eventlog"
-	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
-	"github.com/mattcburns/shoal/internal/core/reconcile"
 )
 
 const (
@@ -38,7 +36,6 @@ type Poller struct {
 	Log      *slog.Logger
 	Store    telemetry.Store
 	NewBMC   redfish.Factory
-	Events   reconcile.Reconciler
 	EventLog eventlog.Store
 	Watching WatchChecker
 
@@ -190,15 +187,7 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 		if already {
 			continue
 		}
-		ev, nerr := p.normalizeSEL(ctx, t.DeviceID, e)
-		if nerr != nil {
-			failN++
-			if firstFail == nil {
-				firstFail = fmt.Errorf("normalize: %w", nerr)
-			}
-			p.Log.Warn("poll normalize sel", "device_id", t.DeviceID, "err", nerr.Error())
-			continue
-		}
+		ev := normalizeSELEntry(t.DeviceID, e)
 		if err := p.Store.WriteEvent(ctx, ev); err != nil {
 			failN++
 			if firstFail == nil {
@@ -358,30 +347,6 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			failN, out.SELNew, out.SensorsWritten, out.FirmwareWritten, firstFail)
 	}
 	return out, nil
-}
-
-func (p *Poller) normalizeSEL(ctx context.Context, deviceID string, e redfish.SELEntry) (models.NormalizedEvent, error) {
-	if p.Events != nil {
-		raw := map[string]any{
-			"severity":    e.Severity,
-			"entry_type":  e.EntryType,
-			"sensor_type": e.SensorType,
-			"log_service": e.LogService,
-			"odata_id":    e.ODataID,
-		}
-		msg := e.Message
-		if msg == "" {
-			msg = e.ID
-		}
-		return p.Events.ReconcileEvent(ctx, models.RawEventInput{
-			DeviceID:  deviceID,
-			Source:    "sel",
-			Timestamp: e.Created,
-			Message:   msg,
-			Raw:       raw,
-		})
-	}
-	return normalizeSELEntry(deviceID, e), nil
 }
 
 func (p *Poller) Run(ctx context.Context) {

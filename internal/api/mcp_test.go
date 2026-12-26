@@ -34,6 +34,12 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 	fakeBMC := redfish.NewFake()
 	fakeBMC.Systems[0].Manufacturer = "Dell Inc."
 	fakeBMC.Systems[0].Model = "PowerEdge R750"
+	fakeBMC.Screenshot = &redfish.Screenshot{
+		Vendor:    redfish.VendorDell,
+		MediaType: "image/png",
+		Source:    "dell_export_server_screenshot",
+		Image:     []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a},
+	}
 
 	dir, err := directory.NewFileStore(t.TempDir())
 	if err != nil {
@@ -219,8 +225,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 16 {
-		t.Fatalf("expected 16 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 17 {
+		t.Fatalf("expected 17 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 
@@ -337,6 +343,40 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 		"action": "eject",
 	}); isErr || !strings.Contains(txt, `"ejected":true`) {
 		t.Fatalf("media_manage eject failed isErr=%t txt=%s", isErr, txt)
+	}
+	shotReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      9,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "console_screenshot",
+			"arguments": map[string]any{"job_id": jobID, "kind": "current"},
+		},
+	})
+	stShot, _, shotBody := postMCP(t, env.ts.URL, "tok", "", string(shotReq))
+	if stShot != http.StatusOK {
+		t.Fatalf("console_screenshot status=%d body=%s", stShot, shotBody)
+	}
+	var shotRPC struct {
+		Result struct {
+			Content []struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Data     string `json:"data"`
+				MimeType string `json:"mimeType"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(shotBody), &shotRPC); err != nil {
+		t.Fatalf("decode console_screenshot: %v\n%s", err, shotBody)
+	}
+	if shotRPC.Result.IsError || len(shotRPC.Result.Content) != 2 ||
+		shotRPC.Result.Content[0].Type != "text" ||
+		shotRPC.Result.Content[1].Type != "image" ||
+		shotRPC.Result.Content[1].MimeType != "image/png" ||
+		shotRPC.Result.Content[1].Data == "" {
+		t.Fatalf("unexpected console_screenshot result: %+v", shotRPC.Result)
 	}
 	if txt, isErr = callMCPToolReq(t, env, "tok", "verify", map[string]any{
 		"job_id": jobID,

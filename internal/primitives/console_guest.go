@@ -20,7 +20,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 )
 
@@ -163,11 +162,13 @@ type ConsoleExpectResult struct {
 }
 
 type ConsoleScreenshotResult struct {
-	Blob      blobstore.Meta `json:"blob"`
-	Vendor    string         `json:"vendor,omitempty"`
-	MediaType string         `json:"media_type,omitempty"`
-	OCR       *ocr.Result    `json:"ocr,omitempty"`
-	LatestSeq uint64         `json:"latest_seq"`
+	Blob        blobstore.Meta `json:"blob"`
+	Vendor      string         `json:"vendor,omitempty"`
+	Kind        string         `json:"kind,omitempty"`
+	Source      string         `json:"source,omitempty"`
+	MediaType   string         `json:"media_type,omitempty"`
+	ImageBase64 string         `json:"image_base64,omitempty"`
+	LatestSeq   uint64         `json:"latest_seq"`
 }
 
 type GuestBootLiveRequest struct {
@@ -778,7 +779,7 @@ func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget
 	return n, ev.Seq, nil
 }
 
-func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfish.ScreenshotKind, runOCR bool) (ConsoleScreenshotResult, error) {
+func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfish.ScreenshotKind, inline bool) (ConsoleScreenshotResult, error) {
 	j, err := k.getActiveOrPausedJob(jobID)
 	if err != nil {
 		return ConsoleScreenshotResult{}, err
@@ -813,18 +814,6 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 		return ConsoleScreenshotResult{}, fmt.Errorf("%w: save screenshot blob: %w", ErrHardware, err)
 	}
 
-	var ocrRes *ocr.Result
-	if runOCR {
-		if k.ocrSvc == nil {
-			return ConsoleScreenshotResult{}, fmt.Errorf("%w: -ocr requested but AI vision service is not configured", ErrValidation)
-		}
-		res, oerr := k.ocrSvc.AnalyzeFailureScreen(ctx, shot.Image, shot.MediaType)
-		if oerr != nil {
-			return ConsoleScreenshotResult{}, fmt.Errorf("%w: vision OCR: %w", ErrHardware, oerr)
-		}
-		ocrRes = &res
-	}
-
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: j.DeviceID,
 		JobID:    jobID,
@@ -835,16 +824,22 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 			"blob_id":    meta.ID,
 			"media_type": shot.MediaType,
 			"vendor":     string(shot.Vendor),
-			"ocr":        ocrRes,
+			"kind":       string(kind),
+			"source":     shot.Source,
 		},
 	})
-	return ConsoleScreenshotResult{
+	res := ConsoleScreenshotResult{
 		Blob:      meta,
 		Vendor:    string(shot.Vendor),
+		Kind:      string(kind),
+		Source:    shot.Source,
 		MediaType: shot.MediaType,
-		OCR:       ocrRes,
 		LatestSeq: ev.Seq,
-	}, nil
+	}
+	if inline && len(shot.Image) > 0 {
+		res.ImageBase64 = base64.StdEncoding.EncodeToString(shot.Image)
+	}
+	return res, nil
 }
 
 func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_ GuestBootLiveResult, retErr error) {

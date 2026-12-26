@@ -25,15 +25,15 @@ func TestNormalizationResultConfidence(t *testing.T) {
 		Asset: models.NormalizedAsset{Serial: "S", BMCIP: "1.1.1.1"},
 		Confidences: []models.FieldConfidence{
 			{Field: "serial", Confidence: 0.9, Source: "deterministic"},
-			{Field: "model", Confidence: 0.8, Source: "ai", Evidence: "Model: Foo"},
+			{Field: "model", Confidence: 0.8, Source: "deterministic"},
 		},
 	}
 	if err := validate.NormalizationResult(r); err != nil {
 		t.Fatal(err)
 	}
-	r.Confidences[1].Evidence = ""
+	r.Confidences[1].Source = "ai"
 	if err := validate.NormalizationResult(r); err == nil {
-		t.Fatal("AI field without evidence should fail")
+		t.Fatal("non-deterministic source should fail")
 	}
 }
 

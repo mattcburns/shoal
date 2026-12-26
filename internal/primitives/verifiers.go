@@ -5,11 +5,9 @@ package primitives
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/agent"
-	"github.com/mattcburns/shoal/internal/common/redfish"
 )
 
 func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.InbandCheckSpec, serialTarget string) (VerificationAssertion, error) {
@@ -48,45 +46,4 @@ func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.
 	return k.recordAssertion(ctx, jobID, j.DeviceID, SchemeOOBInbandGuest, passed, summary, map[string]any{
 		"checks": resp.CheckResults,
 	}, false)
-}
-
-type kvmOCRVerifier struct {
-	k *Kernel
-}
-
-func (v *kvmOCRVerifier) Scheme() string { return SchemeOOBKVM }
-
-func (v *kvmOCRVerifier) Verify(ctx context.Context, job *AgentJob, params map[string]any) (VerificationAssertion, error) {
-	pattern, _ := params["kvm_ocr_pattern"].(string)
-	if strings.TrimSpace(pattern) == "" {
-		pattern = `.*`
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return VerificationAssertion{}, fmt.Errorf("%w: invalid kvm_ocr_pattern %q: %w", ErrValidation, pattern, err)
-	}
-
-	shotRes, err := v.k.ConsoleScreenshot(ctx, job.ID, redfish.ScreenshotCurrent, true)
-	if err != nil {
-		return VerificationAssertion{}, err
-	}
-	hay := ""
-	if shotRes.OCR != nil {
-		hay = strings.TrimSpace(shotRes.OCR.RawText + "\n" + shotRes.OCR.Summary)
-	}
-	matched := re.MatchString(hay)
-	summary := fmt.Sprintf("OOB KVM screenshot OCR matched %q", pattern)
-	if !matched {
-		summary = fmt.Sprintf("OOB KVM screenshot OCR did not match %q (text=%q)", pattern, hay)
-	}
-	return VerificationAssertion{
-		Scheme:  SchemeOOBKVM,
-		Passed:  matched,
-		Summary: summary,
-		Details: map[string]any{
-			"blob_id":         shotRes.Blob.ID,
-			"kvm_ocr_pattern": pattern,
-			"ocr":             shotRes.OCR,
-		},
-	}, nil
 }

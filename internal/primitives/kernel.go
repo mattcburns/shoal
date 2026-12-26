@@ -31,7 +31,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/seediso"
-	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -55,7 +54,6 @@ type KernelOptions struct {
 	Directory             directory.Store
 	NewBMC                redfish.Factory
 	NewSOLTransport       func(models.WatchSession) sol.Transport
-	OCRService            *ocr.Service
 	VirtualISOs           ReadObservedVirtualISORegistrar
 	ImagePuller           ImagePuller
 	ISOBaseURL            string
@@ -114,7 +112,6 @@ type Kernel struct {
 	dir             directory.Store
 	newBMC          redfish.Factory
 	newSOLTransport func(models.WatchSession) sol.Transport
-	ocrSvc          *ocr.Service
 	virtualISOs     ReadObservedVirtualISORegistrar
 	imagePuller     ImagePuller
 	isoBaseURL      string
@@ -196,7 +193,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		dir:             opts.Directory,
 		newBMC:          newBMC,
 		newSOLTransport: opts.NewSOLTransport,
-		ocrSvc:          opts.OCRService,
 		virtualISOs:     opts.VirtualISOs,
 		imagePuller:     opts.ImagePuller,
 		isoBaseURL:      strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
@@ -222,7 +218,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if jobsDir != "" {
 		k.loadJobs()
 	}
-	k.RegisterVerifier(&kvmOCRVerifier{k: k})
 	return k, nil
 }
 

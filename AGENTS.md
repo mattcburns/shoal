@@ -32,11 +32,10 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 - `internal/agent/` — `shoal-guestd` RPC protocol (`GuestHello`, `GuestRPCRequest`, `GuestRPCResponse`) and sysfs hardware tag discovery.
 - `internal/api/` — HTTP server, auth middleware, REST endpoints, `/iso/*` Range & VirtualISO server, `/metrics`, `/readyz`, `/v1/admin/drain`.
 - `internal/cli/` — CLI command handlers mirroring `/v1/*`.
-- `internal/discover/` — Live Redfish BMC probing, deterministic/AI ingestion, and confirmation pipeline.
-- `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), status aggregator, and KVM screenshot OCR.
-- `internal/core/` — Optional AI provider clients (`ai/`: Ollama / OpenAI-compatible), `fewshot`, `ocr`, and `reconcile`.
+- `internal/discover/` — Live Redfish BMC probing and deterministic Redfish JSON / CSV ingestion pipeline.
+- `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), status aggregator, and deterministic KVM screenshot capture.
 - `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `tlsutil` (PQC-aware TLS + handshake telemetry), `validate`.
-- `prompts/` — Embedded AI prompts, few-shot seeds, and JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
+- `prompts/` — Embedded JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
 - `scripts/repoaudit/` — Zero-dependency AST, SPDX, `go.mod`, crypto/PQC, Windows-filename, surface-parity (API/CLI/`shoal guide`/docs/`SHOAL_*`), and CRUD CI gate.
 - `live-image/` — `shoal-live` ISO build assets.
 - `packaging/` & `scripts/install.sh` — `systemd` unit (`shoal.service`), environment template, and release installer script.
@@ -112,10 +111,10 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
   - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `rotate-password`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` helper primitive remains a future addition).
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, and daily event/telemetry JSONL retention pruning.
-  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 curated tools + 5 on-demand resources) and `shoal mcp` stdio bridge.
+  - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (17 curated tools including multimodal `console_screenshot` + 5 on-demand resources) and `shoal mcp` stdio bridge.
+  - `deterministic-kernel-ai-removal.md` — Clean cutover removing local AI/OCR/few-shot/reconcile packages, prompts, and `discover confirm`; upgrades screenshots to blob-backed captures with native MCP `image` blocks and strictly deterministic discovery.
   - `testing-strategy-and-e2e.md` — 4-tier testing plan (Tier 0 CI gates, Tier 1 vendor Redfish contract suite & Tier 2 GitHub `/dev/kvm` + `sushy-tools` + `vbmc` E2E implemented; Tier 3 cross-distro local/remote KVM lab (`apt` + `pacman`) documented in `lab/LOCAL_SETUP.md`).
 - **Planned (Phased Roadmap — see [`implementation-roadmap.md`](docs/design/implementation-roadmap.md) for task checklists, PR breakdown & exit gates):**
-  - **Phase 1 — `deterministic-kernel-ai-removal.md`:** Clean cutover removing local AI/OCR/few-shot/reconcile packages and prompts; upgrades screenshots to agent-consumable blobs + native MCP `image` blocks and keeps discovery strictly deterministic.
   - **Phase 2 — `vendor-behavior-as-data.md`:** Declarative `vendor_profile.v1.json` 3-layer overlay (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`) replacing hardcoded Dell/HPE/Supermicro Go branches for boot, SOL, screenshots, Secure Boot, CC BIOS attributes, and sanitization.
   - **Phase 3 — `access-control-rbac-audit.md`:** Scoped API keys, pure-Go OIDC/JWT Bearer verification, device-label-scoped RBAC with capability ceilings across HTTP & MCP, and dedicated append-only audit log with optional webhook/syslog forwarding.
   - **Phase 4 — `inband-http-transport.md`:** Outbound-only HTTPS guest transport alongside primary Virtual Media + SOL (`sol` default, `dual` mode with seed-file bootstrap & fallback, `https` + BYO-iPXE) for 10G/25G streaming and untruncated attestation evidence.

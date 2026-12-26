@@ -175,6 +175,14 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, []string{"job_id", "action"}),
 		},
 		{
+			Name:        "console_screenshot",
+			Description: "Capture a BMC virtual KVM/POST screenshot into blobstore and return structured metadata plus a native image content block for multimodal inspection.",
+			InputSchema: objSchema(map[string]any{
+				"job_id": strProp("Job ID"),
+				"kind":   strProp("Optional screenshot kind: current (default) | last_crash"),
+			}, []string{"job_id"}),
+		},
+		{
 			Name:        "guest_boot_live",
 			Description: "Boot shoal-live with zero-copy overlays, reboot the host, and wait for GUEST_READY over SOL.",
 			InputSchema: objSchema(map[string]any{
@@ -215,7 +223,7 @@ func mcpToolCatalog() []mcpToolSpec {
 				"expectations":  objProp("Expected dot.path -> value map for kind=redfish"),
 				"checks":        arrayObjProp("In-band check specs for kind=inband"),
 				"serial_target": strProp("Optional host:port for tcp_sol"),
-				"scheme":        strProp("Verification scheme for kind=boot_evidence (oob.sol | oob.kvm)"),
+				"scheme":        strProp("Verification scheme for kind=boot_evidence (oob.sol)"),
 				"sol_pattern":   strProp("Regex pattern for kind=boot_evidence"),
 				"params":        objProp("Additional verifier params for kind=boot_evidence"),
 			}, []string{"job_id", "kind"}),
@@ -302,6 +310,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpBlobStage(ctx, rawArgs)
 	case "media_manage":
 		res, err = s.mcpMediaManage(ctx, rawArgs)
+	case "console_screenshot":
+		res, err = s.mcpConsoleScreenshot(ctx, rawArgs)
 	case "guest_boot_live":
 		res, err = s.mcpGuestBootLive(ctx, rawArgs)
 	case "guest_rpc":
@@ -761,6 +771,42 @@ func (s *Server) mcpGuestRPC(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	return map[string]any{"response": resp, "latest_seq": seq}, nil
+}
+
+func (s *Server) mcpConsoleScreenshot(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		JobID string `json:"job_id"`
+		Kind  string `json:"kind"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	res, err := s.primitives.ConsoleScreenshot(ctx, args.JobID, redfish.ScreenshotKind(args.Kind), true)
+	if err != nil {
+		return nil, err
+	}
+	meta := map[string]any{
+		"blob":       res.Blob,
+		"vendor":     res.Vendor,
+		"kind":       res.Kind,
+		"source":     res.Source,
+		"media_type": res.MediaType,
+		"latest_seq": res.LatestSeq,
+	}
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	mime := res.MediaType
+	if mime == "" {
+		mime = "image/png"
+	}
+	return mcpRichResult{
+		content: []mcpToolContent{
+			{Type: "text", Text: string(metaJSON)},
+			{Type: "image", Data: res.ImageBase64, MimeType: mime},
+		},
+	}, nil
 }
 
 func (s *Server) mcpVerify(ctx context.Context, raw json.RawMessage) (any, error) {

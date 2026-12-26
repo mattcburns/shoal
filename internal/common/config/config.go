@@ -16,12 +16,6 @@ type Config struct {
 	LogLevel                  string
 	LogFormat                 string
 	DataDir                   string
-	AIProvider                string
-	AIModel                   string
-	AIVisionModel             string
-	OllamaURL                 string
-	CloudAIBaseURL            string
-	CloudAIAPIKey             string
 	RedfishAuthMode           string
 	RedfishTLSMode            string
 	RedfishCAFile             string
@@ -68,7 +62,6 @@ type Config struct {
 	JobsDir                   string
 	TelemetryDir              string
 	SerialTransport           string
-	FewShotDir                string
 	DeviceStoreDir            string
 	EventsDir                 string
 	BlobsDir                  string
@@ -102,12 +95,6 @@ func Load() (Config, error) {
 		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:                  dataDir,
-		AIProvider:               strings.ToLower(envOr("SHOAL_AI_PROVIDER", "")),
-		AIModel:                  os.Getenv("SHOAL_AI_MODEL"),
-		AIVisionModel:            os.Getenv("SHOAL_AI_VISION_MODEL"),
-		OllamaURL:                os.Getenv("SHOAL_OLLAMA_URL"),
-		CloudAIBaseURL:           os.Getenv("SHOAL_CLOUD_AI_BASE_URL"),
-		CloudAIAPIKey:            os.Getenv("SHOAL_CLOUD_AI_API_KEY"),
 		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
 		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),
@@ -148,7 +135,6 @@ func Load() (Config, error) {
 		JobsDir:                  sub("SHOAL_JOBS_DIR", "jobs"),
 		TelemetryDir:             sub("SHOAL_TELEMETRY_DIR", "telemetry"),
 		SerialTransport:          strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
-		FewShotDir:               sub("SHOAL_FEWSHOT_DIR", "fewshot"),
 		DeviceStoreDir:           sub("SHOAL_DEVICE_STORE_DIR", "devices"),
 		EventsDir:                sub("SHOAL_EVENTS_DIR", "events"),
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
@@ -319,13 +305,6 @@ func (c Config) validateBasics() error {
 	case "redfish_sol", "tcp_sol":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_SERIAL_TRANSPORT %q", c.SerialTransport)
-	}
-	if c.AIProvider != "" {
-		switch c.AIProvider {
-		case "ollama", "cloud":
-		default:
-			return fmt.Errorf("config: invalid SHOAL_AI_PROVIDER %q", c.AIProvider)
-		}
 	}
 	return nil
 }
