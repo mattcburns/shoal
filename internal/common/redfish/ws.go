@@ -4,6 +4,7 @@ package redfish
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -168,25 +169,25 @@ func (f *wsFramer) writeFrame(opcode byte, payload []byte) error {
 		binary.BigEndian.PutUint64(hdrBuf[2:10], uint64(n))
 		hdr = hdrBuf[:10]
 	}
-	buf := make([]byte, 0, 14+n)
+	var buf bytes.Buffer
 	if f.mask {
 		hdr[1] |= 0x80
-		buf = append(buf, hdr...)
+		buf.Write(hdr)
 		var maskKey [4]byte
 		if _, err := rand.Read(maskKey[:]); err != nil {
 			return fmt.Errorf("websocket: generate mask key: %w", err)
 		}
-		buf = append(buf, maskKey[:]...)
+		buf.Write(maskKey[:])
 		masked := make([]byte, n)
 		for i := range n {
 			masked[i] = payload[i] ^ maskKey[i%4]
 		}
-		buf = append(buf, masked...)
+		buf.Write(masked)
 	} else {
-		buf = append(buf, hdr...)
-		buf = append(buf, payload...)
+		buf.Write(hdr)
+		buf.Write(payload)
 	}
-	_, err := f.w.Write(buf)
+	_, err := f.w.Write(buf.Bytes())
 	return err
 }
 
