@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-var secretValueRe = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|authorization)\s*[:=]\s*\S+|shoal_ak_[A-Za-z0-9_-]+|gtok_[A-Za-z0-9_-]+|gsess_[A-Za-z0-9_-]+`)
+var secretValueRe = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|authorization|psid)\s*[:=]\s*\S+|shoal_ak_[A-Za-z0-9_-]+|gtok_[A-Za-z0-9_-]+|gsess_[A-Za-z0-9_-]+`)
 
 func scrubText(s string) string {
 	return secretValueRe.ReplaceAllString(s, "[REDACTED]")

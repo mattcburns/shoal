@@ -25,9 +25,21 @@
       "type": "string",
       "required": true,
       "secret": true
+    },
+    "secure_boot": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enable and verify UEFI Secure Boot during provisioning."
     }
   },
   "steps": [
+    {
+      "id": "enable-secure-boot",
+      "title": "Enable UEFI Secure Boot via Redfish when requested",
+      "when": "{{param.secure_boot}}",
+      "primitive": "redfish.secure-boot",
+      "with": { "action": "enable" }
+    },
     {
       "id": "fetch-os",
       "title": "Resolve Windows Server raw.gz image",
@@ -88,6 +100,17 @@
         "checks": [
           { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
           { "kind": "file_exists", "path": "/mnt/cfg/unattend.xml" }
+        ]
+      }
+    },
+    {
+      "id": "verify-secure-boot",
+      "title": "Verify in-band UEFI Secure Boot state",
+      "when": "{{param.secure_boot}}",
+      "primitive": "verify.inband",
+      "with": {
+        "checks": [
+          { "kind": "secure_boot_state", "expect": "enabled" }
         ]
       }
     },

@@ -50,7 +50,9 @@
       "properties": {
         "allow_disruptive": { "type": "boolean" },
         "allow_destructive": { "type": "boolean" },
-        "allow_credential_mutation": { "type": "boolean" }
+        "allow_credential_mutation": { "type": "boolean" },
+        "allow_sanitize": { "type": "boolean" },
+        "require_attestation": { "type": "boolean" }
       }
     },
     "params": {
@@ -92,6 +94,12 @@
             "type": "string",
             "minLength": 1
           },
+          "when": {
+            "type": "string"
+          },
+          "require_attestation": {
+            "type": "boolean"
+          },
           "primitive": {
             "type": "string",
             "enum": [
@@ -99,6 +107,8 @@
               "redfish.request",
               "redfish.power",
               "redfish.wait-task",
+              "redfish.secure-boot",
+              "redfish.sanitize",
               "blob.put",
               "blob.fetch",
               "blob.pull-oci",
@@ -115,11 +125,17 @@
               "guest.stream-image",
               "guest.put-file",
               "guest.get-file",
+              "guest.sanitize",
+              "attest.tpm",
+              "cc.configure",
+              "cc.probe",
+              "cc.attest",
               "verify.bmc-hygiene",
               "verify.redfish",
               "verify.inband",
               "verify.boot-evidence",
-              "verify.all-oob"
+              "verify.all-oob",
+              "verify.confidential-compute"
             ]
           },
           "with": {

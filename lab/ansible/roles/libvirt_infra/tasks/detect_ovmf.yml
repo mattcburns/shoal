@@ -41,7 +41,32 @@
     lab_ovmf_secboot_vars: >-
       {{ lab_ovmf_secboot_vars_path
          if (lab_ovmf_secboot_vars_path | default('') | length > 0)
-         else ((['/usr/share/OVMF/OVMF_VARS_4M.ms.fd', '/usr/share/edk2/x64/OVMF_VARS.ms.4m.fd', '/usr/share/edk2/x64/OVMF_VARS.4m.fd', '/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd'] | select('in', lab_ovmf_existing) | list) | first | default('')) }}
+         else ((['/usr/share/OVMF/OVMF_VARS_4M.ms.fd', '/usr/share/edk2/x64/OVMF_VARS.ms.4m.fd'] | select('in', lab_ovmf_existing) | list) | first | default('')) }}
+
+- name: Enroll Microsoft Secure Boot keys into local OVMF_VARS_4M.ms.fd when host lacks pre-enrolled template
+  when: lab_ovmf_secboot_vars | length == 0 and (lab_ovmf_vars | length > 0)
+  block:
+    - name: Ensure {{ lab_libvirt_nvram_dir }} directory exists
+      ansible.builtin.file:
+        path: "{{ lab_libvirt_nvram_dir }}"
+        state: directory
+        mode: "0775"
+
+    - name: Generate enrolled Microsoft Secure Boot NVRAM template via virt-fw-vars
+      ansible.builtin.command:
+        cmd: >-
+          virt-fw-vars
+          --input "{{ lab_ovmf_vars }}"
+          --output "{{ lab_libvirt_nvram_dir }}/OVMF_VARS_4M.ms.fd"
+          --enroll-microsoft
+          --microsoft-db all
+          --microsoft-kek all
+          --secure-boot
+        creates: "{{ lab_libvirt_nvram_dir }}/OVMF_VARS_4M.ms.fd"
+
+    - name: Set lab_ovmf_secboot_vars to generated enrolled template
+      ansible.builtin.set_fact:
+        lab_ovmf_secboot_vars: "{{ lab_libvirt_nvram_dir }}/OVMF_VARS_4M.ms.fd"
 
 - name: Verify all required OVMF firmware paths were detected
   ansible.builtin.assert:

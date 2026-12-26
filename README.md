@@ -174,6 +174,12 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_OTLP_ENDPOINT` / `SHOAL_TRACE_RING_SIZE` | *(empty)* / `200` | Optional OTLP/HTTP trace export URL and in-memory job trace ring buffer capacity. |
 | `SHOAL_PPROF_ENABLED` | `false` | Mount Go `pprof` profiling endpoints under `/debug/pprof/` (protected by `SHOAL_API_TOKEN`). |
 | `SHOAL_DRAIN_TIMEOUT` | `30m` | Maximum wait time for active jobs and VirtualISO streams during graceful drain. |
+| `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty)* | Optional Ed25519 private key file for signing attestation receipts and sanitization certificates (logs warning & attaches `receipt_signing_disabled` when unset). |
+| `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives. |
+| `SHOAL_ATTEST_POLICIES_DIR` | `$SHOAL_DATA_DIR/attest-policies` | Directory for declarative TPM 2.0 / CC attestation policy JSON files. |
+| `SHOAL_SANITIZATION_DIR` | `$SHOAL_DATA_DIR/sanitization` | Directory for durable NIST SP 800-88 Certificates of Sanitization. |
+| `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier HTTP endpoint (Keylime / Trustee / Intel Trust Authority). |
+| `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external attestation verifier exec helper. |
 
 ---
 

@@ -150,6 +150,7 @@
           - squashfs-tools
           - swtpm
           - unzip
+          - virt-firmware
           - virt-install
           - zstd
         state: present

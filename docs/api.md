@@ -161,3 +161,41 @@ Isolated from operator RBAC (`Authorization: Bearer gtok_...` on `ready`, `gsess
 | `GET` | `/v1/boot/initrd` | Serve `initrd.gz` from `SHOAL_LIVE_IMAGE_DIR`. |
 
 `POST /v1/agent/jobs/{id}/guest/boot-live` accepts optional `transport` (`sol` default, `dual`, `https`), `boot_delivery` (`virtual-media` default, `ipxe`), and `network` (`{mode, interface, address, gateway, vlan}`), returning `transport`, `boot_delivery`, and `transports`. Job responses (`GET /v1/agent/jobs[/{id}]`) include `guest_transport`, `boot_delivery`, and `active_transports`.
+
+---
+
+## Confidential Computing, Secure Boot, TPM 2.0 Attestation & NIST SP 800-88 Sanitization (Phase 5)
+
+Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FILE`. When unset, Shoal logs a startup warning and attaches `"warnings": ["receipt_signing_disabled: ..."]` to unsigned attestation receipts, sanitization certificates, and corresponding audit/event entries.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/security/signing-key` | Return Ed25519 receipt signing public key metadata (or unsigned warning when disabled) |
+| `POST` | `/v1/agent/jobs/{id}/redfish/secure-boot` | Manage UEFI Secure Boot (`status`, `enable`, `disable`, `reset-keys`, `enroll-key`, `delete-key`) via Vendor Profile paths |
+| `POST` | `/v1/agent/jobs/{id}/attest/tpm` | Collect & verify pure-Go TPM 2.0 quote, EK cert chain, and TCG Crypto Agile event log |
+| `GET` | `/v1/attest/policies` | List declarative TPM/CC attestation policies |
+| `POST` | `/v1/attest/policies` | Create an attestation policy |
+| `GET` | `/v1/attest/policies/{id}` | Get an attestation policy by ID |
+| `PUT` | `/v1/attest/policies/{id}` | Create or update an attestation policy by ID |
+| `DELETE` | `/v1/attest/policies/{id}` | Delete an attestation policy by ID |
+| `GET` | `/v1/attest/receipts` | List persisted TPM 2.0 and CC attestation receipts (`?device_id=&job_id=`) |
+| `GET` | `/v1/attest/receipts/{id}` | Get an attestation receipt by ID |
+| `POST` | `/v1/agent/jobs/{id}/guest/sanitize` | Run NIST SP 800-88 Clear/Purge sanitization in-band with random-sector readback verification |
+| `POST` | `/v1/agent/jobs/{id}/redfish/sanitize` | Run Redfish `Drive.SecureErase` sanitization via Vendor Profile actions |
+| `GET` | `/v1/sanitization/certificates` | List durable Certificates of Sanitization (`?device_id=&job_id=`) |
+| `GET` | `/v1/sanitization/certificates/{id}` | Get a Certificate of Sanitization (`?format=json\|markdown`) |
+| `GET` | `/v1/agent/trust-bundles` | List offline HW Trust Bundles |
+| `POST` | `/v1/agent/trust-bundles` | Import offline HW Trust Bundle (`.tar.gz` or JSON payload) |
+| `GET` | `/v1/agent/trust-bundles/{id}` | Inspect HW Trust Bundle metadata and manifest |
+| `PUT` | `/v1/agent/trust-bundles/{id}` | Create or update an offline HW Trust Bundle from JSON |
+| `DELETE` | `/v1/agent/trust-bundles/{id}` | Delete an offline HW Trust Bundle |
+| `POST` | `/v1/agent/trust-bundles/verify` | Verify HW Trust Bundle integrity, SHA-256 digests, and X.509/JSON contents |
+| `GET` | `/v1/agent/trust-bundles/{id}/export` | Export an offline HW Trust Bundle `.tar.gz` |
+| `POST` | `/v1/agent/jobs/{id}/cc/configure` | Apply Vendor Profile BIOS attributes for `amd-sev-snp`, `intel-tdx`, `pcie-tdisp`, or `nvidia-cc` |
+| `POST` | `/v1/agent/jobs/{id}/cc/probe` | Probe in-band SEV-SNP, TDX, PCIe DOE/IDE/TDISP, and NVIDIA CC readiness |
+| `POST` | `/v1/agent/jobs/{id}/cc/attest` | Verify SEV-SNP, TDX, PCIe TDISP, and NVIDIA CC evidence against an offline HW Trust Bundle |
+| `POST` | `/v1/agent/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
+
+### Phase 5 MCP Additions (`POST /mcp`)
+- **Tools (22 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage`.
+- **Resource Templates (9 total):** adds `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, and `shoal://attest/receipts/{id}`.

@@ -29,14 +29,16 @@ import (
 )
 
 type e2eConfig struct {
-	bmcURL       string
-	bmcUser      string
-	bmcPass      string
-	systemID     string
-	serialTarget string
-	liveImageDir string
-	shoalBin     string
-	artifactDir  string
+	bmcURL              string
+	bmcUser             string
+	bmcPass             string
+	systemID            string
+	serialTarget        string
+	secbootSystemID     string
+	secbootSerialTarget string
+	liveImageDir        string
+	shoalBin            string
+	artifactDir         string
 }
 
 func loadE2EConfig(t *testing.T) e2eConfig {
@@ -62,14 +64,16 @@ func loadE2EConfig(t *testing.T) e2eConfig {
 		}
 	}
 	return e2eConfig{
-		bmcURL:       bmcURL,
-		bmcUser:      os.Getenv("SHOAL_E2E_BMC_USER"),
-		bmcPass:      os.Getenv("SHOAL_E2E_BMC_PASS"),
-		systemID:     strings.TrimSpace(os.Getenv("SHOAL_E2E_SYSTEM_ID")),
-		serialTarget: serialTarget,
-		liveImageDir: liveDir,
-		shoalBin:     bin,
-		artifactDir:  strings.TrimSpace(os.Getenv("SHOAL_E2E_ARTIFACT_DIR")),
+		bmcURL:              bmcURL,
+		bmcUser:             os.Getenv("SHOAL_E2E_BMC_USER"),
+		bmcPass:             os.Getenv("SHOAL_E2E_BMC_PASS"),
+		systemID:            strings.TrimSpace(os.Getenv("SHOAL_E2E_SYSTEM_ID")),
+		serialTarget:        serialTarget,
+		secbootSystemID:     strings.TrimSpace(os.Getenv("SHOAL_E2E_SECBOOT_SYSTEM_ID")),
+		secbootSerialTarget: strings.TrimSpace(os.Getenv("SHOAL_E2E_SECBOOT_SERIAL_TARGET")),
+		liveImageDir:        liveDir,
+		shoalBin:            bin,
+		artifactDir:         strings.TrimSpace(os.Getenv("SHOAL_E2E_ARTIFACT_DIR")),
 	}
 }
 
@@ -763,6 +767,106 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		_ = newJobResp.Body.Close()
 		if newJobResp.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 on new job during drain, got %d", newJobResp.StatusCode)
+		}
+	})
+
+	t.Run("scenario5_secboot_measured_boot_and_sanitize", func(t *testing.T) {
+		if cfg.secbootSystemID == "" {
+			t.Skip("SHOAL_E2E_SECBOOT_SYSTEM_ID not set")
+		}
+		sbDataDir := t.TempDir()
+		sbToken := "e2e-sb-" + randomHex(12)
+		sbDaemon := startShoalDaemon(t, cfg, sbDataDir, "", sbToken)
+		t.Cleanup(func() {
+			if t.Failed() {
+				copyArtifacts(t, sbDataDir, filepath.Join(cfg.artifactDir, "scenario5"))
+			}
+			sbDaemon.stop()
+		})
+
+		sbDev := "e2e-secboot-" + randomHex(4)
+		polFile := filepath.Join(t.TempDir(), "sb-pol.json")
+		polJSON := `{"id":"e2e-sb-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}`
+		if err := os.WriteFile(polFile, []byte(polJSON), 0o600); err != nil {
+			t.Fatalf("write policy: %v", err)
+		}
+		if code, out, errOut := runShoal(t, cfg, "attest", "policy", "put", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-id", "e2e-sb-policy", "-file", polFile); code != 0 {
+			t.Fatalf("attest policy put failed code=%d err=%s out=%s", code, errOut, out)
+		}
+
+		startArgs := []string{"job", "start", "-api", sbDaemon.apiURL, "-token", sbDaemon.token,
+			"-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL,
+			"-serial-target", cfg.secbootSerialTarget, "-intent", "secboot measured boot e2e",
+			"-allow-disruptive", "-allow-destructive", "-allow-sanitize"}
+		code, out, errOut := runShoal(t, cfg, startArgs...)
+		if code != 0 {
+			t.Fatalf("secboot job start failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var started struct {
+			Job struct {
+				ID string `json:"job_id"`
+			} `json:"job"`
+		}
+		if err := json.Unmarshal([]byte(out), &started); err != nil || started.Job.ID == "" {
+			t.Fatalf("decode secboot job start: err=%v out=%s", err, out)
+		}
+		jobID := started.Job.ID
+		defer func() {
+			_, _, _, _ = runShoalCtx(context.Background(), cfg, "job", "cancel", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-reason", "cleanup")
+		}()
+
+		if code, out, errOut = runShoal(t, cfg, "guest", "boot-live", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-timeout", "4m"); code != 0 {
+			t.Fatalf("secboot guest boot-live failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "redfish", "secure-boot", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-action", "status"); code != 0 || (!strings.Contains(out, `"Enabled"`) && !strings.Contains(out, `"secure_boot_enable":true`)) {
+			t.Fatalf("secboot redfish status unexpected code=%d err=%s out=%s", code, errOut, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "verify", "inband", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-check", "secure_boot_state:enabled"); code != 0 || !strings.Contains(out, `"passed":true`) || !strings.Contains(out, "dm_verity=active") {
+			t.Fatalf("secboot verify inband failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "attest", "tpm", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-policy", "e2e-sb-policy", "-pcr-bank", "sha256"); code != 0 {
+			t.Fatalf("secboot attest tpm failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var attOut struct {
+			Receipt struct {
+				Passed             bool `json:"passed"`
+				SecureBootVerified bool `json:"secure_boot_verified"`
+				EventLogReplayed   bool `json:"event_log_replayed"`
+				EventLogCount      int  `json:"event_log_count"`
+			} `json:"receipt"`
+		}
+		if err := json.Unmarshal([]byte(out), &attOut); err != nil {
+			t.Fatalf("decode attest tpm: %v out=%s", err, out)
+		}
+		if !attOut.Receipt.Passed || !attOut.Receipt.SecureBootVerified || !attOut.Receipt.EventLogReplayed || attOut.Receipt.EventLogCount == 0 {
+			t.Fatalf("expected enforcing measured-boot attestation pass, got %+v raw=%s", attOut.Receipt, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "sanitize", "run", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-level", "clear", "-include-platform", "-sample-count", "4"); code != 0 {
+			t.Fatalf("secboot sanitize run failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var sanOut struct {
+			Certificate struct {
+				Passed bool `json:"passed"`
+				Media  []struct {
+					SamplesChecked int `json:"samples_checked"`
+					NonZeroSamples int `json:"non_zero_samples"`
+				} `json:"media"`
+			} `json:"certificate"`
+		}
+		if err := json.Unmarshal([]byte(out), &sanOut); err != nil {
+			t.Fatalf("decode sanitize run: %v out=%s", err, out)
+		}
+		if !sanOut.Certificate.Passed || len(sanOut.Certificate.Media) == 0 || sanOut.Certificate.Media[0].SamplesChecked == 0 || sanOut.Certificate.Media[0].NonZeroSamples != 0 {
+			t.Fatalf("expected clean sanitization certificate, got %+v raw=%s", sanOut.Certificate, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "media", "eject", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID); code != 0 {
+			t.Fatalf("secboot media eject failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID); code != 0 || !strings.Contains(out, `"passed":true`) {
+			t.Fatalf("secboot bmc-hygiene failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-summary", "secboot measured boot verified"); code != 0 || !strings.Contains(out, `"completed"`) {
+			t.Fatalf("secboot job complete failed code=%d err=%s out=%s", code, errOut, out)
 		}
 	})
 }

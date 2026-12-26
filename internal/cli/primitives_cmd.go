@@ -227,6 +227,8 @@ func cmdAgentJob(args []string) int {
 		disrupt := fs.Bool("allow-disruptive", false, "allow host resets, boot overrides, and BIOS/storage changes")
 		destruct := fs.Bool("allow-destructive", false, "allow disk wipes and volume deletes")
 		credMut := fs.Bool("allow-credential-mutation", false, "allow BMC AccountService password updates")
+		allowSan := fs.Bool("allow-sanitize", false, "allow NIST SP 800-88 sanitization and platform purge")
+		reqAtt := fs.Bool("require-attestation", false, "block secret blobs and stream_image until attestation passes")
 		maintOverride := fs.Bool("maintenance-override", false, "override active-host maintenance_mode gate")
 		idemKey := fs.String("idempotency-key", "", "optional idempotency key for safe retries")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -244,6 +246,8 @@ func cmdAgentJob(args []string) int {
 			AllowDisruptive:         *disrupt,
 			AllowDestructive:        *destruct,
 			AllowCredentialMutation: *credMut,
+			AllowSanitize:           *allowSan,
+			RequireAttestation:      *reqAtt,
 			MaintenanceOverride:     *maintOverride,
 			IdempotencyKey:          *idemKey,
 		})
@@ -583,8 +587,42 @@ func cmdRedfish(args []string) int {
 			"length":           *length,
 		})
 
+	case "secure-boot":
+		fs := flag.NewFlagSet("redfish secure-boot", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		action := fs.String("action", "status", "status | enable | disable | reset-keys | enroll-key | delete-key")
+		rkType := fs.String("reset-keys-type", "", "ResetKeysType for reset-keys")
+		db := fs.String("database", "", "PK | KEK | db | dbx")
+		certFile := fs.String("cert-file", "", "PEM certificate file for enroll-key")
+		certID := fs.String("cert-id", "", "certificate ID for delete-key")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		var certPEM string
+		if *certFile != "" {
+			raw, err := os.ReadFile(*certFile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
+				return 2
+			}
+			certPEM = string(raw)
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/secure-boot", primitives.RedfishSecureBootRequest{
+			Action:        *action,
+			ResetKeysType: *rkType,
+			Database:      *db,
+			CertPEM:       certPEM,
+			CertID:        *certID,
+		})
+
+	case "sanitize":
+		return cmdSanitize(append([]string{"redfish"}, args[1:]...))
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password|secure-boot|sanitize> [flags]\n")
 		return 2
 	}
 }
@@ -1141,8 +1179,11 @@ func cmdGuest(args []string) int {
 			},
 		})
 
+	case "sanitize":
+		return cmdSanitize(append([]string{"run"}, args[1:]...))
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal guest <boot-live|exec|stream-image|put-file|get-file> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal guest <boot-live|exec|stream-image|put-file|get-file|sanitize> [flags]\n")
 		return 2
 	}
 }
@@ -1262,8 +1303,26 @@ func cmdVerify(args []string) int {
 			"params":      map[string]any{},
 		})
 
+	case "confidential-compute":
+		fs := flag.NewFlagSet("verify confidential-compute", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		policyID := fs.String("policy", "", "optional attestation policy ID")
+		tbID := fs.String("trust-bundle", "", "optional trust bundle ID")
+		reqSB := fs.Bool("require-secure-boot", false, "require verified Secure Boot")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/confidential-compute", map[string]any{
+			"policy_id":           *policyID,
+			"trust_bundle_id":     *tbID,
+			"require_secure_boot": *reqSB,
+		})
+
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal verify <bmc-hygiene|redfish|inband|boot-evidence> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal verify <bmc-hygiene|redfish|inband|boot-evidence|confidential-compute> [flags]\n")
 		return 2
 	}
 }
@@ -1280,6 +1339,9 @@ func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
 		Path: rest,
 	}
 	switch strings.ToLower(kind) {
+	case "secure_boot_state":
+		spec.Expect = rest
+		spec.Path = ""
 	case "file_contains", "file_sha256":
 		searchFrom := 0
 		if len(rest) >= 3 && rest[1] == ':' && (rest[2] == '\\' || rest[2] == '/') {
