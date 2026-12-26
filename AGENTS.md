@@ -93,11 +93,12 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 
 ### Live KVM Lab (when testing hardware/boot/Redfish/SOL changes)
 
-Always prefix Ansible commands with `ANSIBLE_CONFIG=lab/ansible/ansible.cfg`:
+See `lab/LOCAL_SETUP.md` for initial local bring-up (`sudo ./lab/bootstrap.sh`, `site.yml -e lab_seed_upstream_os_images=false`) and the day-2 developer loop (`rebuild-shoal.yml`, `reset-nodes.yml`, `smoke-test.yml`). Always prefix Ansible commands with `ANSIBLE_CONFIG=lab/ansible/ansible.cfg`:
 
 ```bash
-ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/rebuild-shoal.yml
-ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/smoke-test.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/reset-nodes.yml -e target_nodes=shoal-uefi-1
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 ```
 
 ---
@@ -112,6 +113,6 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook lab/ansible/playbooks/sm
   - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `rotate-password`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` helper primitive remains a future addition).
   - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, and daily event/telemetry JSONL retention pruning.
   - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (16 curated tools + 5 on-demand resources) and `shoal mcp` stdio bridge.
-  - `testing-strategy-and-e2e.md` — 4-tier testing plan (Tier 0 CI gates, Tier 1 vendor Redfish contract suite & Tier 2 GitHub `/dev/kvm` + `sushy-tools` + `vbmc` E2E implemented; Tier 3 Ubuntu 26.04 Xeon remote lab planned).
+  - `testing-strategy-and-e2e.md` — 4-tier testing plan (Tier 0 CI gates, Tier 1 vendor Redfish contract suite & Tier 2 GitHub `/dev/kvm` + `sushy-tools` + `vbmc` E2E implemented; Tier 3 cross-distro local/remote KVM lab (`apt` + `pacman`) documented in `lab/LOCAL_SETUP.md`).
 - **Exploratory / Longer-Horizon (Lower Priority):**
   - `inband-http-transport.md` — Optional BYO-iPXE + in-band HTTPS `shoal-guestd` transport. Do not over-complicate near-term work for this; just respect its lightweight guardrails.

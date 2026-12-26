@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# bootstrap.sh — Minimal Day-0 prerequisite installer for Ubuntu 24.04 LTS (noble).
+# bootstrap.sh — Minimal Day-0 prerequisite installer for Ubuntu (apt) and
+# Arch/CachyOS (pacman) x86_64 hosts.
 # Installs ansible-core and pinned Ansible Galaxy collections so `site.yml` can
-# converge a fresh Linux server locally (`inventory/local.yml`).
+# converge a fresh Linux host locally (`inventory/local.yml`).
 #
 # Usage:
 #   sudo ./lab/bootstrap.sh
@@ -17,21 +18,34 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
-  if [[ "${ID:-}" != "ubuntu" ]]; then
-    echo "warning: expected Ubuntu 24.04 LTS, detected ID=${ID:-unknown} VERSION_ID=${VERSION_ID:-unknown}" >&2
+  if [[ "${ID:-}" != "ubuntu" && "${ID:-}" != "arch" && "${ID:-}" != "cachyos" && " ${ID_LIKE:-} " != *" arch "* ]]; then
+    echo "warning: expected Ubuntu or Arch/CachyOS, detected ID=${ID:-unknown} ID_LIKE=${ID_LIKE:-none} VERSION_ID=${VERSION_ID:-unknown}" >&2
   fi
 fi
 
-export DEBIAN_FRONTEND=noninteractive
-echo "==> Installing ansible-core and python3-apt..."
-apt-get update -qq
-apt-get install -y --no-install-recommends \
-  ansible-core \
-  ca-certificates \
-  curl \
-  git \
-  python3 \
-  python3-apt
+if command -v apt-get >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  echo "==> Installing ansible-core and python3-apt via apt..."
+  apt-get update -qq
+  apt-get install -y --no-install-recommends \
+    ansible-core \
+    ca-certificates \
+    curl \
+    git \
+    python3 \
+    python3-apt
+elif command -v pacman >/dev/null 2>&1; then
+  echo "==> Installing ansible-core and prerequisites via pacman..."
+  pacman -Sy --noconfirm --needed \
+    ansible-core \
+    ca-certificates \
+    curl \
+    git \
+    python
+else
+  echo "error: unsupported package manager (expected apt-get or pacman)" >&2
+  exit 1
+fi
 
 echo "==> Installing pinned Ansible Galaxy collections..."
 ansible-galaxy collection install \

@@ -4,7 +4,7 @@ This guide walks through developing, testing, and running Shoal on **Windows (Po
 
 ## Prerequisites
 
-- **Go 1.24+** (`go version`)
+- **Go 1.26+** (`go version`)
 - No Postgres, NetBox, nginx, Docker, or Linux host tools are required to develop, test, or run `shoal` and `shoal-agent`.
 - *(Optional)* Docker Buildx or GitHub Actions to build the bootable `shoal-live-image-amd64.tar.gz` bundle.
 - *(Optional)* Ollama or an OpenAI-compatible API key for AI asset reconciliation and KVM failure-screen OCR.
@@ -159,7 +159,7 @@ shoal job complete -job <job_id> -summary "Provisioned edge-01"
 ```
 
 ### Testing Without Physical Hardware (`lab/`)
-If you have an Ubuntu 24.04 KVM server, see **[lab/README.md](../lab/README.md)** to converge a 5-node UEFI/Secure Boot/NVMe/SCSI KVM + `sushy-tools` + local OCI/S3/OTel bare-metal testbed via Ansible (`-serial-target 127.0.0.1:4401`), including **Windows PowerShell SSH port-forwarding** and native `shoal.exe` examples.
+If you have an x86_64 Ubuntu (`apt`) or Arch/CachyOS (`pacman`) KVM host, follow **[lab/LOCAL_SETUP.md](../lab/LOCAL_SETUP.md)** for the step-by-step local developer workflow (bootstrap, smoke-test-first convergence, day-2 rebuild/reset loop) and **[lab/README.md](../lab/README.md)** for the full 5-node UEFI/Secure Boot/NVMe/SCSI KVM + `sushy-tools` + local OCI/S3/OTel reference (including **Windows PowerShell SSH port-forwarding** and native `shoal.exe` examples).
 
 ---
 

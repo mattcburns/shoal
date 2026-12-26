@@ -8,7 +8,7 @@
 # Dedicated raw disk formatted (ext4) and mounted by UUID at lab_root_dir.
 # Safety guards in role `host_storage` abort if lab_storage_device backs / or swap.
 # Set `lab_format_storage_device: false` if lab_root_dir is already on a large disk.
-lab_format_storage_device: true
+lab_format_storage_device: false
 lab_storage_device: /dev/sda
 lab_storage_fstype: ext4
 lab_root_dir: /srv/shoal-lab
@@ -27,10 +27,16 @@ lab_debug_iso_dir: "{{ lab_root_dir }}/debug/iso"
 lab_debug_sol_dir: "{{ lab_root_dir }}/debug/sol"
 
 # --- 2. Host Toolchain Versions -----------------------------------------------
-go_version: "1.24.1"
+go_version: "1.26.0"
 go_arch: "amd64"
 go_tarball_url: "https://go.dev/dl/go{{ go_version }}.linux-{{ go_arch }}.tar.gz"
 go_install_dir: /usr/local/go
+
+# Optional OVMF firmware overrides (empty = auto-detect Ubuntu & Arch/CachyOS paths)
+lab_ovmf_code_path: ""
+lab_ovmf_vars_path: ""
+lab_ovmf_secboot_code_path: ""
+lab_ovmf_secboot_vars_path: ""
 
 # --- 3. Network & Security Model ----------------------------------------------
 # Rule: NEVER expose sushy-tools, shoal /iso/, QEMU tcp_sol, OCI registry, MinIO,

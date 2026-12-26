@@ -22,10 +22,10 @@
         LC_ALL=C virsh net-define "{{ lab_root_dir }}/libvirt/{{ item.xml }}"
       fi
       NET_INFO="$(LC_ALL=C virsh net-info "{{ item.name }}")"
-      if [[ "$NET_INFO" != *"Active:"*"yes"* ]]; then
+      if ! printf '%s\n' "$NET_INFO" | grep -Eq '^Active:[[:space:]]+yes$'; then
         LC_ALL=C virsh net-start "{{ item.name }}"
       fi
-      if [[ "$NET_INFO" != *"Autostart:"*"yes"* ]]; then
+      if ! printf '%s\n' "$NET_INFO" | grep -Eq '^Autostart:[[:space:]]+yes$'; then
         LC_ALL=C virsh net-autostart "{{ item.name }}"
       fi
   register: net_res
@@ -43,10 +43,10 @@
         LC_ALL=C virsh pool-define "{{ lab_root_dir }}/libvirt/pool-shoal.xml"
       fi
       POOL_INFO="$(LC_ALL=C virsh pool-info shoal-pool)"
-      if [[ "$POOL_INFO" != *"State:"*"running"* ]]; then
+      if ! printf '%s\n' "$POOL_INFO" | grep -Eq '^State:[[:space:]]+running$'; then
         LC_ALL=C virsh pool-start shoal-pool
       fi
-      if [[ "$POOL_INFO" != *"Autostart:"*"yes"* ]]; then
+      if ! printf '%s\n' "$POOL_INFO" | grep -Eq '^Autostart:[[:space:]]+yes$'; then
         LC_ALL=C virsh pool-autostart shoal-pool
       fi
   register: pool_res
@@ -63,12 +63,15 @@
   loop_control:
     label: "{{ item.0.name }}-{{ item.1.name }} ({{ item.1.size }}, {{ item.1.bus }})"
 
+- name: Detect host OVMF UEFI and Secure Boot firmware paths
+  ansible.builtin.include_tasks: detect_ovmf.yml
+
 - name: Seed writable OVMF UEFI / SecureBoot NVRAM vars for UEFI lab_nodes
   ansible.builtin.copy:
     src: >-
-      {{ '/usr/share/OVMF/OVMF_VARS_4M.ms.fd'
+      {{ lab_ovmf_secboot_vars
          if item.firmware == 'uefi-secboot'
-         else '/usr/share/OVMF/OVMF_VARS_4M.fd' }}
+         else lab_ovmf_vars }}
     dest: "{{ lab_libvirt_nvram_dir }}/{{ item.name }}_VARS.fd"
     remote_src: true
     force: false

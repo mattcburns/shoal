@@ -47,13 +47,12 @@
 
 ---
 
-## 4. Tier 3 — Full OS Provisioning Lab (Ubuntu 26.04 Xeon Laptop + Chromebook)
+## 4. Tier 3 — Full OS Provisioning Lab (Dedicated KVM Host)
 
-Keep multi-GB OS installations and full companion services out of GitHub CI and run them on a dedicated **Ubuntu 26.04 LTS Xeon laptop (32 GB RAM)** driven remotely over SSH from a Chromebook:
+Keep multi-GB OS installations and full companion services out of GitHub CI and run them on a dedicated **x86_64 KVM host (16–32+ GB RAM)** running either **Ubuntu (`apt`)** or **Arch/CachyOS (`pacman`)**, locally or remotely over SSH:
 
-- **Remote Workflow:** Copy `lab/ansible/inventory/remote.example.yml` to `hosts.yml` (gitignored), run Ansible from the Chromebook or laptop over SSH, and forward `shoal serve` (`:8088`) and Grafana (`:3000`) via `ssh -L` tunnels (`ufw` keeps only `:22` open).
-- **Headless Laptop Prep:** Set `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf` so closing the lid never suspends running VMs.
-- **Ansible Updates Needed Before Running `site.yml` on Ubuntu 26.04:**
-  - Bump `go_version` in `lab/ansible/group_vars/all.yml` from `1.24.1` to `1.26.x` (matching `go.mod`).
-  - Verify Docker CE, `libvirt`, `qemu-kvm`, and `ovmf` package names / apt codename on Ubuntu 26.04.
+- **Cross-Distro `lab/ansible/`:** Supports both Ubuntu (`apt`, pinned Go `1.26.0` tarball) and Arch/CachyOS (`pacman`, repo `go`), auto-detects OVMF UEFI/Secure Boot firmware paths (`/usr/share/OVMF` and `/usr/share/edk2/x64`), and defaults to `lab_format_storage_device: false` so single-disk hosts safely use `/srv/shoal-lab` on the existing filesystem.
+- **Fast Smoke Bring-Up:** Pass `-e lab_seed_upstream_os_images=false` to `site.yml` to skip multi-GB upstream OS image downloads when bringing up the lab solely for `smoke-test.yml`. See [`lab/LOCAL_SETUP.md`](../../lab/LOCAL_SETUP.md) for the step-by-step checklist.
+- **Remote Workflow:** Copy `lab/ansible/inventory/remote.example.yml` to `hosts.yml` (gitignored), run Ansible over SSH, and forward `shoal serve` (`:8088`) and Grafana (`:3000`) via `ssh -L` tunnels (`ufw` keeps only `:22` open).
+- **Headless Host Prep (Laptops):** Set `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf.d/` so closing the lid never suspends running VMs.
 - **Tier 3 Coverage:** `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`, UEFI Secure Boot, air-gapped `podman` hardware containers, local TLS OCI registry, SeaweedFS S3, and OTel/Grafana traces.

@@ -5,13 +5,23 @@
 # MinIO :9000, OTel/Grafana :4318/:3000) remain strictly private to loopback
 # and the isolated libvirt bridge.
 
-- name: Ensure UFW package is installed
+- name: Ensure UFW package is installed (apt)
   ansible.builtin.apt:
     name: ufw
     state: present
     update_cache: true
     cache_valid_time: 3600
-  when: lab_enable_ufw | bool
+  when:
+    - lab_enable_ufw | bool
+    - ansible_pkg_mgr == 'apt'
+
+- name: Ensure UFW package is installed (pacman)
+  community.general.pacman:
+    name: ufw
+    state: present
+  when:
+    - lab_enable_ufw | bool
+    - ansible_pkg_mgr == 'pacman'
 
 - name: Always allow OpenSSH inbound BEFORE enabling UFW (anti-lockout guard)
   community.general.ufw:
@@ -64,6 +74,13 @@
   community.general.ufw:
     default: allow
     direction: outgoing
+  when: lab_enable_ufw | bool
+
+- name: Ensure ufw.service is enabled and started
+  ansible.builtin.systemd:
+    name: ufw
+    enabled: true
+    state: started
   when: lab_enable_ufw | bool
 
 - name: Enable IPv4 forwarding for Docker builds and opt-in verification NAT bridge

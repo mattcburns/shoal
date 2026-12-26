@@ -25,8 +25,8 @@
       set -euo pipefail
       export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
       OLD_SUM="$(sha256sum /usr/local/bin/shoal /usr/local/bin/shoal-agent 2>/dev/null || true)"
-      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /usr/local/bin/shoal.new ./cmd/shoal
-      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /usr/local/bin/shoal-agent.new ./cmd/shoal-agent
+      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -o /usr/local/bin/shoal.new ./cmd/shoal
+      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -o /usr/local/bin/shoal-agent.new ./cmd/shoal-agent
       mv -f /usr/local/bin/shoal.new /usr/local/bin/shoal
       mv -f /usr/local/bin/shoal-agent.new /usr/local/bin/shoal-agent
       NEW_SUM="$(sha256sum /usr/local/bin/shoal /usr/local/bin/shoal-agent)"

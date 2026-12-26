@@ -1,8 +1,8 @@
 # Shoal Ansible KVM Bare-Metal Virtual Lab
 
-Reproducible, idempotent Ansible automation that turns a dedicated **Ubuntu 24.04 LTS (`noble`) x86_64 KVM server** into a full bare-metal lifecycle testbed — covering **Shoal's Primitives Kernel, `shoal-guestd` SOL RPC, Guidance Store, and every specification in [`docs/design/`](../docs/design/)**.
+Reproducible, idempotent Ansible automation that turns a dedicated **x86_64 Ubuntu (`apt`) or Arch/CachyOS (`pacman`) KVM host** into a full bare-metal lifecycle testbed — covering **Shoal's Primitives Kernel, `shoal-guestd` SOL RPC, Guidance Store, and every specification in [`docs/design/`](../docs/design/)**.
 
-> **OS-Neutral Boundary:** Everything outside `lab/` (`cmd/`, `internal/`, `prompts/`, `live-image/`, CI) remains 100% OS-neutral (Windows, macOS, and Linux). Only `lab/` targets Ubuntu 24.04 LTS KVM servers, and you can drive the lab either directly on the Linux server or remotely from a Windows/macOS/Linux workstation over SSH.
+> **OS-Neutral Boundary:** Everything outside `lab/` (`cmd/`, `internal/`, `prompts/`, `live-image/`, CI) remains 100% OS-neutral (Windows, macOS, and Linux). Only `lab/` targets Ubuntu or Arch/CachyOS KVM hosts, and you can drive the lab either directly on the Linux host or remotely from a Windows/macOS/Linux workstation over SSH.
 
 ---
 
@@ -69,12 +69,12 @@ flowchart TB
 ```text
 lab/
 ├── README.md                              # This operator & developer guide
-├── bootstrap.sh                           # Installs ansible-core + pinned Galaxy collections on Ubuntu 24.04
+├── bootstrap.sh                           # Installs ansible-core + pinned Galaxy collections (apt or pacman)
 └── ansible/
     ├── ansible.cfg                        # Local defaults, YAML output, SSH pipelining
     ├── requirements.yml                   # Pinned: ansible.posix, community.general, community.docker
     ├── inventory/
-    │   ├── local.yml                      # Run directly on the Ubuntu 24.04 server
+    │   ├── local.yml                      # Run directly on the Ubuntu or Arch/CachyOS host
     │   └── remote.example.yml             # Copy to hosts.yml (gitignored) to run over SSH from laptop
     ├── group_vars/
     │   └── all.yml                        # Single source of truth: storage, network, VM fleet, services
@@ -86,9 +86,9 @@ lab/
     │   └── teardown.yml                   # Stop services and undefine VMs (optional data purge)
     └── roles/
         ├── host_security/                 # UFW anti-lockout SSH rule + private bridge isolation
-        ├── host_storage/                  # Safety-checked ext4 format + UUID fstab mount at /srv/shoal-lab
-        ├── host_toolchain/                # Go 1.24, Docker CE + Buildx, QEMU/KVM, libvirt, OVMF, xorriso
-        ├── libvirt_infra/                 # Storage pool, air-gap & NAT networks, 4-archetype VM XMLs
+        ├── host_storage/                  # Optional ext4 format + UUID fstab mount at /srv/shoal-lab
+        ├── host_toolchain/                # Go (1.26 tarball on Ubuntu / repo go on Arch), Docker, KVM, libvirt, OVMF
+        ├── libvirt_infra/                 # OVMF auto-detect, pool, networks, 4-archetype VM XMLs
         ├── lab_services/                  # Self-signed OCI TLS cert, sushy-tools, registry:2, MinIO, OTel
         └── shoal_seed/                    # Build binaries & live-image, systemd unit, OS media & mock OCI
 ```
@@ -97,9 +97,11 @@ lab/
 
 ## 3. Quickstart (Local on Server or Remote via SSH)
 
+> **Setting up locally (smoke-test-first)?** Follow the step-by-step verification checklist in [`lab/LOCAL_SETUP.md`](LOCAL_SETUP.md).
+
 ### Prerequisites
-- An **x86_64 Ubuntu 24.04 LTS** server with hardware virtualization (`/dev/kvm` via AMD-V or Intel VT-x).
-- Recommended: 16+ GiB RAM and a dedicated scratch disk (defaults to `/dev/sda` mounted at `/srv/shoal-lab`; set `lab_format_storage_device: false` in [`group_vars/all.yml`](ansible/group_vars/all.yml) if using your root filesystem).
+- An **x86_64 Ubuntu (`apt`) or Arch/CachyOS (`pacman`)** host with hardware virtualization (`/dev/kvm` via AMD-V or Intel VT-x).
+- Recommended: 16+ GiB RAM. By default `lab_format_storage_device` is `false` so `/srv/shoal-lab` uses the existing root filesystem safely; servers with a dedicated scratch disk can set `lab_format_storage_device: true` and `lab_storage_device: /dev/sda` in [`group_vars/all.yml`](ansible/group_vars/all.yml).
 
 ### Option A: Converge Directly on the Linux Server (2 Commands)
 
@@ -109,6 +111,9 @@ sudo ./lab/bootstrap.sh
 
 # 2. Converge firewall, /srv/shoal-lab storage, toolchain, VMs, services, live-image, and OS media
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml
+
+# Optional: skip upstream OS image downloads (~3+ GB) for a fast initial smoke-test bring-up:
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml -e lab_seed_upstream_os_images=false
 ```
 
 Verify everything end-to-end (unit tests + Redfish integration + live Primitives Kernel + `shoal-guestd` SOL RPC E2E over `tcp_sol`):
@@ -390,10 +395,11 @@ All defaults live in [`lab/ansible/group_vars/all.yml`](ansible/group_vars/all.y
 
 | Variable | Default | Description |
 |---|---|---|
-| `lab_format_storage_device` | `true` | Format and mount `lab_storage_device` at `lab_root_dir` (guarded against `/` & `[SWAP]`) |
-| `lab_storage_device` | `/dev/sda` | Dedicated raw SSD block device for the lab |
+| `lab_format_storage_device` | `false` | Format and mount `lab_storage_device` at `lab_root_dir` (guarded against `/` & `[SWAP]`; opt in for dedicated scratch disks) |
+| `lab_storage_device` | `/dev/sda` | Dedicated raw SSD block device when `lab_format_storage_device: true` |
 | `lab_root_dir` | `/srv/shoal-lab` | Root path for all VM images, ISOs, Docker data, and Shoal stores |
-| `go_version` | `"1.24.1"` | Pinned Go toolchain installed to `/usr/local/go` |
+| `go_version` | `"1.26.0"` | Pinned Go toolchain installed to `/usr/local/go` on Ubuntu (`pacman` installs system `go` on Arch/CachyOS) |
+| `lab_ovmf_*_path` | `""` | Optional overrides for `code`, `vars`, `secboot_code`, and `secboot_vars` firmware paths (auto-detected across Ubuntu & Arch/CachyOS) |
 | `lab_enable_ufw` | `true` | Configure UFW (`22/tcp` allowed on public NIC; lab bridges isolated) |
 | `lab_airgap_bridge_ip` | `192.168.124.1` | Host IP on isolated `virbr-shoal0` bridge (no DHCP/NAT) |
 | `lab_bmc_port` / `lab_bmc_user` / `lab_bmc_password` | `8001` / `admin` / `shoal-lab-password` | `sushy-tools` Redfish listen port and Basic Auth credentials |
