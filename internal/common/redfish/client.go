@@ -377,6 +377,28 @@ func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) err
 	return c.executeBootActions(sys, managers, actions, cur)
 }
 
+func (c *client) SetBootOverrideOncePXE(ctx context.Context, systemID string) error {
+	sys, err := c.computerSystem(systemID)
+	if err != nil {
+		return err
+	}
+	cur, err := c.GetBoot(ctx, systemID)
+	if err != nil {
+		return err
+	}
+	managers, _ := c.managers()
+	match, _ := c.matchProfile(sys, managers)
+	actions := match.Profile.Boot.OneTimePXE
+	if len(actions) == 0 {
+		actions = []profiles.BootAction{{
+			Kind:    "system_boot_override",
+			Enabled: bootOverrideOnce,
+			Targets: []string{"Pxe"},
+		}}
+	}
+	return c.executeBootActions(sys, managers, actions, cur)
+}
+
 func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
 	sys, err := c.computerSystem(systemID)
 	if err != nil {

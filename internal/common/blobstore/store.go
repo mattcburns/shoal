@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,7 @@ var (
 	ErrBlobPinned     = errors.New("blobstore: blob is pinned by an active job")
 	ErrNotEvictable   = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
 	ErrHostNotAllowed = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
+	ErrBlobTooLarge   = errors.New("blobstore: upload exceeds maximum size")
 )
 
 type Meta struct {
@@ -50,6 +52,15 @@ type PutRequest struct {
 	Data            []byte
 	Secret          bool
 	TemplateSecrets map[string]string
+}
+
+type PutReaderRequest struct {
+	JobID    string
+	Filename string
+	Reader   io.Reader
+	MaxBytes int64
+	Source   string
+	Labels   map[string]string
 }
 
 type FetchRequest struct {
@@ -272,6 +283,120 @@ func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 		CreatedAt: now,
 	}
 	s.saveCASMeta(hexSum, meta)
+	return meta, nil
+}
+
+func (s *Store) PutReader(_ context.Context, req PutReaderRequest) (Meta, error) {
+	if req.Reader == nil {
+		return Meta{}, fmt.Errorf("blobstore: reader is required")
+	}
+	name := cleanFilename(req.Filename)
+	if name == "" {
+		name = "blob.bin"
+	}
+	src := strings.TrimSpace(req.Source)
+	if src == "" {
+		src = "guest_upload"
+	}
+	var labels map[string]string
+	if len(req.Labels) > 0 {
+		labels = make(map[string]string, len(req.Labels))
+		maps.Copy(labels, req.Labels)
+	}
+	r := req.Reader
+	if req.MaxBytes > 0 {
+		r = io.LimitReader(req.Reader, req.MaxBytes+1)
+	}
+	now := time.Now().UTC()
+
+	if s.dir == "" {
+		var buf bytes.Buffer
+		h := sha256.New()
+		n, err := io.Copy(io.MultiWriter(&buf, h), r)
+		if err != nil {
+			return Meta{}, fmt.Errorf("blobstore: read upload: %w", err)
+		}
+		if req.MaxBytes > 0 && n > req.MaxBytes {
+			return Meta{}, fmt.Errorf("%w: max %d bytes", ErrBlobTooLarge, req.MaxBytes)
+		}
+		hexSum := hex.EncodeToString(h.Sum(nil))
+		id := "ram:" + randHex(12)
+		meta := Meta{
+			ID:           id,
+			Filename:     name,
+			SHA256:       hexSum,
+			SizeBytes:    n,
+			EphemeralRAM: true,
+			Source:       src,
+			Labels:       labels,
+			CreatedAt:    now,
+			JobID:        strings.TrimSpace(req.JobID),
+		}
+		s.mu.Lock()
+		s.ramBlobs[id] = ramEntry{meta: meta, data: buf.Bytes()}
+		s.mu.Unlock()
+		return meta, nil
+	}
+
+	if s.maxCacheBytes > 0 {
+		s.evictLRUFor(0)
+	}
+	shaDir := filepath.Join(s.dir, "sha256")
+	tmp, err := os.CreateTemp(shaDir, ".pull-*.tmp")
+	if err != nil {
+		return Meta{}, err
+	}
+	tmpName := tmp.Name()
+	cleanupTmp := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	h := sha256.New()
+	written, err := io.Copy(io.MultiWriter(tmp, h), r)
+	if err != nil {
+		cleanupTmp()
+		return Meta{}, fmt.Errorf("blobstore: stream upload: %w", err)
+	}
+	if req.MaxBytes > 0 && written > req.MaxBytes {
+		cleanupTmp()
+		return Meta{}, fmt.Errorf("%w: max %d bytes", ErrBlobTooLarge, req.MaxBytes)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanupTmp()
+		return Meta{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return Meta{}, err
+	}
+	hexSum := hex.EncodeToString(h.Sum(nil))
+	dst := s.casFilePath(hexSum)
+	if _, statErr := os.Stat(dst); os.IsNotExist(statErr) {
+		if err := os.Rename(tmpName, dst); err != nil {
+			_ = os.Remove(tmpName)
+			return Meta{}, err
+		}
+	} else {
+		_ = os.Remove(tmpName)
+	}
+	meta := Meta{
+		ID:         "sha256:" + hexSum,
+		Filename:   name,
+		SHA256:     hexSum,
+		SizeBytes:  written,
+		Source:     src,
+		Labels:     labels,
+		CreatedAt:  now,
+		LastUsedAt: now,
+		JobID:      strings.TrimSpace(req.JobID),
+	}
+	s.saveCASMeta(hexSum, meta)
+	if req.JobID != "" {
+		s.Pin(req.JobID, meta.ID)
+	}
+	if s.maxCacheBytes > 0 {
+		s.evictLRUFor(0)
+	}
 	return meta, nil
 }
 

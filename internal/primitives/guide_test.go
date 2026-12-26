@@ -18,7 +18,8 @@ func TestCatalogCompletenessAndUniqueness(t *testing.T) {
 	}
 	seen := make(map[string]struct{}, len(all))
 	for _, sp := range all {
-		if sp.Name == "" || sp.Group == "" || sp.CLI == "" || sp.HTTPMethod == "" || sp.HTTPPath == "" || sp.Summary == "" {
+		isProtocolRoute := strings.HasPrefix(sp.HTTPPath, "/v1/guest/") || strings.HasPrefix(sp.HTTPPath, "/v1/boot/")
+		if sp.Name == "" || sp.Group == "" || (sp.CLI == "" && !isProtocolRoute) || sp.HTTPMethod == "" || sp.HTTPPath == "" || sp.Summary == "" {
 			t.Fatalf("incomplete spec: %+v", sp)
 		}
 		if len(sp.ExitCodes) == 0 {

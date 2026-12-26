@@ -63,6 +63,13 @@ type KernelOptions struct {
 	HTTPListenAddr        string
 	LiveImageDir          string
 	SerialTransport       string
+	GuestTransport        string
+	GuestBaseURL          string
+	GuestRPCMaxBytes      int64
+	TLSCertSHA256         string
+	GuestPollTimeout      time.Duration
+	GuestHeartbeatTimeout time.Duration
+	DualHTTPSGrace        time.Duration
 	SOLLinePace           time.Duration
 	AuthMode              string
 	TLSMode               string
@@ -106,40 +113,52 @@ type mountTracker struct {
 }
 
 type Kernel struct {
-	log             *slog.Logger
-	jobsDir         string
-	events          eventlog.Store
-	blobs           *blobstore.Store
-	guidance        *guidance.Store
-	vendorProfiles  *profiles.Registry
-	secrets         secrets.Backend
-	dir             directory.Store
-	newBMC          redfish.Factory
-	newSOLTransport func(models.WatchSession) sol.Transport
-	virtualISOs     ReadObservedVirtualISORegistrar
-	imagePuller     ImagePuller
-	isoBaseURL      string
-	httpAddr        string
-	liveImgDir      string
-	serialTransport string
-	solLinePace     time.Duration
-	authMode        string
-	tlsMode         string
-	tlsPQCMode      string
-	caFile          string
-	sshHostKeyFP    string
-	sshStrictKey    bool
-	sshRequirePQKEX bool
-	defBMCUser      string
-	defBMCPass      string
-	tracer          *observability.Tracer
+	log                      *slog.Logger
+	jobsDir                  string
+	events                   eventlog.Store
+	blobs                    *blobstore.Store
+	guidance                 *guidance.Store
+	vendorProfiles           *profiles.Registry
+	secrets                  secrets.Backend
+	dir                      directory.Store
+	newBMC                   redfish.Factory
+	newSOLTransport          func(models.WatchSession) sol.Transport
+	virtualISOs              ReadObservedVirtualISORegistrar
+	imagePuller              ImagePuller
+	isoBaseURL               string
+	httpAddr                 string
+	liveImgDir               string
+	serialTransport          string
+	defaultGuestTransport    string
+	guestBaseURL             string
+	guestRPCMaxBytes         int64
+	tlsCertSHA256            string
+	guestPollTimeout         time.Duration
+	guestHeartbeatTimeoutVal time.Duration
+	dualHTTPSGrace           time.Duration
+	solLinePace              time.Duration
+	authMode                 string
+	tlsMode                  string
+	tlsPQCMode               string
+	caFile                   string
+	sshHostKeyFP             string
+	sshStrictKey             bool
+	sshRequirePQKEX          bool
+	defBMCUser               string
+	defBMCPass               string
+	tracer                   *observability.Tracer
 
-	mu           sync.Mutex
-	draining     bool
-	jobs         map[string]*AgentJob
-	deviceLeases map[string]string
-	solSessions  map[string]*jobSOLSession
-	verifiers    map[string]VerifierProvider
+	mu              sync.Mutex
+	draining        bool
+	jobs            map[string]*AgentJob
+	deviceLeases    map[string]string
+	solSessions     map[string]*jobSOLSession
+	guestTokens     map[string]*guestBootstrapToken
+	httpSessions    map[string]*jobHTTPSession
+	httpSessionByID map[string]*jobHTTPSession
+	ipxeBindings    map[string]*ipxeBootBinding
+	httpsWaiters    map[string]chan struct{}
+	verifiers       map[string]VerifierProvider
 }
 
 func NewKernel(opts KernelOptions) (*Kernel, error) {
@@ -192,37 +211,49 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	}
 
 	k := &Kernel{
-		log:             log,
-		jobsDir:         jobsDir,
-		events:          ev,
-		blobs:           blobs,
-		guidance:        guid,
-		vendorProfiles:  vp,
-		secrets:         sec,
-		dir:             opts.Directory,
-		newBMC:          newBMC,
-		newSOLTransport: opts.NewSOLTransport,
-		virtualISOs:     opts.VirtualISOs,
-		imagePuller:     opts.ImagePuller,
-		isoBaseURL:      strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
-		httpAddr:        strings.TrimSpace(opts.HTTPListenAddr),
-		liveImgDir:      strings.TrimSpace(opts.LiveImageDir),
-		serialTransport: strings.TrimSpace(opts.SerialTransport),
-		solLinePace:     opts.SOLLinePace,
-		authMode:        authMode,
-		tlsMode:         tlsMode,
-		tlsPQCMode:      opts.TLSPQCMode,
-		caFile:          opts.CAFile,
-		sshHostKeyFP:    opts.SSHHostKeyFingerprint,
-		sshStrictKey:    opts.SSHStrictHostKey,
-		sshRequirePQKEX: opts.SSHRequirePQKEX,
-		defBMCUser:      opts.DefaultBMCUsername,
-		defBMCPass:      opts.DefaultBMCPassword,
-		tracer:          tracer,
-		jobs:            make(map[string]*AgentJob),
-		deviceLeases:    make(map[string]string),
-		solSessions:     make(map[string]*jobSOLSession),
-		verifiers:       make(map[string]VerifierProvider),
+		log:                      log,
+		jobsDir:                  jobsDir,
+		events:                   ev,
+		blobs:                    blobs,
+		guidance:                 guid,
+		vendorProfiles:           vp,
+		secrets:                  sec,
+		dir:                      opts.Directory,
+		newBMC:                   newBMC,
+		newSOLTransport:          opts.NewSOLTransport,
+		virtualISOs:              opts.VirtualISOs,
+		imagePuller:              opts.ImagePuller,
+		isoBaseURL:               strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
+		httpAddr:                 strings.TrimSpace(opts.HTTPListenAddr),
+		liveImgDir:               strings.TrimSpace(opts.LiveImageDir),
+		serialTransport:          strings.TrimSpace(opts.SerialTransport),
+		defaultGuestTransport:    strings.ToLower(strings.TrimSpace(opts.GuestTransport)),
+		guestBaseURL:             strings.TrimRight(strings.TrimSpace(opts.GuestBaseURL), "/"),
+		guestRPCMaxBytes:         opts.GuestRPCMaxBytes,
+		tlsCertSHA256:            strings.TrimSpace(opts.TLSCertSHA256),
+		guestPollTimeout:         opts.GuestPollTimeout,
+		guestHeartbeatTimeoutVal: opts.GuestHeartbeatTimeout,
+		dualHTTPSGrace:           opts.DualHTTPSGrace,
+		solLinePace:              opts.SOLLinePace,
+		authMode:                 authMode,
+		tlsMode:                  tlsMode,
+		tlsPQCMode:               opts.TLSPQCMode,
+		caFile:                   opts.CAFile,
+		sshHostKeyFP:             opts.SSHHostKeyFingerprint,
+		sshStrictKey:             opts.SSHStrictHostKey,
+		sshRequirePQKEX:          opts.SSHRequirePQKEX,
+		defBMCUser:               opts.DefaultBMCUsername,
+		defBMCPass:               opts.DefaultBMCPassword,
+		tracer:                   tracer,
+		jobs:                     make(map[string]*AgentJob),
+		deviceLeases:             make(map[string]string),
+		solSessions:              make(map[string]*jobSOLSession),
+		guestTokens:              make(map[string]*guestBootstrapToken),
+		httpSessions:             make(map[string]*jobHTTPSession),
+		httpSessionByID:          make(map[string]*jobHTTPSession),
+		ipxeBindings:             make(map[string]*ipxeBootBinding),
+		httpsWaiters:             make(map[string]chan struct{}),
+		verifiers:                make(map[string]VerifierProvider),
 	}
 	if jobsDir != "" {
 		k.loadJobs()
@@ -689,7 +720,15 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	})
 	defer func() { sp.End(nil) }()
 
-	fpTags, detectedSysID, matchedVendor := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
+	fpTags, detectedSysID, matchedVendor, sysUUID, sysMACs := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
+	if sysUUID == "" && devLabels != nil {
+		sysUUID = normalizeUUID(devLabels["uuid"])
+	}
+	if len(sysMACs) == 0 && devLabels != nil {
+		if m := normalizeMAC(devLabels["mac"]); m != "" {
+			sysMACs = []string{m}
+		}
+	}
 
 	evData := map[string]any{
 		"transport":          string(transport),
@@ -713,6 +752,8 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	k.mu.Lock()
 	j.FingerprintTags = fpTags
 	j.MatchedVendorProfile = matchedVendor
+	j.SystemUUID = sysUUID
+	j.SystemMACs = sysMACs
 	if detectedSysID != "" {
 		j.SystemID = detectedSysID
 	}
@@ -739,7 +780,9 @@ func (k *Kernel) GetJob(jobID string) (AgentJob, error) {
 		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
 	}
 	j.LatestSeq = k.events.LatestSeq()
-	return cloneJob(j), nil
+	snap := cloneJob(j)
+	snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
+	return snap, nil
 }
 
 func (k *Kernel) ListJobs(deviceID string) []AgentJob {
@@ -750,7 +793,9 @@ func (k *Kernel) ListJobs(deviceID string) []AgentJob {
 		if deviceID != "" && j.DeviceID != deviceID {
 			continue
 		}
-		out = append(out, cloneJob(j))
+		snap := cloneJob(j)
+		snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
+		out = append(out, snap)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -2285,6 +2330,7 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 	k.mu.Lock()
 	sess := k.solSessions[jobID]
 	delete(k.solSessions, jobID)
+	k.teardownGuestHTTPSLocked(jobID)
 	k.mu.Unlock()
 	if sess != nil {
 		sess.close()
@@ -2297,12 +2343,12 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 	k.blobs.ReleaseJob(jobID)
 }
 
-func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) (tags []string, detectedSys string, matchedVendor *profiles.MatchSummary) {
+func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) (tags []string, detectedSys string, matchedVendor *profiles.MatchSummary, sysUUID string, sysMACs []string) {
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	bmc, err := k.openBMCWith(pctx, bmcURL, credRef)
 	if err != nil {
-		return nil, wantSysID, nil
+		return nil, wantSysID, nil, "", nil
 	}
 	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
@@ -2322,6 +2368,14 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 					detectedSys = s.ID
 					fp.Manufacturer = s.Manufacturer
 					fp.Model = s.Model
+					if sysUUID == "" {
+						sysUUID = normalizeUUID(s.UUID)
+					}
+					for _, m := range s.MACAddresses {
+						if nm := normalizeMAC(m); nm != "" {
+							sysMACs = append(sysMACs, nm)
+						}
+					}
 					if s.Manufacturer != "" {
 						tags = append(tags, "manufacturer:"+strings.ToLower(strings.TrimSpace(s.Manufacturer)))
 					}
@@ -2353,11 +2407,12 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 			sort.Strings(fp.OEMKeys)
 			res := k.vendorProfiles.Match(fp)
 			ms := res.Matched
-			return tags, detectedSys, &ms
+			return tags, detectedSys, &ms, sysUUID, sysMACs
 		}
 	}
 	if sys, err := bmc.GetSystem(pctx, wantSysID); err == nil {
 		detectedSys = sys.ID
+		sysUUID = normalizeUUID(sys.UUID)
 		if sys.Manufacturer != "" {
 			tags = append(tags, "manufacturer:"+strings.ToLower(strings.TrimSpace(sys.Manufacturer)))
 		}
@@ -2369,9 +2424,9 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 			Model:        sys.Model,
 		})
 		ms := res.Matched
-		return tags, detectedSys, &ms
+		return tags, detectedSys, &ms, sysUUID, sysMACs
 	}
-	return tags, detectedSys, nil
+	return tags, detectedSys, nil, sysUUID, sysMACs
 }
 
 func (k *Kernel) openJobBMC(ctx context.Context, j AgentJob) (redfish.BMC, error) {

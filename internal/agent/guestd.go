@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,8 @@ import (
 const MaxGuestChunkBase64Len = 36
 
 const maxExecCaptureBytes = 128 << 10
+
+const defaultMaxHTTPCaptureBytes = 8 << 20
 
 type GuestHello struct {
 	Hostname      string   `json:"hostname,omitempty"`
@@ -185,22 +188,49 @@ type inboundRPCBuffer struct {
 }
 
 type GuestDaemon struct {
-	In                io.Reader
-	Emitter           *Emitter
-	Runner            ContainerRunner
-	WorkDir           string
-	CDROMDir          string
-	ReadOnlyDisks     bool
-	LinePace          time.Duration
-	HeartbeatInterval time.Duration
+	In                  io.Reader
+	Emitter             *Emitter
+	Runner              ContainerRunner
+	WorkDir             string
+	CDROMDir            string
+	ReadOnlyDisks       bool
+	LinePace            time.Duration
+	HeartbeatInterval   time.Duration
+	TransportMode       TransportMode
+	APIURL              string
+	BootstrapToken      string
+	CASHA256            string
+	HTTPClient          *http.Client
+	MaxHTTPCaptureBytes int
 
-	mu      sync.Mutex
-	history []cachedReply
+	mu         sync.Mutex
+	history    []cachedReply
+	httpClient *GuestHTTPClient
+}
+
+func (d *GuestDaemon) httpCaptureLimit() int {
+	if d.MaxHTTPCaptureBytes > 0 {
+		return d.MaxHTTPCaptureBytes
+	}
+	return defaultMaxHTTPCaptureBytes
+}
+
+func (d *GuestDaemon) activeHTTPClient() *GuestHTTPClient {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.httpClient
+}
+
+func (d *GuestDaemon) setActiveHTTPClient(hc *GuestHTTPClient) {
+	d.mu.Lock()
+	d.httpClient = hc
+	d.mu.Unlock()
 }
 
 func (d *GuestDaemon) Serve(ctx context.Context) error {
-	if d.In == nil || d.Emitter == nil {
-		return fmt.Errorf("guestd: reader and emitter are required")
+	mode, err := ParseTransportMode(string(d.TransportMode))
+	if err != nil {
+		return err
 	}
 	if d.WorkDir != "" {
 		_ = os.MkdirAll(d.WorkDir, 0o750)
@@ -210,6 +240,58 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 	}
 
 	hello := d.collectHello()
+	switch mode {
+	case TransportSOL:
+		return d.runTransport(ctx, &SOLTransport{daemon: d}, hello)
+	case TransportHTTPS:
+		hc, err := NewGuestHTTPClient(d.APIURL, d.CASHA256, d.HTTPClient)
+		if err != nil {
+			return err
+		}
+		d.setActiveHTTPClient(hc)
+		defer d.setActiveHTTPClient(nil)
+		return d.runTransport(ctx, &HTTPSTransport{Client: hc, BootstrapToken: d.BootstrapToken}, hello)
+	case TransportDual:
+		if d.In == nil || d.Emitter == nil {
+			return fmt.Errorf("guestd: dual mode requires SOL reader and emitter")
+		}
+		hc, err := NewGuestHTTPClient(d.APIURL, d.CASHA256, d.HTTPClient)
+		if err != nil {
+			return err
+		}
+		d.setActiveHTTPClient(hc)
+		defer d.setActiveHTTPClient(nil)
+		dualCtx, cancelDual := context.WithCancel(ctx)
+		defer cancelDual()
+		htDone := make(chan struct{})
+		ht := &HTTPSTransport{Client: hc, BootstrapToken: d.BootstrapToken}
+		go func() {
+			defer close(htDone)
+			if herr := d.runTransport(dualCtx, ht, hello); herr != nil && dualCtx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "shoal-agent: %s side-channel stopped: %v\n", ht.Name(), herr)
+			}
+		}()
+		solErr := d.runTransport(dualCtx, &SOLTransport{daemon: d}, hello)
+		cancelDual()
+		<-htDone
+		return solErr
+	default:
+		return fmt.Errorf("guestd: unsupported transport mode %q", mode)
+	}
+}
+
+func (d *GuestDaemon) runTransport(ctx context.Context, tr GuestTransport, hello GuestHello) error {
+	overHTTPS := tr.Name() == string(TransportHTTPS)
+	return tr.Start(ctx, hello, func(rctx context.Context, req GuestRPCRequest) GuestRPCResponse {
+		return d.dispatchForTransport(rctx, req, overHTTPS)
+	})
+}
+
+func (d *GuestDaemon) serveSOL(ctx context.Context, hello GuestHello, handler func(context.Context, GuestRPCRequest) GuestRPCResponse) error {
+	if d.In == nil || d.Emitter == nil {
+		return fmt.Errorf("guestd: reader and emitter are required")
+	}
+
 	helloJSON, _ := json.Marshal(hello)
 	_ = d.Emitter.EmitStructured("GUEST_READY", 100, "OK", base64.StdEncoding.EncodeToString(helloJSON))
 
@@ -255,7 +337,7 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 			}
 			line := strings.TrimSpace(rawLine)
 			if idx := strings.Index(line, "SHOAL_RPC_PART|"); idx >= 0 {
-				d.handlePartLine(ctx, line[idx:], pending, &activePhase)
+				d.handlePartLine(ctx, line[idx:], pending, &activePhase, handler)
 			} else if idx := strings.Index(line, "SHOAL_NACK|"); idx >= 0 {
 				d.handleNackLine(line[idx:])
 			}
@@ -263,7 +345,7 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 	}
 }
 
-func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending map[string]*inboundRPCBuffer, activePhase *sync.Map) {
+func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending map[string]*inboundRPCBuffer, activePhase *sync.Map, handler func(context.Context, GuestRPCRequest) GuestRPCResponse) {
 	parts := strings.SplitN(line, "|", 6)
 	if len(parts) != 6 || parts[1] != "1" {
 		return
@@ -321,7 +403,7 @@ func (d *GuestDaemon) handlePartLine(ctx context.Context, line string, pending m
 	req.ID = reqID
 
 	activePhase.Store("p", "GUEST_EXEC")
-	resp := d.dispatch(ctx, req)
+	resp := handler(ctx, req)
 	activePhase.Store("p", "GUEST_IDLE")
 	d.sendResponse(resp)
 }
@@ -393,7 +475,7 @@ func (d *GuestDaemon) sendResponse(resp GuestRPCResponse) {
 	_ = d.Emitter.EmitStructured("RPC_DONE", 100, "OK", fmt.Sprintf("%s|%d|%s", resp.ID, total, shaHex))
 }
 
-func (d *GuestDaemon) dispatch(ctx context.Context, req GuestRPCRequest) GuestRPCResponse {
+func (d *GuestDaemon) dispatchForTransport(ctx context.Context, req GuestRPCRequest, overHTTPS bool) GuestRPCResponse {
 	start := time.Now()
 	timeout := 15 * time.Minute
 	if strings.TrimSpace(req.Timeout) != "" {
@@ -404,19 +486,24 @@ func (d *GuestDaemon) dispatch(ctx context.Context, req GuestRPCRequest) GuestRP
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	captureMax := maxExecCaptureBytes
+	if overHTTPS {
+		captureMax = d.httpCaptureLimit()
+	}
+
 	var resp GuestRPCResponse
 	switch strings.ToLower(strings.TrimSpace(req.Method)) {
 	case "ping":
 		h := d.collectHello()
 		resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Hello: &h}
 	case "exec":
-		resp = d.execCmd(rctx, req)
+		resp = d.execCmd(rctx, req, captureMax)
 	case "stream_image":
 		resp = d.streamImage(rctx, req)
 	case "put_file":
 		resp = d.putFile(req)
 	case "get_file":
-		resp = d.getFile(req)
+		resp = d.getFile(rctx, req, int64(captureMax))
 	case "inband_check":
 		resp = d.runInbandChecks(rctx, req.Checks)
 	default:
@@ -427,15 +514,47 @@ func (d *GuestDaemon) dispatch(ctx context.Context, req GuestRPCRequest) GuestRP
 	return resp
 }
 
-func (d *GuestDaemon) execCmd(ctx context.Context, req GuestRPCRequest) GuestRPCResponse {
+func (d *GuestDaemon) execCmd(ctx context.Context, req GuestRPCRequest, captureMax int) GuestRPCResponse {
 	var outBuf, errBuf cappedBuffer
-	outBuf.max = maxExecCaptureBytes
-	errBuf.max = maxExecCaptureBytes
+	outBuf.max = captureMax
+	errBuf.max = captureMax
 
-	if strings.TrimSpace(req.ContainerTar) != "" {
+	containerTar := strings.TrimSpace(req.ContainerTar)
+	if containerTar != "" {
+		if blobID, isBlob := strings.CutPrefix(containerTar, "blob:"); isBlob {
+			hc := d.activeHTTPClient()
+			if hc == nil {
+				return GuestRPCResponse{OK: false, ExitCode: 2, Error: "blob container_tar requires active HTTPS transport"}
+			}
+			rc, _, _, err := hc.DownloadBlob(ctx, blobID)
+			if err != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "download container blob: " + err.Error()}
+			}
+			tmpDir := d.WorkDir
+			if tmpDir == "" {
+				tmpDir = os.TempDir()
+			}
+			_ = os.MkdirAll(tmpDir, 0o750)
+			tf, terr := os.CreateTemp(tmpDir, "shoal-oci-*.tar")
+			if terr != nil {
+				_ = rc.Close()
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: terr.Error()}
+			}
+			tmpPath := tf.Name()
+			defer func() { _ = os.Remove(tmpPath) }()
+			_, cerr := io.Copy(tf, rc)
+			_ = rc.Close()
+			if closeErr := tf.Close(); cerr == nil {
+				cerr = closeErr
+			}
+			if cerr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: "save container blob: " + cerr.Error()}
+			}
+			containerTar = tmpPath
+		}
 		spec := ContainerSpec{
 			Name:  req.ID,
-			Image: req.ContainerTar,
+			Image: containerTar,
 			Args:  append([]string{req.Command}, req.Args...),
 			Env:   req.Env,
 		}
@@ -495,34 +614,69 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 	if src == "" || dst == "" {
 		return GuestRPCResponse{OK: false, ExitCode: 2, Error: "source and target are required"}
 	}
-	inFile, err := os.Open(src)
-	if err != nil {
-		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
-	}
-	defer func() { _ = inFile.Close() }()
-	st, err := inFile.Stat()
-	if err != nil {
-		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
-	}
 
-	var reader io.Reader = inFile
+	var (
+		rawCloser io.ReadCloser
+		totalRaw  int64
+		srcLabel  = filepath.Base(src)
+		isRemote  bool
+	)
+	if blobID, isBlob := strings.CutPrefix(src, "blob:"); isBlob {
+		hc := d.activeHTTPClient()
+		if hc == nil {
+			return GuestRPCResponse{OK: false, ExitCode: 2, Error: "blob source requires active HTTPS transport"}
+		}
+		rc, sz, fname, err := hc.DownloadBlob(ctx, blobID)
+		if err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+		}
+		rawCloser = rc
+		totalRaw = sz
+		if fname != "" {
+			srcLabel = fname
+		} else {
+			srcLabel = blobID
+		}
+		isRemote = true
+	} else {
+		inFile, err := os.Open(src)
+		if err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+		}
+		st, err := inFile.Stat()
+		if err != nil {
+			_ = inFile.Close()
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+		}
+		rawCloser = inFile
+		totalRaw = st.Size()
+	}
+	defer func() { _ = rawCloser.Close() }()
+
+	br := bufio.NewReaderSize(rawCloser, 64<<10)
+	var reader io.Reader = br
 	var zstdCmd *exec.Cmd
-	totalRaw := st.Size()
-	lower := strings.ToLower(src)
+	magic, _ := br.Peek(4)
+	lower := strings.ToLower(srcLabel)
 	switch {
-	case strings.HasSuffix(lower, ".gz"):
-		gz, gerr := gzip.NewReader(inFile)
+	case (len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b) || strings.HasSuffix(lower, ".gz"):
+		gz, gerr := gzip.NewReader(br)
 		if gerr != nil {
 			return GuestRPCResponse{OK: false, ExitCode: 1, Error: gerr.Error()}
 		}
 		defer func() { _ = gz.Close() }()
 		reader = gz
 		totalRaw = 0
-	case strings.HasSuffix(lower, ".bz2"):
-		reader = bzip2.NewReader(inFile)
+	case (len(magic) >= 3 && magic[0] == 0x42 && magic[1] == 0x5a && magic[2] == 0x68) || strings.HasSuffix(lower, ".bz2"):
+		reader = bzip2.NewReader(br)
 		totalRaw = 0
-	case strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd"):
-		zstdCmd = exec.CommandContext(ctx, "zstdcat", src)
+	case (len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) || strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd"):
+		if isRemote {
+			zstdCmd = exec.CommandContext(ctx, "zstdcat")
+			zstdCmd.Stdin = br
+		} else {
+			zstdCmd = exec.CommandContext(ctx, "zstdcat", src)
+		}
 		pipe, perr := zstdCmd.StdoutPipe()
 		if perr != nil {
 			return GuestRPCResponse{OK: false, ExitCode: 1, Error: perr.Error()}
@@ -540,7 +694,7 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 	}
 	defer func() { _ = outFile.Close() }()
 
-	_ = d.Emitter.Emit("IMAGE_WRITE", 0, "OK", fmt.Sprintf("streaming %s -> %s", filepath.Base(src), filepath.Base(dst)))
+	_ = d.Emitter.Emit("IMAGE_WRITE", 0, "OK", fmt.Sprintf("streaming %s -> %s", srcLabel, filepath.Base(dst)))
 	buf := make([]byte, 1<<20)
 	h := sha256.New()
 	var written int64
@@ -621,12 +775,36 @@ func (d *GuestDaemon) putFile(req GuestRPCRequest) GuestRPCResponse {
 	}
 }
 
-func (d *GuestDaemon) getFile(req GuestRPCRequest) GuestRPCResponse {
+func (d *GuestDaemon) getFile(ctx context.Context, req GuestRPCRequest, defaultMax int64) GuestRPCResponse {
 	src := strings.TrimSpace(req.Path)
 	if src == "" {
 		return GuestRPCResponse{OK: false, ExitCode: 2, Error: "path is required"}
 	}
+	if uploadID, isBlob := strings.CutPrefix(strings.TrimSpace(req.Target), "blob:"); isBlob {
+		hc := d.activeHTTPClient()
+		if hc == nil {
+			return GuestRPCResponse{OK: false, ExitCode: 2, Error: "blob upload target requires active HTTPS transport"}
+		}
+		f, err := os.Open(src)
+		if err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+		}
+		defer func() { _ = f.Close() }()
+		shaHex, size, err := hc.UploadBlob(ctx, uploadID, filepath.Base(src), f)
+		if err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+		}
+		return GuestRPCResponse{
+			OK:           true,
+			ExitCode:     0,
+			BytesWritten: size,
+			SHA256:       shaHex,
+		}
+	}
 	maxB := req.MaxBytes
+	if maxB <= 0 {
+		maxB = defaultMax
+	}
 	if maxB <= 0 {
 		maxB = maxExecCaptureBytes
 	}

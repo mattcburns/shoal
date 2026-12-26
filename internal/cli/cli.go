@@ -125,7 +125,7 @@ Primitives Kernel (CLI -> shoal serve):
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
-  guest      Live Linux over SOL: boot-live | exec | stream-image | put-file | get-file
+  guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence
   guidance   In-context memory: match | search | get | save | feedback | delete
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
@@ -275,6 +275,15 @@ func cmdServe(args []string) int {
 	if cfg.OTLPEndpoint != "" {
 		log.Info("OTLP trace exporter enabled", "endpoint", cfg.OTLPEndpoint, "ring_size", cfg.TraceRingSize)
 	}
+	var tlsCertSHA256 string
+	if cfg.TLSCertFile != "" {
+		pin, perr := tlsutil.CertFileSHA256(cfg.TLSCertFile)
+		if perr != nil {
+			log.Warn("failed to compute TLS cert sha256 pin for guest transport", "err", perr.Error())
+		} else {
+			tlsCertSHA256 = pin
+		}
+	}
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                   log,
 		JobsDir:               jobsDir(cfg),
@@ -291,6 +300,10 @@ func cmdServe(args []string) int {
 		HTTPListenAddr:        cfg.HTTPAddr,
 		LiveImageDir:          cfg.LiveImageDir,
 		SerialTransport:       cfg.SerialTransport,
+		GuestTransport:        cfg.GuestTransport,
+		GuestBaseURL:          cfg.GuestBaseURL,
+		GuestRPCMaxBytes:      cfg.GuestRPCMaxBytes,
+		TLSCertSHA256:         tlsCertSHA256,
 		SOLLinePace:           5 * time.Millisecond,
 		AuthMode:              cfg.RedfishAuthMode,
 		TLSMode:               cfg.RedfishTLSMode,

@@ -129,6 +129,8 @@ func (s *Server) routes() {
 	s.registerVendorRoutes()
 	s.registerAuthRoutes()
 	s.registerAuditRoutes()
+	s.registerGuestRoutes()
+	s.registerBootRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

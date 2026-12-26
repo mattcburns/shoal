@@ -36,6 +36,9 @@ func (e *Emitter) EmitStructured(phase string, percent int, state, rawDetail str
 }
 
 func (e *Emitter) emitInternal(phase string, percent int, state, detail string) error {
+	if e == nil || e.w == nil {
+		return nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.seq++

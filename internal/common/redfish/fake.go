@@ -112,6 +112,16 @@ func (f *Fake) SetBootOverrideOnceCD(_ context.Context, systemID string) error {
 	return nil
 }
 
+func (f *Fake) SetBootOverrideOncePXE(_ context.Context, systemID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if systemID == "" {
+		systemID = "1"
+	}
+	f.Boot[systemID] = BootInfo{OverrideEnabled: "Once", OverrideTarget: "Pxe"}
+	return nil
+}
+
 func (f *Fake) ClearBootOverride(_ context.Context, systemID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

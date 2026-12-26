@@ -333,6 +333,11 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 		t.Fatalf("guest boot-live (%d): out=%s err=%s", code, out, errOut)
 	}
 
+	code, _, errOut = runCLI(t, "guest", "boot-live", "-job", jobID, "-transport", "sol", "-boot-delivery", "ipxe", "-timeout", "2s")
+	if code == 0 || !strings.Contains(errOut, "ipxe") {
+		t.Fatalf("expected ipxe+sol rejection, got code=%d err=%s", code, errOut)
+	}
+
 	execArgs := []string{"guest", "exec", "-job", jobID, "--", "sh", "-c", "echo cli-guest-exec-works"}
 	if runtime.GOOS == "windows" {
 		execArgs = []string{"guest", "exec", "-job", jobID, "--", "cmd", "/C", "echo cli-guest-exec-works"}

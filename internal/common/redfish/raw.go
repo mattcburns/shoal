@@ -41,6 +41,8 @@ type SystemMapSummary struct {
 	Manufacturer      string   `json:"manufacturer,omitempty"`
 	Model             string   `json:"model,omitempty"`
 	SerialNumber      string   `json:"serial_number,omitempty"`
+	UUID              string   `json:"uuid,omitempty"`
+	MACAddresses      []string `json:"mac_addresses,omitempty"`
 	PowerState        string   `json:"power_state,omitempty"`
 	BiosURI           string   `json:"bios_uri,omitempty"`
 	SecureBootURI     string   `json:"secure_boot_uri,omitempty"`
@@ -272,12 +274,34 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 				Manufacturer:  mfg,
 				Model:         mod,
 				SerialNumber:  strField(raw, "SerialNumber"),
+				UUID:          strField(raw, "UUID"),
 				PowerState:    strField(raw, "PowerState"),
 				BiosURI:       nestedODataID(raw, "Bios"),
 				SecureBootURI: nestedODataID(raw, "SecureBoot"),
 				StorageURI:    nestedODataID(raw, "Storage"),
 				EthernetURI:   nestedODataID(raw, "EthernetInterfaces"),
 				OEMVendors:    oemKeys(raw),
+			}
+			if sm.EthernetURI != "" {
+				if nicLinks, nerr := fetchCollectionLinks(api, sm.EthernetURI); nerr == nil {
+					seen := make(map[string]bool)
+					for idx, nicURI := range nicLinks {
+						if idx >= 16 {
+							break
+						}
+						var nic map[string]any
+						if api.getJSON(nicURI, &nic) != nil {
+							continue
+						}
+						mac := strings.ToLower(strings.TrimSpace(strField(nic, "MACAddress")))
+						if mac == "" || mac == "00:00:00:00:00:00" || seen[mac] {
+							continue
+						}
+						seen[mac] = true
+						sm.MACAddresses = append(sm.MACAddresses, mac)
+					}
+					sort.Strings(sm.MACAddresses)
+				}
 			}
 			if vmCol := nestedODataID(raw, "VirtualMedia"); vmCol != "" {
 				sm.VirtualMediaURIs, _ = fetchCollectionLinks(api, vmCol)
@@ -540,6 +564,7 @@ func (f *Fake) DiscoverMap(_ context.Context) (ResourceMap, error) {
 			Manufacturer:     s.Manufacturer,
 			Model:            s.Model,
 			SerialNumber:     s.Serial,
+			UUID:             s.UUID,
 			PowerState:       s.PowerState,
 			VirtualMediaURIs: vmURIs,
 		})

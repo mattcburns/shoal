@@ -66,10 +66,12 @@ To package proprietary vendor CLI tools (`perccli`, `storcli`, `mlxup`, custom h
 
 ---
 
-## 4. Kernel Command-Line Overrides
+## 4. Kernel Command-Line Overrides & Dual/HTTPS Guest Transport
 
 - `shoal.ro=1` (or `shoal.ro=true`) — forces `shoal-guestd` read-only disk protection regardless of `guestd.json`.
 - `shoal.net=dhcp` — brings up host NICs via DHCP in the `containers` flavor when networked servicing is explicitly desired.
+- `guestd.json` (`-config` auto-discovered at `/mnt/cdrom/shoal/guestd.json`) — supports optional `"transport": "sol|dual|https"`, `"api_url"`, single-use `"bootstrap_token"` (`gtok_...`), pinned `"ca_sha256"`, and `"network"` (`dhcp` or `static` + optional 802.1Q `vlan`). **SOL remains the primary default**; `dual` runs HTTPS alongside SOL with automatic fallback on disconnect.
+- BYO-iPXE boot (`shoal.url`, `shoal.token`, optional `shoal.ca_sha256`, `shoal.transport`) — when `squashfs` is absent and `shoal.url=` is set on `/proc/cmdline`, initramfs `/init` launches `shoal-agent` directly so `vmlinuz` + `initrd.gz` boot cleanly without a Virtual Media CD-ROM.
 
 ---
 

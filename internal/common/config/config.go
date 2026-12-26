@@ -62,6 +62,9 @@ type Config struct {
 	JobsDir                   string
 	TelemetryDir              string
 	SerialTransport           string
+	GuestTransport            string
+	GuestBaseURL              string
+	GuestRPCMaxBytes          int64
 	DeviceStoreDir            string
 	EventsDir                 string
 	BlobsDir                  string
@@ -150,6 +153,9 @@ func Load() (Config, error) {
 		JobsDir:                  sub("SHOAL_JOBS_DIR", "jobs"),
 		TelemetryDir:             sub("SHOAL_TELEMETRY_DIR", "telemetry"),
 		SerialTransport:          strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
+		GuestTransport:           strings.ToLower(envOr("SHOAL_GUEST_TRANSPORT", "sol")),
+		GuestBaseURL:             strings.TrimSpace(os.Getenv("SHOAL_GUEST_BASE_URL")),
+		GuestRPCMaxBytes:         16 << 20,
 		DeviceStoreDir:           sub("SHOAL_DEVICE_STORE_DIR", "devices"),
 		EventsDir:                sub("SHOAL_EVENTS_DIR", "events"),
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
@@ -179,6 +185,13 @@ func Load() (Config, error) {
 				c.ArtifactAllowedHosts = append(c.ArtifactAllowedHosts, sh)
 			}
 		}
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_GUEST_RPC_MAX_BYTES")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_GUEST_RPC_MAX_BYTES must be > 0")
+		}
+		c.GuestRPCMaxBytes = n
 	}
 	if v := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_CACHE_MAX_GB")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -354,6 +367,11 @@ func (c Config) validateBasics() error {
 	case "redfish_sol", "tcp_sol":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_SERIAL_TRANSPORT %q", c.SerialTransport)
+	}
+	switch c.GuestTransport {
+	case "sol", "dual", "https":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_GUEST_TRANSPORT %q", c.GuestTransport)
 	}
 	return nil
 }

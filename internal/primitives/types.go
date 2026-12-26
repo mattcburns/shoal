@@ -19,6 +19,7 @@ var (
 	ErrTimeout       = errors.New("timeout")
 	ErrHardware      = errors.New("hardware_error")
 	ErrDraining      = errors.New("draining")
+	ErrUnauthorized  = errors.New("unauthorized")
 )
 
 type ControlTransport string
@@ -118,7 +119,12 @@ type AgentJob struct {
 	Transport               ControlTransport        `json:"transport"`
 	BMCEndpoint             string                  `json:"bmc_endpoint"`
 	SystemID                string                  `json:"system_id,omitempty"`
+	SystemUUID              string                  `json:"system_uuid,omitempty"`
+	SystemMACs              []string                `json:"system_macs,omitempty"`
 	SerialTarget            string                  `json:"serial_target,omitempty"`
+	GuestTransport          string                  `json:"guest_transport,omitempty"`
+	BootDelivery            string                  `json:"boot_delivery,omitempty"`
+	ActiveTransports        []string                `json:"active_transports,omitempty"`
 	CredentialRef           string                  `json:"credential_ref,omitempty"`
 	Intent                  string                  `json:"intent"`
 	State                   string                  `json:"state"`

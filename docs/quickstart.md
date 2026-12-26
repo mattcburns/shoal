@@ -144,9 +144,11 @@ shoal job start \
   -allow-disruptive \
   -allow-destructive
 
-# 3. Stage OS artifact zero-copy & boot into interactive shoal-guestd over SOL
+# 3. Stage OS artifact zero-copy & boot into interactive shoal-guestd over SOL (default) or dual (SOL + HTTPS)
 shoal blob fetch -job <job_id> -source ubuntu-24.04-cloudimg-amd64.raw.gz
 shoal guest boot-live -job <job_id> -overlay images/ubuntu.raw.gz=<blob_id>
+# Or enable the outbound HTTPS side-channel for blob:<id> streaming & >128 KiB RPC payloads:
+# shoal guest boot-live -job <job_id> -transport dual -net-mode dhcp
 
 # 4. Inspect disks live, stream OS image, verify in-band, eject & verify OOB hygiene
 shoal guest exec -job <job_id> -- lsblk -J -b -o NAME,SIZE,TYPE,MODEL,TRAN

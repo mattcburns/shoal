@@ -44,7 +44,7 @@ Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
 | **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Implemented | 1 PR | — |
 | **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Implemented | 2 PRs | Phase 1 |
 | **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Implemented | 2 PRs | Phase 2 |
-| **4** | [inband-http-transport.md](./inband-http-transport.md) | Planned | 2 PRs | Phase 3 |
+| **4** | [inband-http-transport.md](./inband-http-transport.md) | Implemented | 2 PRs | Phase 3 |
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Planned | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Planned | 2–3 PRs | Phase 4 |
 
@@ -150,18 +150,18 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [inband-http-transport.md](./inband-http-transport.md)
 
 **PR 4A — `GuestTransport` Abstraction & Outbound Guest/Boot Endpoints**
-- [ ] Define `GuestTransport` (`sol` | `https` | `dual`) in `internal/agent/` and `internal/primitives/` reusing identical `GuestHello`, `GuestRPCRequest`, `GuestRPCResponse` structs.
-- [ ] Implement single-use `gtok_...` (TTL 15m) → in-memory `gsess_...` session exchange bound to `(job_id, device_id)`, pinned `ca_sha256` TLS verification, and automatic revocation on job end/expiry.
-- [ ] Implement `/v1/guest/ready`, `/v1/guest/poll` (30s long-poll), `/v1/guest/rpc/{id}/result` (`SHOAL_GUEST_RPC_MAX_BYTES`, default `16 MiB`), `GET /v1/guest/blobs/{blob_id}`, and `PUT /v1/guest/blobs/{upload_id}`.
-- [ ] Implement BYO-iPXE endpoints: `GET /v1/boot/ipxe?mac=...&uuid=...`, `/v1/boot/kernel`, `/v1/boot/initrd` (no DHCP/TFTP server in Shoal).
+- [x] Define `GuestTransport` (`sol` | `https` | `dual`) in `internal/agent/` and `internal/primitives/` reusing identical `GuestHello`, `GuestRPCRequest`, `GuestRPCResponse` structs.
+- [x] Implement single-use `gtok_...` (TTL 15m) → in-memory `gsess_...` session exchange bound to `(job_id, device_id)`, pinned `ca_sha256` TLS verification, and automatic revocation on job end/expiry.
+- [x] Implement `/v1/guest/ready`, `/v1/guest/poll` (30s long-poll), `/v1/guest/rpc/{id}/result` (`SHOAL_GUEST_RPC_MAX_BYTES`, default `16 MiB`), `GET /v1/guest/blobs/{blob_id}`, and `PUT /v1/guest/blobs/{upload_id}`.
+- [x] Implement BYO-iPXE endpoints: `GET /v1/boot/ipxe?mac=...&uuid=...`, `/v1/boot/kernel`, `/v1/boot/initrd` (no DHCP/TFTP server in Shoal).
 
 **PR 4B — `dual` Mode, `shoal-live` Seed Bootstrap & Surface Parity**
-- [ ] Update `live-image/build.sh` to read `/mnt/cdrom/shoal/guestd.json` (never `/proc/cmdline`), bring up transit NICs when configured (`dhcp` or static/VLAN), and run HTTPS alongside active SOL.
-- [ ] Add automatic bulk/evidence routing (`stream_image`, `put_file`, `get_file`, `tpm_attest`, `cc_attest`) over HTTPS with transparent fallback to SOL (`guest.transport_fallback` event) on disconnect.
-- [ ] Add `SHOAL_GUEST_TRANSPORT`, `SHOAL_GUEST_BASE_URL`, `SHOAL_GUEST_RPC_MAX_BYTES`, and `-transport` / `-boot-delivery` flags on `guest.boot-live`.
-- [ ] Update `guide.go`, `spec.go`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
-- [ ] **Local Lab Scenario:** Add lab scenario booting `shoal-uefi-1` in `dual` mode (VirtualISO seed `guestd.json` over transit NIC), streaming OS image over HTTPS, and verifying automatic SOL fallback on HTTPS disconnect.
-- [ ] **Exit Gate:** Tests verify single-use `gtok` burn, `gsess` isolation from `/v1/agent/*` & `/mcp`, `ca_sha256` pin mismatch rejection, 16 MiB upload, `dual` fallback on HTTPS drop, and full verification suite.
+- [x] Update `live-image/build.sh` to read `/mnt/cdrom/shoal/guestd.json` (never `/proc/cmdline`), bring up transit NICs when configured (`dhcp` or static/VLAN), and run HTTPS alongside active SOL.
+- [x] Add automatic bulk/evidence routing (`stream_image`, `put_file`, `get_file`, `tpm_attest`, `cc_attest`) over HTTPS with transparent fallback to SOL (`guest.transport_fallback` event) on disconnect.
+- [x] Add `SHOAL_GUEST_TRANSPORT`, `SHOAL_GUEST_BASE_URL`, `SHOAL_GUEST_RPC_MAX_BYTES`, and `-transport` / `-boot-delivery` flags on `guest.boot-live`.
+- [x] Update `guide.go`, `spec.go`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
+- [x] **Local Lab Scenario:** Add lab scenario booting `shoal-uefi-1` in `dual` mode (VirtualISO seed `guestd.json` over transit NIC), streaming OS image over HTTPS, and verifying automatic SOL fallback on HTTPS disconnect.
+- [x] **Exit Gate:** Tests verify single-use `gtok` burn, `gsess` isolation from `/v1/agent/*` & `/mcp`, `ca_sha256` pin mismatch rejection, 16 MiB upload, `dual` fallback on HTTPS drop, and full verification suite.
 
 ---
 

@@ -190,11 +190,14 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "guest_boot_live",
-			Description: "Boot shoal-live with zero-copy overlays, reboot the host, and wait for GUEST_READY over SOL.",
+			Description: "Boot shoal-live via Virtual Media or BYO-iPXE with sol (primary default), dual (SOL + HTTPS side-channel), or https transport and wait for shoal-guestd readiness.",
 			InputSchema: objSchema(map[string]any{
 				"job_id":        strProp("Job ID"),
 				"overlays":      arrayObjProp("Optional overlay specs ({iso_path, blob_id, inline_text})"),
 				"serial_target": strProp("Optional host:port for tcp_sol"),
+				"transport":     strProp("Optional guest transport: sol | dual | https"),
+				"boot_delivery": strProp("Optional boot delivery: virtual-media | ipxe"),
+				"network":       objProp("Optional guest transit NIC config ({mode, interface, address, gateway, vlan})"),
 				"timeout":       strProp("Optional boot wait timeout (default 5m)"),
 			}, []string{"job_id"}),
 		},
@@ -759,10 +762,13 @@ func (s *Server) mcpMediaManage(ctx context.Context, raw json.RawMessage) (any, 
 
 func (s *Server) mcpGuestBootLive(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		JobID        string                   `json:"job_id"`
-		Overlays     []primitives.OverlaySpec `json:"overlays"`
-		SerialTarget string                   `json:"serial_target"`
-		Timeout      string                   `json:"timeout"`
+		JobID        string                    `json:"job_id"`
+		Overlays     []primitives.OverlaySpec  `json:"overlays"`
+		SerialTarget string                    `json:"serial_target"`
+		Transport    string                    `json:"transport"`
+		BootDelivery string                    `json:"boot_delivery"`
+		Network      *agent.GuestNetworkConfig `json:"network"`
+		Timeout      string                    `json:"timeout"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
@@ -773,6 +779,9 @@ func (s *Server) mcpGuestBootLive(ctx context.Context, raw json.RawMessage) (any
 		JobID:        args.JobID,
 		Overlays:     args.Overlays,
 		SerialTarget: args.SerialTarget,
+		Transport:    args.Transport,
+		BootDelivery: args.BootDelivery,
+		Network:      args.Network,
 		TimeoutStr:   args.Timeout,
 	})
 }

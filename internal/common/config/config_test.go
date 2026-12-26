@@ -39,6 +39,12 @@ func TestLoadDefaults(t *testing.T) {
 	if c.SerialTransport != "redfish_sol" {
 		t.Fatalf("SerialTransport=%q", c.SerialTransport)
 	}
+	if c.GuestTransport != "sol" {
+		t.Fatalf("GuestTransport=%q", c.GuestTransport)
+	}
+	if c.GuestRPCMaxBytes != 16<<20 {
+		t.Fatalf("GuestRPCMaxBytes=%d", c.GuestRPCMaxBytes)
+	}
 	if c.PollIdleInterval != 5*time.Minute {
 		t.Fatalf("PollIdleInterval=%s", c.PollIdleInterval)
 	}
@@ -87,5 +93,28 @@ func TestLoadInvalidLogLevel(t *testing.T) {
 	t.Setenv("SHOAL_LOG_LEVEL", "verbose")
 	if _, err := config.Load(); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestLoadGuestTransportConfig(t *testing.T) {
+	t.Setenv("SHOAL_GUEST_TRANSPORT", "DUAL")
+	t.Setenv("SHOAL_GUEST_BASE_URL", "https://10.0.0.5:8088")
+	t.Setenv("SHOAL_GUEST_RPC_MAX_BYTES", "33554432")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GuestTransport != "dual" || c.GuestBaseURL != "https://10.0.0.5:8088" || c.GuestRPCMaxBytes != 33554432 {
+		t.Fatalf("unexpected guest config: %+v", c)
+	}
+
+	t.Setenv("SHOAL_GUEST_TRANSPORT", "ssh")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for invalid SHOAL_GUEST_TRANSPORT")
+	}
+	t.Setenv("SHOAL_GUEST_TRANSPORT", "sol")
+	t.Setenv("SHOAL_GUEST_RPC_MAX_BYTES", "0")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for zero SHOAL_GUEST_RPC_MAX_BYTES")
 	}
 }

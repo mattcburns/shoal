@@ -175,6 +175,8 @@ func toGuideJobSummary(j *primitives.AgentJob) *primitives.GuideJobSummary {
 		LatestSeq:               j.LatestSeq,
 		FingerprintTags:         j.FingerprintTags,
 		MatchedVendorProfile:    j.MatchedVendorProfile,
+		GuestTransport:          j.GuestTransport,
+		ActiveTransports:        j.ActiveTransports,
 		PlanRevision:            j.Plan.Revision,
 		PlanTotal:               len(j.Plan.Tasks),
 		PlanDone:                done,
@@ -228,15 +230,17 @@ func (s *Server) buildGuideDocument(ctx context.Context, sections []string, grou
 	}
 
 	rt := &primitives.GuideRuntimeStatus{
-		LiveImageConfigured:  strings.TrimSpace(s.cfg.LiveImageDir) != "",
-		ISODirConfigured:     strings.TrimSpace(s.cfg.ISODir) != "",
-		ISOBaseURLConfigured: strings.TrimSpace(s.cfg.ISOBaseURL) != "",
-		AuthEnabled:          s.authActive(),
-		TLSEnabled:           strings.TrimSpace(s.cfg.TLSCertFile) != "" && strings.TrimSpace(s.cfg.TLSKeyFile) != "",
-		MCPEnabled:           s.mcpEnabled(),
-		TLSPQCMode:           s.cfg.TLSPQCMode,
-		BMCTLSPQCMode:        s.cfg.BMCTLSPQCMode,
-		SecretsBackend:       s.cfg.SecretsBackend,
+		LiveImageConfigured:    strings.TrimSpace(s.cfg.LiveImageDir) != "",
+		ISODirConfigured:       strings.TrimSpace(s.cfg.ISODir) != "",
+		ISOBaseURLConfigured:   strings.TrimSpace(s.cfg.ISOBaseURL) != "",
+		GuestBaseURLConfigured: strings.TrimSpace(s.cfg.GuestBaseURL) != "" || strings.TrimSpace(s.cfg.ISOBaseURL) != "",
+		GuestTransport:         s.cfg.GuestTransport,
+		AuthEnabled:            s.authActive(),
+		TLSEnabled:             strings.TrimSpace(s.cfg.TLSCertFile) != "" && strings.TrimSpace(s.cfg.TLSKeyFile) != "",
+		MCPEnabled:             s.mcpEnabled(),
+		TLSPQCMode:             s.cfg.TLSPQCMode,
+		BMCTLSPQCMode:          s.cfg.BMCTLSPQCMode,
+		SecretsBackend:         s.cfg.SecretsBackend,
 	}
 	if s.primitives != nil {
 		rt.Draining = s.primitives.IsDraining()
