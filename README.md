@@ -1,6 +1,6 @@
 # Shoal
 
-Shoal is a cross-platform, Go-native, BMC-centric bare-metal lifecycle capability kernel covering **self-describing agentic & scripted primitives**, **discovery**, **monitoring (`observe`)**, **AI-assisted reconciliation & failure-screen OCR**, and an **interactive air-gapped Linux responder (`shoal-guestd`)**.
+Shoal is a cross-platform, Go-native, BMC-centric bare-metal lifecycle capability kernel covering **self-describing agentic & scripted primitives**, **deterministic discovery**, **monitoring (`observe`)**, and an **interactive air-gapped Linux responder (`shoal-guestd`)**.
 
 It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a strictly minimal dependency footprint (`golang.org/x/crypto` + `golang.org/x/sys` only; everything else is Go standard library) and zero external infrastructure required (no Postgres, NetBox, nginx, Docker, or Linux host tools required to develop or run).
 
@@ -12,7 +12,7 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[HTTP API Reference](docs/api.md)** — `/v1/*` JSON endpoints and `/iso/*` Range & `VirtualISO` server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu (`apt`) & Arch/CachyOS (`pacman`) KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, SeaweedFS S3, and OTel/Grafana); see also [Local Developer Lab Workflow](lab/LOCAL_SETUP.md)
-- **[Architecture & Design Docs](docs/design/)** — Implemented: [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), [Service Self-Observability](docs/design/app-observability.md), [Storage & Secrets](docs/design/storage-and-secrets.md), [MCP Interface](docs/design/mcp-interface.md), [4-Tier Testing Strategy](docs/design/testing-strategy-and-e2e.md) · Planned Roadmap ([Implementation Roadmap](docs/design/implementation-roadmap.md)): [Deterministic Kernel & AI Removal](docs/design/deterministic-kernel-ai-removal.md), [Vendor Behavior as Data](docs/design/vendor-behavior-as-data.md), [Access Control, RBAC & Audit](docs/design/access-control-rbac-audit.md), [In-Band HTTPS Guest Transport](docs/design/inband-http-transport.md), [Confidential Computing & Security](docs/design/confidential-computing-and-security.md), [Switch Deployment](docs/design/switch-deployment.md)
+- **[Architecture & Design Docs](docs/design/)** — Implemented: [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), [Service Self-Observability](docs/design/app-observability.md), [Storage & Secrets](docs/design/storage-and-secrets.md), [MCP Interface](docs/design/mcp-interface.md), [4-Tier Testing Strategy](docs/design/testing-strategy-and-e2e.md), [Deterministic Kernel & AI Removal](docs/design/deterministic-kernel-ai-removal.md) · Planned Roadmap ([Implementation Roadmap](docs/design/implementation-roadmap.md)): [Vendor Behavior as Data](docs/design/vendor-behavior-as-data.md), [Access Control, RBAC & Audit](docs/design/access-control-rbac-audit.md), [In-Band HTTPS Guest Transport](docs/design/inband-http-transport.md), [Confidential Computing & Security](docs/design/confidential-computing-and-security.md), [Switch Deployment](docs/design/switch-deployment.md)
 - **[Security Policy](SECURITY.md)** — Vulnerability reporting, supported versions, and artifact attestation verification (`gh attestation verify`)
 
 ---
@@ -30,14 +30,14 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 │  ┌──────────────┐   ┌──────────────────┐   ┌──────────────────────────┐  │
 │  │   Discover   │   │     Observe      │   │    Primitives Kernel     │  │
 │  │ probe/ingest │   │ SEL/sensors/fw   │   │ Leases · Blobs · Media   │  │
-│  │ hybrid AI    │   │ power + KVM OCR  │   │ Guest RPC · OOB Verify   │  │
+│  │deterministic │   │power + screenshot│   │ Guest RPC · OOB Verify   │  │
 │  └──────┬───────┘   └────────┬─────────┘   └────────────┬─────────────┘  │
 │         │                    │                          │                │
 │         └────────────────────┴──────────┬───────────────┘                │
 │                                         ▼                                │
 │  Local File Stores (~/.shoal/)   Hand-written Redfish / WS / SSH / IPMI  │
 │  devices · jobs · events         Pure-Go OCI v2 puller (`ocipull`)       │
-│  blobs · knowledge · secrets     Core AI (Ollama / OpenAI-compatible)    │
+│  blobs · knowledge · secrets     Pure-Go Streamable HTTP MCP (`/mcp`)    │
 └─────────────────────────────────────────┬────────────────────────────────┘
                                           │ Redfish Virtual Media + SOL
                                           ▼
@@ -52,9 +52,9 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 ```
 
 ### Key Design Choices
-- **Minimal dependencies**: Only `golang.org/x/crypto` (for SSH SOL) and `golang.org/x/sys` (indirect). Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, Ollama/OpenAI HTTP clients, JSON/JSONL persistence, HTTP API, and ISO Range server are all pure Go stdlib.
+- **Minimal dependencies**: Only `golang.org/x/crypto` (for SSH SOL) and `golang.org/x/sys` (indirect). Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, JSON/JSONL persistence, HTTP API, MCP server, and ISO Range server are all pure Go stdlib.
 - **Zero-copy single-ISO provisioning**: With `SHOAL_LIVE_IMAGE_DIR` configured, Shoal composes shared live-image or vendor ISO files + OS images + cached OCI `.tar` containers + RAM-interpolated configs into a single bootable UEFI+BIOS `VirtualISO` served at `/iso/mounts/<mount-id>.iso` — **0 bytes of duplicated disk storage** and works on every single-CD BMC (HPE iLO, Supermicro, Dell iDRAC, OpenBMC, `sushy-tools`).
-- **Zero external services required**: Durable local file stores (atomic JSON + segmented JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), including the causal event ledger (`events/`), CAS blob cache (`blobs/`), Markdown guidance store (`knowledge/`), telemetry (`telemetry/`), and AI few-shot learning (`fewshot/`).
+- **Zero external services required**: Durable local file stores (atomic JSON + segmented JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), including the causal event ledger (`events/`), CAS blob cache (`blobs/`), Markdown guidance store (`knowledge/`), and telemetry (`telemetry/`).
 
 ---
 
@@ -63,9 +63,9 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 | Domain | CLI / Surface | What It Does |
 |---|---|---|
 | **Primitives Kernel** | `shoal guide \| primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| guidance \| script \| bundle \| device \| secrets`<br>`/v1/guide`, `/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`, `/v1/devices*` | Single-command agent context loader (`shoal guide` / `GET /v1/guide`), self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), segmented causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, device inventory CRUD, and encrypted secret rekeying. |
-| **Discover** | `shoal discover probe \| ingest \| confirm`<br>`POST /v1/discover/ingest`, `/confirm` | Live Redfish BMC probing, deterministic Redfish JSON & CSV ingestion, optional AI fallback & photo vision ingest, local JSONL few-shot learning loop. |
-| **Observe** | `shoal observe status \| poll \| ocr \| power`<br>`GET /v1/devices/{id}/status\|events\|jobs\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), host power control, Redfish screenshot capture + vision OCR. |
-| **MCP Interface** | `shoal mcp`<br>`POST /mcp` | Pure-Go Streamable HTTP MCP endpoint exposing 16 curated tools and 5 on-demand resources (`shoal://guide`, `scripts`, `guidance`, `trace`, `primitives`), plus a local stdio-to-HTTP bridge. |
+| **Discover** | `shoal discover probe \| ingest`<br>`POST /v1/discover/ingest` | Live Redfish BMC probing and deterministic Redfish JSON & CSV ingestion (returns HTTP `422` with `missing_fields` when incomplete so calling agents can supply normalized fields). |
+| **Observe** | `shoal observe status \| poll \| screenshot \| power`<br>`GET /v1/devices/{id}/status\|events\|jobs\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), host power control, and raw Redfish screenshot capture for operator/agent inspection. |
+| **MCP Interface** | `shoal mcp`<br>`POST /mcp` | Pure-Go Streamable HTTP MCP endpoint exposing 17 curated tools (including `console_screenshot` returning native MCP `image` blocks) and 5 on-demand resources (`shoal://guide`, `scripts`, `guidance`, `trace`, `primitives`), plus a local stdio-to-HTTP bridge. |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`). |
 | **In-Guest Responder** | `cmd/shoal-agent` + `live-image/` | Static Linux Go `shoal-guestd` daemon serving chunked CRC32/SHA-256 SOL JSON-RPC, disk streaming (`.raw`/`.gz`/`.bz2`/`.zst`), and air-gapped `podman` hardware containers. |
 
@@ -123,7 +123,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `telemetry`, `secrets`, `fewshot`, and `oci-cache`. Override individually with `SHOAL_DEVICE_STORE_DIR`, `SHOAL_JOBS_DIR`, `SHOAL_EVENTS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_KNOWLEDGE_DIR`, `SHOAL_TELEMETRY_DIR`, `SHOAL_SECRETS_DIR`, or `SHOAL_FEWSHOT_DIR`. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `telemetry`, `secrets`, and `oci-cache`. Override individually with `SHOAL_DEVICE_STORE_DIR`, `SHOAL_JOBS_DIR`, `SHOAL_EVENTS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_KNOWLEDGE_DIR`, `SHOAL_TELEMETRY_DIR`, or `SHOAL_SECRETS_DIR`. |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI primitive commands (`job`, `events`, `redfish`, `guest`, etc.). |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and `/mcp`. Does **not** gate `/iso/`. |
@@ -161,10 +161,6 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_OTLP_ENDPOINT` / `SHOAL_TRACE_RING_SIZE` | *(empty)* / `200` | Optional OTLP/HTTP trace export URL and in-memory job trace ring buffer capacity. |
 | `SHOAL_PPROF_ENABLED` | `false` | Mount Go `pprof` profiling endpoints under `/debug/pprof/` (protected by `SHOAL_API_TOKEN`). |
 | `SHOAL_DRAIN_TIMEOUT` | `30m` | Maximum wait time for active jobs and VirtualISO streams during graceful drain. |
-| `SHOAL_AI_PROVIDER` | *(empty)* | Optional: `ollama` or `cloud` (OpenAI-compatible). |
-| `SHOAL_AI_MODEL` / `SHOAL_AI_VISION_MODEL` | *(empty)* | Text and optional vision model names. |
-| `SHOAL_OLLAMA_URL` | *(empty)* | Ollama base URL (e.g. `http://localhost:11434`). |
-| `SHOAL_CLOUD_AI_BASE_URL` / `SHOAL_CLOUD_AI_API_KEY` | *(empty)* | OpenAI-compatible endpoint URL and API key. |
 
 ---
 
@@ -200,13 +196,12 @@ internal/
                           # observability (pure-Go W3C tracer + OTLP), ocipull, redact, redfish (+ ipmi & raw client),
                           # secrets (encrypted_file/vault/exec/cached), seediso (ISO9660 + VirtualISO overlays),
                           # telemetry, tlsutil (PQC-aware TLS + handshake telemetry), validate
-  core/                   # ai (Ollama/OpenAI), fewshot, ocr, reconcile
-  discover/               # Hybrid discovery pipeline, live Redfish probe, adapters, gate, merge
-  observe/                # Status aggregator, OCR workflow, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
+  discover/               # Deterministic discovery pipeline, live Redfish probe, adapters, gate, merge
+  observe/                # Status aggregator, screenshot capture, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
   primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL console/guest RPC, OOB verifiers, guidance/ store
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
 lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
-prompts/                  # Embedded AI prompts, JSON schemas, and few-shot seeds
+prompts/                  # Embedded JSON schemas (`script.v1.json`, `bundle_manifest.v1.json`)
 scripts/repoaudit/        # Zero-dependency AST, SPDX, go.mod, crypto/PQC, Windows-filename, parity & CRUD CI gate
 .github/workflows/        # CI, CodeQL, OpenSSF Scorecard, release, and live-image workflows
 docs/                     # Quickstart, Primitives Kernel, Live Image, API, BMC Compatibility, and Design guides

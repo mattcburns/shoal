@@ -133,3 +133,16 @@ func TestRAKPVectors_Suite17_SpecConcat(t *testing.T) {
 		t.Fatalf("RAKP1 wire (suite 17 same pack)=\n%s\nwant\n%s", hex.Dump(wire), hex.Dump(wantWire))
 	}
 }
+
+func TestPayloadBoundsRejected(t *testing.T) {
+	oversized := make([]byte, maxRMCPPayload+1)
+	if _, err := confidentialityPad(oversized); err == nil {
+		t.Fatal("expected confidentialityPad to reject oversized payload")
+	}
+	if _, err := encryptPayload(make([]byte, 16), oversized); err == nil {
+		t.Fatal("expected encryptPayload to reject oversized payload")
+	}
+	if _, err := packRMCPPlus(payloadSOL, 1, 1, oversized, nil); err == nil {
+		t.Fatal("expected packRMCPPlus to reject oversized payload")
+	}
+}

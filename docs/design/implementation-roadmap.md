@@ -41,7 +41,7 @@ Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
 
 | Phase | Design Doc | Status | Recommended PRs | Key Dependency |
 |---|---|---|---|---|
-| **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Planned | 1 PR | — |
+| **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Implemented | 1 PR | — |
 | **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Planned | 2 PRs | Phase 1 |
 | **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Planned | 2 PRs | Phase 2 |
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Planned | 2 PRs | Phase 3 |
@@ -62,12 +62,15 @@ Before marking any phase task complete or merging its PR, verify:
    - MCP (`POST /mcp` in `internal/api/mcp_tools.go` and `shoal mcp`)
    - Docs (`docs/api.md`, `docs/primitives-kernel.md`, `README.md` `SHOAL_*` table, `AGENTS.md`)
 3. **Full CRUD completeness:** Every managed entity exposes create, read/get, list, update, delete/remove (plus validate/filter/match where applicable).
-4. **Hard invariants preserved:**
+4. **Test coverage & local KVM lab scenarios:**
+   - Ship automated unit, contract, HTTP API, CLI, and MCP tests covering happy paths, validation/error paths, and security boundaries (passing `-race` and Windows CI hygiene).
+   - Add or extend a reproducible scenario in `lab/ansible/playbooks/` (`smoke-test.yml` or a dedicated phase scenario playbook) and verify it live via `rebuild-shoal.yml` + `smoke-test.yml` (and any new playbook) before merging.
+5. **Hard invariants preserved:**
    - Single `CGO_ENABLED=0` cross-platform binary; Linux-only syscalls (`/dev/tpmrm0`, `/dev/sev`, `/dev/tdx_guest`, `SO_BINDTODEVICE`) isolated behind `//go:build linux` / `//go:build !linux`.
    - No comments in `.go` files beyond `// SPDX-License-Identifier: AGPL-3.0-or-later` and standard Go compiler directives.
    - Optional Ed25519 receipt signing (`SHOAL_RECEIPT_SIGNING_KEY_FILE`) logs a startup warning and emits `"warnings": ["receipt_signing_disabled: ..."]` on every unsigned receipt/certificate and audit/event entry when unset.
    - Under `SHOAL_STORAGE_PROFILE=switch`, HTTP Range pass-through `VirtualISO` streaming is the **only** OS/ISO delivery mode (0 bytes cached on switch flash).
-5. **Standard verification suite:**
+6. **Standard verification suite:**
    ```bash
    go run ./scripts/repoaudit
    golangci-lint fmt --diff
@@ -89,15 +92,16 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md)  
 **Recommended PR:** `feat(kernel): remove local AI/OCR layer and expose native MCP screenshot images`
 
-- [ ] Delete `internal/core/ai/`, `internal/core/ocr/`, `internal/core/fewshot/`, `internal/core/reconcile/` and their tests.
-- [ ] Delete `prompts/failure_screen_ocr.v1.md`, `prompts/reconcile_asset.v1.md`, `prompts/fewshot/*.jsonl`, `prompts/schemas/failure_screen_ocr.v1.json`, `prompts/schemas/normalization_result.v1.json`.
-- [ ] Remove `SHOAL_AI_PROVIDER`, `SHOAL_AI_MODEL`, `SHOAL_AI_VISION_MODEL`, `SHOAL_OLLAMA_URL`, `SHOAL_CLOUD_AI_BASE_URL`, `SHOAL_CLOUD_AI_API_KEY`, `SHOAL_FEWSHOT_DIR` from `internal/common/config/config.go`, `packaging/systemd/shoal.env.example`, and `README.md`.
-- [ ] Remove `kvmOCRVerifier` (`SchemeOOBKVM`) from `internal/primitives/verifiers.go` and `-ocr` flags / `OCR` field from `internal/primitives/console_guest.go`.
-- [ ] Replace `internal/observe/ocr.go` / `shoal observe ocr` with deterministic `CaptureScreenshot` / `shoal observe screenshot` (`?inline=true` / `-inline`).
-- [ ] Expose MCP `console_screenshot` returning both structured JSON metadata and native MCP `image` content blocks (`internal/api/mcp_tools.go`).
-- [ ] Strip `photo` ingest kind, `Reconciler`, and `FewShot` from `internal/discover/` and `internal/observe/poll/poller.go`; return structured missing-field validation errors.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `internal/cli/cli.go` `printUsage`, and clean up affected tests.
-- [ ] **Exit Gate:** `grep -rn "internal/core/ai\|internal/core/ocr\|internal/core/fewshot\|internal/core/reconcile" cmd/ internal/ scripts/` returns zero matches; full verification suite passes.
+- [x] Delete `internal/core/ai/`, `internal/core/ocr/`, `internal/core/fewshot/`, `internal/core/reconcile/` and their tests.
+- [x] Delete `prompts/failure_screen_ocr.v1.md`, `prompts/reconcile_asset.v1.md`, `prompts/fewshot/*.jsonl`, `prompts/schemas/failure_screen_ocr.v1.json`, `prompts/schemas/normalization_result.v1.json`.
+- [x] Remove `SHOAL_AI_PROVIDER`, `SHOAL_AI_MODEL`, `SHOAL_AI_VISION_MODEL`, `SHOAL_OLLAMA_URL`, `SHOAL_CLOUD_AI_BASE_URL`, `SHOAL_CLOUD_AI_API_KEY`, `SHOAL_FEWSHOT_DIR` from `internal/common/config/config.go`, `packaging/systemd/shoal.env.example`, and `README.md`.
+- [x] Remove `kvmOCRVerifier` (`SchemeOOBKVM`) from `internal/primitives/verifiers.go` and `-ocr` flags / `OCR` field from `internal/primitives/console_guest.go`.
+- [x] Replace `internal/observe/ocr.go` / `shoal observe ocr` with deterministic `CaptureScreenshot` / `shoal observe screenshot` (`?inline=true` / `-inline`).
+- [x] Expose MCP `console_screenshot` returning both structured JSON metadata and native MCP `image` content blocks (`internal/api/mcp_tools.go`).
+- [x] Strip `photo` ingest kind, `Reconciler`, `FewShot`, and `discover confirm` from `internal/discover/`, `internal/api/`, `internal/cli/`, and `internal/observe/poll/poller.go`; return structured missing-field validation errors.
+- [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `internal/cli/cli.go` `printUsage`, and clean up affected tests.
+- [x] **Local Lab Scenario:** Add live Phase 1 API/MCP verification (`console_screenshot` in MCP `tools/list`, `/v1/discover/confirm` `404`, incomplete `/v1/discover/ingest` `422` + secret redaction, `shoal guide -online`) to `lab/ansible/playbooks/smoke-test.yml` and pass `rebuild-shoal.yml` + `smoke-test.yml`.
+- [x] **Exit Gate:** `grep -rn "internal/core/ai\|internal/core/ocr\|internal/core/fewshot\|internal/core/reconcile" cmd/ internal/ scripts/` returns zero matches; full verification suite passes.
 
 ---
 
@@ -117,6 +121,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [ ] Expose CLI `shoal vendor list | get | put | delete | validate | match`.
 - [ ] Add MCP resource `shoal://vendors/{id}` and surface `matched_vendor_profile` on `job.start`.
 - [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/bmc-compatibility.md`, `README.md`.
+- [ ] **Local Lab Scenario:** Add lab scenario testing Layer 2 custom vendor profile CRUD, `shoal vendor match`, and live hot-override behavior against `sushy-tools` without rebuilding Go.
 - [ ] **Exit Gate:** Adding a new vendor profile JSON in Layer 2 or a `.tar.gz` bundle overrides behavior with zero Go edits; full verification suite passes.
 
 ---
@@ -136,6 +141,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [ ] Expose REST CRUD: `/v1/auth/whoami`, `/v1/auth/keys*` (+ `/revoke`), `/v1/auth/roles*`, `/v1/auth/oidc-mappings*`, `GET /v1/audit`.
 - [ ] Expose CLI `shoal auth whoami | key ... | role ... | oidc-mapping ...`, `shoal audit query`, and MCP `whoami`.
 - [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- [ ] **Local Lab Scenario:** Add lab scenario testing scoped API keys (`viewer` denied `403` on disruptive/destructive jobs, device-label-scoped `provisioner` allowed on `shoal-uefi-1` and denied on out-of-scope nodes) and `shoal audit query` verification.
 - [ ] **Exit Gate:** Tests cover RS256/ES256/EdDSA JWTs + key rotation, `alg:none` rejection, expired/revoked keys, cross-scope `403` denials, audit log redaction, and full verification suite.
 
 ---
@@ -154,6 +160,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [ ] Add automatic bulk/evidence routing (`stream_image`, `put_file`, `get_file`, `tpm_attest`, `cc_attest`) over HTTPS with transparent fallback to SOL (`guest.transport_fallback` event) on disconnect.
 - [ ] Add `SHOAL_GUEST_TRANSPORT`, `SHOAL_GUEST_BASE_URL`, `SHOAL_GUEST_RPC_MAX_BYTES`, and `-transport` / `-boot-delivery` flags on `guest.boot-live`.
 - [ ] Update `guide.go`, `spec.go`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
+- [ ] **Local Lab Scenario:** Add lab scenario booting `shoal-uefi-1` in `dual` mode (VirtualISO seed `guestd.json` over transit NIC), streaming OS image over HTTPS, and verifying automatic SOL fallback on HTTPS disconnect.
 - [ ] **Exit Gate:** Tests verify single-use `gtok` burn, `gsess` isolation from `/v1/agent/*` & `/mcp`, `ca_sha256` pin mismatch rejection, 16 MiB upload, `dual` fallback on HTTPS drop, and full verification suite.
 
 ---
@@ -181,6 +188,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [ ] Add `tpm_tis`, `tpm_crb`, `dm_verity`, `ccp`, `sev-guest`, `tdx-guest` kernel modules to `live-image/build.sh` (keep heavy `nvtrust` / `nvidia-smi` tools as air-gapped OCI containers).
 - [ ] Implement `cc.configure` (Vendor Profile BIOS attrs), `cc.probe` (SEV-SNP, TDX, PCIe DOE/IDE/CMA-SPDM/ACS/IOMMU, NVIDIA CC/PPCIE/NVSwitch), `cc.attest`, and `verify.confidential-compute` emitting composite Confidential Compute Attestation Receipts.
 - [ ] Update `guide.go`, `spec.go`, MCP (`secure_boot`, `attest_verify`, `sanitize`, `cc_manage` + resources), `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
+- [ ] **Local Lab Scenario:** Add lab scenarios on `shoal-secboot-1` (OVMF Secure Boot) + `swtpm` virtual TPM 2.0: Secure Boot + `dm-verity` `shoal-live` boot, `attest.tpm` against a local HW Trust Bundle, `deprovision-sanitize-nist800-88` (Certificate of Sanitization with unsigned-receipt warning and Ed25519 signed receipt), and `cc.probe`.
 - [ ] **Exit Gate:** OVMF Secure Boot KVM boot, `swtpm` attestation test in Tier 2 E2E, NIST 800-88 loop/emulated sanitize + cert verification, fixture-based SEV-SNP/TDX/TDISP/NVIDIA crypto tests, Windows `CGO_ENABLED=0` build, and full verification suite.
 
 ---
@@ -199,6 +207,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [ ] Add `packaging/switch/sonic/` (Docker/systemd unit + `config_db.json` snippet).
 - [ ] Add `packaging/switch/cumulus-debian/` (`shoal-switch.service`, `shoal-switch.env.example`) and `scripts/install.sh --switch-profile`.
 - [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- [ ] **Local Lab Scenario:** Add lab scenario running `shoal serve` under `SHOAL_STORAGE_PROFILE=switch` with pass-through HTTP Range `VirtualISO` streaming from `shoal-s3-store` to boot `shoal-uefi-1` with 0 bytes cached on local disk.
 - [ ] **Exit Gate:** Tests verify pass-through range serving, `ETag` mismatch rejection, switch-mode local cache refusal (0 bytes written to flash), VRF listener wiring, `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, `windows/amd64`, and full verification suite.
 
 ---

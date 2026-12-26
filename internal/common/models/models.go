@@ -76,19 +76,10 @@ type RawAssetInput struct {
 
 	RedfishJSON map[string]any    `json:"redfish_json,omitempty"`
 	CSVRow      map[string]string `json:"csv_row,omitempty"`
-	PhotoBase64 string            `json:"photo_base64,omitempty"`
 
 	BMCUsername string `json:"bmc_username,omitempty"`
 	BMCPassword string `json:"bmc_password,omitempty"`
 	BMCIP       string `json:"bmc_ip,omitempty"`
-}
-
-type RawEventInput struct {
-	DeviceID  string         `json:"device_id"`
-	Source    string         `json:"source"`
-	Timestamp time.Time      `json:"timestamp"`
-	Message   string         `json:"message"`
-	Raw       map[string]any `json:"raw,omitempty"`
 }
 
 type DeviceStatus struct {

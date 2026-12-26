@@ -789,10 +789,12 @@ func (s *Server) handleAgentConsoleScreenshot(w http.ResponseWriter, r *http.Req
 	}
 	var body struct {
 		Kind   string `json:"kind"`
-		RunOCR bool   `json:"run_ocr"`
+		Inline bool   `json:"inline"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	res, err := k.ConsoleScreenshot(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind), body.RunOCR)
+	qInline := r.URL.Query().Get("inline")
+	inline := body.Inline || strings.EqualFold(qInline, "true") || qInline == "1"
+	res, err := k.ConsoleScreenshot(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind), inline)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

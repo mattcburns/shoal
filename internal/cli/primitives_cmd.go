@@ -73,20 +73,18 @@ func newPrimClient(baseURL, token string, timeout time.Duration) *primClient {
 	}
 }
 
-func (c *primClient) doJSON(method, path string, reqBody any) int {
+func (c *primClient) callJSON(method, path string, reqBody any) (status int, respBody []byte, err error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
-			return 2
+			return 0, nil, err
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(context.Background(), method, c.baseURL+path, bodyReader)
 	if err != nil {
-		_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
-		return 2
+		return 0, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if reqBody != nil {
@@ -95,17 +93,23 @@ func (c *primClient) doJSON(method, path string, reqBody any) int {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-
 	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBytes, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, respBytes, nil
+}
+
+func (c *primClient) doJSON(method, path string, reqBody any) int {
+	status, respBytes, err := c.callJSON(method, path, reqBody)
 	if err != nil {
 		_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
 			fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
 		return 6
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBytes, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if status >= 200 && status < 300 {
 		var pretty bytes.Buffer
 		if json.Indent(&pretty, bytes.TrimSpace(respBytes), "", "  ") == nil {
 			_, _ = fmt.Fprintln(c.out, pretty.String())
@@ -114,10 +118,9 @@ func (c *primClient) doJSON(method, path string, reqBody any) int {
 		}
 		return 0
 	}
-
 	_, _ = c.errOut.Write(bytes.TrimSpace(respBytes))
 	_, _ = fmt.Fprintln(c.errOut)
-	return mapStatusToExitCode(resp.StatusCode)
+	return mapStatusToExitCode(status)
 }
 
 func mapStatusToExitCode(status int) int {
@@ -895,15 +898,60 @@ func cmdConsole(args []string) int {
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		kind := fs.String("kind", "current", "current | last_crash")
-		runOCR := fs.Bool("ocr", false, "run vision OCR analysis on captured frame")
+		inline := fs.Bool("inline", false, "include image_base64 in JSON output")
+		outFile := fs.String("out", "", "optional path to write raw PNG/JPEG image bytes")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/screenshot", map[string]any{
-			"kind":    *kind,
-			"run_ocr": *runOCR,
+		wantInline := *inline || *outFile != ""
+		code, body, err := c.callJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/screenshot", map[string]any{
+			"kind":   *kind,
+			"inline": wantInline,
 		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
+				fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
+			return 6
+		}
+		if code >= 200 && code < 300 && *outFile != "" {
+			var parsed struct {
+				ImageBase64 string `json:"image_base64"`
+			}
+			if jerr := json.Unmarshal(body, &parsed); jerr == nil && parsed.ImageBase64 != "" {
+				imgBytes, derr := base64.StdEncoding.DecodeString(parsed.ImageBase64)
+				if derr != nil {
+					fmt.Fprintf(os.Stderr, "decode screenshot: %v\n", derr)
+					return 1
+				}
+				if werr := os.WriteFile(*outFile, imgBytes, 0o600); werr != nil {
+					fmt.Fprintf(os.Stderr, "write %s: %v\n", *outFile, werr)
+					return 1
+				}
+				if !*inline {
+					var m map[string]any
+					if json.Unmarshal(body, &m) == nil {
+						delete(m, "image_base64")
+						if stripped, merr := json.MarshalIndent(m, "", "  "); merr == nil {
+							stripped = append(stripped, '\n')
+							body = stripped
+						}
+					}
+				}
+			}
+		}
+		if code >= 200 && code < 300 {
+			var pretty bytes.Buffer
+			if json.Indent(&pretty, bytes.TrimSpace(body), "", "  ") == nil {
+				_, _ = fmt.Fprintln(c.out, pretty.String())
+			} else {
+				_, _ = c.out.Write(body)
+			}
+			return 0
+		}
+		_, _ = c.errOut.Write(bytes.TrimSpace(body))
+		_, _ = fmt.Fprintln(c.errOut)
+		return mapStatusToExitCode(code)
 
 	default:
 		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screenshot> [flags]\n")
@@ -1178,20 +1226,12 @@ func cmdVerify(args []string) int {
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
-		scheme := fs.String("scheme", "", "verifier scheme (oob.sol default, or oob.kvm when -kvm-ocr is set)")
+		scheme := fs.String("scheme", "", "verifier scheme (oob.sol default)")
 		solPat := fs.String("sol-pattern", "", "regex matched against SOL markers/console events")
-		kvmOCR := fs.String("kvm-ocr", "", "regex matched against BMC KVM screenshot vision OCR")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		effScheme := strings.TrimSpace(*scheme)
-		params := map[string]any{}
-		if *kvmOCR != "" {
-			if effScheme == "" {
-				effScheme = primitives.SchemeOOBKVM
-			}
-			params["kvm_ocr_pattern"] = *kvmOCR
-		}
 		if effScheme == "" {
 			effScheme = primitives.SchemeOOBSOL
 		}
@@ -1199,7 +1239,7 @@ func cmdVerify(args []string) int {
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/boot-evidence", map[string]any{
 			"scheme":      effScheme,
 			"sol_pattern": *solPat,
-			"params":      params,
+			"params":      map[string]any{},
 		})
 
 	default:

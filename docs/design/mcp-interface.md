@@ -34,7 +34,7 @@ MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only tran
 
 ## 3. Curated Tool Surface (Avoiding Schema Bloat)
 
-Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage ~16-tool surface** backed directly by the Kernel and Script Runner:
+Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 17-tool surface** backed directly by the Kernel and Script Runner:
 
 ### Fleet & Scripts (Fast Path)
 1. `device_list` — List known servers (`id`, `vendor`, `model`, `lifecycle_state`, `maintenance_mode`, `cleanup_pending`).
@@ -54,9 +54,10 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 11. `redfish_request` — Brokered `GET`/`POST`/`PATCH`/`DELETE` on the leased BMC (auto-`ETag`, `flash_lock`, secret redaction).
 12. `blob_stage` — Fetch a local/remote artifact (`blob.fetch`), pull an OCI container (`blob.pull-oci`), or expose a blob (`blob.expose`).
 13. `media_manage` — Compose a zero-copy VirtualISO (`compose-iso`), insert VirtualMedia (`insert`), or eject (`eject`).
-14. `guest_boot_live` — Boot `shoal-live` with zero-copy overlays and wait for `GUEST_READY` over SOL.
-15. `guest_rpc` — Run `exec` (with optional air-gapped `container_tar` & `firmware_flash`), `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
-16. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
+14. `console_screenshot` — Capture a BMC virtual KVM/POST screenshot into `blobstore` and return structured JSON metadata **plus** a native MCP `image` content block (`type: "image"`, base64 `data`, `mimeType`).
+15. `guest_boot_live` — Boot `shoal-live` with zero-copy overlays and wait for `GUEST_READY` over SOL.
+16. `guest_rpc` — Run `exec` (with optional air-gapped `container_tar` & `firmware_flash`), `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
+17. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
 
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:

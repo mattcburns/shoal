@@ -84,7 +84,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/guide", s.handleGuide)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 	s.mux.HandleFunc("POST /v1/discover/ingest", s.handleDiscoverIngest)
-	s.mux.HandleFunc("POST /v1/discover/confirm", s.handleDiscoverConfirm)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)
 	s.mux.HandleFunc("POST /v1/devices", s.handleCreateDevice)
 	s.mux.HandleFunc("GET /v1/devices/{id}", s.handleGetDevice)

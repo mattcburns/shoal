@@ -4,6 +4,7 @@ package redfish
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -148,39 +149,45 @@ func (f *wsFramer) writeFrame(opcode byte, payload []byte) error {
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	n := len(payload)
+	if n > wsMaxFramePayload {
+		return fmt.Errorf("websocket: outbound frame payload too large (%d > %d)", n, wsMaxFramePayload)
+	}
 	b0 := byte(0x80) | (opcode & 0x0f)
+	var hdrBuf [10]byte
+	hdrBuf[0] = b0
 	var hdr []byte
 	switch {
 	case n <= 125:
-		hdr = []byte{b0, byte(n)}
+		hdrBuf[1] = byte(n)
+		hdr = hdrBuf[:2]
 	case n <= math.MaxUint16:
-		hdr = []byte{b0, 126, 0, 0}
-		binary.BigEndian.PutUint16(hdr[2:], uint16(n))
+		hdrBuf[1] = 126
+		binary.BigEndian.PutUint16(hdrBuf[2:4], uint16(n))
+		hdr = hdrBuf[:4]
 	default:
-		hdr = make([]byte, 10)
-		hdr[0] = b0
-		hdr[1] = 127
-		binary.BigEndian.PutUint64(hdr[2:], uint64(n))
+		hdrBuf[1] = 127
+		binary.BigEndian.PutUint64(hdrBuf[2:10], uint64(n))
+		hdr = hdrBuf[:10]
 	}
-	buf := make([]byte, 0, len(hdr)+4+n)
+	var buf bytes.Buffer
 	if f.mask {
 		hdr[1] |= 0x80
-		buf = append(buf, hdr...)
+		buf.Write(hdr)
 		var maskKey [4]byte
 		if _, err := rand.Read(maskKey[:]); err != nil {
 			return fmt.Errorf("websocket: generate mask key: %w", err)
 		}
-		buf = append(buf, maskKey[:]...)
+		buf.Write(maskKey[:])
 		masked := make([]byte, n)
 		for i := range n {
 			masked[i] = payload[i] ^ maskKey[i%4]
 		}
-		buf = append(buf, masked...)
+		buf.Write(masked)
 	} else {
-		buf = append(buf, hdr...)
-		buf = append(buf, payload...)
+		buf.Write(hdr)
+		buf.Write(payload)
 	}
-	_, err := f.w.Write(buf)
+	_, err := f.w.Write(buf.Bytes())
 	return err
 }
 

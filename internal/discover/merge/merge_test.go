@@ -10,7 +10,7 @@ import (
 	"github.com/mattcburns/shoal/internal/discover/merge"
 )
 
-func TestMergePrefersDeterministic(t *testing.T) {
+func TestResultsAcceptsCompleteDeterministic(t *testing.T) {
 	partial := adapters.Partial{
 		Asset: models.NormalizedAsset{Serial: "DET", BMCIP: "1.1.1.1", Vendor: "Dell"},
 		Confidences: []models.FieldConfidence{
@@ -18,20 +18,31 @@ func TestMergePrefersDeterministic(t *testing.T) {
 			{Field: "bmc_ip", Confidence: 0.95, Source: "deterministic"},
 		},
 	}
-	ai := &models.NormalizationResult{
-		Asset: models.NormalizedAsset{Serial: "AI", BMCIP: "1.1.1.1", Vendor: "HPE", Model: "X"},
-		Confidences: []models.FieldConfidence{
-			{Field: "model", Confidence: 0.8, Source: "ai", Evidence: "x"},
-		},
-	}
-	got := merge.Results(partial, ai)
+	got := merge.Results(partial)
 	if got.Asset.Serial != "DET" {
 		t.Fatalf("serial %q", got.Asset.Serial)
 	}
-	if got.Asset.Model != "X" {
-		t.Fatalf("model %q", got.Asset.Model)
+	if got.NeedsReview {
+		t.Fatal("expected needs_review=false for complete deterministic asset")
 	}
-	if !got.NeedsReview {
-		t.Fatal("expected needs_review on serial conflict")
+}
+
+func TestResultsFlagsIncompleteOrLowConfidence(t *testing.T) {
+	incomplete := adapters.Partial{
+		Asset: models.NormalizedAsset{BMCIP: "1.1.1.1"},
+	}
+	if !merge.Results(incomplete).NeedsReview {
+		t.Fatal("expected needs_review=true for missing serial")
+	}
+
+	lowConf := adapters.Partial{
+		Asset: models.NormalizedAsset{Serial: "S1", BMCIP: "1.1.1.1"},
+		Confidences: []models.FieldConfidence{
+			{Field: "serial", Confidence: 0.4, Source: "deterministic"},
+			{Field: "bmc_ip", Confidence: 0.95, Source: "deterministic"},
+		},
+	}
+	if !merge.Results(lowConf).NeedsReview {
+		t.Fatal("expected needs_review=true for low-confidence required field")
 	}
 }

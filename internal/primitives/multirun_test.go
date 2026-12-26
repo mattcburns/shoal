@@ -18,8 +18,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/core/ai"
-	"github.com/mattcburns/shoal/internal/core/ocr"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -51,7 +49,7 @@ func buildMockGPTImageGz(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
+func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -90,22 +88,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 	}
 	visoReg := newTestVisoReg()
 
-	currentScreenText := "VMware ESXi 9.0.0\nHostname: node-01.corp\nIPv4: 10.40.12.11"
-	fakeAI := &ai.Fake{
-		VisionFn: func(_ ai.VisionRequest) (ai.CompletionResponse, error) {
-			return ai.CompletionResponse{Content: currentScreenText, Model: "vision-test"}, nil
-		},
-		ResponseFn: func(_ ai.CompletionRequest) (ai.CompletionResponse, error) {
-			return ai.CompletionResponse{
-				Content: `{"raw_text":"` + currentScreenText + `","summary":"System console up","category":"unknown","confidence":0.95}`,
-			}, nil
-		},
-	}
-	ocrSvc, err := ocr.New(fakeAI, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	fakeBMC := redfish.NewFake()
 	fakeBMC.Systems[0].Manufacturer = "Supermicro"
 	fakeBMC.Systems[0].Model = "SYS-120U-TNR"
@@ -139,7 +121,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		Events:          evStore,
 		Blobs:           blobs,
 		Guidance:        guid,
-		OCRService:      ocrSvc,
 		VirtualISOs:     visoReg,
 		NewBMC:          func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
 		NewSOLTransport: newDuplex,
@@ -203,11 +184,9 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 	if _, err := kern.MediaEject(ctx, j1); err != nil {
 		t.Fatalf("MediaEject: %v", err)
 	}
-	kvmAssert, err := kern.VerifyBootEvidence(ctx, j1, SchemeOOBKVM, "", map[string]any{
-		"kvm_ocr_pattern": `node-01\.corp`,
-	})
-	if err != nil || !kvmAssert.Passed {
-		t.Fatalf("VerifyBootEvidence (oob.kvm) failed: %+v err=%v", kvmAssert, err)
+	shot1, err := kern.ConsoleScreenshot(ctx, j1, redfish.ScreenshotCurrent, true)
+	if err != nil || shot1.Blob.ID == "" || shot1.ImageBase64 == "" {
+		t.Fatalf("ConsoleScreenshot inline failed: %+v err=%v", shot1, err)
 	}
 	hyg1, err := kern.VerifyBMCHygiene(ctx, j1)
 	if err != nil || !hyg1.Passed {
@@ -232,11 +211,10 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 	}
 
 	done1, err := kern.CompleteJob(ctx, j1, "Run #1 cold discovery provisioned and verified", false)
-	if err != nil || done1.Receipt == nil || len(done1.Receipt.Assertions) != 3 {
+	if err != nil || done1.Receipt == nil || len(done1.Receipt.Assertions) != 2 {
 		t.Fatalf("CompleteJob Run #1 unexpected receipt: %+v err=%v", done1, err)
 	}
 
-	currentScreenText = "Ubuntu 24.04 LTS\nHostname: node-02.corp\nIPv4: 10.40.12.12"
 	run2, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:         "smci-node-2",
 		BMCEndpoint:      "https://10.10.0.12",
@@ -268,10 +246,8 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndKVMOCR(t *testing.T) {
 		t.Fatalf("Run #2 VerifyInband: %+v err=%v", a, err)
 	}
 	_, _ = kern.MediaEject(ctx, j2)
-	if a, err := kern.VerifyBootEvidence(ctx, j2, SchemeOOBKVM, "", map[string]any{
-		"kvm_ocr_pattern": `node-02\.corp`,
-	}); err != nil || !a.Passed {
-		t.Fatalf("Run #2 KVM OCR verify: %+v err=%v", a, err)
+	if shot2, err := kern.ConsoleScreenshot(ctx, j2, redfish.ScreenshotCurrent, false); err != nil || shot2.Blob.ID == "" || shot2.ImageBase64 != "" {
+		t.Fatalf("Run #2 ConsoleScreenshot failed: %+v err=%v", shot2, err)
 	}
 	_, _ = kern.VerifyBMCHygiene(ctx, j2)
 

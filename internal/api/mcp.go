@@ -47,8 +47,14 @@ type mcpRPCResponse struct {
 }
 
 type mcpToolContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+type mcpRichResult struct {
+	content []mcpToolContent
 }
 
 type mcpCallToolResult struct {
@@ -269,6 +275,12 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 		writeMCPRPC(w, http.StatusOK, req.ID, mcpCallToolResult{
 			Content: []mcpToolContent{{Type: "text", Text: string(payload)}},
 			IsError: true,
+		}, nil)
+		return
+	}
+	if rich, ok := res.(mcpRichResult); ok {
+		writeMCPRPC(w, http.StatusOK, req.ID, mcpCallToolResult{
+			Content: rich.content,
 		}, nil)
 		return
 	}

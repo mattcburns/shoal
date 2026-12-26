@@ -346,10 +346,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "console.screenshot",
 			Group:      "console",
-			CLI:        "shoal console screenshot -job <job_id> [-kind <current|last_crash>] [-ocr] [-json]",
+			CLI:        "shoal console screenshot -job <job_id> [-kind <current|last_crash>] [-inline] [-out <path>] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/console/screenshot",
-			Summary:    "Capture a BMC virtual KVM frame into blobstore (and optionally run vision OCR when serial is silent).",
+			Summary:    "Capture a BMC virtual KVM/POST frame into blobstore (with optional inline base64 or file output for agent vision inspection).",
 		},
 		{
 			Name:         "guest.boot-live",
@@ -431,10 +431,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "verify.boot-evidence",
 			Group:      "verify",
-			CLI:        "shoal verify boot-evidence -job <job_id> [-sol-pattern <regex>] [-kvm-ocr <regex>] [-json]",
+			CLI:        "shoal verify boot-evidence -job <job_id> [-sol-pattern <regex>] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/verify/boot-evidence",
-			Summary:    "Verify out-of-band target OS boot evidence via SOL console markers/banners and/or BMC KVM screenshot vision OCR (with VerifierProvider seam for future network probes).",
+			Summary:    "Verify out-of-band target OS boot evidence via SOL console markers/banners (with VerifierProvider seam for future probes).",
 		},
 		{
 			Name:       "guidance.match",
@@ -656,18 +656,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "discover.ingest",
 			Group:      "discover",
-			CLI:        "shoal discover ingest -file <path> [-kind redfish|csv|photo]",
+			CLI:        "shoal discover ingest -file <path> -kind redfish_json|csv",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/discover/ingest",
-			Summary:    "Ingest Redfish JSON, CSV rows, or a photo through the deterministic and optional AI reconciliation pipeline.",
-		},
-		{
-			Name:       "discover.confirm",
-			Group:      "discover",
-			CLI:        "shoal discover confirm -file <path>",
-			HTTPMethod: "POST",
-			HTTPPath:   "/v1/discover/confirm",
-			Summary:    "Record an operator-confirmed asset normalization into the local few-shot learning store.",
+			Summary:    "Ingest Redfish JSON or CSV rows through the deterministic normalization pipeline (returns 422 with missing_fields when incomplete).",
 		},
 		{
 			Name:       "observe.status",
@@ -683,7 +675,7 @@ func Catalog() []PrimitiveSpec {
 			CLI:        "GET /v1/devices/{id}/events",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/devices/{id}/events",
-			Summary:    "List recent normalized SEL and OCR events for a device.",
+			Summary:    "List recent normalized SEL events for a device.",
 		},
 		{
 			Name:       "observe.jobs",
@@ -718,12 +710,12 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Poll a BMC for SEL events, thermal/PSU sensors, firmware inventory, and power state.",
 		},
 		{
-			Name:       "observe.ocr",
+			Name:       "observe.screenshot",
 			Group:      "observe",
-			CLI:        "shoal observe ocr -bmc-url <url>",
+			CLI:        "shoal observe screenshot -device-id <id> -bmc-url <url> [-kind current|last_crash] [-out <path>] [-inline]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/jobs/{id}/console/screenshot",
-			Summary:    "Capture a BMC virtual KVM frame and run vision OCR to diagnose silent console stalls.",
+			Summary:    "Capture a raw BMC virtual KVM/POST frame for operator or agent visual inspection.",
 		},
 		{
 			Name:         "observe.power",

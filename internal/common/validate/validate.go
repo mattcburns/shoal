@@ -33,11 +33,8 @@ func FieldConfidence(fc models.FieldConfidence) error {
 		return fmt.Errorf("validate: confidence for %q must be in [0,1]", fc.Field)
 	}
 	src := strings.ToLower(fc.Source)
-	if src != "deterministic" && src != "ai" {
-		return fmt.Errorf("validate: confidence source for %q must be deterministic or ai", fc.Field)
-	}
-	if src == "ai" && strings.TrimSpace(fc.Evidence) == "" {
-		return fmt.Errorf("validate: AI confidence for %q requires evidence", fc.Field)
+	if src != "deterministic" {
+		return fmt.Errorf("validate: confidence source for %q must be deterministic", fc.Field)
 	}
 	return nil
 }
