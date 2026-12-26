@@ -1,17 +1,18 @@
 # BMC Compatibility, Networking & Troubleshooting
 
-Shoal talks to bare-metal BMCs using a hand-written, stdlib-based Redfish client (`internal/common/redfish`) with built-in WebSocket SOL, SSH SOL (`golang.org/x/crypto/ssh`), and stdlib IPMI 2.0 RMCP+ SOL.
+Shoal talks to bare-metal BMCs using a hand-written, stdlib-based Redfish client (`internal/common/redfish`) driven by declarative `vendor_profile.v1.json` profiles (`Layer 2 local $SHOAL_VENDORS_DIR > Layer 1 .tar.gz bundles > Layer 0 embedded builtins`) with built-in WebSocket SOL, SSH SOL (`golang.org/x/crypto/ssh`), and stdlib IPMI 2.0 RMCP+ SOL. Operators and agents can override or add vendor quirks live via `shoal vendor put` or bundle import with zero Go edits or rebuilds.
 
 ---
 
 ## Vendor Support Matrix
 
-| Vendor / BMC | Redfish Discovery, Poll, Power, Virtual Media | One-Time CD Boot | SOL (`redfish_sol` attach order) | Console Screenshot (`observe ocr`) | Single-CD Compatibility |
+| Vendor / BMC (`profile id`) | Redfish Discovery, Poll, Power, Virtual Media | One-Time CD Boot | SOL (`redfish_sol` attach order) | Console Screenshot (`observe screenshot`) | Single-CD Compatibility |
 |---|---|---|---|---|---|
-| **Dell iDRAC 9+** | Native Redfish | Dell OEM `ServerBoot.1.FirstBootDevice=VCD-DVD` + `BootOnce` (avoids slow LC BIOS jobs), fallback to standard PATCH | WS SOL → SSH (`console com2` / `connect`) → IPMI 2.0 SOL | Dell OEM `ExportServerScreenShot` | Dual-CD supported; zero-copy single-ISO also works |
-| **HPE iLO 5 / 6** | Native Redfish *(requires iLO Advanced license for Virtual Media & VSP)* | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | SSH (`vsp` / `start /system1/oemhp_vsp1`, clean `ESC (` detach) → IPMI 2.0 SOL | Use `-file` | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
-| **Supermicro (X11/X12/X13)** | Native Redfish | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | WS SOL → SSH (if `ConsoleEntryCommand` advertised) → IPMI 2.0 SOL | Supermicro OEM capture | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
-| **Lenovo XCC / OpenBMC / Generic Redfish** | Native Redfish | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | SSH (if `ConsoleEntryCommand` advertised) → IPMI 2.0 SOL | Use `-file` | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
+| **Dell iDRAC 9+** (`dell-idrac`) | Native Redfish | Dell OEM `ServerBoot.1.FirstBootDevice=VCD-DVD` + `BootOnce` (avoids slow LC BIOS jobs), fallback to standard PATCH | WS SOL → SSH (`console com2` / `connect`) → IPMI 2.0 SOL | Dell OEM `ExportServerScreenShot` | Dual-CD supported; zero-copy single-ISO also works |
+| **HPE iLO 5 / 6** (`hpe-ilo`) | Native Redfish *(requires iLO Advanced license for Virtual Media & VSP)* | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | SSH (`vsp` / `start /system1/oemhp_vsp1`, clean `ESC (` detach) → IPMI 2.0 SOL | Use `-file` | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
+| **Supermicro (X11/X12/X13)** (`supermicro`) | Native Redfish | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | WS SOL → SSH (if `ConsoleEntryCommand` advertised) → IPMI 2.0 SOL | Supermicro OEM 2-step capture/download | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
+| **OpenBMC** (`openbmc`) | Native Redfish | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | SSH (if `ConsoleEntryCommand` advertised) → IPMI 2.0 SOL | Use `-file` | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
+| **Generic Redfish / Custom** (`generic-redfish` / Layer 2 override) | Native Redfish | Standard Redfish `BootSourceOverrideTarget=Cd, Once` | SSH (if `ConsoleEntryCommand` advertised) → IPMI 2.0 SOL | Use `-file` or custom profile | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
 | **KVM + `sushy-tools` Lab** | Native Redfish (`lab/`) | Standard Redfish | Use `-serial-transport tcp_sol -serial-target <host>:4401` | — | Single CD slot — use **Zero-Copy Single-ISO** (`SHOAL_LIVE_IMAGE_DIR`) |
 
 ---

@@ -1,0 +1,124 @@
+{
+  "$schema": "shoal://schemas/vendor_profile.v1.json",
+  "schema_version": 1,
+  "id": "supermicro",
+  "version": "1.0.0",
+  "priority": 100,
+  "vendor_hint": "supermicro",
+  "description": "Supermicro X11/X12/X13 Redfish, WebSocket SOL, 2-step screenshot, Secure Boot, CC BIOS, and sanitize profile",
+  "match": {
+    "manufacturer_any": ["supermicro", "super micro", "smci"],
+    "manager_any": ["supermicro", "smci"],
+    "oem_keys_any": ["Supermicro"]
+  },
+  "boot": {
+    "one_time_cd": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Cd"]
+      }
+    ],
+    "one_time_pxe": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Pxe"]
+      }
+    ],
+    "clear": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Disabled",
+        "targets": ["Hdd"]
+      },
+      {
+        "kind": "system_boot_override",
+        "enabled": "Continuous",
+        "targets": ["Hdd"]
+      }
+    ]
+  },
+  "sol": {
+    "order": ["websocket", "ssh", "ipmi"],
+    "websocket": {
+      "paths": ["/kvms/0", "/console/sol"]
+    }
+  },
+  "screenshot": {
+    "current": [
+      {
+        "source": "supermicro_screencapture",
+        "method": "POST",
+        "paths": [
+          "{manager}/Actions/Oem/SmcManagerActions.ScreenCapture",
+          "{manager}/Actions/Oem/SmcManager.ScreenCapture",
+          "{manager}/Oem/Supermicro/ScreenCapture"
+        ],
+        "body": {},
+        "response_fields": ["ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"],
+        "download_url_fields": ["@odata.id", "Download", "URI", "Url", "url", "Location"],
+        "fallback_download_path": "{manager}/Oem/Supermicro/ScreenCapture/Download"
+      },
+      {
+        "source": "supermicro_crashscreencapture",
+        "method": "POST",
+        "paths": [
+          "{manager}/Actions/Oem/SmcManagerActions.CrashScreenCapture",
+          "{manager}/Actions/Oem/SmcManager.CrashScreenCapture",
+          "{manager}/Oem/Supermicro/ScreenCapture",
+          "{manager}/Oem/Supermicro/CrashScreenCapture"
+        ],
+        "body": {},
+        "response_fields": ["ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"],
+        "download_url_fields": ["@odata.id", "Download", "URI", "Url", "url", "Location"],
+        "fallback_download_path": "{manager}/Oem/Supermicro/CrashScreenCapture/Download"
+      }
+    ],
+    "last_crash": [
+      {
+        "source": "supermicro_crashscreencapture",
+        "method": "POST",
+        "paths": [
+          "{manager}/Actions/Oem/SmcManagerActions.CrashScreenCapture",
+          "{manager}/Actions/Oem/SmcManager.CrashScreenCapture",
+          "{manager}/Oem/Supermicro/ScreenCapture",
+          "{manager}/Oem/Supermicro/CrashScreenCapture"
+        ],
+        "body": {},
+        "response_fields": ["ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"],
+        "download_url_fields": ["@odata.id", "Download", "URI", "Url", "url", "Location"],
+        "fallback_download_path": "{manager}/Oem/Supermicro/CrashScreenCapture/Download"
+      },
+      {
+        "source": "supermicro_screencapture",
+        "method": "POST",
+        "paths": [
+          "{manager}/Actions/Oem/SmcManagerActions.ScreenCapture",
+          "{manager}/Actions/Oem/SmcManager.ScreenCapture",
+          "{manager}/Oem/Supermicro/ScreenCapture"
+        ],
+        "body": {},
+        "response_fields": ["ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"],
+        "download_url_fields": ["@odata.id", "Download", "URI", "Url", "url", "Location"],
+        "fallback_download_path": "{manager}/Oem/Supermicro/ScreenCapture/Download"
+      }
+    ]
+  },
+  "secure_boot": {
+    "resource_paths": ["{system}/SecureBoot"],
+    "databases_paths": ["{system}/SecureBoot/SecureBootDatabases"],
+    "reset_keys_action": "{system}/SecureBoot/Actions/SecureBoot.ResetKeys"
+  },
+  "bios_profiles": {
+    "sev_snp": { "SMEE": "Enable", "SNP": "Enable" },
+    "tdx": { "TME": "Enable", "TDX": "Enable" },
+    "pcie_tdisp": { "SRIOV": "Enable" },
+    "nvidia_cc": { "Above4GDecoding": "Enable", "ReSizeBAR": "Enable" },
+    "tpm_clear": { "PendingOperation": "TPM Clear" }
+  },
+  "sanitize": {
+    "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
+    "oem_purge_actions": []
+  }
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -20,21 +21,22 @@ import (
 const maxListLimit = 200
 
 type Server struct {
-	cfg          config.Config
-	log          *slog.Logger
-	mux          *http.ServeMux
-	discover     *discover.Service
-	observe      *observe.Service
-	power        DevicePower
-	creds        DeviceCredentials
-	poll         DevicePoll
-	directory    directory.Store
-	primitives   *primitives.Kernel
-	scriptStore  *script.Store
-	scriptRunner *script.Runner
-	bundleStore  *bundle.Store
-	onDrain      func()
-	version      string
+	cfg            config.Config
+	log            *slog.Logger
+	mux            *http.ServeMux
+	discover       *discover.Service
+	observe        *observe.Service
+	power          DevicePower
+	creds          DeviceCredentials
+	poll           DevicePoll
+	directory      directory.Store
+	primitives     *primitives.Kernel
+	scriptStore    *script.Store
+	scriptRunner   *script.Runner
+	bundleStore    *bundle.Store
+	vendorProfiles *profiles.Registry
+	onDrain        func()
+	version        string
 }
 
 func (s *Server) WithVersion(v string) *Server {
@@ -102,6 +104,7 @@ func (s *Server) routes() {
 	s.registerPrimitiveRoutes()
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()
+	s.registerVendorRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

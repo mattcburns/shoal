@@ -43,7 +43,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "enum": ["script", "quirk", "runbook"]
+            "enum": ["script", "quirk", "runbook", "vendor_profile"]
           },
           "id": { "type": "string", "minLength": 1 },
           "version": { "type": "string", "minLength": 1 },

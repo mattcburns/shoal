@@ -1,0 +1,69 @@
+{
+  "$schema": "shoal://schemas/vendor_profile.v1.json",
+  "schema_version": 1,
+  "id": "hpe-ilo",
+  "version": "1.0.0",
+  "priority": 100,
+  "vendor_hint": "hpe",
+  "description": "HPE ProLiant iLO 5/6 Redfish, VSP SSH SOL, Secure Boot, CC BIOS, and sanitize profile",
+  "match": {
+    "manufacturer_any": ["hpe", "hewlett", "proliant"],
+    "manager_any": ["ilo"],
+    "oem_keys_any": ["Hpe", "Hp"]
+  },
+  "boot": {
+    "one_time_cd": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Cd"]
+      }
+    ],
+    "one_time_pxe": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Pxe"]
+      }
+    ],
+    "clear": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Disabled",
+        "targets": ["Hdd"]
+      },
+      {
+        "kind": "system_boot_override",
+        "enabled": "Continuous",
+        "targets": ["Hdd"]
+      }
+    ]
+  },
+  "sol": {
+    "order": ["ssh", "ipmi"],
+    "ssh": {
+      "eligibility_probes": [
+        { "kind": "network_protocol_ssh" }
+      ],
+      "entry_commands": ["vsp", "start /system1/oemhp_vsp1"],
+      "shell_fallback_stdin": "vsp\r\n",
+      "detach_sequences_hex": ["1b28"]
+    }
+  },
+  "secure_boot": {
+    "resource_paths": ["{system}/SecureBoot"],
+    "databases_paths": ["{system}/SecureBoot/SecureBootDatabases"],
+    "reset_keys_action": "{system}/SecureBoot/Actions/SecureBoot.ResetKeys"
+  },
+  "bios_profiles": {
+    "sev_snp": { "WorkloadProfile": "Virtualization-MaxPerformance", "AmdSme": "Enabled", "AmdSev": "Enabled" },
+    "tdx": { "IntelTme": "Enabled", "IntelTdx": "Enabled" },
+    "pcie_tdisp": { "Sriov": "Enabled" },
+    "nvidia_cc": { "PciMmioAbove4Gb": "Enabled" },
+    "tpm_clear": { "TpmState": "PresentClear" }
+  },
+  "sanitize": {
+    "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
+    "oem_purge_actions": []
+  }
+}

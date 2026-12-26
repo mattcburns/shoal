@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "shoal://schemas/vendor_profile.v1.json",
+  "title": "Shoal Vendor Behavior Profile (v1)",
+  "description": "Declarative BMC vendor behavior profile replacing hardcoded Go OEM branches for boot override, SOL attach/detach, screenshots, Secure Boot, BIOS confidential computing attributes, and drive sanitization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "version", "priority"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "shoal://schemas/vendor_profile.v1.json"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "priority": {
+      "type": "integer"
+    },
+    "vendor_hint": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "match": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manufacturer_any": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "model_regex": {
+          "type": "string"
+        },
+        "manager_any": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "oem_keys_any": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "boot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "one_time_cd": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/boot_action" }
+        },
+        "one_time_pxe": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/boot_action" }
+        },
+        "clear": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/boot_action" }
+        }
+      }
+    },
+    "sol": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["websocket", "ssh", "ipmi"]
+          }
+        },
+        "websocket": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "ssh": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "eligibility_probes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind"],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["network_protocol_ssh", "manager_attributes_any"]
+                  },
+                  "paths": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "keys": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "expect_value": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "entry_commands": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "shell_fallback_stdin": {
+              "type": "string"
+            },
+            "detach_sequences_hex": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{2}){1,32}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "screenshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/screenshot_step" }
+        },
+        "last_crash": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/screenshot_step" }
+        }
+      }
+    },
+    "secure_boot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resource_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "databases_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "reset_keys_action": {
+          "type": "string"
+        }
+      }
+    },
+    "bios_profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "sanitize": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "drive_secure_erase_actions": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "oem_purge_actions": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "boot_action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["manager_patch", "system_boot_override"]
+        },
+        "paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "body": {
+          "type": "object"
+        },
+        "enabled": {
+          "type": "string",
+          "enum": ["Once", "Continuous", "Disabled"]
+        },
+        "targets": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "screenshot_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paths"],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["GET", "POST"]
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "body": {
+          "type": "object"
+        },
+        "response_fields": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "download_url_fields": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "fallback_download_path": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

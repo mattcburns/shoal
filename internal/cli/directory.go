@@ -13,6 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/ocipull"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
@@ -154,6 +155,14 @@ func openGuidanceStore(cfg config.Config) (*guidance.Store, error) {
 		dir = defaultDataSubdir("knowledge")
 	}
 	return guidance.New(dir)
+}
+
+func openVendorRegistry(cfg config.Config) (*profiles.Registry, error) {
+	dir := cfg.VendorsDir
+	if dir == "" {
+		dir = defaultDataSubdir("vendors")
+	}
+	return profiles.NewRegistry(dir)
 }
 
 func jobsDir(cfg config.Config) string {

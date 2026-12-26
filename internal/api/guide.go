@@ -172,6 +172,7 @@ func toGuideJobSummary(j *primitives.AgentJob) *primitives.GuideJobSummary {
 		FlashLock:               j.FlashLock,
 		LatestSeq:               j.LatestSeq,
 		FingerprintTags:         j.FingerprintTags,
+		MatchedVendorProfile:    j.MatchedVendorProfile,
 		PlanRevision:            j.Plan.Revision,
 		PlanTotal:               len(j.Plan.Tasks),
 		PlanDone:                done,

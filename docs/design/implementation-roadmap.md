@@ -42,7 +42,7 @@ Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
 | Phase | Design Doc | Status | Recommended PRs | Key Dependency |
 |---|---|---|---|---|
 | **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Implemented | 1 PR | — |
-| **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Planned | 2 PRs | Phase 1 |
+| **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Implemented | 2 PRs | Phase 1 |
 | **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Planned | 2 PRs | Phase 2 |
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Planned | 2 PRs | Phase 3 |
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Planned | 4–5 PRs | Phases 2, 3, 4 |
@@ -109,20 +109,20 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [vendor-behavior-as-data.md](./vendor-behavior-as-data.md)
 
 **PR 2A — Schema, 3-Layer Registry & Redfish Interpreter**
-- [ ] Add `prompts/schemas/vendor_profile.v1.json` and `internal/common/redfish/profiles/` (validator, RE2 checks, template interpolation, Layer 2 > Layer 1 > Layer 0 registry, deterministic matcher).
-- [ ] Author Layer 0 embedded builtins: `dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`.
-- [ ] Refactor `internal/common/redfish/{screenshot.go,sol.go,sol_ssh.go,client.go}` to execute profiles and remove hardcoded `switch vendor` OEM branches.
-- [ ] Verify existing `internal/common/redfish/vendor_contract_test.go` and `internal/primitives/vendor_contract_test.go` pass unchanged against Layer 0 JSON profiles.
+- [x] Add `prompts/schemas/vendor_profile.v1.json` and `internal/common/redfish/profiles/` (validator, RE2 checks, template interpolation, Layer 2 > Layer 1 > Layer 0 registry, deterministic matcher).
+- [x] Author Layer 0 embedded builtins: `dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`.
+- [x] Refactor `internal/common/redfish/{screenshot.go,sol.go,sol_ssh.go,client.go}` to execute profiles and remove hardcoded `switch vendor` OEM branches.
+- [x] Verify existing `internal/common/redfish/vendor_contract_test.go` and `internal/primitives/vendor_contract_test.go` pass unchanged against Layer 0 JSON profiles.
 
 **PR 2B — Bundle Integration, CRUD API/CLI/MCP & Docs**
-- [ ] Extend `internal/primitives/bundle/store.go` to support `ManifestEntry.Kind = "vendor_profile"` and hot-reload overlay into `profiles.Registry`.
-- [ ] Add `SHOAL_VENDORS_DIR` in `internal/common/config/config.go`.
-- [ ] Expose REST CRUD + validate/match: `GET/POST /v1/agent/vendors`, `GET/PUT/DELETE /v1/agent/vendors/{id}`, `POST /v1/agent/vendors/validate`, `POST /v1/agent/vendors/match`.
-- [ ] Expose CLI `shoal vendor list | get | put | delete | validate | match`.
-- [ ] Add MCP resource `shoal://vendors/{id}` and surface `matched_vendor_profile` on `job.start`.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/bmc-compatibility.md`, `README.md`.
-- [ ] **Local Lab Scenario:** Add lab scenario testing Layer 2 custom vendor profile CRUD, `shoal vendor match`, and live hot-override behavior against `sushy-tools` without rebuilding Go.
-- [ ] **Exit Gate:** Adding a new vendor profile JSON in Layer 2 or a `.tar.gz` bundle overrides behavior with zero Go edits; full verification suite passes.
+- [x] Extend `internal/primitives/bundle/store.go` to support `ManifestEntry.Kind = "vendor_profile"` and hot-reload overlay into `profiles.Registry`.
+- [x] Add `SHOAL_VENDORS_DIR` in `internal/common/config/config.go`.
+- [x] Expose REST CRUD + validate/match: `GET/POST /v1/agent/vendors`, `GET/PUT/DELETE /v1/agent/vendors/{id}`, `POST /v1/agent/vendors/validate`, `POST /v1/agent/vendors/match`.
+- [x] Expose CLI `shoal vendor list | get | put | delete | validate | match`.
+- [x] Add MCP resource `shoal://vendors/{id}` and surface `matched_vendor_profile` on `job.start`.
+- [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/bmc-compatibility.md`, `README.md`.
+- [x] **Local Lab Scenario:** Add lab scenario testing Layer 2 custom vendor profile CRUD, `shoal vendor match`, and live hot-override behavior against `sushy-tools` without rebuilding Go.
+- [x] **Exit Gate:** Adding a new vendor profile JSON in Layer 2 or a `.tar.gz` bundle overrides behavior with zero Go edits; full verification suite passes.
 
 ---
 

@@ -1,0 +1,48 @@
+{
+  "$schema": "shoal://schemas/vendor_profile.v1.json",
+  "schema_version": 1,
+  "id": "generic-redfish",
+  "version": "1.0.0",
+  "priority": 0,
+  "description": "Catch-all standard Redfish fallback profile using BootSourceOverride, Virtual Media, SSH (if advertised), and IPMI 2.0 SOL",
+  "boot": {
+    "one_time_cd": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Cd"]
+      }
+    ],
+    "one_time_pxe": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Pxe"]
+      }
+    ],
+    "clear": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Disabled",
+        "targets": ["Hdd"]
+      },
+      {
+        "kind": "system_boot_override",
+        "enabled": "Continuous",
+        "targets": ["Hdd"]
+      }
+    ]
+  },
+  "sol": {
+    "order": ["ssh", "ipmi"]
+  },
+  "secure_boot": {
+    "resource_paths": ["{system}/SecureBoot"],
+    "databases_paths": ["{system}/SecureBoot/SecureBootDatabases"],
+    "reset_keys_action": "{system}/SecureBoot/Actions/SecureBoot.ResetKeys"
+  },
+  "sanitize": {
+    "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
+    "oem_purge_actions": []
+  }
+}

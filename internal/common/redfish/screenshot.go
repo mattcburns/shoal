@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
 type ScreenshotKind string
@@ -29,6 +32,14 @@ const (
 	VendorSupermicro VendorID = "supermicro"
 	VendorHPE        VendorID = "hpe"
 )
+
+var defaultScreenshotResponseFields = []string{
+	"ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot",
+}
+
+var defaultScreenshotDownloadFields = []string{
+	"@odata.id", "Download", "URI", "Url", "url", "Location",
+}
 
 type CaptureDebugStep struct {
 	At          time.Time `json:"at"`
@@ -83,7 +94,7 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 			Message: fmt.Sprintf("system_id empty; using first of %d systems id=%s name=%s", len(systems), systems[0].ID, systems[0].Name),
 		})
 	}
-	sys, err := c.GetSystem(ctx, systemID)
+	sys, err := c.computerSystem(systemID)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "get system: " + err.Error()})
 		return Screenshot{Debug: dbg}, err
@@ -94,7 +105,6 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 		Message: fmt.Sprintf("system id=%s name=%s manufacturer=%s model=%s", sys.ID, sys.Name, sys.Manufacturer, sys.Model),
 	})
 
-	var mgrHints []string
 	managers, err := c.managers()
 	if err != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "list managers: " + err.Error()})
@@ -105,216 +115,182 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 				OK:      true,
 				Message: fmt.Sprintf("manager id=%s name=%s model=%s odata=%s", m.ID, m.Name, m.Model, m.ODataID),
 			})
-			mgrHints = append(mgrHints, m.Name, m.Model, m.ID)
 		}
 	}
 
-	vendor := detectVendor(append([]string{sys.Manufacturer, sys.Model}, mgrHints...)...)
+	match, vendor := c.matchProfile(sys, managers)
 	add(CaptureDebugStep{
 		Phase:   "detect",
 		Vendor:  string(vendor),
 		OK:      true,
-		Message: fmt.Sprintf("classified vendor=%s", vendor),
+		Message: fmt.Sprintf("matched vendor_profile=%s layer=%s vendor=%s", match.Matched.ID, match.Matched.Layer, vendor),
 	})
 
-	switch vendor {
-	case VendorDell:
-		shot, err := c.captureDell(ctx, kind, add)
-		shot.Debug = dbg
-		if err != nil {
-			return shot, fmt.Errorf("%w\n%s", err, formatDebug(dbg))
-		}
-		return shot, nil
-	case VendorSupermicro:
-		shot, err := c.captureSupermicro(ctx, kind, add)
-		shot.Debug = dbg
-		if err != nil {
-			return shot, fmt.Errorf("%w\n%s", err, formatDebug(dbg))
-		}
-		return shot, nil
-	default:
+	steps := match.Profile.Screenshot.Current
+	if kind == ScreenshotLastCrash {
+		steps = match.Profile.Screenshot.LastCrash
+	}
+	if len(steps) == 0 {
 		add(CaptureDebugStep{
 			Phase:   "probe",
 			Vendor:  string(vendor),
 			OK:      false,
-			Message: "no OEM screenshot adapter for this manufacturer (supported: Dell, Supermicro); use -file for operator capture",
+			Message: fmt.Sprintf("vendor profile %q has no screenshot adapter for kind %q; use -file for operator capture", match.Profile.ID, kind),
 		})
 		return Screenshot{Debug: dbg, Vendor: vendor, Kind: kind},
-			fmt.Errorf("redfish: screenshot unsupported for vendor %q\n%s", vendor, formatDebug(dbg))
+			fmt.Errorf("redfish: screenshot unsupported for vendor %q (profile %q)\n%s", vendor, match.Profile.ID, formatDebug(dbg))
 	}
+
+	shot, err := c.captureWithProfile(sys, managers, match.Profile.ID, vendor, kind, steps, add)
+	shot.Debug = dbg
+	if err != nil {
+		return shot, fmt.Errorf("%w\n%s", err, formatDebug(dbg))
+	}
+	return shot, nil
 }
 
 func detectVendor(parts ...string) VendorID {
-	joined := strings.ToLower(strings.Join(parts, " "))
-	if strings.Contains(joined, "dell") || strings.Contains(joined, "idrac") {
-		return VendorDell
-	}
-	if strings.Contains(joined, "supermicro") || strings.Contains(joined, "super micro") || strings.Contains(joined, "smci") {
-		return VendorSupermicro
-	}
-	if strings.Contains(joined, "hpe") || strings.Contains(joined, "hewlett") || strings.Contains(joined, "proliant") || strings.Contains(joined, "ilo") {
-		return VendorHPE
-	}
-	return VendorUnknown
+	joined := strings.Join(parts, " ")
+	res := profiles.DefaultRegistry().Match(profiles.Fingerprint{
+		Manufacturer: joined,
+		ManagerNames: parts,
+	})
+	return vendorIDForProfile(res.Profile)
 }
 
-func (c *client) captureDell(ctx context.Context, kind ScreenshotKind, add func(CaptureDebugStep)) (Screenshot, error) {
-	_ = ctx
+func (c *client) captureWithProfile(
+	sys *rfComputerSystem,
+	managers []*rfManager,
+	profileID string,
+	vendor VendorID,
+	kind ScreenshotKind,
+	steps []profiles.ScreenshotStep,
+	add func(CaptureDebugStep),
+) (Screenshot, error) {
 	api, err := c.apiClient()
 	if err != nil {
-		return Screenshot{}, err
+		return Screenshot{Vendor: vendor, Kind: kind}, err
 	}
-	fileType := "ServerScreenShot"
-	if kind == ScreenshotLastCrash {
-		fileType = "LastCrashScreenShot"
-	}
-	mgrs, err := c.managers()
-	if err != nil {
-		add(CaptureDebugStep{Phase: "probe", Vendor: "dell", OK: false, Message: err.Error()})
-		return Screenshot{Vendor: VendorDell, Kind: kind}, err
+	if len(managers) == 0 {
+		managers = []*rfManager{nil}
 	}
 	var lastErr error
-	for _, m := range mgrs {
-		base := strings.TrimSuffix(m.ODataID, "/")
-		actions := []string{
-			base + "/Actions/Oem/EID_674_Manager.ExportServerScreenShot",
-			base + "/Actions/Oem/DellManager.ExportServerScreenShot",
-			base + "/Actions/Oem/OemManager.ExportServerScreenShot",
+	for _, m := range managers {
+		vars := profiles.TemplateVars{
+			System:   sys.ODataID,
+			SystemID: sys.ID,
 		}
-		for _, actionURL := range actions {
-			start := time.Now()
-			payload := map[string]string{"FileType": fileType}
-			add(CaptureDebugStep{
-				Phase:   "request",
-				Vendor:  "dell",
-				Method:  http.MethodPost,
-				URL:     actionURL,
-				Message: fmt.Sprintf("ExportServerScreenShot FileType=%s", fileType),
-			})
-			resp, err := api.Post(actionURL, payload)
-			elapsed := time.Since(start).Milliseconds()
-			if err != nil {
-				add(CaptureDebugStep{
-					Phase: "request", Vendor: "dell", Method: http.MethodPost, URL: actionURL,
-					OK: false, Message: err.Error(), ElapsedMS: elapsed,
-				})
-				lastErr = err
-				continue
-			}
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			preview := sanitizePreview(string(body))
-			add(CaptureDebugStep{
-				Phase: "request", Vendor: "dell", Method: http.MethodPost, URL: actionURL,
-				StatusCode: resp.StatusCode, OK: resp.StatusCode >= 200 && resp.StatusCode < 300,
-				Message: http.StatusText(resp.StatusCode), BodyPreview: preview, ElapsedMS: elapsed,
-			})
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				lastErr = fmt.Errorf("dell screenshot: HTTP %d", resp.StatusCode)
-				continue
-			}
-			img, mt, perr := parseImagePayload(body, resp.Header.Get("Content-Type"))
-			if perr != nil {
-				add(CaptureDebugStep{
-					Phase: "parse", Vendor: "dell", OK: false,
-					Message: perr.Error(), BodyPreview: preview,
-				})
-				lastErr = perr
-				continue
-			}
-			add(CaptureDebugStep{
-				Phase: "parse", Vendor: "dell", OK: true,
-				Message: fmt.Sprintf("decoded image bytes=%d media_type=%s", len(img), mt),
-			})
-			return Screenshot{
-				Image: img, MediaType: mt, Vendor: VendorDell, Kind: kind,
-				Source: "dell_export_server_screenshot",
-			}, nil
+		mgrBase := ""
+		if m != nil {
+			vars.Manager = m.ODataID
+			vars.ManagerID = m.ID
+			mgrBase = strings.TrimSuffix(m.ODataID, "/")
 		}
-	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("dell screenshot: no managers or all action paths failed")
-	}
-	add(CaptureDebugStep{Phase: "probe", Vendor: "dell", OK: false, Message: lastErr.Error()})
-	return Screenshot{Vendor: VendorDell, Kind: kind}, lastErr
-}
-
-func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add func(CaptureDebugStep)) (Screenshot, error) {
-	_ = ctx
-	api, err := c.apiClient()
-	if err != nil {
-		return Screenshot{}, err
-	}
-	mgrs, err := c.managers()
-	if err != nil {
-		add(CaptureDebugStep{Phase: "probe", Vendor: "supermicro", OK: false, Message: err.Error()})
-		return Screenshot{Vendor: VendorSupermicro, Kind: kind}, err
-	}
-	createNames := []string{"ScreenCapture", "CrashScreenCapture"}
-	if kind == ScreenshotLastCrash {
-		createNames = []string{"CrashScreenCapture", "ScreenCapture"}
-	}
-	var lastErr error
-	for _, m := range mgrs {
-		base := strings.TrimSuffix(m.ODataID, "/")
-		for _, name := range createNames {
-			createURLs := []string{
-				base + "/Actions/Oem/SmcManagerActions." + name,
-				base + "/Actions/Oem/SmcManager." + name,
-				base + "/Oem/Supermicro/ScreenCapture",
-				base + "/Oem/Supermicro/" + name,
+		for _, step := range steps {
+			method := strings.ToUpper(strings.TrimSpace(step.Method))
+			if method == "" {
+				method = http.MethodPost
 			}
-			for _, createURL := range createURLs {
+			respFields := step.ResponseFields
+			if len(respFields) == 0 {
+				respFields = defaultScreenshotResponseFields
+			}
+			dlFields := step.DownloadURLFields
+			if len(dlFields) == 0 {
+				dlFields = defaultScreenshotDownloadFields
+			}
+			srcName := step.Source
+			if srcName == "" {
+				srcName = profileID + "_screenshot"
+			}
+			for _, tpl := range step.Paths {
+				targetURL, ok := profiles.ExpandPath(tpl, vars)
+				if !ok {
+					continue
+				}
 				start := time.Now()
 				add(CaptureDebugStep{
-					Phase: "request", Vendor: "supermicro", Method: http.MethodPost, URL: createURL,
-					Message: "create " + name,
+					Phase:   "request",
+					Vendor:  string(vendor),
+					Method:  method,
+					URL:     targetURL,
+					Message: "screenshot step " + srcName,
 				})
-				resp, err := api.Post(createURL, map[string]any{})
+				var resp *http.Response
+				if method == http.MethodGet {
+					resp, err = api.Get(targetURL)
+				} else {
+					payload := step.Body
+					if payload == nil {
+						payload = map[string]any{}
+					}
+					resp, err = api.Post(targetURL, payload)
+				}
 				elapsed := time.Since(start).Milliseconds()
 				if err != nil {
+					statusCode := 0
+					preview := ""
+					if httpErr, ok := errors.AsType[*rfHTTPError](err); ok {
+						statusCode = httpErr.StatusCode
+						preview = sanitizePreview(httpErr.Body)
+					}
 					add(CaptureDebugStep{
-						Phase: "request", Vendor: "supermicro", Method: http.MethodPost, URL: createURL,
-						OK: false, Message: err.Error(), ElapsedMS: elapsed,
+						Phase: "request", Vendor: string(vendor), Method: method, URL: targetURL,
+						StatusCode: statusCode, OK: false, Message: err.Error(), BodyPreview: preview, ElapsedMS: elapsed,
 					})
 					lastErr = err
 					continue
 				}
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 				_ = resp.Body.Close()
 				preview := sanitizePreview(string(body))
 				add(CaptureDebugStep{
-					Phase: "request", Vendor: "supermicro", Method: http.MethodPost, URL: createURL,
-					StatusCode: resp.StatusCode, OK: resp.StatusCode >= 200 && resp.StatusCode < 300,
+					Phase: "request", Vendor: string(vendor), Method: method, URL: targetURL,
+					StatusCode: resp.StatusCode, OK: true,
 					Message: http.StatusText(resp.StatusCode), BodyPreview: preview, ElapsedMS: elapsed,
 				})
-				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-					lastErr = fmt.Errorf("supermicro create %s: HTTP %d", name, resp.StatusCode)
-					continue
-				}
-				if img, mt, perr := parseImagePayload(body, resp.Header.Get("Content-Type")); perr == nil && len(img) > 0 {
-					add(CaptureDebugStep{Phase: "parse", Vendor: "supermicro", OK: true,
-						Message: fmt.Sprintf("image in create response bytes=%d", len(img))})
+				img, mt, perr := parseImagePayloadWithFields(body, resp.Header.Get("Content-Type"), respFields)
+				if perr == nil && len(img) > 0 {
+					add(CaptureDebugStep{
+						Phase: "parse", Vendor: string(vendor), OK: true,
+						Message: fmt.Sprintf("decoded image bytes=%d media_type=%s", len(img), mt),
+					})
 					return Screenshot{
-						Image: img, MediaType: mt, Vendor: VendorSupermicro, Kind: kind,
-						Source: "supermicro_" + strings.ToLower(name),
+						Image: img, MediaType: mt, Vendor: vendor, Kind: kind,
+						Source: srcName,
 					}, nil
 				}
-				downloadURL := extractDownloadURL(body, base)
+				downloadURL := extractDownloadURLWithFields(body, mgrBase, dlFields)
+				if downloadURL == "" && step.FallbackDownloadPath != "" {
+					if expanded, ok := profiles.ExpandPath(step.FallbackDownloadPath, vars); ok {
+						downloadURL = expanded
+					}
+				}
 				if downloadURL == "" {
-					downloadURL = base + "/Oem/Supermicro/" + name + "/Download"
+					add(CaptureDebugStep{
+						Phase: "parse", Vendor: string(vendor), OK: false,
+						Message: perr.Error(), BodyPreview: preview,
+					})
+					lastErr = perr
+					continue
 				}
 				start2 := time.Now()
 				add(CaptureDebugStep{
-					Phase: "request", Vendor: "supermicro", Method: http.MethodGet, URL: downloadURL,
-					Message: "download " + name,
+					Phase: "request", Vendor: string(vendor), Method: http.MethodGet, URL: downloadURL,
+					Message: "download " + srcName,
 				})
 				dresp, derr := api.Get(downloadURL)
 				elapsed2 := time.Since(start2).Milliseconds()
 				if derr != nil {
+					statusCode := 0
+					dpreview := ""
+					if httpErr, ok := errors.AsType[*rfHTTPError](derr); ok {
+						statusCode = httpErr.StatusCode
+						dpreview = sanitizePreview(httpErr.Body)
+					}
 					add(CaptureDebugStep{
-						Phase: "request", Vendor: "supermicro", Method: http.MethodGet, URL: downloadURL,
-						OK: false, Message: derr.Error(), ElapsedMS: elapsed2,
+						Phase: "request", Vendor: string(vendor), Method: http.MethodGet, URL: downloadURL,
+						StatusCode: statusCode, OK: false, Message: derr.Error(), BodyPreview: dpreview, ElapsedMS: elapsed2,
 					})
 					lastErr = derr
 					continue
@@ -323,37 +299,39 @@ func (c *client) captureSupermicro(ctx context.Context, kind ScreenshotKind, add
 				_ = dresp.Body.Close()
 				dpreview := sanitizePreview(string(dbody))
 				add(CaptureDebugStep{
-					Phase: "request", Vendor: "supermicro", Method: http.MethodGet, URL: downloadURL,
-					StatusCode: dresp.StatusCode, OK: dresp.StatusCode >= 200 && dresp.StatusCode < 300,
+					Phase: "request", Vendor: string(vendor), Method: http.MethodGet, URL: downloadURL,
+					StatusCode: dresp.StatusCode, OK: true,
 					Message: http.StatusText(dresp.StatusCode), BodyPreview: dpreview, ElapsedMS: elapsed2,
 				})
-				if dresp.StatusCode < 200 || dresp.StatusCode >= 300 {
-					lastErr = fmt.Errorf("supermicro download: HTTP %d", dresp.StatusCode)
-					continue
-				}
-				img, mt, perr := parseImagePayload(dbody, dresp.Header.Get("Content-Type"))
+				img, mt, perr = parseImagePayloadWithFields(dbody, dresp.Header.Get("Content-Type"), respFields)
 				if perr != nil {
-					add(CaptureDebugStep{Phase: "parse", Vendor: "supermicro", OK: false, Message: perr.Error()})
+					add(CaptureDebugStep{Phase: "parse", Vendor: string(vendor), OK: false, Message: perr.Error()})
 					lastErr = perr
 					continue
 				}
-				add(CaptureDebugStep{Phase: "parse", Vendor: "supermicro", OK: true,
-					Message: fmt.Sprintf("decoded image bytes=%d media_type=%s", len(img), mt)})
+				add(CaptureDebugStep{
+					Phase: "parse", Vendor: string(vendor), OK: true,
+					Message: fmt.Sprintf("decoded image bytes=%d media_type=%s", len(img), mt),
+				})
 				return Screenshot{
-					Image: img, MediaType: mt, Vendor: VendorSupermicro, Kind: kind,
-					Source: "supermicro_" + strings.ToLower(name),
+					Image: img, MediaType: mt, Vendor: vendor, Kind: kind,
+					Source: srcName,
 				}, nil
 			}
 		}
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("supermicro screenshot: no managers or all paths failed")
+		lastErr = fmt.Errorf("%s screenshot: no managers or all paths failed", profileID)
 	}
-	add(CaptureDebugStep{Phase: "probe", Vendor: "supermicro", OK: false, Message: lastErr.Error()})
-	return Screenshot{Vendor: VendorSupermicro, Kind: kind}, lastErr
+	add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: lastErr.Error()})
+	return Screenshot{Vendor: vendor, Kind: kind}, lastErr
 }
 
 func parseImagePayload(body []byte, contentType string) (img []byte, mediaType string, err error) {
+	return parseImagePayloadWithFields(body, contentType, defaultScreenshotResponseFields)
+}
+
+func parseImagePayloadWithFields(body []byte, contentType string, fields []string) (img []byte, mediaType string, err error) {
 	ct := strings.ToLower(contentType)
 	if strings.Contains(ct, "image/jpeg") || strings.Contains(ct, "image/jpg") {
 		return body, "image/jpeg", nil
@@ -369,7 +347,7 @@ func parseImagePayload(body []byte, contentType string) (img []byte, mediaType s
 	}
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err == nil {
-		for _, key := range []string{"ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"} {
+		for _, key := range fields {
 			v, ok := m[key].(string)
 			if !ok || v == "" {
 				continue
@@ -391,17 +369,20 @@ func parseImagePayload(body []byte, contentType string) (img []byte, mediaType s
 	return nil, "", fmt.Errorf("no image payload in response (content-type=%q bytes=%d)", contentType, len(body))
 }
 
-func extractDownloadURL(body []byte, managerBase string) string {
+func extractDownloadURLWithFields(body []byte, managerBase string, fields []string) string {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
 		return ""
 	}
-	for _, key := range []string{"@odata.id", "Download", "URI", "Url", "url", "Location"} {
+	for _, key := range fields {
 		if v, ok := m[key].(string); ok && v != "" {
 			if strings.HasPrefix(v, "http") || strings.HasPrefix(v, "/") {
 				return v
 			}
-			return managerBase + "/" + strings.TrimPrefix(v, "/")
+			if managerBase != "" {
+				return managerBase + "/" + strings.TrimPrefix(v, "/")
+			}
+			return "/" + strings.TrimPrefix(v, "/")
 		}
 	}
 	return ""

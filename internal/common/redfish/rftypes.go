@@ -67,6 +67,7 @@ type rfComputerSystem struct {
 	SerialConsole rfHostSerialConsole `json:"SerialConsole"`
 	LogServices   rfLink              `json:"LogServices"`
 	VirtualMedia  rfLink              `json:"VirtualMedia"`
+	Oem           map[string]any      `json:"Oem"`
 	Actions       struct {
 		Reset struct {
 			Target            string   `json:"target"`
@@ -100,6 +101,7 @@ type rfManager struct {
 	LogServices     rfLink                 `json:"LogServices"`
 	VirtualMedia    rfLink                 `json:"VirtualMedia"`
 	NetworkProtocol rfLink                 `json:"NetworkProtocol"`
+	Oem             map[string]any         `json:"Oem"`
 }
 
 type rfProtocolSetting struct {

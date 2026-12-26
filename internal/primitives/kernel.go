@@ -29,6 +29,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/seediso"
 	"github.com/mattcburns/shoal/internal/observe/sol"
@@ -50,6 +51,7 @@ type KernelOptions struct {
 	Events                eventlog.Store
 	Blobs                 *blobstore.Store
 	Guidance              *guidance.Store
+	VendorProfiles        *profiles.Registry
 	Secrets               secrets.Backend
 	Directory             directory.Store
 	NewBMC                redfish.Factory
@@ -108,6 +110,7 @@ type Kernel struct {
 	events          eventlog.Store
 	blobs           *blobstore.Store
 	guidance        *guidance.Store
+	vendorProfiles  *profiles.Registry
 	secrets         secrets.Backend
 	dir             directory.Store
 	newBMC          redfish.Factory
@@ -155,6 +158,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if guid == nil {
 		guid, _ = guidance.New("")
 	}
+	vp := opts.VendorProfiles
+	if vp == nil {
+		vp = profiles.DefaultRegistry()
+	}
 	sec := opts.Secrets
 	if sec == nil {
 		sec = secrets.NewMemory()
@@ -189,6 +196,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		events:          ev,
 		blobs:           blobs,
 		guidance:        guid,
+		vendorProfiles:  vp,
 		secrets:         sec,
 		dir:             opts.Directory,
 		newBMC:          newBMC,
@@ -235,6 +243,8 @@ func (k *Kernel) Events() eventlog.Store { return k.events }
 func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
 
 func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
+
+func (k *Kernel) VendorProfiles() *profiles.Registry { return k.vendorProfiles }
 
 func (k *Kernel) Tracer() *observability.Tracer { return k.tracer }
 
@@ -562,9 +572,10 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 				k.mu.Unlock()
 				matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
 				return StartJobResult{
-					Job:             snap,
-					MatchedGuidance: matched,
-					LatestSeq:       k.events.LatestSeq(),
+					Job:                  snap,
+					MatchedGuidance:      matched,
+					MatchedVendorProfile: snap.MatchedVendorProfile,
+					LatestSeq:            k.events.LatestSeq(),
 				}, nil
 			}
 		}
@@ -611,25 +622,30 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	})
 	defer func() { sp.End(nil) }()
 
-	fpTags, detectedSysID := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
+	fpTags, detectedSysID, matchedVendor := k.probeFingerprint(ctx, bmcURL, credRef, sysID)
 
+	evData := map[string]any{
+		"transport":          string(transport),
+		"allow_disruptive":   in.AllowDisruptive,
+		"allow_destructive":  in.AllowDestructive,
+		"fingerprint_tags":   fpTags,
+		"detected_system_id": detectedSysID,
+	}
+	if matchedVendor != nil {
+		evData["matched_vendor_profile"] = matchedVendor
+	}
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: devID,
 		JobID:    jobID,
 		Source:   "lease",
 		Type:     "lease.acquired",
 		Summary:  fmt.Sprintf("acquired exclusive lease on %s (%s)", devID, intent),
-		Data: map[string]any{
-			"transport":          string(transport),
-			"allow_disruptive":   in.AllowDisruptive,
-			"allow_destructive":  in.AllowDestructive,
-			"fingerprint_tags":   fpTags,
-			"detected_system_id": detectedSysID,
-		},
+		Data:     evData,
 	})
 
 	k.mu.Lock()
 	j.FingerprintTags = fpTags
+	j.MatchedVendorProfile = matchedVendor
 	if detectedSysID != "" {
 		j.SystemID = detectedSysID
 	}
@@ -641,9 +657,10 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 
 	matched := k.guidance.Match(fpTags, intent, 10)
 	return StartJobResult{
-		Job:             snap,
-		MatchedGuidance: matched,
-		LatestSeq:       k.events.LatestSeq(),
+		Job:                  snap,
+		MatchedGuidance:      matched,
+		MatchedVendorProfile: snap.MatchedVendorProfile,
+		LatestSeq:            k.events.LatestSeq(),
 	}, nil
 }
 
@@ -2207,12 +2224,12 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 	k.blobs.ReleaseJob(jobID)
 }
 
-func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) (tags []string, detectedSys string) {
+func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysID string) (tags []string, detectedSys string, matchedVendor *profiles.MatchSummary) {
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	bmc, err := k.openBMCWith(pctx, bmcURL, credRef)
 	if err != nil {
-		return nil, wantSysID
+		return nil, wantSysID, nil
 	}
 	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
 
@@ -2222,25 +2239,48 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 			if rm.VendorHint != "" && rm.VendorHint != "unknown" {
 				tags = append(tags, "vendor:"+strings.ToLower(rm.VendorHint))
 			}
+			var fp profiles.Fingerprint
+			oemSet := make(map[string]bool)
 			for _, s := range rm.Systems {
+				for _, k := range s.OEMVendors {
+					oemSet[k] = true
+				}
 				if detectedSys == "" || s.ID == detectedSys || strings.EqualFold(s.Name, detectedSys) {
 					detectedSys = s.ID
+					fp.Manufacturer = s.Manufacturer
+					fp.Model = s.Model
 					if s.Manufacturer != "" {
 						tags = append(tags, "manufacturer:"+strings.ToLower(strings.TrimSpace(s.Manufacturer)))
 					}
 					if s.Model != "" {
 						tags = append(tags, "model:"+strings.ToLower(strings.TrimSpace(s.Model)))
 					}
-					break
 				}
 			}
 			for _, m := range rm.Managers {
+				if m.Name != "" {
+					fp.ManagerNames = append(fp.ManagerNames, m.Name)
+				}
+				if m.Model != "" {
+					fp.ManagerModels = append(fp.ManagerModels, m.Model)
+				}
+				if m.ID != "" {
+					fp.ManagerIDs = append(fp.ManagerIDs, m.ID)
+				}
+				for _, k := range m.OEMVendors {
+					oemSet[k] = true
+				}
 				if m.FirmwareVersion != "" {
 					tags = append(tags, "bmc_fw:"+strings.ToLower(strings.TrimSpace(m.FirmwareVersion)))
-					break
 				}
 			}
-			return tags, detectedSys
+			for k := range oemSet {
+				fp.OEMKeys = append(fp.OEMKeys, k)
+			}
+			sort.Strings(fp.OEMKeys)
+			res := k.vendorProfiles.Match(fp)
+			ms := res.Matched
+			return tags, detectedSys, &ms
 		}
 	}
 	if sys, err := bmc.GetSystem(pctx, wantSysID); err == nil {
@@ -2251,8 +2291,14 @@ func (k *Kernel) probeFingerprint(ctx context.Context, bmcURL, credRef, wantSysI
 		if sys.Model != "" {
 			tags = append(tags, "model:"+strings.ToLower(strings.TrimSpace(sys.Model)))
 		}
+		res := k.vendorProfiles.Match(profiles.Fingerprint{
+			Manufacturer: sys.Manufacturer,
+			Model:        sys.Model,
+		})
+		ms := res.Matched
+		return tags, detectedSys, &ms
 	}
-	return tags, detectedSys
+	return tags, detectedSys, nil
 }
 
 func (k *Kernel) openJobBMC(ctx context.Context, j AgentJob) (redfish.BMC, error) {
@@ -2278,6 +2324,7 @@ func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfi
 		SSHStrictHostKey:      k.sshStrictKey,
 		SSHRequirePQKEX:       k.sshRequirePQKEX,
 		MaxConcurrent:         1,
+		VendorProfiles:        k.vendorProfiles,
 	})
 	if err != nil {
 		return nil, err

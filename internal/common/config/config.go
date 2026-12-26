@@ -66,6 +66,7 @@ type Config struct {
 	EventsDir                 string
 	BlobsDir                  string
 	KnowledgeDir              string
+	VendorsDir                string
 	APIToken                  string
 	DrainTimeout              time.Duration
 	OTLPEndpoint              string
@@ -139,6 +140,7 @@ func Load() (Config, error) {
 		EventsDir:                sub("SHOAL_EVENTS_DIR", "events"),
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
 		KnowledgeDir:             sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
+		VendorsDir:               sub("SHOAL_VENDORS_DIR", "vendors"),
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,

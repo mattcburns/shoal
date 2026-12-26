@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mattcburns/shoal/internal/common/redfish/internal/ipmi"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
 var (
@@ -46,7 +47,6 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 		Message: fmt.Sprintf("system id=%s name=%s manufacturer=%s model=%s", sys.ID, sys.Name, sys.Manufacturer, sys.Model),
 	})
 
-	var mgrHints []string
 	managers, mErr := c.managers()
 	if mErr != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "list managers: " + mErr.Error()})
@@ -57,49 +57,59 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 				Message: fmt.Sprintf("manager id=%s name=%s model=%s odata=%s serial_console_types=%v",
 					m.ID, m.Name, m.Model, m.ODataID, m.SerialConsole.ConnectTypesSupported),
 			})
-			mgrHints = append(mgrHints, m.Name, m.Model, m.ID)
 		}
 	}
 
-	vendor := detectVendor(append([]string{sys.Manufacturer, sys.Model}, mgrHints...)...)
-	add(CaptureDebugStep{Phase: "detect", Vendor: string(vendor), OK: true, Message: fmt.Sprintf("classified vendor=%s", vendor)})
+	match, vendor := c.matchProfile(sys, managers)
+	add(CaptureDebugStep{
+		Phase: "detect", Vendor: string(vendor), OK: true,
+		Message: fmt.Sprintf("matched vendor_profile=%s layer=%s vendor=%s", match.Matched.ID, match.Matched.Layer, vendor),
+	})
 
 	observed := observedConnectTypes(sys.SerialConsole, managers)
-
-	if vendor == VendorDell || vendor == VendorSupermicro {
-		if stream, wsErr := c.tryWebSocketSOL(ctx, vendor, managers, add); wsErr == nil {
-			stream.Debug = dbg
-			return stream, nil
-		}
+	order := match.Profile.SOL.Order
+	if len(order) == 0 {
+		order = []string{string(SOLConnectSSH), string(SOLConnectIPMI)}
 	}
 
-	hint := c.sshEligible(sys, managers, vendor, add)
-	if hint.eligible {
-		ps := strings.TrimSpace(sys.PowerState)
-		if ps == "" || strings.EqualFold(ps, "Off") {
-			add(CaptureDebugStep{
-				Phase: "probe", Vendor: string(vendor), OK: true,
-				Message: fmt.Sprintf("PowerState=%s; SOL attach expected silent until power-on", ps),
-			})
+	for _, transport := range order {
+		switch transport {
+		case string(SOLConnectWebSocket):
+			if stream, wsErr := c.tryWebSocketSOL(ctx, vendor, match.Profile, sys, managers, add); wsErr == nil {
+				stream.Debug = dbg
+				return stream, nil
+			}
+		case string(SOLConnectSSH):
+			hint := c.sshEligible(sys, managers, match.Profile, vendor, add)
+			if !hint.eligible {
+				continue
+			}
+			ps := strings.TrimSpace(sys.PowerState)
+			if ps == "" || strings.EqualFold(ps, "Off") {
+				add(CaptureDebugStep{
+					Phase: "probe", Vendor: string(vendor), OK: true,
+					Message: fmt.Sprintf("PowerState=%s; SOL attach expected silent until power-on", ps),
+				})
+			}
+			stream, sshErr := c.trySSHSOL(ctx, vendor, match.Profile, hint, add)
+			if sshErr == nil {
+				stream.Debug = dbg
+				return stream, nil
+			}
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh fallback failed: " + sshErr.Error()})
+		case string(SOLConnectIPMI):
+			stream, ipmiErr := c.tryIPMISOL(ctx, sys, vendor, add)
+			if ipmiErr == nil {
+				stream.Debug = dbg
+				return stream, nil
+			}
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Method: "IPMI", Message: sanitizePreview(ipmiErr.Error())})
 		}
-		stream, sshErr := c.trySSHSOL(ctx, vendor, hint, add)
-		if sshErr == nil {
-			stream.Debug = dbg
-			return stream, nil
-		}
-		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh fallback failed: " + sshErr.Error()})
 	}
-
-	stream, ipmiErr := c.tryIPMISOL(ctx, sys, vendor, add)
-	if ipmiErr == nil {
-		stream.Debug = dbg
-		return stream, nil
-	}
-	add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Method: "IPMI", Message: sanitizePreview(ipmiErr.Error())})
 
 	add(CaptureDebugStep{
 		Phase: "probe", Vendor: string(vendor), OK: false,
-		Message: fmt.Sprintf("no supported SOL path (native WS unsupported/failed, SSH ineligible or failed, IPMI SOL failed); observed connect types: %v", observed),
+		Message: fmt.Sprintf("no supported SOL path (profile %s order %v); observed connect types: %v", match.Profile.ID, order, observed),
 	})
 	return SOLStream{}, &SOLUnsupportedError{Vendor: vendor, ConnectTypes: observed, Debug: dbg}
 }
@@ -154,7 +164,7 @@ func observedConnectTypes(host rfHostSerialConsole, managers []*rfManager) []str
 	return out
 }
 
-func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, managers []*rfManager, add func(CaptureDebugStep)) (SOLStream, error) {
+func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, prof profiles.Profile, sys *rfComputerSystem, managers []*rfManager, add func(CaptureDebugStep)) (SOLStream, error) {
 	if !strings.EqualFold(c.cfg.AuthMode, "basic") && c.cfg.AuthMode != "" {
 		add(CaptureDebugStep{
 			Phase: "probe", Vendor: string(vendor), OK: false,
@@ -163,9 +173,9 @@ func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, managers 
 		return SOLStream{}, fmt.Errorf("redfish: websocket sol: unsupported auth mode %q", c.cfg.AuthMode)
 	}
 
-	candidates := solWSCandidates(vendor, c.cfg.BaseURL, managers)
+	candidates := solWSCandidates(prof, c.cfg.BaseURL, sys, managers)
 	if len(candidates) == 0 {
-		return SOLStream{}, fmt.Errorf("redfish: no websocket SOL candidates for vendor %q", vendor)
+		return SOLStream{}, fmt.Errorf("redfish: no websocket SOL candidates for profile %q", prof.ID)
 	}
 
 	httpClient, err := c.httpClient()
@@ -230,7 +240,10 @@ func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, managers 
 	return SOLStream{}, fmt.Errorf("redfish: websocket sol: %w", lastErr)
 }
 
-func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []string {
+func solWSCandidates(prof profiles.Profile, base string, sys *rfComputerSystem, managers []*rfManager) []string {
+	if prof.SOL.WebSocket == nil || len(prof.SOL.WebSocket.Paths) == 0 {
+		return nil
+	}
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil
@@ -241,31 +254,32 @@ func solWSCandidates(vendor VendorID, base string, managers []*rfManager) []stri
 	}
 	wsBase := wsScheme + "://" + u.Host
 
-	var names []string
-	for _, m := range managers {
-		names = append(names, strings.TrimSuffix(m.ODataID, "/"))
+	if len(managers) == 0 {
+		managers = []*rfManager{nil}
 	}
-	if len(names) == 0 {
-		names = []string{""}
-	}
-
+	seen := make(map[string]bool)
 	var out []string
-	switch vendor {
-	case VendorDell:
-		for range names {
-			out = append(out,
-				wsBase+"/console",
-				wsBase+"/wsman/virtualconsole",
-			)
+	for _, m := range managers {
+		vars := profiles.TemplateVars{}
+		if sys != nil {
+			vars.System = sys.ODataID
+			vars.SystemID = sys.ID
 		}
-	case VendorSupermicro:
-		for range names {
-			out = append(out,
-				wsBase+"/kvms/0",
-				wsBase+"/console/sol",
-			)
+		if m != nil {
+			vars.Manager = m.ODataID
+			vars.ManagerID = m.ID
 		}
-	case VendorHPE, VendorUnknown:
+		for _, tpl := range prof.SOL.WebSocket.Paths {
+			expanded, ok := profiles.ExpandPath(tpl, vars)
+			if !ok {
+				continue
+			}
+			full := wsBase + expanded
+			if !seen[full] {
+				seen[full] = true
+				out = append(out, full)
+			}
+		}
 	}
 	return out
 }

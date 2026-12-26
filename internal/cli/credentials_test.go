@@ -158,7 +158,7 @@ func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 
 	p := poll.New(nil, nil, nil)
 	cfg := config.Config{BMCUsername: "admin", BMCPassword: "password"}
-	seedPollTargets(ctx, p, nil, jobs, cfg, sec)
+	seedPollTargets(ctx, p, nil, jobs, cfg, sec, nil)
 
 	byDevice := map[string]poll.Target{}
 	for _, tgt := range p.Targets() {

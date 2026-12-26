@@ -274,6 +274,9 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(txt), &startRes); err != nil {
 		t.Fatal(err)
 	}
+	if startRes.MatchedVendorProfile == nil || startRes.MatchedVendorProfile.ID != "dell-idrac" {
+		t.Fatalf("expected matched_vendor_profile dell-idrac on job_start, got %+v", startRes.MatchedVendorProfile)
+	}
 	jobID := startRes.Job.ID
 	defer func() { _, _ = env.kern.CancelJob(t.Context(), jobID, "cleanup") }()
 
@@ -388,7 +391,7 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":10,"method":"resources/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://guide") {
 		t.Fatalf("resources/list failed st=%d body=%s", st, body)
 	}
-	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://scripts/{id}") {
+	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://scripts/{id}") || !strings.Contains(body, "shoal://vendors/{id}") {
 		t.Fatalf("resources/templates/list failed st=%d body=%s", st, body)
 	}
 
@@ -401,6 +404,7 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 		{"shoal://guidance/mcp-dell-quirk", "VCD-DVD"},
 		{"shoal://jobs/" + jobID + "/trace", "trace_id"},
 		{"shoal://primitives/job.start", "/v1/agent/jobs"},
+		{"shoal://vendors/dell-idrac", "dell_export_server_screenshot"},
 	} {
 		raw, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",

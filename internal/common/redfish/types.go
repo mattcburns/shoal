@@ -2,7 +2,11 @@
 
 package redfish
 
-import "time"
+import (
+	"time"
+
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
+)
 
 type Config struct {
 	BaseURL               string
@@ -17,6 +21,7 @@ type Config struct {
 	SSHRequirePQKEX       bool
 	MaxConcurrent         int
 	RequestTimeout        time.Duration
+	VendorProfiles        *profiles.Registry
 }
 
 type ServiceRoot struct {

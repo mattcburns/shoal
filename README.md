@@ -123,7 +123,8 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `knowledge`, `telemetry`, `secrets`, and `oci-cache`. Override individually with `SHOAL_DEVICE_STORE_DIR`, `SHOAL_JOBS_DIR`, `SHOAL_EVENTS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_KNOWLEDGE_DIR`, `SHOAL_TELEMETRY_DIR`, or `SHOAL_SECRETS_DIR`. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `vendors`, `knowledge`, `telemetry`, `secrets`, and `oci-cache`. Override individually with `SHOAL_DEVICE_STORE_DIR`, `SHOAL_JOBS_DIR`, `SHOAL_EVENTS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, `SHOAL_KNOWLEDGE_DIR`, `SHOAL_TELEMETRY_DIR`, or `SHOAL_SECRETS_DIR`. |
+| `SHOAL_VENDORS_DIR` | `$SHOAL_DATA_DIR/vendors` | Directory for Layer 2 local `vendor_profile.v1.json` overrides (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`). |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI primitive commands (`job`, `events`, `redfish`, `guest`, etc.). |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and `/mcp`. Does **not** gate `/iso/`. |
@@ -201,7 +202,7 @@ internal/
   primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL console/guest RPC, OOB verifiers, guidance/ store
 live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
 lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
-prompts/                  # Embedded JSON schemas (`script.v1.json`, `bundle_manifest.v1.json`)
+prompts/                  # Embedded JSON schemas (`script.v1.json`, `bundle_manifest.v1.json`, `vendor_profile.v1.json`)
 scripts/repoaudit/        # Zero-dependency AST, SPDX, go.mod, crypto/PQC, Windows-filename, parity & CRUD CI gate
 .github/workflows/        # CI, CodeQL, OpenSSF Scorecard, release, and live-image workflows
 docs/                     # Quickstart, Primitives Kernel, Live Image, API, BMC Compatibility, and Design guides

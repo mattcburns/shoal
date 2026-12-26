@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/directory"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
@@ -235,6 +236,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					Description: "Full primitive catalog specification including CLI flags, examples, and exit codes",
 					MimeType:    "application/json",
 				},
+				{
+					URITemplate: "shoal://vendors/{id}",
+					Name:        "Vendor Profile",
+					Description: "Effective Layer 0/1/2 vendor profile JSON for a BMC platform",
+					MimeType:    "application/json",
+				},
 			},
 		}, nil)
 
@@ -385,6 +392,22 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
 		}
 		raw, err := json.MarshalIndent(sp, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
+
+	case strings.HasPrefix(uri, "shoal://vendors/"):
+		id := strings.TrimPrefix(uri, "shoal://vendors/")
+		reg := s.vendorProfiles
+		if reg == nil {
+			reg = profiles.DefaultRegistry()
+		}
+		rec, err := reg.Get(id)
+		if err != nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		raw, err := json.MarshalIndent(rec, "", "  ")
 		if err != nil {
 			return mcpResourceContent{}, err
 		}

@@ -1,6 +1,6 @@
 # Design: Vendor Behavior as Data (`vendor_profile.v1.json`)
 
-**Status:** Planned (Phase 2 — After Phase 1)  
+**Status:** Implemented (Phase 2)  
 **Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [../bmc-compatibility.md](../bmc-compatibility.md)  
 **Scope:** Replacing hardcoded Go `switch vendor` OEM branches across Redfish boot override, SOL attach/detach, screenshot capture, Secure Boot, BIOS confidential-computing settings, and drive sanitization with declarative JSON vendor profiles resolved through Shoal's existing 3-layer overlay (`Layer 2 local > Layer 1 .tar.gz bundles > Layer 0 embedded builtins`).
 
