@@ -17,15 +17,15 @@
   gather_facts: true
 
   pre_tasks:
-    - name: Verify target host is x86_64 Ubuntu Linux
+    - name: Verify target host is x86_64 Ubuntu or Arch/CachyOS Linux
       ansible.builtin.assert:
         that:
           - ansible_system == "Linux"
           - ansible_architecture == "x86_64"
-          - ansible_distribution == "Ubuntu"
+          - ansible_pkg_mgr in ["apt", "pacman"]
         fail_msg: >-
-          This Ansible lab targets x86_64 Ubuntu 24.04 LTS servers
-          (detected: {{ ansible_distribution }} {{ ansible_distribution_version }} {{ ansible_architecture }}).
+          This Ansible lab targets x86_64 Ubuntu (apt) and Arch/CachyOS (pacman) hosts
+          (detected: {{ ansible_distribution }} {{ ansible_distribution_version }} {{ ansible_architecture }}, pkg_mgr={{ ansible_pkg_mgr }}).
 
   roles:
     - role: host_security

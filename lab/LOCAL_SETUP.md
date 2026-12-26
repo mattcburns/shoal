@@ -1,0 +1,224 @@
+# Local KVM Lab Setup & Verification Runbook
+
+Step-by-step commands to bootstrap, converge, and verify the Shoal KVM virtual bare-metal lab on an x86_64 Linux host using **Ubuntu (`apt`)** or **Arch/CachyOS (`pacman`)**. Run all commands from the repository root.
+
+---
+
+## Prerequisites & Defaults
+
+- **OS & Virtualization:** x86_64 Linux (`apt` or `pacman`) with hardware virtualization exposed at `/dev/kvm` (`ls -l /dev/kvm`).
+- **Resources:** Recommended 16+ GiB RAM and 20+ GiB free disk space (40+ GiB if seeding upstream OS images).
+- **Privileges:** `sudo` / root access on the host.
+- **Safe defaults in [group_vars/all.yml](ansible/group_vars/all.yml):**
+  - `lab_format_storage_device: false` — stores lab state under `/srv/shoal-lab` on the existing filesystem without formatting any block devices.
+  - Uses the system `go` package on `pacman` hosts (must satisfy `go.mod` `go 1.26.0`) or installs the pinned Go `1.26.0` tarball on `apt` hosts.
+  - OVMF firmware paths are auto-detected across `/usr/share/OVMF`, `/usr/share/edk2/x64`, and `/usr/share/edk2-ovmf/x64` in priority order.
+- **Smoke-test-first mode (`-e lab_seed_upstream_os_images=false`):**
+  - **Will download/build:** OS packages, Docker images (`sushy-tools`, `registry:2`, `seaweedfs`, `grafana/otel-lgtm`), the `shoal-live` Buildx bundle, a small mock OCI hardware container, and a 64 MiB sparse `.raw.gz` smoke image.
+  - **Will skip for now:** ~3+ GB of upstream Ubuntu and Flatcar OS images.
+
+---
+
+## Step 1 — Bootstrap Ansible & Collections
+
+```bash
+sudo ./lab/bootstrap.sh
+```
+
+**Verify:**
+
+```bash
+ansible-playbook --version
+ansible-galaxy collection list -p /usr/share/ansible/collections
+```
+
+Expected: `ansible-playbook` prints a version, and the collection list includes `ansible.posix`, `community.general`, and `community.docker`.
+
+---
+
+## Step 2 — Converge the Lab (Smoke-Test-Only)
+
+```bash
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/site.yml \
+  -e lab_seed_upstream_os_images=false
+```
+
+> **Timing:** First run takes several minutes due to package installs, companion Docker image pulls, and the `shoal-live` Docker Buildx build. Subsequent runs are fast and idempotent.
+
+**Verify:**
+
+```bash
+# 1. Go toolchain installed (1.26+)
+go version
+
+# 2. Core systemd services active (expect 5x "active")
+systemctl is-active docker libvirtd shoal-sol-mux shoal-lab ufw
+
+# 3. Libvirt air-gap and NAT networks active + autostart
+sudo virsh net-list --all
+
+# 4. All 5 virtual bare-metal VMs defined:
+#    shoal-uefi-1, shoal-uefi-2, shoal-secboot-1, shoal-hw-1, shoal-bios-1
+sudo virsh list --all
+
+# 5. Companion Docker containers running
+sudo docker compose -f /srv/shoal-lab/services/docker-compose.yml ps
+
+# 6. Shoal control plane and sushy-tools Redfish endpoints healthy
+curl -fsS http://192.168.124.1:8088/healthz && echo ""
+sudo bash -c 'set -a && source /etc/shoal/lab.env && set +a && curl -fsS -u "admin:${SHOAL_BMC_PASSWORD}" http://127.0.0.1:8001/redfish/v1/Systems' | jq .
+
+# 7. Live-image symlink and smoke media present
+ls -la /srv/shoal-lab/live-image-current /srv/shoal-lab/isos/
+```
+
+Expected:
+- `docker`, `libvirtd`, `shoal-sol-mux`, `shoal-lab`, and `ufw` are all `active`.
+- `shoal-airgap` and `shoal-verify-nat` are `active` with `Autostart: yes`.
+- All 5 VMs appear in `virsh list --all`.
+- `shoal-sushy-tools`, `shoal-oci-registry`, `shoal-s3-store`, and `shoal-otel-lgtm` are `Up`.
+- `/healthz` succeeds and Redfish lists all 5 `Systems`.
+- `/srv/shoal-lab/live-image-current` points to a `containers-<hash>` directory and `/srv/shoal-lab/isos/` contains `shoal-live-amd64.iso` and `sparse-64m-test.raw.gz`.
+
+---
+
+## Step 3 — Run the 3-Layer Smoke Test
+
+```bash
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/smoke-test.yml
+```
+
+This resets `shoal-uefi-1` to blank and verifies:
+1. **Layer 1:** `go vet ./...` and `go test ./...` across the repository.
+2. **Layer 2:** Live Redfish `-tags=integration` suite against `sushy-tools`.
+3. **Layer 3:** Full live KVM UEFI boot on `shoal-uefi-1` via zero-copy `VirtualISO`, `shoal-guestd` SOL RPC, air-gapped Podman container (`mock-hw-tool`), `stream-image` of `sparse-64m-test.raw.gz`, `verify inband`, `media eject`, `verify bmc-hygiene`, and completion with a `VerificationReceipt`.
+
+Expected: Playbook finishes with `failed=0` and prints the Layer 3 summary ending with `Completed job <id> with VerificationReceipt (...)`.
+
+---
+
+## Step 4 — Verify Repo CI Gates Locally
+
+With Go installed, verify repository hygiene and static checks from the repo root:
+
+```bash
+go run ./scripts/repoaudit
+go vet ./...
+```
+
+Expected: both exit `0` with no errors.
+
+---
+
+## Day-2 Local Developer Workflow
+
+Once the lab is converged, use this loop for day-to-day Go and `live-image/` changes:
+
+```bash
+# 1. Fast rebuild of shoal/shoal-agent (+ live-image only when agent/live-image files change)
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/rebuild-shoal.yml
+
+# 2. Factory-reset VM disk(s) and UEFI NVRAM (~2s)
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/reset-nodes.yml -e target_nodes=shoal-uefi-1
+
+# 3. Re-run the 3-layer smoke test
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/smoke-test.yml
+```
+
+### Interactive CLI & Foreground Debugging
+
+- **Run `shoal` CLI against the running `shoal-lab.service`:**
+  ```bash
+  set -a && source /etc/shoal/lab.env && set +a
+  shoal primitives list
+  ```
+- **Run `shoal serve` directly in a terminal:**
+  ```bash
+  sudo systemctl stop shoal-lab
+  set -a && source /etc/shoal/lab.env && set +a
+  go run ./cmd/shoal serve -addr 192.168.124.1:8088 -iso-dir /srv/shoal-lab/isos
+  # When finished:
+  sudo systemctl start shoal-lab
+  ```
+- **Tear down services and VMs (keeps cached images under `/srv/shoal-lab`):**
+  ```bash
+  sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+    ansible-playbook -i lab/ansible/inventory/local.yml \
+    lab/ansible/playbooks/teardown.yml
+  ```
+
+---
+
+## Step 5 — Optional / Follow-Up Steps
+
+### Seed Upstream OS Images (~3+ GB)
+
+When ready for full OS provisioning tests (Ubuntu 24.04 Cloud, Ubuntu Live-Server ISO, Flatcar):
+
+```bash
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/site.yml --tags media
+```
+
+### Non-Root `docker` / `virsh` / `kvm` Access
+
+```bash
+sudo usermod -aG docker,libvirt,kvm "$USER"
+```
+
+Log out and back in for the new group memberships to take effect.
+
+### Keep VMs Running With Laptop Lid Closed
+
+For laptop hosts used as a headless lab:
+
+```bash
+sudo mkdir -p /etc/systemd/logind.conf.d
+sudo tee /etc/systemd/logind.conf.d/shoal-lid.conf >/dev/null <<'EOF'
+[Login]
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+EOF
+sudo systemctl restart systemd-logind
+```
+
+*(Note: restarting `systemd-logind` may log out graphical sessions on some setups; apply when no desktop work is unsaved.)*
+
+---
+
+## Troubleshooting
+
+1. **`detect_ovmf.yml` fails to locate an OVMF file:**
+   ```bash
+   # Debian/Ubuntu:
+   dpkg -L ovmf | grep -i ovmf
+
+   # Arch/CachyOS:
+   pacman -Ql edk2-ovmf | grep -i ovmf
+   ```
+   Set `lab_ovmf_code_path`, `lab_ovmf_vars_path`, `lab_ovmf_secboot_code_path`, and/or `lab_ovmf_secboot_vars_path` in [group_vars/all.yml](ansible/group_vars/all.yml) (or pass them via `-e`).
+
+2. **`sushy-tools` cannot reach `shoal serve` (`192.168.124.1:8088`):**
+   ```bash
+   sudo ufw status verbose
+   sudo journalctl -u shoal-lab -n 50 --no-pager
+   ```
+   Confirm UFW allows inbound traffic on `virbr-shoal0` and to `192.168.124.1:8088/tcp`, and that `shoal-lab` is listening on `192.168.124.1:8088`.
+
+3. **`virsh net-start` fails with a firewall / `nftables` error:**
+   ```bash
+   sudo journalctl -u libvirtd -n 50 --no-pager
+   grep -v '^\s*#' /etc/libvirt/network.conf | grep -v '^$'
+   ```
+   Check whether libvirt's configured `firewall_backend` conflicts with the host's `ufw`/`nftables` setup.

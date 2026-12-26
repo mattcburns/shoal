@@ -61,12 +61,15 @@
         label: "{{ item.0.name }}-{{ item.1.name }} ({{ item.1.size }})"
       changed_when: true
 
+    - name: Detect host OVMF UEFI and Secure Boot firmware paths
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../roles/libvirt_infra/tasks/detect_ovmf.yml"
+
     - name: Reset writable OVMF UEFI / SecureBoot NVRAM vars from clean template
       ansible.builtin.copy:
         src: >-
-          {{ '/usr/share/OVMF/OVMF_VARS_4M.ms.fd'
+          {{ lab_ovmf_secboot_vars
              if item.firmware == 'uefi-secboot'
-             else '/usr/share/OVMF/OVMF_VARS_4M.fd' }}
+             else lab_ovmf_vars }}
         dest: "{{ lab_libvirt_nvram_dir }}/{{ item.name }}_VARS.fd"
         remote_src: true
         force: true

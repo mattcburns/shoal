@@ -1,0 +1,57 @@
+---
+# Dynamically resolves OVMF UEFI and Secure Boot firmware paths across
+# Ubuntu (/usr/share/OVMF) and Arch/CachyOS (/usr/share/edk2/x64).
+
+- name: Probe candidate OVMF firmware files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/share/OVMF/OVMF_CODE_4M.fd
+    - /usr/share/edk2/x64/OVMF_CODE.4m.fd
+    - /usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd
+    - /usr/share/OVMF/OVMF_VARS_4M.fd
+    - /usr/share/edk2/x64/OVMF_VARS.4m.fd
+    - /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd
+    - /usr/share/OVMF/OVMF_CODE_4M.ms.fd
+    - /usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd
+    - /usr/share/edk2-ovmf/x64/OVMF_CODE.secboot.4m.fd
+    - /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+    - /usr/share/edk2/x64/OVMF_VARS.ms.4m.fd
+  register: ovmf_probe
+
+- name: Build list of existing OVMF firmware files
+  ansible.builtin.set_fact:
+    lab_ovmf_existing: >-
+      {{ ovmf_probe.results | selectattr('stat.exists') | map(attribute='item') | list }}
+
+- name: Resolve OVMF UEFI and Secure Boot paths
+  ansible.builtin.set_fact:
+    lab_ovmf_code: >-
+      {{ lab_ovmf_code_path
+         if (lab_ovmf_code_path | default('') | length > 0)
+         else ((['/usr/share/OVMF/OVMF_CODE_4M.fd', '/usr/share/edk2/x64/OVMF_CODE.4m.fd', '/usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd'] | select('in', lab_ovmf_existing) | list) | first | default('')) }}
+    lab_ovmf_vars: >-
+      {{ lab_ovmf_vars_path
+         if (lab_ovmf_vars_path | default('') | length > 0)
+         else ((['/usr/share/OVMF/OVMF_VARS_4M.fd', '/usr/share/edk2/x64/OVMF_VARS.4m.fd', '/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd'] | select('in', lab_ovmf_existing) | list) | first | default('')) }}
+    lab_ovmf_secboot_code: >-
+      {{ lab_ovmf_secboot_code_path
+         if (lab_ovmf_secboot_code_path | default('') | length > 0)
+         else ((['/usr/share/OVMF/OVMF_CODE_4M.ms.fd', '/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd', '/usr/share/edk2-ovmf/x64/OVMF_CODE.secboot.4m.fd'] | select('in', lab_ovmf_existing) | list) | first | default('')) }}
+    lab_ovmf_secboot_vars: >-
+      {{ lab_ovmf_secboot_vars_path
+         if (lab_ovmf_secboot_vars_path | default('') | length > 0)
+         else ((['/usr/share/OVMF/OVMF_VARS_4M.ms.fd', '/usr/share/edk2/x64/OVMF_VARS.ms.4m.fd', '/usr/share/edk2/x64/OVMF_VARS.4m.fd', '/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd'] | select('in', lab_ovmf_existing) | list) | first | default('')) }}
+
+- name: Verify all required OVMF firmware paths were detected
+  ansible.builtin.assert:
+    that:
+      - lab_ovmf_code | length > 0
+      - lab_ovmf_vars | length > 0
+      - lab_ovmf_secboot_code | length > 0
+      - lab_ovmf_secboot_vars | length > 0
+    fail_msg: >-
+      Could not locate all required OVMF firmware files (existing candidates: {{ lab_ovmf_existing }}).
+      Resolved: code='{{ lab_ovmf_code }}', vars='{{ lab_ovmf_vars }}',
+      secboot_code='{{ lab_ovmf_secboot_code }}', secboot_vars='{{ lab_ovmf_secboot_vars }}'.
+      Override lab_ovmf_*_path in group_vars/all.yml if your distro uses custom paths.
