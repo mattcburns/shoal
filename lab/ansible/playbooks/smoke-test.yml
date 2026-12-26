@@ -141,3 +141,48 @@
     - name: Print Primitives E2E smoke summary
       ansible.builtin.debug:
         var: e2e_result.stdout_lines
+
+    - name: "Layer 4: Verify Phase 1 deterministic kernel API, MCP, and CLI parity"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          AUTH_HDR=()
+          if [[ -n "${SHOAL_API_TOKEN:-}" ]]; then
+            AUTH_HDR=(-H "Authorization: Bearer ${SHOAL_API_TOKEN}")
+          fi
+          BASE="http://{{ lab_shoal_http_addr }}"
+
+          MCP_OUT="$(curl -fsS "${AUTH_HDR[@]}" -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${BASE}/mcp")"
+          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 17) and any(.result.tools[]; .name == "console_screenshot")' >/dev/null
+
+          CONFIRM_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${AUTH_HDR[@]}" \
+            -X POST -H "Content-Type: application/json" -d '{}' "${BASE}/v1/discover/confirm")"
+          if [[ "$CONFIRM_CODE" != "404" && "$CONFIRM_CODE" != "405" ]]; then
+            echo "Expected 404/405 for removed /v1/discover/confirm, got ${CONFIRM_CODE}" >&2
+            exit 1
+          fi
+
+          INGEST_TMP="$(mktemp)"
+          trap 'rm -f "$INGEST_TMP"' EXIT
+          INGEST_CODE="$(curl -s -o "$INGEST_TMP" -w '%{http_code}' "${AUTH_HDR[@]}" \
+            -X POST -H "Content-Type: application/json" \
+            -d '{"kind":"redfish_json","redfish_json":{"Id":"1","Password":"leak-me"},"bmc_ip":"192.0.2.99"}' \
+            "${BASE}/v1/discover/ingest")"
+          if [[ "$INGEST_CODE" != "422" ]]; then
+            echo "Expected 422 for incomplete /v1/discover/ingest, got ${INGEST_CODE}: $(cat "$INGEST_TMP")" >&2
+            exit 1
+          fi
+          jq -e '(.missing_fields | index("serial") != null) and (.redacted_input.Password != "leak-me")' "$INGEST_TMP" >/dev/null
+
+          shoal primitives list | jq -e 'any(.primitives[]; .name == "observe.screenshot") and (any(.primitives[]; .name == "observe.ocr") | not) and (any(.primitives[]; .name == "discover.confirm") | not)' >/dev/null
+          shoal guide -online -sections overview,config >/dev/null
+          echo "Layer 4 deterministic API/MCP/CLI checks passed (confirm=${CONFIRM_CODE}, incomplete_ingest=${INGEST_CODE}, mcp_tools=$(echo "$MCP_OUT" | jq -r '.result.tools | length'))"
+      register: layer4_result
+      changed_when: false
+
+    - name: Print Layer 4 API/MCP/CLI smoke summary
+      ansible.builtin.debug:
+        var: layer4_result.stdout_lines

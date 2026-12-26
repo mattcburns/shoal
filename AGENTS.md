@@ -18,6 +18,9 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
    - Higher-level automations (such as Operator Scripts in `internal/primitives/script/seeds/`) must compose those atomic primitives and keep paths, targets, timeouts, and parameters configurable so operators and agents can script, override, and debug steps dynamically without modifying Go code or relying on hardcoded paths.
 3. **Complete Action & Lifecycle Coverage (e.g., Full CRUD):**
    - Whenever a feature manages a resource or domain entity, expose all expected standard operations (such as create, read/get, list, update, delete/remove — plus validate/filter/describe where applicable) consistently across the API, CLI, `shoal guide` / `primitives.Catalog()`, MCP, and docs so operators and agents can script and debug full lifecycles dynamically without missing verbs or workarounds.
+4. **Test Coverage & Local KVM Lab Scenarios:**
+   - Every new or changed capability must ship with automated unit, contract, HTTP API, CLI, and MCP tests covering happy paths, validation/error paths, and security boundaries (passing `-race` and Windows CI hygiene).
+   - Every new feature/phase that adds runtime APIs, MCP tools, vendor/hardware behaviors, auth/RBAC rules, transports, security/attestation/sanitization flows, or deployment profiles must also add or extend a reproducible scenario in the local KVM lab (`lab/ansible/playbooks/smoke-test.yml` or a dedicated playbook under `lab/ansible/playbooks/`) and be verified live via `rebuild-shoal.yml` + `smoke-test.yml` (and any new scenario playbook) on KVM hosts before merging.
 
 ---
 
