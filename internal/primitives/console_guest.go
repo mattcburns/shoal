@@ -468,6 +468,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		factory := sol.NewTransportFactory(sol.RedfishSOLConfig{
 			NewBMC:                k.newBMC,
 			Secrets:               k.secrets,
+			VendorProfiles:        k.vendorProfiles,
 			AuthMode:              k.authMode,
 			TLSMode:               k.tlsMode,
 			TLSPQCMode:            k.tlsPQCMode,

@@ -10,11 +10,13 @@ import (
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
 type devicePower struct {
-	cfg    config.Config
-	newBMC redfish.Factory
+	cfg            config.Config
+	newBMC         redfish.Factory
+	vendorProfiles *profiles.Registry
 }
 
 func (d devicePower) Power(ctx context.Context, deviceID string, req api.DevicePowerRequest) (api.DevicePowerResult, error) {
@@ -33,6 +35,7 @@ func (d devicePower) Power(ctx context.Context, deviceID string, req api.DeviceP
 		SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
 		SSHRequirePQKEX:       d.cfg.BMCSSHRequirePQKEX,
+		VendorProfiles:        d.vendorProfiles,
 	})
 	if err != nil {
 		return api.DevicePowerResult{}, fmt.Errorf("bmc: %w", err)

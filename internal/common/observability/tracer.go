@@ -130,7 +130,7 @@ func (t *Tracer) StartSpan(traceID, parentSpanID, jobID, deviceID, name, kind st
 	if kind == "" {
 		kind = "INTERNAL"
 	}
-	cleanAttrs := make(map[string]string, len(attrs)+2)
+	cleanAttrs := make(map[string]string)
 	if jobID != "" {
 		cleanAttrs["shoal.job_id"] = jobID
 	}

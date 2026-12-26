@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/redact"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
 type RawHTTPRequest struct {
@@ -54,20 +55,23 @@ type SystemMapSummary struct {
 type ManagerMapSummary struct {
 	ID               string   `json:"id"`
 	ODataID          string   `json:"odata_id"`
+	Name             string   `json:"name,omitempty"`
+	Model            string   `json:"model,omitempty"`
 	FirmwareVersion  string   `json:"firmware_version,omitempty"`
 	VirtualMediaURIs []string `json:"virtual_media_uris,omitempty"`
 	OEMVendors       []string `json:"oem_vendors,omitempty"`
 }
 
 type ResourceMap struct {
-	VendorHint       string              `json:"vendor_hint"`
-	RedfishVersion   string              `json:"redfish_version,omitempty"`
-	ServiceRootUUID  string              `json:"service_root_uuid,omitempty"`
-	UpdateServiceURI string              `json:"update_service_uri,omitempty"`
-	TaskServiceURI   string              `json:"task_service_uri,omitempty"`
-	Systems          []SystemMapSummary  `json:"systems"`
-	Managers         []ManagerMapSummary `json:"managers"`
-	ChassisURIs      []string            `json:"chassis_uris,omitempty"`
+	VendorHint           string                 `json:"vendor_hint"`
+	MatchedVendorProfile *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
+	RedfishVersion       string                 `json:"redfish_version,omitempty"`
+	ServiceRootUUID      string                 `json:"service_root_uuid,omitempty"`
+	UpdateServiceURI     string                 `json:"update_service_uri,omitempty"`
+	TaskServiceURI       string                 `json:"task_service_uri,omitempty"`
+	Systems              []SystemMapSummary     `json:"systems"`
+	Managers             []ManagerMapSummary    `json:"managers"`
+	ChassisURIs          []string               `json:"chassis_uris,omitempty"`
 }
 
 type RawClient interface {
@@ -119,7 +123,7 @@ func (c *client) RawRequest(ctx context.Context, r RawHTTPRequest) (RawHTTPRespo
 	if method == http.MethodPatch && (res.StatusCode == http.StatusPreconditionFailed || res.StatusCode == http.StatusPreconditionRequired) {
 		if _, hasIfMatch := r.Headers["If-Match"]; !hasIfMatch {
 			if getRes, gerr := doRawOnce(ctx, api, http.MethodGet, subPath, nil, nil); gerr == nil && getRes.ETag != "" {
-				hdrs := make(map[string]string, len(r.Headers)+1)
+				hdrs := make(map[string]string)
 				maps.Copy(hdrs, r.Headers)
 				hdrs["If-Match"] = getRes.ETag
 				return doRawOnce(ctx, api, method, subPath, hdrs, r.Body)
@@ -299,6 +303,8 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 			mm := ManagerMapSummary{
 				ID:              strField(raw, "Id"),
 				ODataID:         uri,
+				Name:            strField(raw, "Name"),
+				Model:           strField(raw, "Model"),
 				FirmwareVersion: strField(raw, "FirmwareVersion"),
 				OEMVendors:      oemKeys(raw),
 			}
@@ -311,7 +317,43 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 	if chLinks, err := fetchCollectionLinks(api, c.root.Chassis.ODataID); err == nil {
 		rm.ChassisURIs = chLinks
 	}
+	match := c.vendorRegistry().Match(fingerprintFromResourceMap(rm))
+	rm.MatchedVendorProfile = &match.Matched
+	rm.VendorHint = string(vendorIDForProfile(match.Profile))
 	return rm, nil
+}
+
+func fingerprintFromResourceMap(rm ResourceMap) profiles.Fingerprint {
+	var fp profiles.Fingerprint
+	oemSet := make(map[string]bool)
+	if len(rm.Systems) > 0 {
+		fp.Manufacturer = rm.Systems[0].Manufacturer
+		fp.Model = rm.Systems[0].Model
+	}
+	for _, s := range rm.Systems {
+		for _, k := range s.OEMVendors {
+			oemSet[k] = true
+		}
+	}
+	for _, m := range rm.Managers {
+		if m.Name != "" {
+			fp.ManagerNames = append(fp.ManagerNames, m.Name)
+		}
+		if m.Model != "" {
+			fp.ManagerModels = append(fp.ManagerModels, m.Model)
+		}
+		if m.ID != "" {
+			fp.ManagerIDs = append(fp.ManagerIDs, m.ID)
+		}
+		for _, k := range m.OEMVendors {
+			oemSet[k] = true
+		}
+	}
+	for k := range oemSet {
+		fp.OEMKeys = append(fp.OEMKeys, k)
+	}
+	sort.Strings(fp.OEMKeys)
+	return fp
 }
 
 func strField(m map[string]any, k string) string {
@@ -491,9 +533,6 @@ func (f *Fake) DiscoverMap(_ context.Context) (ResourceMap, error) {
 		}},
 	}
 	for _, s := range f.Systems {
-		if v := detectVendor(s.Manufacturer, s.Model); v != VendorUnknown {
-			rm.VendorHint = string(v)
-		}
 		rm.Systems = append(rm.Systems, SystemMapSummary{
 			ID:               s.ID,
 			ODataID:          s.ODataID,
@@ -505,6 +544,9 @@ func (f *Fake) DiscoverMap(_ context.Context) (ResourceMap, error) {
 			VirtualMediaURIs: vmURIs,
 		})
 	}
+	match := profiles.DefaultRegistry().Match(fingerprintFromResourceMap(rm))
+	rm.MatchedVendorProfile = &match.Matched
+	rm.VendorHint = string(vendorIDForProfile(match.Profile))
 	return rm, nil
 }
 

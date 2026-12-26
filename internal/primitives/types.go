@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
@@ -132,6 +133,7 @@ type AgentJob struct {
 	FlashLock               bool                    `json:"flash_lock"`
 	FlashTaskURI            string                  `json:"flash_task_uri,omitempty"`
 	FingerprintTags         []string                `json:"fingerprint_tags,omitempty"`
+	MatchedVendorProfile    *profiles.MatchSummary  `json:"matched_vendor_profile,omitempty"`
 	StartSeq                uint64                  `json:"start_seq"`
 	LatestSeq               uint64                  `json:"latest_seq"`
 	LastMediaBootMutSeq     uint64                  `json:"last_media_boot_mutation_seq,omitempty"`
@@ -162,9 +164,10 @@ type StartJobInput struct {
 }
 
 type StartJobResult struct {
-	Job             AgentJob         `json:"job"`
-	MatchedGuidance []guidance.Entry `json:"matched_guidance"`
-	LatestSeq       uint64           `json:"latest_seq"`
+	Job                  AgentJob               `json:"job"`
+	MatchedGuidance      []guidance.Entry       `json:"matched_guidance"`
+	MatchedVendorProfile *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
+	LatestSeq            uint64                 `json:"latest_seq"`
 }
 
 type RedfishRotatePasswordRequest struct {

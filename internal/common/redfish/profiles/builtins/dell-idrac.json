@@ -1,0 +1,122 @@
+{
+  "$schema": "shoal://schemas/vendor_profile.v1.json",
+  "schema_version": 1,
+  "id": "dell-idrac",
+  "version": "1.0.0",
+  "priority": 100,
+  "vendor_hint": "dell",
+  "description": "Dell PowerEdge iDRAC 8/9/10 Redfish, SOL, screenshot, Secure Boot, CC BIOS, and sanitize profile",
+  "match": {
+    "manufacturer_any": ["dell", "idrac"],
+    "manager_any": ["idrac"],
+    "oem_keys_any": ["Dell"]
+  },
+  "boot": {
+    "one_time_cd": [
+      {
+        "kind": "manager_patch",
+        "paths": [
+          "{manager}/Oem/Dell/DellAttributes/{manager_id}",
+          "{manager}/Attributes"
+        ],
+        "body": {
+          "Attributes": {
+            "ServerBoot.1.BootOnce": "Enabled",
+            "ServerBoot.1.FirstBootDevice": "VCD-DVD"
+          }
+        }
+      },
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["UsbCd", "Cd"]
+      }
+    ],
+    "one_time_pxe": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["Pxe"]
+      }
+    ],
+    "clear": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Disabled",
+        "targets": ["Hdd"]
+      },
+      {
+        "kind": "system_boot_override",
+        "enabled": "Continuous",
+        "targets": ["Hdd"]
+      }
+    ]
+  },
+  "sol": {
+    "order": ["websocket", "ssh", "ipmi"],
+    "websocket": {
+      "paths": ["/console", "/wsman/virtualconsole"]
+    },
+    "ssh": {
+      "eligibility_probes": [
+        { "kind": "network_protocol_ssh" },
+        {
+          "kind": "manager_attributes_any",
+          "paths": [
+            "{manager}/Oem/Dell/DellAttributes/iDRAC.Embedded.1",
+            "{manager}/Attributes"
+          ],
+          "keys": ["serialredirection.1.enable", "ipmisol.1.enable", "ssh.1.enable"],
+          "expect_value": "Enabled"
+        }
+      ],
+      "entry_commands": ["console com2", "connect"],
+      "shell_fallback_stdin": "console com2\r\nconnect\r\n",
+      "detach_sequences_hex": ["0d1c2e", "1d2e"]
+    }
+  },
+  "screenshot": {
+    "current": [
+      {
+        "source": "dell_export_server_screenshot",
+        "method": "POST",
+        "paths": [
+          "{manager}/Actions/Oem/EID_674_Manager.ExportServerScreenShot",
+          "{manager}/Actions/Oem/DellManager.ExportServerScreenShot",
+          "{manager}/Actions/Oem/OemManager.ExportServerScreenShot"
+        ],
+        "body": { "FileType": "ServerScreenShot" },
+        "response_fields": ["ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"]
+      }
+    ],
+    "last_crash": [
+      {
+        "source": "dell_export_server_screenshot",
+        "method": "POST",
+        "paths": [
+          "{manager}/Actions/Oem/EID_674_Manager.ExportServerScreenShot",
+          "{manager}/Actions/Oem/DellManager.ExportServerScreenShot",
+          "{manager}/Actions/Oem/OemManager.ExportServerScreenShot"
+        ],
+        "body": { "FileType": "LastCrashScreenShot" },
+        "response_fields": ["ServerScreenShot", "server_screenshot", "Image", "Data", "Base64Image", "Screenshot"]
+      }
+    ]
+  },
+  "secure_boot": {
+    "resource_paths": ["{system}/SecureBoot"],
+    "databases_paths": ["{system}/SecureBoot/SecureBootDatabases"],
+    "reset_keys_action": "{system}/SecureBoot/Actions/SecureBoot.ResetKeys"
+  },
+  "bios_profiles": {
+    "sev_snp": { "MemEncrypt": "Enabled", "SevSnpSupport": "Enabled" },
+    "tdx": { "TmeMt": "Enabled", "TdxEnable": "Enabled" },
+    "pcie_tdisp": { "SriovGlobalEnable": "Enabled", "PcieIde": "Enabled" },
+    "nvidia_cc": { "Above4gDecode": "Enabled", "ResizableBar": "Enabled" },
+    "tpm_clear": { "TpmCommand": "Clear" }
+  },
+  "sanitize": {
+    "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
+    "oem_purge_actions": []
+  }
+}

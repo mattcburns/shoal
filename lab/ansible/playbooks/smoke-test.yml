@@ -186,3 +186,94 @@
     - name: Print Layer 4 API/MCP/CLI smoke summary
       ansible.builtin.debug:
         var: layer4_result.stdout_lines
+
+    - name: "Layer 5: Verify Phase 2 vendor behavior profiles CRUD, match, MCP resource, and live hot-override"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          AUTH_HDR=()
+          if [[ -n "${SHOAL_API_TOKEN:-}" ]]; then
+            AUTH_HDR=(-H "Authorization: Bearer ${SHOAL_API_TOKEN}")
+          fi
+          BASE="http://{{ lab_shoal_http_addr }}"
+          OVERRIDE_ID="sushy-lab-override"
+          PROF_TMP="$(mktemp)"
+          trap 'rm -f "$PROF_TMP"; shoal vendor delete "$OVERRIDE_ID" >/dev/null 2>&1 || true' EXIT
+
+          shoal vendor list -json | jq -e '
+            [.vendors[].id] as $ids |
+            (["dell-idrac","hpe-ilo","supermicro","openbmc","generic-redfish"] | all(. as $x | $ids | index($x) != null))
+          ' >/dev/null
+
+          shoal vendor match -manufacturer "Dell Inc." -model "PowerEdge R750" -json | jq -e '
+            .matched.id == "dell-idrac" and .matched.layer == "builtin"
+          ' >/dev/null
+
+          START_BEFORE="$(shoal job start \
+            -device "{{ smoke_node }}" \
+            -system-id "{{ smoke_node }}" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -intent "Phase 2 vendor profile baseline check")"
+          JOB_BEFORE="$(echo "$START_BEFORE" | jq -r '.job.job_id')"
+          shoal job cancel -job "$JOB_BEFORE" -reason "phase2 baseline cleanup" >/dev/null
+          echo "$START_BEFORE" | jq -e '.matched_vendor_profile.id == "generic-redfish" and .matched_vendor_profile.layer == "builtin"' >/dev/null
+
+          cat >"$PROF_TMP" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "sushy-lab-override",
+            "version": "1.0.0",
+            "priority": 200,
+            "description": "Temporary Layer 2 smoke-test override for sushy-tools",
+            "boot": {
+              "one_time_cd": [
+                { "kind": "system_boot_override", "enabled": "Once", "targets": ["Cd"] }
+              ],
+              "clear": [
+                { "kind": "system_boot_override", "enabled": "Disabled", "targets": ["Hdd"] },
+                { "kind": "system_boot_override", "enabled": "Continuous", "targets": ["Hdd"] }
+              ]
+            },
+            "sol": { "order": ["ssh", "ipmi"] }
+          }
+          EOF
+
+          shoal vendor validate -file "$PROF_TMP" -local -json | jq -e '.valid == true' >/dev/null
+          shoal vendor validate -file "$PROF_TMP" -json | jq -e '.valid == true' >/dev/null
+          shoal vendor put -file "$PROF_TMP" -json | jq -e '.layer == "local" and .profile.id == "sushy-lab-override"' >/dev/null
+          shoal vendor get "$OVERRIDE_ID" -json | jq -e '.layer == "local" and .profile.priority == 200' >/dev/null
+
+          MCP_RES="$(curl -fsS "${AUTH_HDR[@]}" -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"shoal://vendors/sushy-lab-override"}}' \
+            "${BASE}/mcp")"
+          echo "$MCP_RES" | jq -e '.result.contents[0].text | fromjson | .layer == "local" and .profile.id == "sushy-lab-override"' >/dev/null
+
+          START_AFTER="$(shoal job start \
+            -device "{{ smoke_node }}" \
+            -system-id "{{ smoke_node }}" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -intent "Phase 2 vendor profile hot-override check")"
+          JOB_AFTER="$(echo "$START_AFTER" | jq -r '.job.job_id')"
+          shoal job cancel -job "$JOB_AFTER" -reason "phase2 override cleanup" >/dev/null
+          echo "$START_AFTER" | jq -e '.matched_vendor_profile.id == "sushy-lab-override" and .matched_vendor_profile.layer == "local"' >/dev/null
+
+          shoal vendor delete "$OVERRIDE_ID" -json | jq -e '.deleted == "sushy-lab-override"' >/dev/null
+
+          START_FALLBACK="$(shoal job start \
+            -device "{{ smoke_node }}" \
+            -system-id "{{ smoke_node }}" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -intent "Phase 2 vendor profile fallback check")"
+          JOB_FALLBACK="$(echo "$START_FALLBACK" | jq -r '.job.job_id')"
+          shoal job cancel -job "$JOB_FALLBACK" -reason "phase2 fallback cleanup" >/dev/null
+          echo "$START_FALLBACK" | jq -e '.matched_vendor_profile.id == "generic-redfish" and .matched_vendor_profile.layer == "builtin"' >/dev/null
+
+          echo "Layer 5 vendor profile CRUD, match, MCP resource, hot-override, and fallback checks passed"
+      register: layer5_result
+      changed_when: false
+
+    - name: Print Layer 5 vendor profile smoke summary
+      ansible.builtin.debug:
+        var: layer5_result.stdout_lines

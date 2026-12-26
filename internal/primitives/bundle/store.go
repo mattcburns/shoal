@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 	"github.com/mattcburns/shoal/prompts"
@@ -87,6 +88,7 @@ type loadedBundle struct {
 	manifest Manifest
 	scripts  map[string]scriptEntry
 	guidance map[string]guidanceEntry
+	vendors  map[string]vendorEntry
 }
 
 type scriptEntry struct {
@@ -99,17 +101,24 @@ type guidanceEntry struct {
 	version string
 }
 
+type vendorEntry struct {
+	profile profiles.Profile
+	version string
+}
+
 type Store struct {
 	dir          string
 	shoalVersion string
 	scripts      *script.Store
 	guidance     *guidance.Store
+	vendors      *profiles.Registry
 	httpClient   *http.Client
 
 	mu              sync.RWMutex
 	bundles         map[string]*loadedBundle
 	scriptOverlay   map[string]script.Package
 	guidanceOverlay map[string]guidance.Entry
+	vendorOverlay   map[string]profiles.Profile
 }
 
 func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidance.Store) (*Store, error) {
@@ -128,6 +137,7 @@ func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidan
 		bundles:         make(map[string]*loadedBundle),
 		scriptOverlay:   make(map[string]script.Package),
 		guidanceOverlay: make(map[string]guidance.Entry),
+		vendorOverlay:   make(map[string]profiles.Profile),
 	}
 	if dir != "" {
 		st.loadAll()
@@ -139,6 +149,15 @@ func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidan
 		guidStore.SetOverlay(st.GuidanceOverlay)
 	}
 	return st, nil
+}
+
+func (s *Store) SetVendorRegistry(reg *profiles.Registry) {
+	s.mu.Lock()
+	s.vendors = reg
+	s.mu.Unlock()
+	if reg != nil {
+		reg.SetOverlay(s.VendorProfilesOverlay)
+	}
 }
 
 func (s *Store) Schema() string {
@@ -158,6 +177,14 @@ func (s *Store) GuidanceOverlay() map[string]guidance.Entry {
 	defer s.mu.RUnlock()
 	out := make(map[string]guidance.Entry, len(s.guidanceOverlay))
 	maps.Copy(out, s.guidanceOverlay)
+	return out
+}
+
+func (s *Store) VendorProfilesOverlay() map[string]profiles.Profile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]profiles.Profile, len(s.vendorOverlay))
+	maps.Copy(out, s.vendorOverlay)
 	return out
 }
 
@@ -254,6 +281,28 @@ func (s *Store) Export(opts ExportOptions) ([]byte, Manifest, error) {
 				ID:      e.ID,
 				Version: "1.0.0",
 				Path:    gp,
+				SHA256:  sha256Hex(raw),
+			})
+		}
+	}
+
+	if s.vendors != nil && len(opts.Tags) == 0 {
+		for _, rec := range s.vendors.ListExportable() {
+			if errs := profiles.Validate(rec.Profile); len(errs) > 0 {
+				return nil, Manifest{}, fmt.Errorf("%w: vendor profile %s: %s", ErrValidation, rec.Profile.ID, strings.Join(errs, "; "))
+			}
+			raw, err := json.MarshalIndent(rec.Profile, "", "  ")
+			if err != nil {
+				return nil, Manifest{}, err
+			}
+			raw = append(raw, '\n')
+			vp := path.Join("vendors", rec.Profile.ID+".json")
+			filePayload[vp] = raw
+			entries = append(entries, ManifestEntry{
+				Kind:    "vendor_profile",
+				ID:      rec.Profile.ID,
+				Version: rec.Profile.Version,
+				Path:    vp,
 				SHA256:  sha256Hex(raw),
 			})
 		}
@@ -484,6 +533,7 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 
 	scripts := make(map[string]scriptEntry)
 	guidEntries := make(map[string]guidanceEntry)
+	vendorEntries := make(map[string]vendorEntry)
 
 	for _, ent := range m.Entries {
 		raw, exists := files[ent.Path]
@@ -538,6 +588,20 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 			}
 			guidEntries[ge.ID] = guidanceEntry{entry: ge, version: ent.Version}
 
+		case "vendor_profile":
+			p, err := profiles.ParseStrict(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s: %w", ErrValidation, ent.Path, err)
+			}
+			if errs := profiles.Validate(p); len(errs) > 0 {
+				return nil, fmt.Errorf("%w: vendor profile %s: %s", ErrValidation, p.ID, strings.Join(errs, "; "))
+			}
+			ver := ent.Version
+			if ver == "" {
+				ver = p.Version
+			}
+			vendorEntries[p.ID] = vendorEntry{profile: p, version: ver}
+
 		default:
 			return nil, fmt.Errorf("%w: unknown manifest entry kind %q", ErrValidation, ent.Kind)
 		}
@@ -558,6 +622,7 @@ func (s *Store) parseAndValidate(rawTarGz []byte) (*loadedBundle, error) {
 		manifest: m,
 		scripts:  scripts,
 		guidance: guidEntries,
+		vendors:  vendorEntries,
 	}, nil
 }
 
@@ -583,9 +648,16 @@ func (s *Store) rebuildOverlayLocked() {
 		exportedAt time.Time
 		bundleID   string
 	}
+	type vendorCand struct {
+		profile    profiles.Profile
+		version    string
+		exportedAt time.Time
+		bundleID   string
+	}
 
 	bestScripts := make(map[string]scriptCand)
 	bestGUID := make(map[string]guidCand)
+	bestVendors := make(map[string]vendorCand)
 
 	for _, b := range latestByID {
 		for id, se := range b.scripts {
@@ -600,6 +672,12 @@ func (s *Store) rebuildOverlayLocked() {
 				bestGUID[id] = c
 			}
 		}
+		for id, ve := range b.vendors {
+			c := vendorCand{profile: ve.profile, version: ve.version, exportedAt: b.info.ExportedAt, bundleID: b.info.ID}
+			if cur, ok := bestVendors[id]; !ok || beats(c.version, c.exportedAt, c.bundleID, cur.version, cur.exportedAt, cur.bundleID) {
+				bestVendors[id] = c
+			}
+		}
 	}
 
 	s.scriptOverlay = make(map[string]script.Package, len(bestScripts))
@@ -609,6 +687,10 @@ func (s *Store) rebuildOverlayLocked() {
 	s.guidanceOverlay = make(map[string]guidance.Entry, len(bestGUID))
 	for id, c := range bestGUID {
 		s.guidanceOverlay[id] = c.entry
+	}
+	s.vendorOverlay = make(map[string]profiles.Profile, len(bestVendors))
+	for id, c := range bestVendors {
+		s.vendorOverlay[id] = c.profile
 	}
 }
 

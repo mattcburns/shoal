@@ -10,11 +10,13 @@ import (
 	"sync"
 
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 type RedfishTransport struct {
 	NewBMC                redfish.Factory
+	VendorProfiles        *profiles.Registry
 	AuthMode              string
 	TLSMode               string
 	TLSPQCMode            string
@@ -69,6 +71,7 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 		SSHHostKeyFingerprint: t.SSHHostKeyFingerprint,
 		SSHStrictHostKey:      t.SSHStrictHostKey,
 		SSHRequirePQKEX:       t.SSHRequirePQKEX,
+		VendorProfiles:        t.VendorProfiles,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sol: redfish transport: new bmc: %w", err)

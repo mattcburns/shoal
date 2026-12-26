@@ -184,7 +184,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 ### 4.2 `job` & `plan` — Safety Lease & Dynamic Plan Ledger
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
-| `shoal job start -device <id> -intent <text> [-bmc-url ...] [-system-id ...] [-serial-target ...] [-allow-disruptive] [-allow-destructive] [-allow-credential-mutation]` | `POST /v1/agent/jobs` | Acquire exclusive device lease, resolve Redfish System ID/Name, fingerprint hardware, and return `matched_guidance`. |
+| `shoal job start -device <id> -intent <text> [-bmc-url ...] [-system-id ...] [-serial-target ...] [-allow-disruptive] [-allow-destructive] [-allow-credential-mutation]` | `POST /v1/agent/jobs` | Acquire exclusive device lease, resolve Redfish System ID/Name, fingerprint hardware, and return `matched_guidance` and `matched_vendor_profile`. |
 | `shoal job status -job <id>` / `shoal job list [-device <id>]` | `GET /v1/agent/jobs[/{id}]` | Inspect job state, `PlanLedger`, `verifications`, `receipt`, and `latest_seq`. |
 | `shoal job complete -job <id> [-summary "..."] [-hold-rescue]` | `POST /v1/agent/jobs/{id}/complete` | Verify passing `oob.bmc_hygiene`, issue `VerificationReceipt`, clean up ephemeral mounts/SOL, and release lease. |
 | `shoal job cancel -job <id> [-reason "..."]` | `POST /v1/agent/jobs/{id}/cancel` | Abort job, run `flash_lock`-safe BMC media/boot cleanup, and release lease. |
@@ -240,6 +240,17 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal guidance match -job <id>` / `shoal guidance search [-query "..."] [-tags ...]` / `shoal guidance get -id <id>` | `GET /v1/agent/jobs/{id}/guidance`<br>`GET /v1/agent/guidance[/{id}]` | Match or search Markdown quirks & runbooks in `$SHOAL_DATA_DIR/knowledge/`. |
 | `shoal guidance save -job <id> -kind <quirk\|runbook> -id <slug> [-title "..."] -tags <csv> [-body "..." \| -file <p> \| -stdin]` | `POST /v1/agent/guidance` | Save secret-redacted quirk or verification-gated runbook. |
 | `shoal guidance feedback -id <id> [-job <id>] -outcome <helped\|outdated> [-note "..."]` | `POST /v1/agent/guidance/{id}/feedback` | Increment `verified_count` (`helped`) or mark guidance `outdated`. |
+
+### 4.8 `vendor` — Declarative Vendor Behavior Profiles (`vendor_profile.v1.json`)
+| CLI Command | HTTP Endpoint | Summary |
+|---|---|---|
+| `shoal vendor schema [-json]` | `GET /v1/agent/vendors/schema` | Return embedded `vendor_profile.v1.json` Draft 2020-12 JSON Schema. |
+| `shoal vendor list [-layer 0\|1\|2\|builtin\|bundle\|local] [-json]` | `GET /v1/agent/vendors` | List effective vendor profiles across Layers 0 (builtin), 1 (bundle), and 2 (local `$SHOAL_VENDORS_DIR`). |
+| `shoal vendor get <id> [-json]` | `GET /v1/agent/vendors/{id}` | Retrieve effective vendor profile JSON and layer metadata. |
+| `shoal vendor put -file <path> [-id <id>] [-json]` | `POST /v1/agent/vendors`<br>`PUT /v1/agent/vendors/{id}` | Create or replace a Layer 2 local vendor profile override with zero Go rebuild. |
+| `shoal vendor delete <id> [-json]` | `DELETE /v1/agent/vendors/{id}` | Remove a Layer 2 override (falls back to Layer 1/0 if present). |
+| `shoal vendor validate -file <path> [-local] [-json]` | `POST /v1/agent/vendors/validate` | Strictly validate a vendor profile document (RE2 regex, path templates, hex detach bytes). |
+| `shoal vendor match -manufacturer <m> [-model <mdl>] [-manager <mgr>...] [-oem <key>...] [-json]` | `POST /v1/agent/vendors/match` | Run deterministic vendor profile matching and inspect ranked candidates. |
 
 > [!NOTE]
 > **Extension Seam for Future Non-BMC Transports & Network Verifiers**  

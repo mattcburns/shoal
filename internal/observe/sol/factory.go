@@ -7,12 +7,14 @@ import (
 
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 type RedfishSOLConfig struct {
 	NewBMC                redfish.Factory
 	Secrets               secrets.Backend
+	VendorProfiles        *profiles.Registry
 	AuthMode              string
 	TLSMode               string
 	TLSPQCMode            string
@@ -28,6 +30,7 @@ func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Trans
 		case "redfish_sol", "":
 			return &RedfishTransport{
 				NewBMC:                rfCfg.NewBMC,
+				VendorProfiles:        rfCfg.VendorProfiles,
 				AuthMode:              rfCfg.AuthMode,
 				TLSMode:               rfCfg.TLSMode,
 				TLSPQCMode:            rfCfg.TLSPQCMode,

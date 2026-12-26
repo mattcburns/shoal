@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
@@ -20,17 +21,16 @@ const (
 	bootOverrideContinuous = "Continuous"
 	bootOverrideDisabled   = "Disabled"
 
-	bootTargetCd    = "Cd"
-	bootTargetUsbCd = "UsbCd"
-	bootTargetHdd   = "Hdd"
+	bootTargetHdd = "Hdd"
 )
 
 type client struct {
-	cfg    Config
-	mu     sync.Mutex
-	api    *rfAPI
-	root   rfServiceRoot
-	opened bool
+	cfg      Config
+	profiles *profiles.Registry
+	mu       sync.Mutex
+	api      *rfAPI
+	root     rfServiceRoot
+	opened   bool
 }
 
 func NewBMC(cfg Config) (BMC, error) {
@@ -49,7 +49,11 @@ func NewBMC(cfg Config) (BMC, error) {
 	if cfg.TLSMode == "" {
 		cfg.TLSMode = "off"
 	}
-	return &client{cfg: cfg}, nil
+	reg := cfg.VendorProfiles
+	if reg == nil {
+		reg = profiles.DefaultRegistry()
+	}
+	return &client{cfg: cfg, profiles: reg}, nil
 }
 
 func (c *client) Open(ctx context.Context) error {
@@ -287,6 +291,70 @@ func (c *client) setBoot(sys *rfComputerSystem, enabled, target string) error {
 	return nil
 }
 
+func (c *client) vendorRegistry() *profiles.Registry {
+	if c.profiles != nil {
+		return c.profiles
+	}
+	return profiles.DefaultRegistry()
+}
+
+func (c *client) matchProfile(sys *rfComputerSystem, managers []*rfManager) (res profiles.MatchResult, vendor VendorID) {
+	fp := fingerprintFromResources(sys, managers)
+	res = c.vendorRegistry().Match(fp)
+	return res, vendorIDForProfile(res.Profile)
+}
+
+func fingerprintFromResources(sys *rfComputerSystem, managers []*rfManager) profiles.Fingerprint {
+	var fp profiles.Fingerprint
+	oemSet := make(map[string]bool)
+	if sys != nil {
+		fp.Manufacturer = sys.Manufacturer
+		fp.Model = sys.Model
+		for k := range sys.Oem {
+			if !strings.HasPrefix(k, "@") {
+				oemSet[k] = true
+			}
+		}
+	}
+	for _, m := range managers {
+		if m == nil {
+			continue
+		}
+		if m.Name != "" {
+			fp.ManagerNames = append(fp.ManagerNames, m.Name)
+		}
+		if m.Model != "" {
+			fp.ManagerModels = append(fp.ManagerModels, m.Model)
+		}
+		if m.ID != "" {
+			fp.ManagerIDs = append(fp.ManagerIDs, m.ID)
+		}
+		for k := range m.Oem {
+			if !strings.HasPrefix(k, "@") {
+				oemSet[k] = true
+			}
+		}
+	}
+	for k := range oemSet {
+		fp.OEMKeys = append(fp.OEMKeys, k)
+	}
+	slices.Sort(fp.OEMKeys)
+	return fp
+}
+
+func vendorIDForProfile(p profiles.Profile) VendorID {
+	switch strings.ToLower(strings.TrimSpace(p.VendorHint)) {
+	case "dell":
+		return VendorDell
+	case "hpe":
+		return VendorHPE
+	case "supermicro":
+		return VendorSupermicro
+	default:
+		return VendorUnknown
+	}
+}
+
 func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) error {
 	sys, err := c.computerSystem(systemID)
 	if err != nil {
@@ -296,77 +364,17 @@ func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) err
 	if err != nil {
 		return err
 	}
-	vendor := detectVendor(sys.Manufacturer, sys.Model)
-	if vendor == VendorDell {
-		if err := c.dellOneTimeVirtualCD(); err == nil {
-			return nil
-		}
+	managers, _ := c.managers()
+	match, _ := c.matchProfile(sys, managers)
+	actions := match.Profile.Boot.OneTimeCD
+	if len(actions) == 0 {
+		actions = []profiles.BootAction{{
+			Kind:    "system_boot_override",
+			Enabled: bootOverrideOnce,
+			Targets: []string{"Cd"},
+		}}
 	}
-	primary := bootTargetCd
-	if vendor == VendorDell {
-		primary = bootTargetUsbCd
-	}
-	if cur.OverrideEnabled == bootOverrideOnce &&
-		(cur.OverrideTarget == primary || cur.OverrideTarget == bootTargetCd || cur.OverrideTarget == bootTargetUsbCd) {
-		return nil
-	}
-	if err := c.setBoot(sys, bootOverrideOnce, primary); err != nil {
-		if primary != bootTargetCd {
-			if err2 := c.setBoot(sys, bootOverrideOnce, bootTargetCd); err2 == nil {
-				return nil
-			}
-		}
-		return fmt.Errorf("redfish: set boot override: %w", err)
-	}
-	return nil
-}
-
-func (c *client) dellOneTimeVirtualCD() error {
-	api, err := c.apiClient()
-	if err != nil {
-		return err
-	}
-	managers, err := c.managers()
-	if err != nil {
-		return fmt.Errorf("redfish: managers: %w", err)
-	}
-	payload := map[string]any{
-		"Attributes": map[string]any{
-			"ServerBoot.1.BootOnce":        "Enabled",
-			"ServerBoot.1.FirstBootDevice": "VCD-DVD",
-		},
-	}
-	var firstErr error
-	for _, m := range managers {
-		if m == nil {
-			continue
-		}
-		base := strings.TrimSuffix(m.ODataID, "/")
-		for _, u := range []string{
-			base + "/Oem/Dell/DellAttributes/" + m.ID,
-			base + "/Attributes",
-		} {
-			resp, perr := api.Patch(u, payload)
-			if perr != nil {
-				if firstErr == nil {
-					firstErr = perr
-				}
-				continue
-			}
-			code := resp.StatusCode
-			_ = resp.Body.Close()
-			if code >= 200 && code < 300 {
-				return nil
-			}
-			if firstErr == nil {
-				firstErr = fmt.Errorf("redfish: dell ServerBoot PATCH %s: HTTP %d", u, code)
-			}
-		}
-	}
-	if firstErr == nil {
-		firstErr = fmt.Errorf("redfish: dell ServerBoot: no manager accepted PATCH")
-	}
-	return firstErr
+	return c.executeBootActions(sys, managers, actions, cur)
 }
 
 func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
@@ -382,12 +390,75 @@ func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
 		(cur.OverrideTarget == bootTargetHdd || cur.OverrideTarget == "") {
 		return nil
 	}
-	if err := c.setBoot(sys, bootOverrideDisabled, bootTargetHdd); err != nil {
-		if err2 := c.setBoot(sys, bootOverrideContinuous, bootTargetHdd); err2 != nil {
-			return fmt.Errorf("redfish: clear boot override: %w", err)
+	managers, _ := c.managers()
+	match, _ := c.matchProfile(sys, managers)
+	actions := match.Profile.Boot.Clear
+	if len(actions) == 0 {
+		actions = []profiles.BootAction{
+			{Kind: "system_boot_override", Enabled: bootOverrideDisabled, Targets: []string{bootTargetHdd}},
+			{Kind: "system_boot_override", Enabled: bootOverrideContinuous, Targets: []string{bootTargetHdd}},
 		}
 	}
+	if err := c.executeBootActions(sys, managers, actions, cur); err != nil {
+		return fmt.Errorf("redfish: clear boot override: %w", err)
+	}
 	return nil
+}
+
+func (c *client) executeBootActions(sys *rfComputerSystem, managers []*rfManager, actions []profiles.BootAction, cur BootInfo) error {
+	api, err := c.apiClient()
+	if err != nil {
+		return err
+	}
+	var lastErr error
+	for _, action := range actions {
+		switch action.Kind {
+		case "manager_patch":
+			for _, m := range managers {
+				if m == nil {
+					continue
+				}
+				vars := profiles.TemplateVars{
+					System:    sys.ODataID,
+					SystemID:  sys.ID,
+					Manager:   m.ODataID,
+					ManagerID: m.ID,
+				}
+				for _, tpl := range action.Paths {
+					target, ok := profiles.ExpandPath(tpl, vars)
+					if !ok {
+						continue
+					}
+					resp, perr := api.Patch(target, action.Body)
+					if perr != nil {
+						lastErr = perr
+						continue
+					}
+					code := resp.StatusCode
+					_ = resp.Body.Close()
+					if code >= 200 && code < 300 {
+						return nil
+					}
+					lastErr = fmt.Errorf("redfish: manager PATCH %s: HTTP %d", target, code)
+				}
+			}
+		case "system_boot_override":
+			if cur.OverrideEnabled == action.Enabled && slices.Contains(action.Targets, cur.OverrideTarget) {
+				return nil
+			}
+			for _, target := range action.Targets {
+				err := c.setBoot(sys, action.Enabled, target)
+				if err == nil {
+					return nil
+				}
+				lastErr = err
+			}
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no boot action succeeded")
+	}
+	return fmt.Errorf("redfish: set boot override: %w", lastErr)
 }
 
 func (c *client) ListVirtualMedia(_ context.Context, systemID string) ([]VirtualMedia, error) {

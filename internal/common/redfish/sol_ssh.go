@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
 type sshHint struct {
@@ -25,7 +28,7 @@ type sshHint struct {
 	reason   string
 }
 
-func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, vendor VendorID, add func(CaptureDebugStep)) sshHint {
+func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, prof profiles.Profile, vendor VendorID, add func(CaptureDebugStep)) sshHint {
 	h := sshHint{port: 22, entryCmd: strings.TrimSpace(sys.SerialConsole.SSH.ConsoleEntryCommand)}
 	if p := sys.SerialConsole.SSH.Port; p > 0 {
 		h.port = p
@@ -50,31 +53,26 @@ func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, vendo
 			}
 		}
 	}
-	if vendor == VendorDell {
-		if port, ok := c.dellNetworkProtocolSSH(managers, add); ok {
-			h.eligible = true
-			if h.reason == "" {
-				h.reason = "Dell NetworkProtocol.SSH.ProtocolEnabled"
-			}
-			if h.port == 22 && port > 0 {
-				h.port = port
-			}
-		}
-		if c.dellSerialOEMEnabled(managers, add) {
-			h.eligible = true
-			if h.reason == "" {
-				h.reason = "Dell OEM serial-redirection attributes Enabled"
-			}
-		}
-	}
-	if vendor == VendorHPE {
-		if port, ok := c.dellNetworkProtocolSSH(managers, add); ok {
-			h.eligible = true
-			if h.reason == "" {
-				h.reason = "HPE NetworkProtocol.SSH.ProtocolEnabled"
-			}
-			if h.port == 22 && port > 0 {
-				h.port = port
+	if prof.SOL.SSH != nil {
+		for _, probe := range prof.SOL.SSH.EligibilityProbes {
+			switch probe.Kind {
+			case "network_protocol_ssh":
+				if port, ok := c.managerNetworkProtocolSSH(managers, vendor, add); ok {
+					h.eligible = true
+					if h.reason == "" {
+						h.reason = prof.ID + " NetworkProtocol.SSH.ProtocolEnabled"
+					}
+					if h.port == 22 && port > 0 {
+						h.port = port
+					}
+				}
+			case "manager_attributes_any":
+				if c.managerAttributesAnyEnabled(sys, managers, probe, vendor, add) {
+					h.eligible = true
+					if h.reason == "" {
+						h.reason = prof.ID + " OEM serial-redirection attributes matched"
+					}
+				}
 			}
 		}
 	}
@@ -90,56 +88,56 @@ func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, vendo
 	return h
 }
 
-func (c *client) dellNetworkProtocolSSH(managers []*rfManager, add func(CaptureDebugStep)) (port int, ok bool) {
+func (c *client) managerNetworkProtocolSSH(managers []*rfManager, vendor VendorID, add func(CaptureDebugStep)) (port int, ok bool) {
 	for _, m := range managers {
 		if m == nil {
 			continue
 		}
 		np, err := c.managerNetworkProtocol(m)
 		if err != nil || np == nil {
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), OK: false, Message: "NetworkProtocol: not enabled (" + errString(err) + ")"})
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "NetworkProtocol: not enabled (" + errString(err) + ")"})
 			continue
 		}
 		if np.SSH.ProtocolEnabled {
 			p := np.SSH.Port
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), OK: true, Message: fmt.Sprintf("NetworkProtocol.SSH enabled port=%d", p)})
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: true, Message: fmt.Sprintf("NetworkProtocol.SSH enabled port=%d", p)})
 			return p, true
 		}
 	}
 	return 0, false
 }
 
-func (c *client) dellSerialOEMEnabled(managers []*rfManager, add func(CaptureDebugStep)) bool {
+func (c *client) managerAttributesAnyEnabled(sys *rfComputerSystem, managers []*rfManager, probe profiles.SSHEligibilityProbe, vendor VendorID, add func(CaptureDebugStep)) bool {
 	api, err := c.apiClient()
 	if err != nil {
 		return false
 	}
-	keys := []string{"serialredirection.1.enable", "ipmisol.1.enable", "ssh.1.enable"}
 	for _, m := range managers {
 		if m == nil {
 			continue
 		}
-		base := strings.TrimSuffix(m.ODataID, "/")
-		urls := []string{
-			base + "/Oem/Dell/DellAttributes/iDRAC.Embedded.1",
-			base + "/Attributes",
+		vars := profiles.TemplateVars{
+			System:    sys.ODataID,
+			SystemID:  sys.ID,
+			Manager:   m.ODataID,
+			ManagerID: m.ID,
 		}
-		for _, u := range urls {
+		for _, tpl := range probe.Paths {
+			u, ok := profiles.ExpandPath(tpl, vars)
+			if !ok {
+				continue
+			}
 			resp, gerr := api.Get(u)
 			if gerr != nil {
-				add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), URL: u, OK: false, Message: "oem attributes: " + gerr.Error()})
+				statusCode := 0
+				if httpErr, ok := errors.AsType[*rfHTTPError](gerr); ok {
+					statusCode = httpErr.StatusCode
+				}
+				add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), URL: u, StatusCode: statusCode, OK: false, Message: "oem attributes: " + gerr.Error()})
 				continue
 			}
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
-			if resp.StatusCode == 404 {
-				add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), URL: u, StatusCode: 404, OK: false, Message: "oem attributes 404"})
-				continue
-			}
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), URL: u, StatusCode: resp.StatusCode, OK: false, Message: "oem attributes HTTP"})
-				continue
-			}
 			var payload struct {
 				Attributes map[string]any `json:"Attributes"`
 			}
@@ -147,10 +145,9 @@ func (c *client) dellSerialOEMEnabled(managers []*rfManager, add func(CaptureDeb
 				continue
 			}
 			for k, v := range payload.Attributes {
-				lk := strings.ToLower(k)
-				for _, want := range keys {
-					if lk == want && strings.EqualFold(fmt.Sprint(v), "Enabled") {
-						add(CaptureDebugStep{Phase: "probe", Vendor: string(VendorDell), URL: u, OK: true, Message: "oem " + k + "=Enabled"})
+				for _, want := range probe.Keys {
+					if strings.EqualFold(k, want) && strings.EqualFold(fmt.Sprint(v), probe.ExpectValue) {
+						add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), URL: u, OK: true, Message: "oem " + k + "=" + probe.ExpectValue})
 						return true
 					}
 				}
@@ -167,7 +164,7 @@ func errString(err error) string {
 	return err.Error()
 }
 
-func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, add func(CaptureDebugStep)) (SOLStream, error) {
+func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, prof profiles.Profile, hint sshHint, add func(CaptureDebugStep)) (SOLStream, error) {
 	host, err := sshHost(c.cfg.BaseURL)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "resolve BMC host: " + err.Error()})
@@ -243,51 +240,40 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 		stdin   io.WriteCloser
 	)
 
-	switch cmd := strings.TrimSpace(hint.entryCmd); {
+	var detachSeqs [][]byte
+	if prof.SOL.SSH != nil && len(prof.SOL.SSH.DetachSequencesHex) > 0 {
+		if decoded, derr := profiles.DecodeDetachSequences(prof.SOL.SSH.DetachSequencesHex); derr == nil {
+			detachSeqs = decoded
+		}
+	}
+
+	cmd := strings.TrimSpace(hint.entryCmd)
+	switch {
 	case cmd != "":
 		session, stdout, stdin, err = startCmd(cmd)
-	case vendor == VendorDell:
-		session, stdout, stdin, err = startCmd("console com2")
-		if err != nil {
+	case prof.SOL.SSH != nil && (len(prof.SOL.SSH.EntryCommands) > 0 || prof.SOL.SSH.ShellFallbackStdin != ""):
+		err = fmt.Errorf("no entry command succeeded")
+		for _, entryCmd := range prof.SOL.SSH.EntryCommands {
 			if session != nil {
 				_ = session.Close()
 			}
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "console com2 rejected; trying connect"})
-			session, stdout, stdin, err = startCmd("connect")
+			session, stdout, stdin, err = startCmd(entryCmd)
+			if err == nil {
+				break
+			}
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: entryCmd + " rejected"})
 		}
-		if err != nil {
+		if err != nil && prof.SOL.SSH.ShellFallbackStdin != "" {
 			if session != nil {
 				_ = session.Close()
 			}
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "connect failed; trying shell + write"})
+			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "entry commands failed; trying shell + write"})
 			session, stdout, stdin, err = openSess()
 			if err == nil {
 				err = session.Shell()
 			}
 			if err == nil && stdin != nil {
-				_, _ = io.WriteString(stdin, "console com2\r\nconnect\r\n")
-			}
-		}
-	case vendor == VendorHPE:
-		session, stdout, stdin, err = startCmd("vsp")
-		if err != nil {
-			if session != nil {
-				_ = session.Close()
-			}
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "vsp rejected; trying start /system1/oemhp_vsp1"})
-			session, stdout, stdin, err = startCmd("start /system1/oemhp_vsp1")
-		}
-		if err != nil {
-			if session != nil {
-				_ = session.Close()
-			}
-			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "oemhp_vsp1 failed; trying shell + vsp"})
-			session, stdout, stdin, err = openSess()
-			if err == nil {
-				err = session.Shell()
-			}
-			if err == nil && stdin != nil {
-				_, _ = io.WriteString(stdin, "vsp\r\n")
+				_, _ = io.WriteString(stdin, prof.SOL.SSH.ShellFallbackStdin)
 			}
 		}
 	default:
@@ -306,7 +292,7 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, hint sshHint, a
 	add(CaptureDebugStep{Phase: "request", Vendor: string(vendor), Method: "SSH", URL: addr, OK: true, Message: "ssh sol session started"})
 
 	return SOLStream{
-		ReadCloser: &sshSOLReadCloser{stdout: stdout, stdin: stdin, session: session, client: cl, vendor: vendor},
+		ReadCloser: &sshSOLReadCloser{stdout: stdout, stdin: stdin, session: session, client: cl, vendor: vendor, detachSeqs: detachSeqs},
 		Vendor:     vendor,
 		Kind:       SOLConnectSSH,
 	}, nil
@@ -369,13 +355,14 @@ func sshHost(base string) (string, error) {
 }
 
 type sshSOLReadCloser struct {
-	mu      sync.Mutex
-	closed  bool
-	stdout  io.Reader
-	stdin   io.WriteCloser
-	session *ssh.Session
-	client  *ssh.Client
-	vendor  VendorID
+	mu         sync.Mutex
+	closed     bool
+	stdout     io.Reader
+	stdin      io.WriteCloser
+	session    *ssh.Session
+	client     *ssh.Client
+	vendor     VendorID
+	detachSeqs [][]byte
 }
 
 func (r *sshSOLReadCloser) Read(p []byte) (int, error) { return r.stdout.Read(p) }
@@ -401,13 +388,18 @@ func (r *sshSOLReadCloser) Close() error {
 	r.mu.Unlock()
 
 	if stdin != nil {
-		if r.vendor == VendorHPE {
-			_, _ = stdin.Write([]byte("\x1b("))
+		seqs := r.detachSeqs
+		if len(seqs) == 0 {
+			seqs = [][]byte{[]byte("\r\x1c."), []byte("\x1d.")}
+		}
+		for i, seq := range seqs {
+			if i > 0 {
+				time.Sleep(50 * time.Millisecond)
+			}
+			_, _ = stdin.Write(seq)
+		}
+		if len(seqs) == 1 {
 			time.Sleep(50 * time.Millisecond)
-		} else {
-			_, _ = stdin.Write([]byte("\r\x1c."))
-			time.Sleep(50 * time.Millisecond)
-			_, _ = stdin.Write([]byte("\x1d."))
 		}
 		_ = stdin.Close()
 	}

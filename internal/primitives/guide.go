@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
 const GuideSchemaVersion = "shoal.guide/v1"
@@ -85,20 +87,21 @@ type GuideDeviceSummary struct {
 }
 
 type GuideJobSummary struct {
-	ID                      string   `json:"job_id"`
-	DeviceID                string   `json:"device_id"`
-	State                   string   `json:"state"`
-	Intent                  string   `json:"intent"`
-	HoldState               string   `json:"hold_state,omitempty"`
-	AllowDisruptive         bool     `json:"allow_disruptive,omitempty"`
-	AllowDestructive        bool     `json:"allow_destructive,omitempty"`
-	AllowCredentialMutation bool     `json:"allow_credential_mutation,omitempty"`
-	FlashLock               bool     `json:"flash_lock,omitempty"`
-	LatestSeq               uint64   `json:"latest_seq"`
-	FingerprintTags         []string `json:"fingerprint_tags,omitempty"`
-	PlanRevision            int      `json:"plan_revision,omitempty"`
-	PlanTotal               int      `json:"plan_total,omitempty"`
-	PlanDone                int      `json:"plan_done,omitempty"`
+	ID                      string                 `json:"job_id"`
+	DeviceID                string                 `json:"device_id"`
+	State                   string                 `json:"state"`
+	Intent                  string                 `json:"intent"`
+	HoldState               string                 `json:"hold_state,omitempty"`
+	AllowDisruptive         bool                   `json:"allow_disruptive,omitempty"`
+	AllowDestructive        bool                   `json:"allow_destructive,omitempty"`
+	AllowCredentialMutation bool                   `json:"allow_credential_mutation,omitempty"`
+	FlashLock               bool                   `json:"flash_lock,omitempty"`
+	LatestSeq               uint64                 `json:"latest_seq"`
+	FingerprintTags         []string               `json:"fingerprint_tags,omitempty"`
+	MatchedVendorProfile    *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
+	PlanRevision            int                    `json:"plan_revision,omitempty"`
+	PlanTotal               int                    `json:"plan_total,omitempty"`
+	PlanDone                int                    `json:"plan_done,omitempty"`
 }
 
 type GuideRuntimeStatus struct {
@@ -176,7 +179,8 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_API_TOKEN", Purpose: "Bearer token for /v1/* API authentication"},
 		{Name: "SHOAL_MCP_ENABLED", Default: "true", Purpose: "Enable Streamable HTTP MCP endpoint at POST /mcp"},
 		{Name: "SHOAL_HTTP_ADDR", Default: ":8088", Purpose: "Listen address for shoal serve"},
-		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for jobs, events, blobs, devices, scripts, bundles, knowledge, and secrets"},
+		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for jobs, events, blobs, devices, scripts, bundles, vendors, knowledge, and secrets"},
+		{Name: "SHOAL_VENDORS_DIR", Default: "$SHOAL_DATA_DIR/vendors", Purpose: "Directory for Layer 2 local vendor_profile.v1.json overrides"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},

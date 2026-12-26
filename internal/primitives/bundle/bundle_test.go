@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
@@ -134,5 +135,68 @@ func TestBundleMinVersionIncompatible(t *testing.T) {
 	_, err = oldBundles.Import(tarGz)
 	if !errors.Is(err, ErrIncompatible) {
 		t.Fatalf("expected ErrIncompatible for shoal_min_version 2.0.0 on 0.8.0, got %v", err)
+	}
+}
+
+func TestBundleVendorProfileOverlayAndRollback(t *testing.T) {
+	srcReg, err := profiles.NewRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srcReg.Save(profiles.Profile{
+		SchemaVersion: 1,
+		ID:            "lenovo-xcc",
+		Version:       "1.0.0",
+		Priority:      110,
+		Match:         profiles.MatchRules{ManufacturerAny: []string{"lenovo"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srcBundles, err := NewStore(t.TempDir(), "0.8.0", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcBundles.SetVendorRegistry(srcReg)
+	tarGz, manifest, err := srcBundles.Export(ExportOptions{
+		ID:      "vendor-pack",
+		Version: "1.0.0",
+	})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if len(manifest.Entries) != 1 || manifest.Entries[0].Kind != "vendor_profile" {
+		t.Fatalf("expected 1 vendor_profile entry, got %+v", manifest.Entries)
+	}
+
+	dstReg, err := profiles.NewRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstBundles, err := NewStore(t.TempDir(), "0.8.0", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstBundles.SetVendorRegistry(dstReg)
+
+	if _, err := dstBundles.Import(tarGz); err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	rec, err := dstReg.Get("lenovo-xcc")
+	if err != nil || rec.Layer != profiles.LayerBundle || rec.Profile.Priority != 110 {
+		t.Fatalf("expected bundle lenovo-xcc overlay, got err=%v rec=%+v", err, rec)
+	}
+	if _, err := dstReg.Delete("lenovo-xcc"); !errors.Is(err, profiles.ErrBundleReadOnly) {
+		t.Fatalf("expected ErrBundleReadOnly, got %v", err)
+	}
+	if res := dstReg.Match(profiles.Fingerprint{Manufacturer: "Lenovo"}); res.Matched.ID != "lenovo-xcc" {
+		t.Fatalf("expected match lenovo-xcc, got %+v", res.Matched)
+	}
+
+	if _, err := dstBundles.Remove("vendor-pack@1.0.0"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := dstReg.Get("lenovo-xcc"); !errors.Is(err, profiles.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after bundle removal, got %v", err)
 	}
 }

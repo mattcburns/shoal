@@ -22,6 +22,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
@@ -79,6 +80,8 @@ func Run(args []string) int {
 		return cmdScript(args[1:])
 	case "bundle":
 		return cmdBundle(args[1:])
+	case "vendor":
+		return cmdVendor(args[1:])
 	case "device":
 		return cmdDevice(args[1:])
 	case "secrets":
@@ -121,6 +124,7 @@ Primitives Kernel (CLI -> shoal serve):
   guidance   In-context memory: match | search | get | save | feedback | delete
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
+  vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
   device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put
   secrets    Encrypted local secrets maintenance: rekey
 
@@ -173,9 +177,15 @@ func cmdServe(args []string) int {
 		log.Warn("device directory unavailable", "err", err.Error())
 		dirStore = nil
 	}
+	vendorReg, vErr := openVendorRegistry(cfg)
+	if vErr != nil {
+		log.Warn("vendor profiles registry unavailable; falling back to builtins", "err", vErr.Error())
+		vendorReg = profiles.DefaultRegistry()
+	}
+	srvAPI.WithVendors(vendorReg)
 	credsSvc := deviceCreds{secrets: secretBackend, dir: dirStore}
 	srvAPI.WithDeviceCredentials(credsSvc)
-	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC})
+	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC, vendorProfiles: vendorReg})
 	srvAPI.WithDirectory(dirStore)
 	ctx, stop := notifyContext(context.Background())
 	defer stop()
@@ -219,6 +229,7 @@ func cmdServe(args []string) int {
 		Events:                evStore,
 		Blobs:                 blobStore,
 		Guidance:              guidStore,
+		VendorProfiles:        vendorReg,
 		Secrets:               secretBackend,
 		Directory:             dirStore,
 		NewBMC:                redfish.NewBMC,
@@ -264,6 +275,7 @@ func cmdServe(args []string) int {
 			if bStore, bErr := bundle.NewStore(filepath.Join(cfg.DataDir, "bundles"), Version, scStore, guidStore); bErr != nil {
 				log.Warn("bundle store unavailable", "err", bErr.Error())
 			} else {
+				bStore.SetVendorRegistry(vendorReg)
 				srvAPI.WithBundles(bStore)
 				log.Info("bundle overlay store enabled", "bundles", len(bStore.List()))
 			}
@@ -301,7 +313,7 @@ func cmdServe(args []string) int {
 			poller.Watching = primKernel
 		}
 		poller.EventLog = evStore
-		seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend)
+		seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend, vendorReg)
 		go func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
@@ -310,7 +322,7 @@ func cmdServe(args []string) int {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend)
+					seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend, vendorReg)
 				}
 			}
 		}()
@@ -401,7 +413,7 @@ func cmdServe(args []string) int {
 	}
 }
 
-func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs observe.JobSource, cfg config.Config, sec secrets.Backend) {
+func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs observe.JobSource, cfg config.Config, sec secrets.Backend, vendorReg *profiles.Registry) {
 	if p == nil {
 		return
 	}
@@ -453,6 +465,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 						SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 						SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 						SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+						VendorProfiles:        vendorReg,
 					},
 				})
 			}
@@ -479,6 +492,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 					SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 					SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 					SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+					VendorProfiles:        vendorReg,
 				},
 			})
 		}
