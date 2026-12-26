@@ -26,7 +26,7 @@ func (m *Memory) ListDevices(_ context.Context) ([]models.DeviceIdentity, error)
 	defer m.mu.RUnlock()
 	out := make([]models.DeviceIdentity, 0, len(m.devices))
 	for _, d := range m.devices {
-		out = append(out, d)
+		out = append(out, cloneDevice(d))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -40,7 +40,7 @@ func (m *Memory) GetDevice(_ context.Context, id string) (models.DeviceIdentity,
 	if !ok {
 		return models.DeviceIdentity{}, fmt.Errorf("directory: get %q: %w", id, ErrNotFound)
 	}
-	return d, nil
+	return cloneDevice(d), nil
 }
 
 func (m *Memory) UpsertDevice(_ context.Context, d models.DeviceIdentity) (string, error) {
@@ -60,7 +60,7 @@ func (m *Memory) UpsertDevice(_ context.Context, d models.DeviceIdentity) (strin
 		}
 	}
 	d.ID = id
-	m.devices[id] = d
+	m.devices[id] = cloneDevice(d)
 	return id, nil
 }
 

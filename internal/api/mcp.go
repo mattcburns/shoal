@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mattcburns/shoal/internal/common/audit"
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
@@ -273,6 +275,21 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 	if !found {
 		writeMCPRPC(w, http.StatusOK, req.ID, nil, &mcpRPCError{Code: -32602, Message: "unknown tool: " + params.Name})
 		return
+	}
+	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
+		decision := audit.DecisionAllow
+		reason := ""
+		status := http.StatusOK
+		if err != nil {
+			decision = audit.DecisionDeny
+			reason = err.Error()
+			if errors.Is(err, primitives.ErrPolicyBlocked) || errors.Is(err, auth.ErrForbidden) {
+				status = http.StatusForbidden
+			}
+		}
+		if err != nil || params.Name != "whoami" {
+			s.recordAudit(r.Context(), p, sourceIP(r), "mcp", "mcp:"+params.Name, "/mcp", "", "", decision, status, reason)
+		}
 	}
 	if err != nil {
 		payload, _ := json.Marshal(map[string]any{

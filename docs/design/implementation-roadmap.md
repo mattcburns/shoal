@@ -43,7 +43,7 @@ Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
 |---|---|---|---|---|
 | **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Implemented | 1 PR | — |
 | **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Implemented | 2 PRs | Phase 1 |
-| **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Planned | 2 PRs | Phase 2 |
+| **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Implemented | 2 PRs | Phase 2 |
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Planned | 2 PRs | Phase 3 |
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Planned | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Planned | 2–3 PRs | Phase 4 |
@@ -130,19 +130,19 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [access-control-rbac-audit.md](./access-control-rbac-audit.md)
 
 **PR 3A — Device Labels, Auth Package & Audit Log Store**
-- [ ] Add `Labels map[string]string` to `DeviceIdentity` (`internal/common/models/models.go`) and label CRUD/filtering (`?label=k=v`) on `/v1/devices`.
-- [ ] Build `internal/common/auth/` (salted SHA-256 scoped API key store `shoal_ak_<id>_<secret>`, bootstrap `SHOAL_API_TOKEN` compatibility, `SHOAL_AUTH_REQUIRED`, pure-Go stdlib OIDC/JWKS verifier for RS/ES/EdDSA with rate-limited `kid` rotation refresh and `alg:none` rejection, claim mapping rules).
-- [ ] Build built-in roles (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`), custom roles (`auth/roles.json`), `device_selector`, and capability ceiling evaluator.
-- [ ] Build `internal/common/audit/` (segmented append-only JSONL separate from `eventlog`, `SHOAL_AUDIT_RETENTION_DAYS`, redaction, optional `SHOAL_AUDIT_WEBHOOK_URL` and RFC 5424 `SHOAL_AUDIT_SYSLOG_ADDR` forwarders).
+- [x] Add `Labels map[string]string` to `DeviceIdentity` (`internal/common/models/models.go`) and label CRUD/filtering (`?label=k=v`) on `/v1/devices`.
+- [x] Build `internal/common/auth/` (salted SHA-256 scoped API key store `shoal_ak_<id>_<secret>`, bootstrap `SHOAL_API_TOKEN` compatibility, `SHOAL_AUTH_REQUIRED`, pure-Go stdlib OIDC/JWKS verifier for RS/ES/EdDSA with rate-limited `kid` rotation refresh and `alg:none` rejection, claim mapping rules).
+- [x] Build built-in roles (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`), custom roles (`auth/roles.json`), `device_selector`, and capability ceiling evaluator.
+- [x] Build `internal/common/audit/` (segmented append-only JSONL separate from `eventlog`, `SHOAL_AUDIT_RETENTION_DAYS`, redaction, optional `SHOAL_AUDIT_WEBHOOK_URL` and RFC 5424 `SHOAL_AUDIT_SYSLOG_ADDR` forwarders).
 
 **PR 3B — Kernel/MCP Enforcement, CRUD Surface & Docs**
-- [ ] Wire `auth.Principal` middleware into `internal/api/server.go`, isolate `/iso/*`, `/v1/boot/*`, `/v1/guest/*`, `/healthz`, `/readyz`, and `/metrics` (`SHOAL_METRICS_PUBLIC`).
-- [ ] Enforce `device_selector` and capability ceilings (`allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `allow_sanitize`, `allow_trust_write`) inside `primitives.Kernel` and filter MCP `device_list`.
-- [ ] Expose REST CRUD: `/v1/auth/whoami`, `/v1/auth/keys*` (+ `/revoke`), `/v1/auth/roles*`, `/v1/auth/oidc-mappings*`, `GET /v1/audit`.
-- [ ] Expose CLI `shoal auth whoami | key ... | role ... | oidc-mapping ...`, `shoal audit query`, and MCP `whoami`.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
-- [ ] **Local Lab Scenario:** Add lab scenario testing scoped API keys (`viewer` denied `403` on disruptive/destructive jobs, device-label-scoped `provisioner` allowed on `shoal-uefi-1` and denied on out-of-scope nodes) and `shoal audit query` verification.
-- [ ] **Exit Gate:** Tests cover RS256/ES256/EdDSA JWTs + key rotation, `alg:none` rejection, expired/revoked keys, cross-scope `403` denials, audit log redaction, and full verification suite.
+- [x] Wire `auth.Principal` middleware into `internal/api/server.go`, isolate `/iso/*`, `/v1/boot/*`, `/v1/guest/*`, `/healthz`, `/readyz`, and `/metrics` (`SHOAL_METRICS_PUBLIC`).
+- [x] Enforce `device_selector` and capability ceilings (`allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `allow_sanitize`, `allow_trust_write`) inside `primitives.Kernel` and filter MCP `device_list`.
+- [x] Expose REST CRUD: `/v1/auth/whoami`, `/v1/auth/keys*` (+ `/revoke`), `/v1/auth/roles*`, `/v1/auth/oidc-mappings*`, `GET /v1/audit`.
+- [x] Expose CLI `shoal auth whoami | key ... | role ... | oidc-mapping ...`, `shoal audit query`, and MCP `whoami`.
+- [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- [x] **Local Lab Scenario:** Add lab scenario testing scoped API keys (`viewer` denied `403` on disruptive/destructive jobs, device-label-scoped `provisioner` allowed on `shoal-uefi-1` and denied on out-of-scope nodes) and `shoal audit query` verification.
+- [x] **Exit Gate:** Tests cover RS256/ES256/EdDSA JWTs + key rotation, `alg:none` rejection, expired/revoked keys, cross-scope `403` denials, audit log redaction, and full verification suite.
 
 ---
 

@@ -43,8 +43,16 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	rr = httptest.NewRecorder()
 	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("metrics should require auth by default when auth enabled, got %d", rr.Code)
+	}
+
+	sPublic := api.New(config.Config{APIToken: "secret-token", MetricsPublic: true}, nil)
+	rr = httptest.NewRecorder()
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody)
+	sPublic.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
-		t.Fatalf("metrics should stay open, got %d", rr.Code)
+		t.Fatalf("metrics should stay open when MetricsPublic=true, got %d", rr.Code)
 	}
 
 	rr = httptest.NewRecorder()

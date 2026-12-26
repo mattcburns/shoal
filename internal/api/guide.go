@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
@@ -150,6 +151,7 @@ func toGuideDeviceSummary(d models.DeviceIdentity) primitives.GuideDeviceSummary
 		MaintenanceMode: d.MaintenanceMode,
 		CleanupPending:  d.CleanupPending,
 		HasBMCIP:        strings.TrimSpace(d.BMCIP) != "",
+		Labels:          d.Labels,
 	}
 }
 
@@ -208,15 +210,19 @@ func (s *Server) buildGuideDocument(ctx context.Context, sections []string, grou
 	} else if s.directory != nil {
 		all, err := s.directory.ListDevices(ctx)
 		if err == nil {
+			p, hasPrincipal := auth.PrincipalFromContext(ctx)
 			slices.SortFunc(all, func(a, b models.DeviceIdentity) int {
 				return cmp.Compare(a.ID, b.ID)
 			})
-			if len(all) > 100 {
-				all = all[:100]
-			}
 			devices = make([]primitives.GuideDeviceSummary, 0, len(all))
 			for _, d := range all {
+				if hasPrincipal && !p.MatchesDevice(d.Labels) {
+					continue
+				}
 				devices = append(devices, toGuideDeviceSummary(d))
+				if len(devices) >= 100 {
+					break
+				}
 			}
 		}
 	}
@@ -225,7 +231,7 @@ func (s *Server) buildGuideDocument(ctx context.Context, sections []string, grou
 		LiveImageConfigured:  strings.TrimSpace(s.cfg.LiveImageDir) != "",
 		ISODirConfigured:     strings.TrimSpace(s.cfg.ISODir) != "",
 		ISOBaseURLConfigured: strings.TrimSpace(s.cfg.ISOBaseURL) != "",
-		AuthEnabled:          strings.TrimSpace(s.cfg.APIToken) != "",
+		AuthEnabled:          s.authActive(),
 		TLSEnabled:           strings.TrimSpace(s.cfg.TLSCertFile) != "" && strings.TrimSpace(s.cfg.TLSKeyFile) != "",
 		MCPEnabled:           s.mcpEnabled(),
 		TLSPQCMode:           s.cfg.TLSPQCMode,

@@ -127,6 +127,7 @@ type AgentJob struct {
 	AllowDestructive        bool                    `json:"allow_destructive"`
 	AllowCredentialMutation bool                    `json:"allow_credential_mutation"`
 	MaintenanceOverride     bool                    `json:"maintenance_override,omitempty"`
+	CreatedBy               string                  `json:"created_by,omitempty"`
 	IdempotencyKey          string                  `json:"idempotency_key,omitempty"`
 	TraceID                 string                  `json:"trace_id,omitempty"`
 	RootSpanID              string                  `json:"root_span_id,omitempty"`

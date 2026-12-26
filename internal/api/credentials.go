@@ -47,6 +47,9 @@ func (s *Server) handleDeviceCredentialsGet(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
+		return
+	}
 	view, err := s.creds.Get(r.Context(), id, r.URL.Query().Get("credential_ref"))
 	if err != nil {
 		writeUpstreamError(w, s.log, "device credentials get", err, "device_id", id)
@@ -63,6 +66,9 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 	id := r.PathValue("id")
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		return
+	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
 		return
 	}
 	var req DeviceCredentialsPut

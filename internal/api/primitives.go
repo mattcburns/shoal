@@ -247,8 +247,16 @@ func (s *Server) handleAgentJobList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+	all := k.ListJobs(devID)
+	out := make([]primitives.AgentJob, 0, len(all))
+	for _, j := range all {
+		if k.AuthorizeDevice(r.Context(), j.DeviceID) != nil {
+			continue
+		}
+		out = append(out, j)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"jobs":       k.ListJobs(devID),
+		"jobs":       out,
 		"latest_seq": k.Events().LatestSeq(),
 	})
 }
@@ -280,7 +288,12 @@ func (s *Server) handleAgentJobGet(w http.ResponseWriter, r *http.Request) {
 	if k == nil {
 		return
 	}
-	j, err := k.GetJob(r.PathValue("id"))
+	id := r.PathValue("id")
+	if err := k.AuthorizeJob(r.Context(), id); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	j, err := k.GetJob(id)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return
@@ -294,6 +307,10 @@ func (s *Server) handleAgentJobTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobID := r.PathValue("id")
+	if err := k.AuthorizeJob(r.Context(), jobID); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
 	traceID, spans, err := k.JobTrace(jobID)
 	if err != nil {
 		writePrimitiveErr(w, err)

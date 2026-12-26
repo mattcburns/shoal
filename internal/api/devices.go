@@ -44,6 +44,9 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
+		return
+	}
 	st, err := s.observe.Status(r.Context(), id)
 	if err != nil {
 		writeUpstreamError(w, s.log, "device status", err, "device_id", id)
@@ -62,6 +65,9 @@ func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		return
+	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
 		return
 	}
 	limit := parseLimit(r, 50)
@@ -101,6 +107,9 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
 		return
 	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
+		return
+	}
 	limit := parseLimit(r, 50)
 	wantState := strings.TrimSpace(r.URL.Query().Get("state"))
 
@@ -131,6 +140,9 @@ func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		return
+	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
 		return
 	}
 	limit := parseLimit(r, maxListLimit)
@@ -168,6 +180,9 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		return
+	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
 		return
 	}
 	limit := parseLimit(r, maxListLimit)

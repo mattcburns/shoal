@@ -252,6 +252,15 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal vendor validate -file <path> [-local] [-json]` | `POST /v1/agent/vendors/validate` | Strictly validate a vendor profile document (RE2 regex, path templates, hex detach bytes). |
 | `shoal vendor match -manufacturer <m> [-model <mdl>] [-manager <mgr>...] [-oem <key>...] [-json]` | `POST /v1/agent/vendors/match` | Run deterministic vendor profile matching and inspect ranked candidates. |
 
+### 4.9 `auth` & `audit` — Scoped RBAC, OIDC & Security Audit Log
+| CLI Command | HTTP Endpoint | Summary |
+|---|---|---|
+| `shoal auth whoami [-json]` | `GET /v1/auth/whoami` | Inspect active authenticated principal, roles, scopes, and capability ceilings. |
+| `shoal auth key list \| get <id> \| create \| update <id> \| revoke <id> \| delete <id>` | `/v1/auth/keys*` | Manage salted SHA-256 scoped API keys (`-roles`, `-selector k=v`, `-max-caps`, `-expires`). |
+| `shoal auth role list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/roles*` | Inspect built-in roles and CRUD custom RBAC roles. |
+| `shoal auth oidc-mapping list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/oidc-mappings*` | Manage OIDC claim-to-role/scope mappings for pure-Go JWT verification. |
+| `shoal audit query [-principal] [-device] [-job] [-action] [-decision] [-since] [-until] [-limit]` | `GET /v1/audit` | Query the dedicated append-only segmented JSONL security audit log. |
+
 > [!NOTE]
 > **Extension Seam for Future Non-BMC Transports & Network Verifiers**  
 > `Kernel.RegisterVerifier(VerifierProvider)` and `StartJobInput.Transport` cleanly separate verification schemes (`oob.*` active today; `net.tcp_probe`, `net.https_health`, `net.ssh_banner` reserved) and control transports (`oob_bmc` active today; `pxe_netboot`, `direct_ssh` reserved) so future non-BMC environments plug into the identical `AgentJob`, `eventlog`, `PlanLedger`, `Guidance`, and `VerificationReceipt` contracts.

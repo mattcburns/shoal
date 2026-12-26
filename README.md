@@ -125,6 +125,15 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 |---|---|---|
 | `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `devices`, `jobs`, `events`, `blobs`, `vendors`, `knowledge`, `telemetry`, `secrets`, and `oci-cache`. Override individually with `SHOAL_DEVICE_STORE_DIR`, `SHOAL_JOBS_DIR`, `SHOAL_EVENTS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, `SHOAL_KNOWLEDGE_DIR`, `SHOAL_TELEMETRY_DIR`, or `SHOAL_SECRETS_DIR`. |
 | `SHOAL_VENDORS_DIR` | `$SHOAL_DATA_DIR/vendors` | Directory for Layer 2 local `vendor_profile.v1.json` overrides (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`). |
+| `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Directory for scoped API keys (`keys.json`), custom roles (`roles.json`), and OIDC claim mappings (`oidc_mappings.json`). |
+| `SHOAL_AUTH_REQUIRED` | `false` | Fail closed with `401` on `/v1/*` and `/mcp` when no API token, API keys, or OIDC issuer are configured. |
+| `SHOAL_METRICS_PUBLIC` | `false` | Allow unauthenticated Prometheus scrapes on `/metrics` when auth is enabled. |
+| `SHOAL_OIDC_ISSUER` / `SHOAL_OIDC_AUDIENCE` | *(empty)* | Enable pure-Go OIDC/JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`) and expected `aud` claim. |
+| `SHOAL_OIDC_JWKS_URL` / `SHOAL_OIDC_CA_FILE` | *(auto)* / *(empty)* | Override JWKS endpoint URL or supply a custom PEM CA bundle for OIDC TLS. |
+| `SHOAL_OIDC_ROLES_CLAIM` / `SHOAL_OIDC_SCOPE_CLAIM` | `roles` / *(empty)* | JWT claim names carrying role IDs and optional `k=v` device scope tags. |
+| `SHOAL_AUDIT_DIR` / `SHOAL_AUDIT_RETENTION_DAYS` | `$SHOAL_DATA_DIR/audit` / `365` | Dedicated append-only security audit JSONL directory and segment retention days (`0` disables pruning). |
+| `SHOAL_AUDIT_WEBHOOK_URL` / `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional HTTP endpoint and Bearer token for async batched SIEM audit forwarding. |
+| `SHOAL_AUDIT_SYSLOG_ADDR` | *(empty)* | Optional RFC 5424 syslog forwarder address (`udp://...`, `tcp://...`, `tls://...`). |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
 | `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI primitive commands (`job`, `events`, `redfish`, `guest`, etc.). |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and `/mcp`. Does **not** gate `/iso/`. |

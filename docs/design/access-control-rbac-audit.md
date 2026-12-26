@@ -1,6 +1,6 @@
 # Design: Access Control, Scoped RBAC & Auditing
 
-**Status:** Planned (Phase 3 — After Phase 2)  
+**Status:** Implemented (Phase 3)  
 **Related:** [storage-and-secrets.md](./storage-and-secrets.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [mcp-interface.md](./mcp-interface.md)  
 **Scope:** Replacing the single all-or-nothing `SHOAL_API_TOKEN` with multi-principal authentication (scoped API keys and pure-Go OIDC/JWT verification), device-label-scoped RBAC enforced uniformly across REST and MCP, and a dedicated append-only audit log—with zero new `go.mod` dependencies.
 
