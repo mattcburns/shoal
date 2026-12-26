@@ -11,6 +11,9 @@
 #      - Read `/shoal/work/vars.json` (`shoal guest get-file`) & stream `.raw.gz` image (`shoal guest stream-image`)
 #      - Run deterministic in-band & OOB BMC hygiene verifications (`shoal verify inband`, `shoal media eject`, `shoal verify bmc-hygiene`)
 #      - Issue signed `VerificationReceipt` (`shoal job complete`)
+#   4. Phase 1 deterministic kernel API, MCP (`tools/list`), and CLI parity (`confirm` 404, incomplete ingest 422)
+#   5. Phase 2 vendor behavior profiles CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override & fallback
+#   6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, append-only audit log, and anonymous-mode restoration
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml

@@ -84,7 +84,7 @@ Expected:
 
 ---
 
-## Step 3 — Run the 3-Layer Smoke Test
+## Step 3 — Run the 6-Layer Smoke Test
 
 ```bash
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
@@ -96,8 +96,11 @@ This resets `shoal-uefi-1` to blank and verifies:
 1. **Layer 1:** `go vet ./...` and `go test ./...` across the repository.
 2. **Layer 2:** Live Redfish `-tags=integration` suite against `sushy-tools`.
 3. **Layer 3:** Full live KVM UEFI boot on `shoal-uefi-1` via zero-copy `VirtualISO`, `shoal-guestd` SOL RPC, air-gapped Podman container (`mock-hw-tool`), `stream-image` of `sparse-64m-test.raw.gz`, `verify inband`, `media eject`, `verify bmc-hygiene`, and completion with a `VerificationReceipt`.
+4. **Layer 4:** Phase 1 deterministic kernel API/MCP/CLI parity (`console_screenshot` in MCP `tools/list`, removed `/v1/discover/confirm` returns `404`/`405`, incomplete `/v1/discover/ingest` returns `422` with secret redaction, `shoal guide -online`).
+5. **Layer 5:** Phase 2 declarative vendor behavior profile CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override, and fallback to `generic-redfish`.
+6. **Layer 6:** Phase 3 scoped RBAC, device labels (`-label` / `-remove-label`), MCP `whoami`/filtered `device_list`, append-only audit log deny recording with no secret leakage, and clean restoration of anonymous local-dev mode.
 
-Expected: Playbook finishes with `failed=0` and prints the Layer 3 summary ending with `Completed job <id> with VerificationReceipt (...)`.
+Expected: Playbook finishes with `failed=0` and prints the Layer 3–6 summaries ending with `Layer 6 scoped RBAC, device labels, MCP whoami/filtering, and audit log checks passed`.
 
 ---
 

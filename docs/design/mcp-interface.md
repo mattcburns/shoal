@@ -22,7 +22,7 @@ Shoal keeps the **Primitives Kernel** (`internal/primitives`) as the single sour
 
 MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only transport) is plain **JSON-RPC 2.0 over HTTP `POST /mcp`**:
 
-- **Mounted directly on `shoal serve`** behind existing `withAPIAuth` (`Authorization: Bearer $SHOAL_API_TOKEN`) — no separate sidecar or proxy daemon.
+- **Mounted directly on `shoal serve`** behind existing `withAPIAuth` (scoped API keys, OIDC/JWT Bearer tokens, or bootstrap `SHOAL_API_TOKEN`) — no separate sidecar or proxy daemon.
 - **Stateless-friendly by default:** Every `POST /mcp` carries a JSON-RPC 2.0 request and returns `application/json` (or `202 Accepted` for notifications). Optional `Mcp-Session-Id` header supported for clients that track sessions.
 - **Supported JSON-RPC methods:**
   - `initialize` / `notifications/initialized` / `ping`
@@ -34,36 +34,38 @@ MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only tran
 
 ## 3. Curated Tool Surface (Avoiding Schema Bloat)
 
-Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 17-tool surface** backed directly by the Kernel and Script Runner:
+Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 18-tool surface** backed directly by the Kernel and Script Runner:
 
 ### Fleet & Scripts (Fast Path)
-1. `device_list` — List known servers (`id`, `vendor`, `model`, `lifecycle_state`, `maintenance_mode`, `cleanup_pending`).
-2. `device_set_state` — Update resting state (`enroll|manageable|available|active|rescue`) or toggle `maintenance_mode`.
-3. `script_list` — List available Layer 0/1/2 operator scripts (supports `tag` or `match_job`).
-4. `script_run` — Execute a validated operator script (supports `params`, `on_error: "pause"|"cleanup_and_fail"`, `dry_run`).
+1. `whoami` — Return the authenticated caller's principal ID, effective roles, device label scopes, permissions, and capability ceilings.
+2. `device_list` — List known servers filtered by the caller's `device_selector` (`id`, `vendor`, `model`, `labels`, `lifecycle_state`, `maintenance_mode`, `cleanup_pending`).
+3. `device_set_state` — Update resting state (`enroll|manageable|available|active|rescue`) or toggle `maintenance_mode`.
+4. `script_list` — List available Layer 0/1/2 operator scripts (supports `tag` or `match_job`).
+5. `script_run` — Execute a validated operator script (supports `params`, `on_error: "pause"|"cleanup_and_fail"`, `dry_run`).
 
 ### Safety Lease & Reactive Events
-5. `job_start` — Acquire an exclusive device lease, probe Redfish fingerprint, and return Turn-0 `matched_guidance`.
-6. `job_status` — Inspect job state, `PlanLedger`, assertions, `receipt`, and `latest_seq`.
-7. `job_complete` — Enforce `oob.bmc_hygiene`, emit `VerificationReceipt`, tear down ephemeral mounts/secrets, release lease.
-8. `job_cancel` — Abort job, run best-effort BMC cleanup (respecting `flash_lock`), release lease.
-9. `events_wait` — Block until matching causal events arrive (`media.first_byte_read`, `guest.ready`, `bmc.sel_entry`, etc.) or return incremental events since `after_seq`.
+6. `job_start` — Acquire an exclusive device lease, probe Redfish fingerprint, and return Turn-0 `matched_guidance`.
+7. `job_status` — Inspect job state, `PlanLedger`, assertions, `receipt`, and `latest_seq`.
+8. `job_complete` — Enforce `oob.bmc_hygiene`, emit `VerificationReceipt`, tear down ephemeral mounts/secrets, release lease.
+9. `job_cancel` — Abort job, run best-effort BMC cleanup (respecting `flash_lock`), release lease.
+10. `events_wait` — Block until matching causal events arrive (`media.first_byte_read`, `guest.ready`, `bmc.sel_entry`, etc.) or return incremental events since `after_seq`.
 
 ### Out-of-Band BMC, Media & Interactive Guest
-10. `redfish_map` — Fast Redfish topology discovery (`Systems`, `Managers`, `VirtualMedia`, `AllowableValues`).
-11. `redfish_request` — Brokered `GET`/`POST`/`PATCH`/`DELETE` on the leased BMC (auto-`ETag`, `flash_lock`, secret redaction).
-12. `blob_stage` — Fetch a local/remote artifact (`blob.fetch`), pull an OCI container (`blob.pull-oci`), or expose a blob (`blob.expose`).
-13. `media_manage` — Compose a zero-copy VirtualISO (`compose-iso`), insert VirtualMedia (`insert`), or eject (`eject`).
-14. `console_screenshot` — Capture a BMC virtual KVM/POST screenshot into `blobstore` and return structured JSON metadata **plus** a native MCP `image` content block (`type: "image"`, base64 `data`, `mimeType`).
-15. `guest_boot_live` — Boot `shoal-live` with zero-copy overlays and wait for `GUEST_READY` over SOL.
-16. `guest_rpc` — Run `exec` (with optional air-gapped `container_tar` & `firmware_flash`), `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
-17. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
+11. `redfish_map` — Fast Redfish topology discovery (`Systems`, `Managers`, `VirtualMedia`, `AllowableValues`).
+12. `redfish_request` — Brokered `GET`/`POST`/`PATCH`/`DELETE` on the leased BMC (auto-`ETag`, `flash_lock`, secret redaction).
+13. `blob_stage` — Fetch a local/remote artifact (`blob.fetch`), pull an OCI container (`blob.pull-oci`), or expose a blob (`blob.expose`).
+14. `media_manage` — Compose a zero-copy VirtualISO (`compose-iso`), insert VirtualMedia (`insert`), or eject (`eject`).
+15. `console_screenshot` — Capture a BMC virtual KVM/POST screenshot into `blobstore` and return structured JSON metadata **plus** a native MCP `image` content block (`type: "image"`, base64 `data`, `mimeType`).
+16. `guest_boot_live` — Boot `shoal-live` with zero-copy overlays and wait for `GUEST_READY` over SOL.
+17. `guest_rpc` — Run `exec` (with optional air-gapped `container_tar` & `firmware_flash`), `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
+18. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
 
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
 - `shoal://guide` — Consolidated agent context guide from `GET /v1/guide` / `primitives.BuildGuide`.
 - `shoal://scripts/{id}` — Full `script.json` + companion templates.
 - `shoal://guidance/{id}` — Markdown hardware quirk or verified runbook.
+- `shoal://vendors/{id}` — Declarative `vendor_profile.v1.json` definition and active layer provenance.
 - `shoal://jobs/{id}/trace` — W3C distributed trace waterfall from the in-memory trace ring.
 - `shoal://primitives/{name}` — Full primitive catalog spec from `primitives.Catalog()`.
 
@@ -72,7 +74,7 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 ## 4. Safety, Long-Running Calls & Error Semantics
 
 - **Zero-trust credentials:** MCP callers only pass `device_id`. Plaintext BMC passwords never cross `/mcp` in either direction.
-- **All Kernel gates enforced identically:** Exclusive `deviceLeases`, active-host `maintenance_mode`, `allow_disruptive` / `allow_destructive` / `allow_credential_mutation`, `flash_lock`, and `SHOAL_ARTIFACT_ALLOWED_HOSTS` apply uniformly because `/mcp` calls `primitives.Kernel` and `script.Runner` directly.
+- **All Kernel gates & RBAC enforced identically:** Exclusive `deviceLeases`, active-host `maintenance_mode`, `allow_disruptive` / `allow_destructive` / `allow_credential_mutation`, `flash_lock`, `SHOAL_ARTIFACT_ALLOWED_HOSTS`, per-tool RBAC permission checks, label-scoped `device_selector` filtering, capability ceilings, and append-only audit logging apply uniformly because `/mcp` calls `primitives.Kernel`, `script.Runner`, and `server.recordAudit` directly.
 - **Long-running operations:** Tool calls that block (`guest_boot_live`, `events_wait`, `script_run`) honor the HTTP request context timeout and return structured JSON results. For multi-minute waits, agents can poll with `events_wait` (e.g., 30–60s slices) to stay well under reverse-proxy timeouts.
 - **Structured errors:** Kernel errors return MCP `CallToolResult{IsError: true}` with `{"code":"policy_blocked|lease_conflict|timeout|hardware_error|draining","error":"..."}` so agents can branch cleanly (e.g., pausing or requesting `maintenance_mode`).
 
@@ -86,4 +88,4 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - **`internal/cli/mcp_cmd.go`:**
   - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
 - **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
-  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (16 curated tools including `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `trace`, `primitives`), Bearer auth, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (18 curated tools including `whoami`, `console_screenshot`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
