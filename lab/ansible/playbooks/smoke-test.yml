@@ -14,6 +14,8 @@
 #   4. Phase 1 deterministic kernel API, MCP (`tools/list`), and CLI parity (`confirm` 404, incomplete ingest 422)
 #   5. Phase 2 vendor behavior profiles CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override & fallback
 #   6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, append-only audit log, and anonymous-mode restoration
+#   7. Phase 4 `dual` guest transport (SOL + HTTPS side-channel), `blob:<id>` streaming, >128 KiB RPC stdout,
+#      transparent SOL fallback on HTTPS disconnect, and BYO-iPXE `/v1/boot/*` endpoints
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
@@ -399,3 +401,84 @@
     - name: Print Layer 6 RBAC and audit smoke summary
       ansible.builtin.debug:
         var: layer6_result.stdout_lines
+
+    - name: "Layer 7: Verify Phase 4 dual guest transport, HTTPS blob streaming, SOL fallback, and BYO-iPXE"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          BASE="http://{{ lab_shoal_http_addr }}"
+
+          IDLE_IPXE="$(curl -fsS "${BASE}/v1/boot/ipxe?mac=aa:bb:cc:dd:ee:ff")"
+          echo "$IDLE_IPXE" | grep -q "^#!ipxe"
+          echo "$IDLE_IPXE" | grep -q "^exit$"
+          curl -fsS -o /dev/null "${BASE}/v1/boot/kernel"
+          curl -fsS -o /dev/null "${BASE}/v1/boot/initrd"
+
+          START_JSON="$(shoal job start \
+            -device "{{ smoke_node }}" \
+            -system-id "{{ smoke_node }}" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -serial-target "{{ lab_serial_bind_ip }}:{{ smoke_serial_port }}" \
+            -intent "Phase 4 dual guest transport smoke test" \
+            -allow-disruptive \
+            -allow-destructive)"
+          JOB_ID="$(echo "$START_JSON" | jq -r '.job.job_id')"
+          trap 'shoal job cancel -job "$JOB_ID" -reason "layer7 cleanup" >/dev/null 2>&1 || true' EXIT
+
+          IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source sparse-64m-test.raw.gz | jq -r '.blob.blob_id')"
+
+          BOOT_JSON="$(shoal guest boot-live \
+            -job "$JOB_ID" \
+            -transport dual \
+            -net-mode static \
+            -net-addr 192.168.124.50/24 \
+            -net-gw 192.168.124.1 \
+            -timeout 3m)"
+          echo "$BOOT_JSON" | jq -e '
+            (.transports | index("sol") != null) and
+            (.transports | index("https") != null)
+          ' >/dev/null
+
+          shoal job status -job "$JOB_ID" | jq -e '
+            .guest_transport == "dual" and
+            (.active_transports | index("sol") != null) and
+            (.active_transports | index("https") != null)
+          ' >/dev/null
+
+          STREAM_JSON="$(shoal guest stream-image \
+            -job "$JOB_ID" \
+            -src "blob:${IMG_BLOB}" \
+            -dst /dev/sda)"
+          echo "$STREAM_JSON" | jq -e '.response.ok == true and .response.bytes_written == 67108864' >/dev/null
+
+          BIG_JSON="$(shoal guest exec \
+            -job "$JOB_ID" \
+            -- sh -c "dd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\0' 'A'")"
+          echo "$BIG_JSON" | jq -e '.response.ok == true and ((.response.truncated // false) == false) and (.response.stdout | length == 204800)' >/dev/null
+
+          shoal events since -job "$JOB_ID" -types guest.rpc_completed | jq -e '
+            any(.events[]; .data.method == "stream_image" and .data.transport == "https")
+          ' >/dev/null
+
+          shoal guest exec -job "$JOB_ID" -timeout 30s -- sh -c \
+            'nohup sh -c "sleep 1; ss -K dport = 8088 >/dev/null 2>&1 || true; for n in /sys/class/net/*; do b=\$(basename \"\$n\"); [ \"\$b\" = lo ] && continue; ip link set \"\$b\" down; done" </dev/null >/dev/null 2>&1 &' >/dev/null
+
+          sleep 2
+          FB_JSON="$(shoal guest exec -job "$JOB_ID" -timeout 30s -- uname -a)"
+          echo "$FB_JSON" | jq -e '.response.ok == true and (.response.stdout | contains("Linux"))' >/dev/null
+
+          shoal events since -job "$JOB_ID" -types guest.transport_fallback | jq -e '(.events | length) >= 1' >/dev/null
+
+          shoal media eject -job "$JOB_ID" >/dev/null
+          shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null
+          shoal job complete -job "$JOB_ID" -summary "Phase 4 dual transport smoke test passed" | jq -e '.state == "completed"' >/dev/null
+          trap - EXIT
+          echo "Layer 7 dual guest transport, HTTPS blob streaming, SOL fallback, and BYO-iPXE checks passed"
+      register: layer7_result
+      changed_when: false
+
+    - name: Print Layer 7 dual transport smoke summary
+      ansible.builtin.debug:
+        var: layer7_result.stdout_lines

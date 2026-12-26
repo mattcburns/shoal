@@ -100,23 +100,27 @@ type GuideJobSummary struct {
 	LatestSeq               uint64                 `json:"latest_seq"`
 	FingerprintTags         []string               `json:"fingerprint_tags,omitempty"`
 	MatchedVendorProfile    *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
+	GuestTransport          string                 `json:"guest_transport,omitempty"`
+	ActiveTransports        []string               `json:"active_transports,omitempty"`
 	PlanRevision            int                    `json:"plan_revision,omitempty"`
 	PlanTotal               int                    `json:"plan_total,omitempty"`
 	PlanDone                int                    `json:"plan_done,omitempty"`
 }
 
 type GuideRuntimeStatus struct {
-	LiveImageConfigured  bool   `json:"live_image_configured"`
-	ISODirConfigured     bool   `json:"iso_dir_configured"`
-	ISOBaseURLConfigured bool   `json:"iso_base_url_configured"`
-	Draining             bool   `json:"draining"`
-	AuthEnabled          bool   `json:"auth_enabled"`
-	TLSEnabled           bool   `json:"tls_enabled"`
-	MCPEnabled           bool   `json:"mcp_enabled"`
-	ActiveJobs           int    `json:"active_jobs"`
-	TLSPQCMode           string `json:"tls_pqc_mode,omitempty"`
-	BMCTLSPQCMode        string `json:"bmc_tls_pqc_mode,omitempty"`
-	SecretsBackend       string `json:"secrets_backend,omitempty"`
+	LiveImageConfigured    bool   `json:"live_image_configured"`
+	ISODirConfigured       bool   `json:"iso_dir_configured"`
+	ISOBaseURLConfigured   bool   `json:"iso_base_url_configured"`
+	GuestBaseURLConfigured bool   `json:"guest_base_url_configured"`
+	GuestTransport         string `json:"guest_transport,omitempty"`
+	Draining               bool   `json:"draining"`
+	AuthEnabled            bool   `json:"auth_enabled"`
+	TLSEnabled             bool   `json:"tls_enabled"`
+	MCPEnabled             bool   `json:"mcp_enabled"`
+	ActiveJobs             int    `json:"active_jobs"`
+	TLSPQCMode             string `json:"tls_pqc_mode,omitempty"`
+	BMCTLSPQCMode          string `json:"bmc_tls_pqc_mode,omitempty"`
+	SecretsBackend         string `json:"secrets_backend,omitempty"`
 }
 
 type GuideDocument struct {
@@ -169,6 +173,7 @@ func defaultGuideSafetyRules() []string {
 		"Maintenance gate: disruptive or destructive leases on active devices are blocked unless maintenance_mode=true or -maintenance-override is explicitly supplied.",
 		"Anti-bricking flash_lock: power-off, reset, and media eject actions are blocked while a firmware flash or UpdateService task is in progress (including on job cancel).",
 		"Zero-trust secrets: BMC passwords never cross the API/CLI/guide in plaintext; ephemeral customer secrets use shoal blob put -secret (RAM-only) and {{secret:name}} server-side interpolation.",
+		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/agent/* or /mcp) and revoked on job end.",
 		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion after the last media or boot mutation (unless -hold-rescue is requested).",
 		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, API request fields, and script params over hardcoded paths or assumptions.",
 	}
@@ -190,6 +195,9 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_AUDIT_RETENTION_DAYS", Default: "365", Purpose: "Audit log segment retention days (0 disables pruning)"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
+		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},
+		{Name: "SHOAL_GUEST_BASE_URL", Purpose: "Distinct in-band HTTPS base URL reachable from the host transit NIC (falls back to SHOAL_ISO_BASE_URL origin)"},
+		{Name: "SHOAL_GUEST_RPC_MAX_BYTES", Default: "16777216", Purpose: "Max HTTP request body size for POST /v1/guest/rpc/{id}/result (bytes)"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},
 		{Name: "SHOAL_SECRETS_BACKEND", Default: "encrypted_file", Purpose: "Secrets backend: encrypted_file, vault, or exec"},
 		{Name: "SHOAL_REDFISH_TLS_MODE", Default: "off", Purpose: "BMC Redfish TLS verification mode"},
@@ -245,7 +253,7 @@ func BuildGuide(in GuideBuildInput) (GuideDocument, error) {
 		Sections:      ordered,
 	}
 	if selected[GuideSectionOverview] {
-		doc.Overview = "Shoal is a single-binary (CGO_ENABLED=0) bare-metal lifecycle capability kernel operating 100% over BMC Virtual Media and Serial-over-LAN (SOL). Deterministic safety leases, Redfish/SOL/guest transports, and zero-copy VirtualISO overlays live in shoal serve; AI agents and operators compose atomic primitives (/v1/*, shoal <group> <verb>), portable Operator Scripts (shoal script), and hardware/OS memory (shoal guidance)."
+		doc.Overview = "Shoal is a single-binary (CGO_ENABLED=0) bare-metal lifecycle capability kernel with Virtual Media + Serial-over-LAN (SOL) as its primary default transport and optional outbound-only HTTPS (dual or https mode) plus BYO-iPXE boot delivery for line-rate blob streaming and large RPC payloads. Deterministic safety leases, Redfish/SOL/guest transports, and zero-copy VirtualISO overlays live in shoal serve; AI agents and operators compose atomic primitives (/v1/*, shoal <group> <verb>), portable Operator Scripts (shoal script), and hardware/OS memory (shoal guidance)."
 	}
 	if selected[GuideSectionWorkflow] {
 		doc.Workflow = defaultGuideWorkflow()
@@ -330,7 +338,7 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 		rt := doc.Runtime
 		b.WriteString("\n## Runtime\n\n")
 		fmt.Fprintf(&b, "- **Active Jobs:** %d (draining: %t)\n", rt.ActiveJobs, rt.Draining)
-		fmt.Fprintf(&b, "- **Media:** live_image=%t, iso_dir=%t, iso_base_url=%t\n", rt.LiveImageConfigured, rt.ISODirConfigured, rt.ISOBaseURLConfigured)
+		fmt.Fprintf(&b, "- **Media:** live_image=%t, iso_dir=%t, iso_base_url=%t, guest_transport=%s, guest_base_url=%t\n", rt.LiveImageConfigured, rt.ISODirConfigured, rt.ISOBaseURLConfigured, rt.GuestTransport, rt.GuestBaseURLConfigured)
 		fmt.Fprintf(&b, "- **Security:** auth=%t, tls=%t, mcp=%t, tls_pqc=%s, bmc_tls_pqc=%s, secrets=%s\n",
 			rt.AuthEnabled, rt.TLSEnabled, rt.MCPEnabled, rt.TLSPQCMode, rt.BMCTLSPQCMode, rt.SecretsBackend)
 	}
@@ -341,6 +349,9 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 		fmt.Fprintf(&b, "- **Intent:** %s\n", j.Intent)
 		fmt.Fprintf(&b, "- **Capabilities:** disruptive=%t, destructive=%t, credential_mutation=%t, flash_lock=%t\n",
 			j.AllowDisruptive, j.AllowDestructive, j.AllowCredentialMutation, j.FlashLock)
+		if j.GuestTransport != "" || len(j.ActiveTransports) > 0 {
+			fmt.Fprintf(&b, "- **Guest Transport:** mode=%s, active=[%s]\n", j.GuestTransport, strings.Join(j.ActiveTransports, ", "))
+		}
 		if j.PlanTotal > 0 {
 			fmt.Fprintf(&b, "- **Plan:** rev %d (%d/%d tasks done)\n", j.PlanRevision, j.PlanDone, j.PlanTotal)
 		}

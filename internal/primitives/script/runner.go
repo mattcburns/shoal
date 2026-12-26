@@ -404,6 +404,18 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		transport, _ := strField("transport")
+		bootDelivery, _ := strField("boot_delivery")
+		var netCfg *agent.GuestNetworkConfig
+		if rawNet, ok := st.With["network"].(map[string]any); ok {
+			nb, merr := json.Marshal(rawNet)
+			if merr == nil {
+				var parsed agent.GuestNetworkConfig
+				if json.Unmarshal(nb, &parsed) == nil {
+					netCfg = &parsed
+				}
+			}
+		}
 		timeout := durField("timeout", 3*time.Minute)
 		bctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -411,6 +423,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			JobID:        jobID,
 			Overlays:     overlays,
 			SerialTarget: serialTarget,
+			Transport:    transport,
+			BootDelivery: bootDelivery,
+			Network:      netCfg,
 		})
 		if err != nil {
 			return nil, err

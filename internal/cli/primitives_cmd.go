@@ -971,6 +971,13 @@ func cmdGuest(args []string) int {
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		transport := fs.String("transport", "", "guest transport: sol | dual | https")
+		bootDelivery := fs.String("boot-delivery", "", "boot delivery: virtual-media | ipxe")
+		netMode := fs.String("net-mode", "", "guest transit NIC mode for dual/https: dhcp | static")
+		netIface := fs.String("net-iface", "", "optional guest transit NIC interface")
+		netAddr := fs.String("net-addr", "", "static IP/CIDR for -net-mode static")
+		netGW := fs.String("net-gw", "", "optional default gateway for -net-mode static")
+		netVLAN := fs.Int("net-vlan", 0, "optional 802.1Q VLAN ID")
 		timeout := fs.Duration("timeout", 5*time.Minute, "boot wait timeout")
 		var overlays repeatFlag
 		fs.Var(&overlays, "overlay", "repeatable <iso_path>=<blob_id|@inline_text>")
@@ -982,10 +989,23 @@ func cmdGuest(args []string) int {
 			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
 			return 2
 		}
+		var netCfg *agent.GuestNetworkConfig
+		if *netMode != "" || *netIface != "" || *netAddr != "" || *netGW != "" || *netVLAN > 0 {
+			netCfg = &agent.GuestNetworkConfig{
+				Mode:      *netMode,
+				Interface: *netIface,
+				Address:   *netAddr,
+				Gateway:   *netGW,
+				VLAN:      *netVLAN,
+			}
+		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/boot-live", primitives.GuestBootLiveRequest{
 			Overlays:     specs,
 			SerialTarget: *serialTarget,
+			Transport:    *transport,
+			BootDelivery: *bootDelivery,
+			Network:      netCfg,
 			TimeoutStr:   timeout.String(),
 		})
 

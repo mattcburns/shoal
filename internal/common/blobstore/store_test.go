@@ -3,9 +3,11 @@
 package blobstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,5 +112,37 @@ func TestFetchHTTPAndLocalISOWithContainment(t *testing.T) {
 		ExpectedSHA256: strings.Repeat("0", 64),
 	}); err == nil {
 		t.Fatalf("expected sha256 mismatch error")
+	}
+}
+
+func TestPutReaderStreamingAndMaxBytes(t *testing.T) {
+	ctx := context.Background()
+	st, err := New(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("A"), 16<<20)
+	sum := sha256.Sum256(data)
+	meta, err := st.PutReader(ctx, PutReaderRequest{
+		JobID:    "job-stream",
+		Filename: "evidence.bin",
+		Reader:   bytes.NewReader(data),
+		MaxBytes: 16 << 20,
+		Source:   "guest_upload",
+		Labels:   map[string]string{"upload_id": "u1"},
+	})
+	if err != nil {
+		t.Fatalf("PutReader 16MiB: %v", err)
+	}
+	if meta.SizeBytes != int64(len(data)) || meta.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+	if _, err := st.PutReader(ctx, PutReaderRequest{
+		JobID:    "job-stream",
+		Filename: "too-big.bin",
+		Reader:   bytes.NewReader(data),
+		MaxBytes: 1024,
+	}); !errors.Is(err, ErrBlobTooLarge) {
+		t.Fatalf("expected ErrBlobTooLarge, got %v", err)
 	}
 }

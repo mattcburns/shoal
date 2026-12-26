@@ -34,7 +34,7 @@ mkdir -p "$INITRD_ROOT"/{bin,sbin,dev,proc,sys,tmp,run,mnt/cdrom,mnt/seed,mnt/sq
 
 cp /bin/busybox "$INITRD_ROOT/bin/busybox"
 chmod 0755 "$INITRD_ROOT/bin/busybox"
-for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr ln stty; do
+for applet in sh mount umount mkdir sleep poweroff reboot cat dmesg ls modprobe insmod switch_root grep tr ln stty ip udhcpc; do
   ln -sf busybox "$INITRD_ROOT/bin/$applet"
 done
 cp "$AGENT_BIN" "$INITRD_ROOT/bin/shoal-agent"
@@ -46,7 +46,7 @@ MODULES=(
   nvme nvme-core virtio_pci virtio_blk virtio_scsi scsi_mod
   megaraid_sas mpt3sas smartpqi hpsa
   loop squashfs overlay
-  e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net
+  e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net 8021q
 )
 copy_mod() {
   local mod="$1"
@@ -152,7 +152,7 @@ fi
 SOL_OUT="-"
 [ -n "\$SOL_TTY" ] && SOL_OUT="\$SOL_TTY"
 
-# Launch interactive shoal-guestd responder over SOL (honoring optional guestd.json read-only guard).
+# Launch interactive shoal-guestd responder over SOL / dual / HTTPS (reading guestd.json config when present).
 GUESTD_CFG=""
 for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON /mnt/seed/shoal/guestd.json; do
   if [ -f "\$gcand" ]; then
@@ -160,15 +160,19 @@ for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON /mnt/seed
     break
   fi
 done
+CFG_ARG=""
+if [ -n "\$GUESTD_CFG" ]; then
+  CFG_ARG="-config \$GUESTD_CFG"
+fi
 RO_ARG=""
 if [ -n "\$GUESTD_CFG" ] && grep -qi '"read_only_disks":true' "\$GUESTD_CFG" 2>/dev/null; then
   RO_ARG="-ro-disks"
 fi
 if [ -n "\$SOL_TTY" ]; then
   stty -F "\$SOL_TTY" 115200 -echo -icanon min 1 time 0 2>/dev/null || stty -F "\$SOL_TTY" -echo 2>/dev/null || true
-  /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
+  /usr/local/bin/shoal-agent -mode guestd \$CFG_ARG \$RO_ARG -work-dir /shoal/work -sol-in "\$SOL_TTY" -sol-out "\$SOL_OUT"
 else
-  /usr/local/bin/shoal-agent -mode guestd \$RO_ARG -work-dir /shoal/work -sol-in - -sol-out -
+  /usr/local/bin/shoal-agent -mode guestd \$CFG_ARG \$RO_ARG -work-dir /shoal/work -sol-in - -sol-out -
 fi
 while true; do sleep 60; done
 EOF
@@ -187,7 +191,7 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net 8021q; do
   modprobe "$m" 2>/dev/null || true
 done
 
@@ -229,6 +233,26 @@ if [ -n "$SQUASHFS_FILE" ] && [ -f "$SQUASHFS_FILE" ]; then
   exec switch_root /newroot /sbin/shoal-live-init
 fi
 
+if grep -q "shoal.url=" /proc/cmdline 2>/dev/null; then
+  SOL_TTY=""
+  for tok in $(cat /proc/cmdline 2>/dev/null); do
+    case "$tok" in
+      console=ttyS0*) [ -c /dev/ttyS0 ] && SOL_TTY="/dev/ttyS0" ;;
+      console=ttyS1*) [ -c /dev/ttyS1 ] && SOL_TTY="/dev/ttyS1" ;;
+    esac
+  done
+  if [ -z "$SOL_TTY" ]; then
+    if [ -c /dev/ttyS0 ]; then
+      SOL_TTY="/dev/ttyS0"
+    elif [ -c /dev/ttyS1 ]; then
+      SOL_TTY="/dev/ttyS1"
+    fi
+  fi
+  [ -n "$SOL_TTY" ] && stty -F "$SOL_TTY" 115200 -echo -icanon min 1 time 0 2>/dev/null || true
+  /bin/shoal-agent -mode guestd -sol-in "${SOL_TTY:--}" -sol-out "${SOL_TTY:--}"
+  while true; do sleep 60; done
+fi
+
 ERR_LINE="SHOAL|1|1|1970-01-01T00:00:00Z|ERROR|-|ERROR|filesystem.squashfs not found on /mnt/cdrom"
 echo "$ERR_LINE"
 [ -c /dev/ttyS0 ] && echo "$ERR_LINE" > /dev/ttyS0 2>/dev/null || true
@@ -265,15 +289,17 @@ elif [ -c /dev/ttyS1 ]; then
   SOL_OUT="/dev/ttyS1"
 fi
 
+CFG_ARG=""
 RO_ARG=""
 for gcand in /mnt/cdrom/shoal/guestd.json /mnt/cdrom/SHOAL/GUESTD.JSON; do
   if [ -f "\$gcand" ]; then
+    CFG_ARG="-config \$gcand"
     grep -qi '"read_only_disks":true' "\$gcand" 2>/dev/null && RO_ARG="-ro-disks"
     break
   fi
 done
 [ -n "\$SOL_TTY" ] && stty -F "\$SOL_TTY" -echo 2>/dev/null || true
-/bin/shoal-agent -mode guestd \$RO_ARG -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
+/bin/shoal-agent -mode guestd \$CFG_ARG \$RO_ARG -sol-in "\${SOL_TTY:--}" -sol-out "\$SOL_OUT"
 while true; do sleep 60; done
 EOF
   chmod 0755 "$INITRD_ROOT/init"

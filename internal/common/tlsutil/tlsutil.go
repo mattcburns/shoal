@@ -3,8 +3,12 @@
 package tlsutil
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"os"
@@ -43,9 +47,83 @@ type ClientOptions struct {
 	Surface            string
 	Mode               PQCMode
 	CAFile             string
+	PinnedCertSHA256   string
 	InsecureSkipVerify bool
 	IncludeSystemRoots bool
 	Logger             *slog.Logger
+}
+
+func NormalizeCertSHA256(raw string) (digest []byte, hexStr string, err error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "sha256:")
+	s = strings.ReplaceAll(s, ":", "")
+	s = strings.ReplaceAll(s, " ", "")
+	if s == "" {
+		return nil, "", fmt.Errorf("tlsutil: empty certificate sha256 pin")
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != sha256.Size {
+		return nil, "", fmt.Errorf("tlsutil: invalid certificate sha256 pin %q", raw)
+	}
+	return b, hex.EncodeToString(b), nil
+}
+
+func CertFileSHA256(certFile string) (string, error) {
+	data, err := os.ReadFile(strings.TrimSpace(certFile))
+	if err != nil {
+		return "", fmt.Errorf("tlsutil: read cert file: %w", err)
+	}
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			break
+		}
+		if block.Type == "CERTIFICATE" {
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return "", fmt.Errorf("tlsutil: parse cert: %w", err)
+			}
+			sum := sha256.Sum256(cert.Raw)
+			return hex.EncodeToString(sum[:]), nil
+		}
+		data = rest
+	}
+	return "", fmt.Errorf("tlsutil: no CERTIFICATE block found in %s", certFile)
+}
+
+func verifyPinnedChain(cs tls.ConnectionState, wantSum []byte, wantHex string) error {
+	if len(cs.PeerCertificates) == 0 {
+		return fmt.Errorf("tlsutil: server presented no peer certificates")
+	}
+	leaf := cs.PeerCertificates[0]
+	leafSum := sha256.Sum256(leaf.Raw)
+	if subtle.ConstantTimeCompare(leafSum[:], wantSum) == 1 {
+		return nil
+	}
+	for idx := 1; idx < len(cs.PeerCertificates); idx++ {
+		cand := cs.PeerCertificates[idx]
+		candSum := sha256.Sum256(cand.Raw)
+		if subtle.ConstantTimeCompare(candSum[:], wantSum) != 1 {
+			continue
+		}
+		rootPool := x509.NewCertPool()
+		rootPool.AddCert(cand)
+		interPool := x509.NewCertPool()
+		for j := 1; j < len(cs.PeerCertificates); j++ {
+			if j != idx {
+				interPool.AddCert(cs.PeerCertificates[j])
+			}
+		}
+		opts := x509.VerifyOptions{
+			Roots:         rootPool,
+			Intermediates: interPool,
+			DNSName:       cs.ServerName,
+		}
+		if _, err := leaf.Verify(opts); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("tlsutil: peer certificate sha256 mismatch (got leaf %s, want %s)", hex.EncodeToString(leafSum[:]), wantHex)
 }
 
 func ClientConfig(opts ClientOptions) (*tls.Config, error) {
@@ -57,9 +135,19 @@ func ClientConfig(opts ClientOptions) (*tls.Config, error) {
 	if surface == "" {
 		surface = "outbound"
 	}
+	var wantPin []byte
+	var wantPinHex string
+	skipVerify := opts.InsecureSkipVerify
+	if strings.TrimSpace(opts.PinnedCertSHA256) != "" {
+		wantPin, wantPinHex, err = NormalizeCertSHA256(opts.PinnedCertSHA256)
+		if err != nil {
+			return nil, err
+		}
+		skipVerify = true
+	}
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: opts.InsecureSkipVerify,
+		InsecureSkipVerify: skipVerify,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			RecordHandshake(surface, cs.Version, cs.CurveID)
 			if opts.Logger != nil {
@@ -69,6 +157,9 @@ func ClientConfig(opts ClientOptions) (*tls.Config, error) {
 					"curve_id", formatCurveID(cs.CurveID),
 				)
 			}
+			if len(wantPin) > 0 {
+				return verifyPinnedChain(cs, wantPin, wantPinHex)
+			}
 			return nil
 		},
 	}
@@ -76,12 +167,14 @@ func ClientConfig(opts ClientOptions) (*tls.Config, error) {
 		cfg.MinVersion = tls.VersionTLS13
 		cfg.CurvePreferences = HybridCurves()
 	}
-	if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
-		pool, err := loadCAPool(caFile, opts.IncludeSystemRoots)
-		if err != nil {
-			return nil, err
+	if len(wantPin) == 0 {
+		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
+			pool, err := loadCAPool(caFile, opts.IncludeSystemRoots)
+			if err != nil {
+				return nil, err
+			}
+			cfg.RootCAs = pool
 		}
-		cfg.RootCAs = pool
 	}
 	return cfg, nil
 }

@@ -6,9 +6,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -219,5 +221,94 @@ func TestStrictPQHandshakeAndTelemetryAndMTLS(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected handshake telemetry for tlsutil_test_mtls X25519MLKEM768, got %+v", stats)
+	}
+}
+
+func TestPinnedCertSHA256Verification(t *testing.T) {
+	dir := t.TempDir()
+	caPEM, _, caCert, caKey := generateTestCert(t, nil, nil, true)
+	srvPEM, srvKeyPEM, srvCert, _ := generateTestCert(t, caCert, caKey, false)
+	otherPEM, otherKeyPEM, _, _ := generateTestCert(t, nil, nil, false)
+
+	srvCertPath := filepath.Join(dir, "srv.pem")
+	if err := os.WriteFile(srvCertPath, srvPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caSum := sha256.Sum256(caCert.Raw)
+	caPin := hex.EncodeToString(caSum[:])
+	leafSum := sha256.Sum256(srvCert.Raw)
+	leafPin, err := tlsutil.CertFileSHA256(srvCertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leafPin != hex.EncodeToString(leafSum[:]) {
+		t.Fatalf("CertFileSHA256=%q want %q", leafPin, hex.EncodeToString(leafSum[:]))
+	}
+
+	srvCertPair, err := tls.X509KeyPair(append(append([]byte(nil), srvPEM...), caPEM...), srvKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedPair, err := tls.X509KeyPair(append(append([]byte(nil), otherPEM...), caPEM...), otherKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runServer := func(pair tls.Certificate) (addr string, closeFn func()) {
+		ln, lerr := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}})
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				c, aerr := ln.Accept()
+				if aerr != nil {
+					return
+				}
+				_ = c.(*tls.Conn).HandshakeContext(t.Context())
+				_ = c.Close()
+			}
+		}()
+		return ln.Addr().String(), func() {
+			_ = ln.Close()
+			<-done
+		}
+	}
+
+	goodAddr, stopGood := runServer(srvCertPair)
+	defer stopGood()
+	forgedAddr, stopForged := runServer(forgedPair)
+	defer stopForged()
+
+	dial := func(addr, pin string) error {
+		cfg, cerr := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface:          "pin_test",
+			PinnedCertSHA256: pin,
+		})
+		if cerr != nil {
+			return cerr
+		}
+		cfg.ServerName = "localhost"
+		c, derr := (&tls.Dialer{Config: cfg}).DialContext(t.Context(), "tcp", addr)
+		if derr != nil {
+			return derr
+		}
+		_ = c.Close()
+		return nil
+	}
+
+	if err := dial(goodAddr, "sha256:"+leafPin); err != nil {
+		t.Fatalf("expected leaf pin match to succeed: %v", err)
+	}
+	if err := dial(goodAddr, caPin); err != nil {
+		t.Fatalf("expected CA pin match to succeed: %v", err)
+	}
+	if err := dial(forgedAddr, caPin); err == nil {
+		t.Fatal("expected forged leaf with appended pinned CA to be rejected")
+	}
+	if err := dial(goodAddr, hex.EncodeToString(make([]byte, sha256.Size))); err == nil {
+		t.Fatal("expected mismatched pin to be rejected")
 	}
 }

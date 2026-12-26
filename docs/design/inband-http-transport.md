@@ -1,6 +1,6 @@
 # Design: In-Band HTTPS Guest Transport & Dual-Mode Operation (Primary SOL)
 
-**Status:** Planned (Phase 4 — After Phase 3, Before Phase 5)  
+**Status:** Implemented (Phase 4)  
 **Related:** [access-control-rbac-audit.md](./access-control-rbac-audit.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md)  
 **Scope:** Adding an optional outbound-only HTTPS guest transport (and optional Bring-Your-Own-iPXE boot delivery) alongside Shoal's **primary** Virtual Media + Serial-over-LAN (SOL) path, enabling line-rate 10G/25G image streaming and large attestation/evidence payloads without lifting air-gap compatibility.
 

@@ -144,3 +144,20 @@ Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API key
 - **18 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`.
 - **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`), `shoal://vendors/{id}` (`application/json`).
 - **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.
+
+## Guest Transport (`/v1/guest/*`) & BYO-iPXE Boot (`/v1/boot/*`)
+
+Isolated from operator RBAC (`Authorization: Bearer gtok_...` on `ready`, `gsess_...` on all other `/v1/guest/*` routes; never accepted on `/v1/agent/*`, `/v1/devices/*`, `/v1/auth/*`, `/v1/audit`, or `/mcp`).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/guest/ready` | Exchange single-use `gtok_...` bootstrap token (15m TTL, burned immediately) for an in-memory job-scoped `gsess_...` session token and emit `guest.ready` with `transport: "https"`. |
+| `GET` | `/v1/guest/poll` | Outbound long-poll (`30s`) returning the next `GuestRPCRequest` JSON (`200`) or `204 No Content` to re-poll (`401` once revoked). |
+| `POST` | `/v1/guest/rpc/{id}/result` | Upload untruncated `GuestRPCResponse` JSON (max size `SHOAL_GUEST_RPC_MAX_BYTES`, default `16 MiB`; returns `413` if exceeded). |
+| `GET` | `/v1/guest/blobs/{blob_id}` | Stream a CAS/local blob (supports HTTP `Range` and sets `X-Shoal-Filename`) for `blob:<id>` `stream_image` / `container_tar` calls. Cross-job ephemeral RAM blobs are blocked (`403`). |
+| `PUT` | `/v1/guest/blobs/{upload_id}` | Stream a large guest-produced artifact (evidence bundles, firmware dumps, logs) into `blobstore` pinned to the active job (`201 Created`). |
+| `GET` | `/v1/boot/ipxe` | Dynamic iPXE script matched by `?mac=...&uuid=...` against armed active jobs; returns `#!ipxe\nexit\n` when idle. |
+| `GET` | `/v1/boot/kernel` | Serve `vmlinuz` from `SHOAL_LIVE_IMAGE_DIR`. |
+| `GET` | `/v1/boot/initrd` | Serve `initrd.gz` from `SHOAL_LIVE_IMAGE_DIR`. |
+
+`POST /v1/agent/jobs/{id}/guest/boot-live` accepts optional `transport` (`sol` default, `dual`, `https`), `boot_delivery` (`virtual-media` default, `ipxe`), and `network` (`{mode, interface, address, gateway, vlan}`), returning `transport`, `boot_delivery`, and `transports`. Job responses (`GET /v1/agent/jobs[/{id}]`) include `guest_transport`, `boot_delivery`, and `active_transports`.
