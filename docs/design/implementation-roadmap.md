@@ -1,0 +1,211 @@
+# Implementation Roadmap: Shoal Next-Phase Execution Plan
+
+**Status:** Active Roadmap  
+**Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md)  
+**Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6.
+
+---
+
+## 1. Dependency Graph & Sequencing Rationale
+
+Each phase builds directly on the primitives and invariants delivered by the previous phase:
+
+```text
+Phase 1: Deterministic Kernel & Local AI Removal
+   │  Removes internal/core/{ai,ocr,fewshot,reconcile}; upgrades screenshots to blobs + MCP image blocks.
+   ▼
+Phase 2: Vendor Behavior as Data (vendor_profile.v1.json)
+   │  Replaces hardcoded Dell/HPE/Supermicro Go branches with Layer 0/1/2 JSON profiles.
+   │  Provides declarative OEM paths for Secure Boot, TPM clear, CC BIOS attrs, and Drive Purge.
+   ▼
+Phase 3: Access Control, Scoped RBAC & Auditing
+   │  Adds scoped API keys, pure-Go OIDC/JWT, device labels, capability ceilings, and audit JSONL.
+   │  Provides verified principal attribution for Sanitization Certificates & Attestation Receipts.
+   ▼
+Phase 4: In-Band HTTPS Guest Transport (Alongside Primary SOL)
+   │  Keeps Virtual Media + SOL primary; adds dual/https mode & streaming blob GET/PUT.
+   │  Lifts 128 KiB / 80-col SOL limits for TPM event logs, SEV-SNP/TDX quotes, and SPDM bundles.
+   ▼
+Phase 5: Confidential Computing, Secure Boot, TPM 2.0 & NIST SP 800-88
+   │  a) Signed Secure Boot + dm-verity shoal-live & server OS Secure Boot
+   │  b) Pure-Go TPM 2.0 attestation & TCG event-log replay
+   │  c) NIST SP 800-88 Clear/Purge + Certificates of Sanitization
+   │  d) AMD SEV-SNP, Intel TDX, PCIe TDISP, NVIDIA CC + offline HW Trust Bundles
+   ▼
+Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
+      Multi-arch (amd64/arm64), Linux VRF split listeners, flash-sparing profile,
+      pass-through-only HTTP Range VirtualISO streaming, and EOS/SONiC/Debian packaging.
+```
+
+### Progress Overview
+
+| Phase | Design Doc | Status | Recommended PRs | Key Dependency |
+|---|---|---|---|---|
+| **1** | [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md) | Planned | 1 PR | — |
+| **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Planned | 2 PRs | Phase 1 |
+| **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Planned | 2 PRs | Phase 2 |
+| **4** | [inband-http-transport.md](./inband-http-transport.md) | Planned | 2 PRs | Phase 3 |
+| **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Planned | 4–5 PRs | Phases 2, 3, 4 |
+| **6** | [switch-deployment.md](./switch-deployment.md) | Planned | 2–3 PRs | Phase 4 |
+
+---
+
+## 2. Cross-Cutting Exit Criteria (Every Phase PR)
+
+Before marking any phase task complete or merging its PR, verify:
+
+1. **Zero new `go.mod` dependencies:** Only `golang.org/x/crypto` and `golang.org/x/sys` remain; everything else uses Go stdlib.
+2. **Full-surface parity:** Every new or changed capability ships simultaneously across:
+   - HTTP JSON API (`/v1/*` in `internal/api/`)
+   - CLI (`internal/cli/`, `printUsage`, `-json`, deterministic exit codes)
+   - `shoal guide` (`internal/primitives/guide.go`) and `primitives.Catalog()` (`internal/primitives/spec.go`)
+   - MCP (`POST /mcp` in `internal/api/mcp_tools.go` and `shoal mcp`)
+   - Docs (`docs/api.md`, `docs/primitives-kernel.md`, `README.md` `SHOAL_*` table, `AGENTS.md`)
+3. **Full CRUD completeness:** Every managed entity exposes create, read/get, list, update, delete/remove (plus validate/filter/match where applicable).
+4. **Hard invariants preserved:**
+   - Single `CGO_ENABLED=0` cross-platform binary; Linux-only syscalls (`/dev/tpmrm0`, `/dev/sev`, `/dev/tdx_guest`, `SO_BINDTODEVICE`) isolated behind `//go:build linux` / `//go:build !linux`.
+   - No comments in `.go` files beyond `// SPDX-License-Identifier: AGPL-3.0-or-later` and standard Go compiler directives.
+   - Optional Ed25519 receipt signing (`SHOAL_RECEIPT_SIGNING_KEY_FILE`) logs a startup warning and emits `"warnings": ["receipt_signing_disabled: ..."]` on every unsigned receipt/certificate and audit/event entry when unset.
+   - Under `SHOAL_STORAGE_PROFILE=switch`, HTTP Range pass-through `VirtualISO` streaming is the **only** OS/ISO delivery mode (0 bytes cached on switch flash).
+5. **Standard verification suite:**
+   ```bash
+   go run ./scripts/repoaudit
+   golangci-lint fmt --diff
+   golangci-lint run ./...
+   go run golang.org/x/tools/cmd/deadcode@latest -test ./...
+   govulncheck ./...
+   go mod tidy -diff
+   go vet ./...
+   go test -shuffle=on -count=1 ./...
+   CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./...
+   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+   ```
+
+---
+
+## 3. Phase-by-Phase Task Checklists
+
+### Phase 1 — Deterministic Kernel & Local AI Removal
+**Design:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md)  
+**Recommended PR:** `feat(kernel): remove local AI/OCR layer and expose native MCP screenshot images`
+
+- [ ] Delete `internal/core/ai/`, `internal/core/ocr/`, `internal/core/fewshot/`, `internal/core/reconcile/` and their tests.
+- [ ] Delete `prompts/failure_screen_ocr.v1.md`, `prompts/reconcile_asset.v1.md`, `prompts/fewshot/*.jsonl`, `prompts/schemas/failure_screen_ocr.v1.json`, `prompts/schemas/normalization_result.v1.json`.
+- [ ] Remove `SHOAL_AI_PROVIDER`, `SHOAL_AI_MODEL`, `SHOAL_AI_VISION_MODEL`, `SHOAL_OLLAMA_URL`, `SHOAL_CLOUD_AI_BASE_URL`, `SHOAL_CLOUD_AI_API_KEY`, `SHOAL_FEWSHOT_DIR` from `internal/common/config/config.go`, `packaging/systemd/shoal.env.example`, and `README.md`.
+- [ ] Remove `kvmOCRVerifier` (`SchemeOOBKVM`) from `internal/primitives/verifiers.go` and `-ocr` flags / `OCR` field from `internal/primitives/console_guest.go`.
+- [ ] Replace `internal/observe/ocr.go` / `shoal observe ocr` with deterministic `CaptureScreenshot` / `shoal observe screenshot` (`?inline=true` / `-inline`).
+- [ ] Expose MCP `console_screenshot` returning both structured JSON metadata and native MCP `image` content blocks (`internal/api/mcp_tools.go`).
+- [ ] Strip `photo` ingest kind, `Reconciler`, and `FewShot` from `internal/discover/` and `internal/observe/poll/poller.go`; return structured missing-field validation errors.
+- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `internal/cli/cli.go` `printUsage`, and clean up affected tests.
+- [ ] **Exit Gate:** `grep -rn "internal/core/ai\|internal/core/ocr\|internal/core/fewshot\|internal/core/reconcile" cmd/ internal/ scripts/` returns zero matches; full verification suite passes.
+
+---
+
+### Phase 2 — Vendor Behavior as Data (`vendor_profile.v1.json`)
+**Design:** [vendor-behavior-as-data.md](./vendor-behavior-as-data.md)
+
+**PR 2A — Schema, 3-Layer Registry & Redfish Interpreter**
+- [ ] Add `prompts/schemas/vendor_profile.v1.json` and `internal/common/redfish/profiles/` (validator, RE2 checks, template interpolation, Layer 2 > Layer 1 > Layer 0 registry, deterministic matcher).
+- [ ] Author Layer 0 embedded builtins: `dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`.
+- [ ] Refactor `internal/common/redfish/{screenshot.go,sol.go,sol_ssh.go,client.go}` to execute profiles and remove hardcoded `switch vendor` OEM branches.
+- [ ] Verify existing `internal/common/redfish/vendor_contract_test.go` and `internal/primitives/vendor_contract_test.go` pass unchanged against Layer 0 JSON profiles.
+
+**PR 2B — Bundle Integration, CRUD API/CLI/MCP & Docs**
+- [ ] Extend `internal/primitives/bundle/store.go` to support `ManifestEntry.Kind = "vendor_profile"` and hot-reload overlay into `profiles.Registry`.
+- [ ] Add `SHOAL_VENDORS_DIR` in `internal/common/config/config.go`.
+- [ ] Expose REST CRUD + validate/match: `GET/POST /v1/agent/vendors`, `GET/PUT/DELETE /v1/agent/vendors/{id}`, `POST /v1/agent/vendors/validate`, `POST /v1/agent/vendors/match`.
+- [ ] Expose CLI `shoal vendor list | get | put | delete | validate | match`.
+- [ ] Add MCP resource `shoal://vendors/{id}` and surface `matched_vendor_profile` on `job.start`.
+- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/bmc-compatibility.md`, `README.md`.
+- [ ] **Exit Gate:** Adding a new vendor profile JSON in Layer 2 or a `.tar.gz` bundle overrides behavior with zero Go edits; full verification suite passes.
+
+---
+
+### Phase 3 — Access Control, Scoped RBAC & Auditing
+**Design:** [access-control-rbac-audit.md](./access-control-rbac-audit.md)
+
+**PR 3A — Device Labels, Auth Package & Audit Log Store**
+- [ ] Add `Labels map[string]string` to `DeviceIdentity` (`internal/common/models/models.go`) and label CRUD/filtering (`?label=k=v`) on `/v1/devices`.
+- [ ] Build `internal/common/auth/` (salted SHA-256 scoped API key store `shoal_ak_<id>_<secret>`, bootstrap `SHOAL_API_TOKEN` compatibility, `SHOAL_AUTH_REQUIRED`, pure-Go stdlib OIDC/JWKS verifier for RS/ES/EdDSA with rate-limited `kid` rotation refresh and `alg:none` rejection, claim mapping rules).
+- [ ] Build built-in roles (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`), custom roles (`auth/roles.json`), `device_selector`, and capability ceiling evaluator.
+- [ ] Build `internal/common/audit/` (segmented append-only JSONL separate from `eventlog`, `SHOAL_AUDIT_RETENTION_DAYS`, redaction, optional `SHOAL_AUDIT_WEBHOOK_URL` and RFC 5424 `SHOAL_AUDIT_SYSLOG_ADDR` forwarders).
+
+**PR 3B — Kernel/MCP Enforcement, CRUD Surface & Docs**
+- [ ] Wire `auth.Principal` middleware into `internal/api/server.go`, isolate `/iso/*`, `/v1/boot/*`, `/v1/guest/*`, `/healthz`, `/readyz`, and `/metrics` (`SHOAL_METRICS_PUBLIC`).
+- [ ] Enforce `device_selector` and capability ceilings (`allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `allow_sanitize`, `allow_trust_write`) inside `primitives.Kernel` and filter MCP `device_list`.
+- [ ] Expose REST CRUD: `/v1/auth/whoami`, `/v1/auth/keys*` (+ `/revoke`), `/v1/auth/roles*`, `/v1/auth/oidc-mappings*`, `GET /v1/audit`.
+- [ ] Expose CLI `shoal auth whoami | key ... | role ... | oidc-mapping ...`, `shoal audit query`, and MCP `whoami`.
+- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- [ ] **Exit Gate:** Tests cover RS256/ES256/EdDSA JWTs + key rotation, `alg:none` rejection, expired/revoked keys, cross-scope `403` denials, audit log redaction, and full verification suite.
+
+---
+
+### Phase 4 — In-Band HTTPS Guest Transport (Primary SOL)
+**Design:** [inband-http-transport.md](./inband-http-transport.md)
+
+**PR 4A — `GuestTransport` Abstraction & Outbound Guest/Boot Endpoints**
+- [ ] Define `GuestTransport` (`sol` | `https` | `dual`) in `internal/agent/` and `internal/primitives/` reusing identical `GuestHello`, `GuestRPCRequest`, `GuestRPCResponse` structs.
+- [ ] Implement single-use `gtok_...` (TTL 15m) → in-memory `gsess_...` session exchange bound to `(job_id, device_id)`, pinned `ca_sha256` TLS verification, and automatic revocation on job end/expiry.
+- [ ] Implement `/v1/guest/ready`, `/v1/guest/poll` (30s long-poll), `/v1/guest/rpc/{id}/result` (`SHOAL_GUEST_RPC_MAX_BYTES`, default `16 MiB`), `GET /v1/guest/blobs/{blob_id}`, and `PUT /v1/guest/blobs/{upload_id}`.
+- [ ] Implement BYO-iPXE endpoints: `GET /v1/boot/ipxe?mac=...&uuid=...`, `/v1/boot/kernel`, `/v1/boot/initrd` (no DHCP/TFTP server in Shoal).
+
+**PR 4B — `dual` Mode, `shoal-live` Seed Bootstrap & Surface Parity**
+- [ ] Update `live-image/build.sh` to read `/mnt/cdrom/shoal/guestd.json` (never `/proc/cmdline`), bring up transit NICs when configured (`dhcp` or static/VLAN), and run HTTPS alongside active SOL.
+- [ ] Add automatic bulk/evidence routing (`stream_image`, `put_file`, `get_file`, `tpm_attest`, `cc_attest`) over HTTPS with transparent fallback to SOL (`guest.transport_fallback` event) on disconnect.
+- [ ] Add `SHOAL_GUEST_TRANSPORT`, `SHOAL_GUEST_BASE_URL`, `SHOAL_GUEST_RPC_MAX_BYTES`, and `-transport` / `-boot-delivery` flags on `guest.boot-live`.
+- [ ] Update `guide.go`, `spec.go`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
+- [ ] **Exit Gate:** Tests verify single-use `gtok` burn, `gsess` isolation from `/v1/agent/*` & `/mcp`, `ca_sha256` pin mismatch rejection, 16 MiB upload, `dual` fallback on HTTPS drop, and full verification suite.
+
+---
+
+### Phase 5 — Confidential Computing, Secure Boot, TPM 2.0 & NIST SP 800-88
+**Design:** [confidential-computing-and-security.md](./confidential-computing-and-security.md)
+
+**PR 5A — Receipt Signing Helper & Native Secure Boot**
+- [ ] Implement pure-Go Ed25519 receipt signer (`SHOAL_RECEIPT_SIGNING_KEY_FILE`, `GET /v1/security/signing-key`) that logs a startup warning and attaches explicit `"warnings": ["receipt_signing_disabled: ..."]` whenever unset.
+- [ ] Upgrade `live-image/Dockerfile` and `build.sh` to Microsoft-signed `shim-signed` + `grub-efi-{amd64,arm64}-signed` + signed kernel + `dm-verity` rootfs Merkle tree + optional customer-PK UKI (`SHOAL_LIVE_SIGN_KEY` / `SHOAL_LIVE_SIGN_CERT`).
+- [ ] Add `redfish.secure-boot` (`status|enable|disable|reset-keys|enroll-key|delete-key`), `verify.inband` `secure_boot_state`, and `secure_boot` param in Layer 0 OS seeds (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`).
+
+**PR 5B — Pure-Go TPM 2.0 Attestation**
+- [ ] Build `internal/agent/tpm/` (`//go:build linux` `/dev/tpmrm0` client + `!linux` stub): `ReadPublic`, `NV_Read` (EK cert chain), `CreatePrimary`/`Create` (AK), `Quote` (fresh 32-byte nonce), TCG binary event log reader, and `tpm_attest` RPC.
+- [ ] Build `internal/primitives/attest/` verifier (EK chain vs. HW Trust Bundle, `TPMS_ATTEST` signature/nonce/PCR check, TCG event-log replay, Attestation Policies CRUD, optional `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD`).
+- [ ] Add `attest.tpm`, policy CRUD (`/v1/attest/policies*`, `/v1/attest/receipts*`), and `require_attestation` script/secret-release gates.
+
+**PR 5C — NIST SP 800-88 Sanitization & Certificates**
+- [ ] Add `hdparm`, `sg3-utils`, `mokutil`, `sbsigntool`, `cryptsetup-bin` to `live-image/Dockerfile`.
+- [ ] Implement `guest.sanitize` and `redfish.sanitize` (`clear` / `purge` for NVMe/SATA/SAS/Opal SED + `-include-platform` TPM/UEFI/BMC purge + mandatory status & random-sector verification).
+- [ ] Implement durable Certificates of Sanitization (`$SHOAL_DATA_DIR/sanitization/`, Appendix G fields, JSON + Markdown export, RBAC principal attribution, optional Ed25519 signature or unsigned warning) + Layer 0 seed `deprovision-sanitize-nist800-88`.
+
+**PR 5D — Offline HW Trust Bundle & AMD SEV-SNP / Intel TDX / PCIe TDISP / NVIDIA CC**
+- [ ] Add `prompts/schemas/trust_bundle.v1.json`, Layer 0/1/2 immutable HW Trust Bundle overlay (`SHOAL_TRUST_BUNDLES_DIR`, CRUD + import/export/verify).
+- [ ] Add `tpm_tis`, `tpm_crb`, `dm_verity`, `ccp`, `sev-guest`, `tdx-guest` kernel modules to `live-image/build.sh` (keep heavy `nvtrust` / `nvidia-smi` tools as air-gapped OCI containers).
+- [ ] Implement `cc.configure` (Vendor Profile BIOS attrs), `cc.probe` (SEV-SNP, TDX, PCIe DOE/IDE/CMA-SPDM/ACS/IOMMU, NVIDIA CC/PPCIE/NVSwitch), `cc.attest`, and `verify.confidential-compute` emitting composite Confidential Compute Attestation Receipts.
+- [ ] Update `guide.go`, `spec.go`, MCP (`secure_boot`, `attest_verify`, `sanitize`, `cc_manage` + resources), `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
+- [ ] **Exit Gate:** OVMF Secure Boot KVM boot, `swtpm` attestation test in Tier 2 E2E, NIST 800-88 loop/emulated sanitize + cert verification, fixture-based SEV-SNP/TDX/TDISP/NVIDIA crypto tests, Windows `CGO_ENABLED=0` build, and full verification suite.
+
+---
+
+### Phase 6 — Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
+**Design:** [switch-deployment.md](./switch-deployment.md)
+
+**PR 6A — VRF Split Listeners, Pass-Through VirtualISO & Switch Profile**
+- [ ] Build `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and wire `SHOAL_HTTP_VRF`, `SHOAL_ISO_HTTP_ADDR`, `SHOAL_ISO_HTTP_VRF`, `SHOAL_BMC_VRF`, `SHOAL_ARTIFACT_VRF`.
+- [ ] Implement HTTP Range pass-through `io.ReaderAt` in `internal/common/seediso/` and `internal/common/blobstore/` (bounded RAM buffer `SHOAL_PASSTHROUGH_BUFFER_MB`, `ETag`/`Content-Length` drift checks).
+- [ ] Implement `SHOAL_STORAGE_PROFILE=switch` (refuse local OS/ISO disk caching, default `SHOAL_TELEMETRY_STORE=memory`, `SHOAL_EPHEMERAL_DIR`, `SHOAL_MAX_CONCURRENT_POLLS=8`, `SHOAL_TRACE_RING_SIZE=50`).
+
+**PR 6B — Multi-Arch CI & Switch Platform Packaging**
+- [ ] Extend `.github/workflows/` to build `linux/amd64` and `linux/arm64` binaries, multi-arch GHCR container manifest, and `shoal-live` bundles.
+- [ ] Add `packaging/switch/arista-eos/` (`container-manager` config + native SWIX builder script + `daemon shoal` wrapper).
+- [ ] Add `packaging/switch/sonic/` (Docker/systemd unit + `config_db.json` snippet).
+- [ ] Add `packaging/switch/cumulus-debian/` (`shoal-switch.service`, `shoal-switch.env.example`) and `scripts/install.sh --switch-profile`.
+- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- [ ] **Exit Gate:** Tests verify pass-through range serving, `ETag` mismatch rejection, switch-mode local cache refusal (0 bytes written to flash), VRF listener wiring, `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, `windows/amd64`, and full verification suite.
+
+---
+
+## 4. Roadmap Maintenance Convention
+
+When a phase completes and merges:
+1. Check off its task boxes in this document and update its row in **Progress Overview** (`Planned` → `Implemented`).
+2. Update the phase design doc's `**Status:**` header from `Planned (Phase N ...)` to `Implemented`.
+3. Move the design doc from **Planned (Phased Roadmap)** to **Implemented** in `AGENTS.md` and `README.md`.
