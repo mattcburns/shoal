@@ -148,6 +148,9 @@ func (f *wsFramer) writeFrame(opcode byte, payload []byte) error {
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
 	n := len(payload)
+	if n > wsMaxFramePayload {
+		return fmt.Errorf("websocket: outbound frame payload too large (%d > %d)", n, wsMaxFramePayload)
+	}
 	b0 := byte(0x80) | (opcode & 0x0f)
 	var hdr []byte
 	switch {

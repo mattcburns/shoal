@@ -73,14 +73,14 @@ func packRMCPPlus(payloadType byte, sessionID, seq uint32, payload []byte, keys 
 		bodyPayload = enc
 	}
 
+	if len(bodyPayload) > maxRMCPPayload {
+		return nil, fmt.Errorf("ipmi: RMCP+ payload too large: %d", len(bodyPayload))
+	}
 	rest := make([]byte, 0, 12+len(bodyPayload)+20)
 	rest = append(rest, authRMCPPlus, payloadType)
 	rest = append(rest, le32(sessionID)...)
 	rest = append(rest, le32(seq)...)
 	ln := make([]byte, 2)
-	if len(bodyPayload) > 0xffff {
-		return nil, fmt.Errorf("ipmi: RMCP+ payload too large: %d", len(bodyPayload))
-	}
 	binary.LittleEndian.PutUint16(ln, uint16(len(bodyPayload)&0xffff))
 	rest = append(rest, ln...)
 	rest = append(rest, bodyPayload...)

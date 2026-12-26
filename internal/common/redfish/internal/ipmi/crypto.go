@@ -10,12 +10,17 @@ import (
 	"fmt"
 )
 
+const maxRMCPPayload = 0xffff
+
 func encryptPayload(key, plain []byte) ([]byte, error) {
+	padded, err := confidentialityPad(plain)
+	if err != nil {
+		return nil, err
+	}
 	iv := make([]byte, aes.BlockSize)
 	if _, err := rand.Read(iv); err != nil {
 		return nil, fmt.Errorf("ipmi: iv: %w", err)
 	}
-	padded := confidentialityPad(plain)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("ipmi: aes: %w", err)
@@ -45,7 +50,10 @@ func decryptPayload(key, ivct []byte) ([]byte, error) {
 	return stripConfidentialityPad(plain)
 }
 
-func confidentialityPad(payload []byte) []byte {
+func confidentialityPad(payload []byte) ([]byte, error) {
+	if len(payload) > maxRMCPPayload {
+		return nil, fmt.Errorf("ipmi: payload too large: %d", len(payload))
+	}
 	n := (aes.BlockSize - ((len(payload) + 1) % aes.BlockSize)) % aes.BlockSize
 	out := make([]byte, 0, len(payload)+n+1)
 	out = append(out, payload...)
@@ -53,7 +61,7 @@ func confidentialityPad(payload []byte) []byte {
 		out = append(out, byte(i))
 	}
 	out = append(out, byte(n))
-	return out
+	return out, nil
 }
 
 func stripConfidentialityPad(plain []byte) ([]byte, error) {
