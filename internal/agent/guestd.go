@@ -242,9 +242,7 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 	hello := d.collectHello()
 	switch mode {
 	case TransportSOL:
-		return (&SOLTransport{daemon: d}).Start(ctx, hello, func(rctx context.Context, req GuestRPCRequest) GuestRPCResponse {
-			return d.dispatchForTransport(rctx, req, false)
-		})
+		return d.runTransport(ctx, &SOLTransport{daemon: d}, hello)
 	case TransportHTTPS:
 		hc, err := NewGuestHTTPClient(d.APIURL, d.CASHA256, d.HTTPClient)
 		if err != nil {
@@ -252,10 +250,7 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 		}
 		d.setActiveHTTPClient(hc)
 		defer d.setActiveHTTPClient(nil)
-		ht := &HTTPSTransport{Client: hc, BootstrapToken: d.BootstrapToken}
-		return ht.Start(ctx, hello, func(rctx context.Context, req GuestRPCRequest) GuestRPCResponse {
-			return d.dispatchForTransport(rctx, req, true)
-		})
+		return d.runTransport(ctx, &HTTPSTransport{Client: hc, BootstrapToken: d.BootstrapToken}, hello)
 	case TransportDual:
 		if d.In == nil || d.Emitter == nil {
 			return fmt.Errorf("guestd: dual mode requires SOL reader and emitter")
@@ -272,21 +267,24 @@ func (d *GuestDaemon) Serve(ctx context.Context) error {
 		ht := &HTTPSTransport{Client: hc, BootstrapToken: d.BootstrapToken}
 		go func() {
 			defer close(htDone)
-			if herr := ht.Start(dualCtx, hello, func(rctx context.Context, req GuestRPCRequest) GuestRPCResponse {
-				return d.dispatchForTransport(rctx, req, true)
-			}); herr != nil && dualCtx.Err() == nil {
-				fmt.Fprintf(os.Stderr, "shoal-agent: https side-channel stopped: %v\n", herr)
+			if herr := d.runTransport(dualCtx, ht, hello); herr != nil && dualCtx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "shoal-agent: %s side-channel stopped: %v\n", ht.Name(), herr)
 			}
 		}()
-		solErr := (&SOLTransport{daemon: d}).Start(dualCtx, hello, func(rctx context.Context, req GuestRPCRequest) GuestRPCResponse {
-			return d.dispatchForTransport(rctx, req, false)
-		})
+		solErr := d.runTransport(dualCtx, &SOLTransport{daemon: d}, hello)
 		cancelDual()
 		<-htDone
 		return solErr
 	default:
 		return fmt.Errorf("guestd: unsupported transport mode %q", mode)
 	}
+}
+
+func (d *GuestDaemon) runTransport(ctx context.Context, tr GuestTransport, hello GuestHello) error {
+	overHTTPS := tr.Name() == string(TransportHTTPS)
+	return tr.Start(ctx, hello, func(rctx context.Context, req GuestRPCRequest) GuestRPCResponse {
+		return d.dispatchForTransport(rctx, req, overHTTPS)
+	})
 }
 
 func (d *GuestDaemon) serveSOL(ctx context.Context, hello GuestHello, handler func(context.Context, GuestRPCRequest) GuestRPCResponse) error {
