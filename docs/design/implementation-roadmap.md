@@ -131,7 +131,7 @@ Before marking any phase task complete or merging its PR, verify:
 
 **PR 3A — Device Labels, Auth Package & Audit Log Store**
 - [x] Add `Labels map[string]string` to `DeviceIdentity` (`internal/common/models/models.go`) and label CRUD/filtering (`?label=k=v`) on `/v1/devices`.
-- [x] Build `internal/common/auth/` (salted SHA-256 scoped API key store `shoal_ak_<id>_<secret>`, bootstrap `SHOAL_API_TOKEN` compatibility, `SHOAL_AUTH_REQUIRED`, pure-Go stdlib OIDC/JWKS verifier for RS/ES/EdDSA with rate-limited `kid` rotation refresh and `alg:none` rejection, claim mapping rules).
+- [x] Build `internal/common/auth/` (salted Argon2id scoped API key store `shoal_ak_<id>_<secret>`, bootstrap `SHOAL_API_TOKEN` compatibility, `SHOAL_AUTH_REQUIRED`, pure-Go stdlib OIDC/JWKS verifier for RS/ES/EdDSA with rate-limited `kid` rotation refresh and `alg:none` rejection, claim mapping rules).
 - [x] Build built-in roles (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`), custom roles (`auth/roles.json`), `device_selector`, and capability ceiling evaluator.
 - [x] Build `internal/common/audit/` (segmented append-only JSONL separate from `eventlog`, `SHOAL_AUDIT_RETENTION_DAYS`, redaction, optional `SHOAL_AUDIT_WEBHOOK_URL` and RFC 5424 `SHOAL_AUDIT_SYSLOG_ADDR` forwarders).
 

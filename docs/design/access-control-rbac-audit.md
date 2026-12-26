@@ -11,7 +11,7 @@
 A single shared Bearer token (`SHOAL_API_TOKEN`) cannot distinguish between a CI deployer, a read-only dashboard, a security officer running NIST SP 800-88 sanitization, or an external AI agent. It also prevents scoping callers to specific racks/tenants or attributing sensitive operations (secret rotation, sanitization, attestation verification) to a verified principal.
 
 This design introduces:
-1. **Scoped API Keys** (first-class, salted SHA-256 hashed on disk, expiring, revocable).
+1. **Scoped API Keys** (first-class, salted Argon2id hashed on disk, expiring, revocable).
 2. **Pure-Go OIDC / JWT Bearer Verification** (stdlib `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` against cached JWKS—zero external OIDC SDK dependencies).
 3. **Label-Scoped RBAC & Capability Ceilings** enforced uniformly in HTTP middleware and inside `primitives.Kernel`.
 4. **Dedicated Append-Only Audit Log** separate from operational `eventlog`, with independent retention and optional webhook/syslog forwarding.
@@ -24,9 +24,9 @@ This design introduces:
 - **Key format:** `shoal_ak_<key_id>_<32-byte-base64url-secret>`
   - `key_id` is a short public identifier (e.g., `ak_01j...`) used for fast lookup and audit attribution without logging the secret.
 - **Storage:** `$SHOAL_DATA_DIR/auth/keys.json` (atomic `.tmp` + `fsync` + `os.Rename`, mode `0600`). Stores **only**:
-  - `key_id`, `name`, `salt_hex`, `secret_sha256_hex`, `roles[]`, `scopes[]`, `expires_at`, `disabled`, `created_at`, `created_by`, `last_used_at`.
+  - `key_id`, `name`, `salt_hex`, `secret_hash_hex`, `roles[]`, `scopes[]`, `expires_at`, `disabled`, `created_at`, `created_by`, `last_used_at`.
   - Plaintext secret is returned **once** at creation and never persisted or logged.
-- **Constant-time verification:** Always compare derived SHA-256 digests with `crypto/subtle.ConstantTimeCompare`.
+- **Constant-time verification:** Always compare derived Argon2id digests with `crypto/subtle.ConstantTimeCompare`.
 
 ### 2.2 Pure-Go OIDC / JWT Bearer Tokens
 Verify external IdP tokens (Okta, Keycloak, GitHub Actions OIDC, Dex, Microsoft Entra ID) using Go stdlib only:

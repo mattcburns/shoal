@@ -4,7 +4,6 @@ package auth
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/argon2"
 )
 
 const (
@@ -212,15 +213,15 @@ func (s *Store) CreateKey(in CreateKeyInput) (CreateKeyResult, error) {
 	}
 	digest := hashKeySecret(salt, secretStr)
 	rec := APIKeyRecord{
-		KeyID:           keyID,
-		Name:            name,
-		SaltHex:         hex.EncodeToString(salt),
-		SecretSHA256Hex: hex.EncodeToString(digest),
-		Roles:           slices.Clone(in.Roles),
-		Scopes:          cloneScopes(in.Scopes),
-		ExpiresAt:       in.ExpiresAt,
-		CreatedAt:       time.Now().UTC(),
-		CreatedBy:       strings.TrimSpace(in.CreatedBy),
+		KeyID:         keyID,
+		Name:          name,
+		SaltHex:       hex.EncodeToString(salt),
+		SecretHashHex: hex.EncodeToString(digest),
+		Roles:         slices.Clone(in.Roles),
+		Scopes:        cloneScopes(in.Scopes),
+		ExpiresAt:     in.ExpiresAt,
+		CreatedAt:     time.Now().UTC(),
+		CreatedBy:     strings.TrimSpace(in.CreatedBy),
 	}
 	s.keys[keyID] = rec
 	if err := s.persistFileLocked(keysFileName, s.keys); err != nil {
@@ -309,32 +310,32 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 	if !ok {
 		return Principal{}, ErrUnauthorized
 	}
-	s.mu.Lock()
+	s.mu.RLock()
 	rec, exists := s.keys[keyID]
-	if !exists {
-		s.mu.Unlock()
-		return Principal{}, ErrUnauthorized
-	}
-	if rec.Disabled {
-		s.mu.Unlock()
-		return Principal{}, ErrUnauthorized
-	}
-	if rec.ExpiresAt != nil && now.After(*rec.ExpiresAt) {
-		s.mu.Unlock()
+	if !exists || rec.Disabled || (rec.ExpiresAt != nil && now.After(*rec.ExpiresAt)) {
+		s.mu.RUnlock()
 		return Principal{}, ErrUnauthorized
 	}
 	salt, err := hex.DecodeString(rec.SaltHex)
 	if err != nil {
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		return Principal{}, ErrUnauthorized
 	}
-	wantHash, err := hex.DecodeString(rec.SecretSHA256Hex)
+	wantHash, err := hex.DecodeString(rec.SecretHashHex)
 	if err != nil {
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		return Principal{}, ErrUnauthorized
 	}
+	s.mu.RUnlock()
+
 	gotHash := hashKeySecret(salt, secret)
 	if subtle.ConstantTimeCompare(gotHash, wantHash) != 1 {
+		return Principal{}, ErrUnauthorized
+	}
+
+	s.mu.Lock()
+	rec, exists = s.keys[keyID]
+	if !exists || rec.Disabled || (rec.ExpiresAt != nil && now.After(*rec.ExpiresAt)) {
 		s.mu.Unlock()
 		return Principal{}, ErrUnauthorized
 	}
@@ -573,8 +574,5 @@ func parseAPIKey(token string) (keyID, secret string, ok bool) {
 }
 
 func hashKeySecret(salt []byte, secret string) []byte {
-	h := sha256.New()
-	h.Write(salt)
-	h.Write([]byte(secret))
-	return h.Sum(nil)
+	return argon2.IDKey([]byte(secret), salt, 1, 19*1024, 1, 32)
 }

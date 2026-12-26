@@ -256,7 +256,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
 | `shoal auth whoami [-json]` | `GET /v1/auth/whoami` | Inspect active authenticated principal, roles, scopes, and capability ceilings. |
-| `shoal auth key list \| get <id> \| create \| update <id> \| revoke <id> \| delete <id>` | `/v1/auth/keys*` | Manage salted SHA-256 scoped API keys (`-roles`, `-selector k=v`, `-max-caps`, `-expires`). |
+| `shoal auth key list \| get <id> \| create \| update <id> \| revoke <id> \| delete <id>` | `/v1/auth/keys*` | Manage salted Argon2id scoped API keys (`-roles`, `-selector k=v`, `-max-caps`, `-expires`). |
 | `shoal auth role list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/roles*` | Inspect built-in roles and CRUD custom RBAC roles. |
 | `shoal auth oidc-mapping list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/oidc-mappings*` | Manage OIDC claim-to-role/scope mappings for pure-Go JWT verification. |
 | `shoal audit query [-principal] [-device] [-job] [-action] [-decision] [-since] [-until] [-limit]` | `GET /v1/audit` | Query the dedicated append-only segmented JSONL security audit log. |

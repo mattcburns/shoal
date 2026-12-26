@@ -130,17 +130,17 @@ type Role struct {
 }
 
 type APIKeyRecord struct {
-	KeyID           string     `json:"key_id"`
-	Name            string     `json:"name"`
-	SaltHex         string     `json:"salt_hex"`
-	SecretSHA256Hex string     `json:"secret_sha256_hex"`
-	Roles           []string   `json:"roles"`
-	Scopes          []Scope    `json:"scopes"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	Disabled        bool       `json:"disabled,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	CreatedBy       string     `json:"created_by,omitempty"`
-	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
+	KeyID         string     `json:"key_id"`
+	Name          string     `json:"name"`
+	SaltHex       string     `json:"salt_hex"`
+	SecretHashHex string     `json:"secret_hash_hex"`
+	Roles         []string   `json:"roles"`
+	Scopes        []Scope    `json:"scopes"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	Disabled      bool       `json:"disabled,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	CreatedBy     string     `json:"created_by,omitempty"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
 }
 
 type APIKeyView struct {
