@@ -123,7 +123,7 @@ func (c *client) RawRequest(ctx context.Context, r RawHTTPRequest) (RawHTTPRespo
 	if method == http.MethodPatch && (res.StatusCode == http.StatusPreconditionFailed || res.StatusCode == http.StatusPreconditionRequired) {
 		if _, hasIfMatch := r.Headers["If-Match"]; !hasIfMatch {
 			if getRes, gerr := doRawOnce(ctx, api, http.MethodGet, subPath, nil, nil); gerr == nil && getRes.ETag != "" {
-				hdrs := make(map[string]string, len(r.Headers)+1)
+				hdrs := make(map[string]string)
 				maps.Copy(hdrs, r.Headers)
 				hdrs["If-Match"] = getRes.ETag
 				return doRawOnce(ctx, api, method, subPath, hdrs, r.Body)
