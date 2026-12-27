@@ -41,16 +41,18 @@ type envUse struct {
 }
 
 var nonCRUDCollections = map[string]bool{
-	"/v1/agent/jobs": true,
-	"/v1/events":     true,
-	"/v1/discover":   true,
-	"/v1/admin":      true,
-	"/v1/audit":      true,
-	"/v1/guest":      true,
-	"/v1/boot":       true,
-	"/v1/primitives": true,
-	"/v1/guide":      true,
-	"/v1/mcp":        true,
+	"/v1/agent/jobs":   true,
+	"/v1/events":       true,
+	"/v1/discover":     true,
+	"/v1/admin":        true,
+	"/v1/audit":        true,
+	"/v1/guest":        true,
+	"/v1/boot":         true,
+	"/v1/security":     true,
+	"/v1/sanitization": true,
+	"/v1/primitives":   true,
+	"/v1/guide":        true,
+	"/v1/mcp":          true,
 }
 
 var envHelperNames = map[string]bool{

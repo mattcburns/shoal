@@ -83,6 +83,9 @@ jobs:
             libvirt-clients \
             libvirt-dev \
             ovmf \
+            squashfs-tools \
+            swtpm \
+            swtpm-tools \
             apache2-utils \
             python3-venv \
             python3-dev \

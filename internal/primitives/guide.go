@@ -117,6 +117,8 @@ type GuideRuntimeStatus struct {
 	AuthEnabled            bool   `json:"auth_enabled"`
 	TLSEnabled             bool   `json:"tls_enabled"`
 	MCPEnabled             bool   `json:"mcp_enabled"`
+	ReceiptSigningEnabled  bool   `json:"receipt_signing_enabled"`
+	TrustBundleCount       int    `json:"trust_bundle_count,omitempty"`
 	ActiveJobs             int    `json:"active_jobs"`
 	TLSPQCMode             string `json:"tls_pqc_mode,omitempty"`
 	BMCTLSPQCMode          string `json:"bmc_tls_pqc_mode,omitempty"`
@@ -193,6 +195,12 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_OIDC_ISSUER", Purpose: "OIDC issuer URL enabling pure-Go JWT Bearer verification and JWKS discovery"},
 		{Name: "SHOAL_AUDIT_DIR", Default: "$SHOAL_DATA_DIR/audit", Purpose: "Directory for segmented append-only security audit JSONL files"},
 		{Name: "SHOAL_AUDIT_RETENTION_DAYS", Default: "365", Purpose: "Audit log segment retention days (0 disables pruning)"},
+		{Name: "SHOAL_RECEIPT_SIGNING_KEY_FILE", Purpose: "Optional Ed25519 private key file for signing attestation receipts and sanitization certificates (warns when unset)"},
+		{Name: "SHOAL_TRUST_BUNDLES_DIR", Default: "$SHOAL_DATA_DIR/trust-bundles", Purpose: "Directory for offline HW Trust Bundle .tar.gz archives"},
+		{Name: "SHOAL_ATTEST_POLICIES_DIR", Default: "$SHOAL_DATA_DIR/attest-policies", Purpose: "Directory for declarative TPM/CC attestation policy JSON files"},
+		{Name: "SHOAL_SANITIZATION_DIR", Default: "$SHOAL_DATA_DIR/sanitization", Purpose: "Directory for durable NIST SP 800-88 Certificates of Sanitization"},
+		{Name: "SHOAL_ATTEST_VERIFIER_URL", Purpose: "Optional external attestation verifier endpoint"},
+		{Name: "SHOAL_ATTEST_VERIFIER_CMD", Purpose: "Optional external attestation verifier exec helper"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
 		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},

@@ -66,6 +66,18 @@
 - name: Detect host OVMF UEFI and Secure Boot firmware paths
   ansible.builtin.include_tasks: detect_ovmf.yml
 
+- name: Copy OVMF Secure Boot code image to manual path for uefi-secboot lab_nodes (avoids sushy-tools firmware auto-select bug)
+  ansible.builtin.copy:
+    src: "{{ lab_ovmf_secboot_code }}"
+    dest: "{{ lab_libvirt_nvram_dir }}/{{ item.name }}_CODE.fd"
+    remote_src: true
+    force: false
+    mode: "0644"
+  when: item.firmware == 'uefi-secboot'
+  loop: "{{ lab_nodes }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.firmware }})"
+
 - name: Seed writable OVMF UEFI / SecureBoot NVRAM vars for UEFI lab_nodes
   ansible.builtin.copy:
     src: >-

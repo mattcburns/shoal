@@ -9,8 +9,8 @@
   <os>
     <type arch='x86_64' machine='q35'>hvm</type>
 {% if node.firmware == 'uefi-secboot' %}
-    <loader readonly='yes' secure='yes' type='pflash'>{{ lab_ovmf_secboot_code }}</loader>
-    <nvram>{{ lab_libvirt_nvram_dir }}/{{ node.name }}_VARS.fd</nvram>
+    <loader readonly='yes' secure='yes' type='pflash'>{{ lab_libvirt_nvram_dir }}/{{ node.name }}_CODE.fd</loader>
+    <nvram template='{{ lab_ovmf_secboot_vars }}'>{{ lab_libvirt_nvram_dir }}/{{ node.name }}_VARS.fd</nvram>
 {% elif node.firmware == 'uefi' %}
     <loader readonly='yes' type='pflash'>{{ lab_ovmf_code }}</loader>
     <nvram>{{ lab_libvirt_nvram_dir }}/{{ node.name }}_VARS.fd</nvram>
@@ -103,6 +103,11 @@
       <target type='serial' port='0'/>
     </console>
     <memballoon model='virtio'/>
+{% if node.tpm | default(false) | bool %}
+    <tpm model='tpm-crb'>
+      <backend type='emulator' version='2.0'/>
+    </tpm>
+{% endif %}
   </devices>
 {% if nvme_disks | length > 0 %}
   <qemu:commandline>

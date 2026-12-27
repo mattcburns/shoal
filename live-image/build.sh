@@ -45,9 +45,30 @@ MODULES=(
   ahci libahci libata sd_mod sr_mod cdrom isofs nls_utf8 nls_iso8859-1 vfat fat ext4 btrfs
   nvme nvme-core virtio_pci virtio_blk virtio_scsi scsi_mod
   megaraid_sas mpt3sas smartpqi hpsa
-  loop squashfs overlay
+  loop squashfs overlay dm_mod dm_verity sha256_generic efivarfs
+  tpm tpm_tis tpm_tis_core tpm_crb
+  ccp sev-guest tdx-guest
   e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net 8021q
 )
+copy_bin_with_libs() {
+  local bin="$1"
+  local dest="$2"
+  [[ -x "$bin" ]] || return 0
+  mkdir -p "$(dirname "$dest")"
+  cp "$bin" "$dest"
+  chmod 0755 "$dest"
+  ldd "$bin" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | while read -r lib; do
+    [[ -f "$lib" ]] || continue
+    if [[ ! -f "$INITRD_ROOT$lib" ]]; then
+      mkdir -p "$(dirname "$INITRD_ROOT$lib")"
+      cp -L "$lib" "$INITRD_ROOT$lib"
+    fi
+  done
+}
+VERITY_BIN="$(command -v veritysetup || true)"
+if [[ -n "$VERITY_BIN" ]]; then
+  copy_bin_with_libs "$VERITY_BIN" "$INITRD_ROOT/sbin/veritysetup"
+fi
 copy_mod() {
   local mod="$1"
   local path
@@ -102,6 +123,9 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 mount -t devtmpfs none /dev || true
 mount -t proc none /proc 2>/dev/null || true
 mount -t sysfs none /sys 2>/dev/null || true
+modprobe efivarfs 2>/dev/null || true
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
+[ -d /sys/kernel/security ] && mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 mount -t tmpfs -o mode=0755,exec,dev,suid tmpfs /run 2>/dev/null || true
 mkdir -p /sys/fs/cgroup /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
 ln -sfn /mnt/cdrom /cdrom 2>/dev/null || true
@@ -178,12 +202,23 @@ while true; do sleep 60; done
 EOF
   chmod 0755 "$ROOTFS_DIR/sbin/shoal-live-init"
 
-  # Pack squashfs rootfs.
+  # Pack squashfs rootfs and generate dm-verity Merkle tree.
   mksquashfs "$ROOTFS_DIR" "$ISO_ROOT/live/filesystem.squashfs" \
     -comp gzip -noappend -quiet \
     -e proc sys dev run tmp
 
-  # Initramfs /init mounts ISO + squashfs + tmpfs overlay, then switch_root.
+  mkdir -p "$INITRD_ROOT/etc"
+  if [[ -n "$VERITY_BIN" ]]; then
+    VERITY_OUT="$("$VERITY_BIN" format "$ISO_ROOT/live/filesystem.squashfs" "$ISO_ROOT/live/filesystem.squashfs.verity")"
+    ROOTHASH="$(printf '%s\n' "$VERITY_OUT" | awk '/^Root hash:/ {print $3}')"
+    if [[ -n "$ROOTHASH" ]]; then
+      printf '%s\n' "$ROOTHASH" > "$INITRD_ROOT/etc/shoal-verity-roothash"
+      echo "Generated dm-verity root hash: $ROOTHASH"
+    fi
+    chmod 0644 "$ISO_ROOT/live/filesystem.squashfs.verity"
+  fi
+
+  # Initramfs /init mounts ISO + dm-verity verified squashfs + tmpfs overlay, then switch_root.
   cat > "$INITRD_ROOT/init" <<'EOF'
 #!/bin/busybox sh
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
@@ -191,23 +226,26 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 
-for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net 8021q; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay dm_mod dm_verity sha256_generic efivarfs tpm tpm_tis tpm_tis_core tpm_crb ccp sev-guest tdx-guest libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net 8021q; do
   modprobe "$m" 2>/dev/null || true
 done
 
 # Poll up to 30s for BMC USB/SATA/SCSI virtual CD-ROM enumeration across all /dev/sr* devices.
 MOUNTED=0
 SQUASHFS_FILE=""
+VERITY_FILE=""
 for attempt in $(seq 1 30); do
   for dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do
     [ -b "$dev" ] || continue
     if mount -o ro "$dev" /mnt/cdrom 2>/dev/null; then
       if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
         SQUASHFS_FILE="/mnt/cdrom/live/filesystem.squashfs"
+        [ -f /mnt/cdrom/live/filesystem.squashfs.verity ] && VERITY_FILE="/mnt/cdrom/live/filesystem.squashfs.verity"
         MOUNTED=1
         break
       elif [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS ]; then
         SQUASHFS_FILE="/mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS"
+        [ -f /mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS.VERITY ] && VERITY_FILE="/mnt/cdrom/LIVE/FILESYSTEM.SQUASHFS.VERITY"
         MOUNTED=1
         break
       fi
@@ -222,11 +260,33 @@ if [ -b /dev/sr1 ] && ! grep -q " /mnt/cdrom " /proc/mounts 2>/dev/null; then
 fi
 
 if [ -n "$SQUASHFS_FILE" ] && [ -f "$SQUASHFS_FILE" ]; then
-  mount -t squashfs -o ro,loop "$SQUASHFS_FILE" /mnt/squash
+  DM_VERITY_STATE="disabled"
+  DM_VERITY_HASH=""
+  if [ -f /etc/shoal-verity-roothash ] && [ -x /sbin/veritysetup ] && [ -n "$VERITY_FILE" ]; then
+    DM_VERITY_HASH="$(cat /etc/shoal-verity-roothash | tr -d '[:space:]')"
+    if [ -n "$DM_VERITY_HASH" ]; then
+      mkdir -p /dev/mapper
+      if DM_DISABLE_UDEV=1 /sbin/veritysetup open "$SQUASHFS_FILE" shoal_root "$VERITY_FILE" "$DM_VERITY_HASH"; then
+        mount -t squashfs -o ro /dev/mapper/shoal_root /mnt/squash
+        DM_VERITY_STATE="active"
+      else
+        ERR_LINE="SHOAL|1|1|1970-01-01T00:00:00Z|ERROR|-|ERROR|dm-verity verification failed"
+        echo "$ERR_LINE"
+        [ -c /dev/ttyS0 ] && echo "$ERR_LINE" > /dev/ttyS0 2>/dev/null || true
+        [ -c /dev/ttyS1 ] && echo "$ERR_LINE" > /dev/ttyS1 2>/dev/null || true
+        while true; do sleep 60; done
+      fi
+    else
+      mount -t squashfs -o ro,loop "$SQUASHFS_FILE" /mnt/squash
+    fi
+  else
+    mount -t squashfs -o ro,loop "$SQUASHFS_FILE" /mnt/squash
+  fi
   mount -t tmpfs tmpfs /mnt/overlay
   mkdir -p /mnt/overlay/upper /mnt/overlay/work
   mount -t overlay overlay -o lowerdir=/mnt/squash,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /newroot
-  mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/mnt/cdrom /newroot/mnt/seed
+  mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/etc /newroot/mnt/cdrom /newroot/mnt/seed
+  printf 'dm_verity=%s\nroothash=%s\n' "$DM_VERITY_STATE" "$DM_VERITY_HASH" > /newroot/etc/shoal-verity.status 2>/dev/null || true
   mount --move /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || mount --bind /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || true
   mount --move /mnt/seed /newroot/mnt/seed 2>/dev/null || mount --bind /mnt/seed /newroot/mnt/seed 2>/dev/null || true
   ln -sfn /mnt/cdrom /newroot/cdrom 2>/dev/null || true
@@ -268,8 +328,11 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
+modprobe efivarfs 2>/dev/null || true
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
+[ -d /sys/kernel/security ] && mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 
-for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4; do
+for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 efivarfs; do
   modprobe "\$m" 2>/dev/null || true
 done
 sleep 2
@@ -307,9 +370,10 @@ fi
 
 (cd "$INITRD_ROOT" && find . | cpio -H newc -o --quiet | gzip -9 > "$WORK/initrd.gz")
 
-# 2. Build UEFI boot image (efiboot.img) via grub-mkstandalone + mtools (no loop mount).
+# 2. Build UEFI boot image (efiboot.img) using signed shim + signed GRUB (or optional customer-PK UKI).
 cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
 cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
+mkdir -p "$ISO_ROOT/boot/grub"
 
 CMDLINE="console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 quiet"
 
@@ -323,18 +387,61 @@ menuentry "Shoal Live Agent (${FLAVOR})" {
     initrd /boot/initrd.gz
 }
 EOF
+cp "$WORK/grub.cfg" "$ISO_ROOT/boot/grub/grub.cfg"
+mkdir -p "$ISO_ROOT/EFI/debian" "$ISO_ROOT/EFI/BOOT" "$ISO_ROOT/.disk"
+cp "$WORK/grub.cfg" "$ISO_ROOT/EFI/debian/grub.cfg"
+cp "$WORK/grub.cfg" "$ISO_ROOT/EFI/BOOT/grub.cfg"
+printf 'Shoal Live Agent (%s)\n' "$FLAVOR" > "$ISO_ROOT/.disk/info"
 
-grub-mkstandalone \
-  --format=x86_64-efi \
-  --output="$WORK/bootx64.efi" \
-  --locales="" \
-  --fonts="" \
-  "boot/grub/grub.cfg=$WORK/grub.cfg"
+SHIM_BIN=""
+for cand in /usr/lib/shim/shimx64.efi.signed /usr/lib/shim/shimx64.efi /usr/lib/shim/shimaa64.efi.signed; do
+  [[ -f "$cand" ]] && SHIM_BIN="$cand" && break
+done
+GRUB_SIGNED=""
+for cand in /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed /usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed; do
+  [[ -f "$cand" ]] && GRUB_SIGNED="$cand" && break
+done
+MM_BIN=""
+for cand in /usr/lib/shim/mmx64.efi /usr/lib/shim/mmaa64.efi; do
+  [[ -f "$cand" ]] && MM_BIN="$cand" && break
+done
 
-dd if=/dev/zero of="$WORK/efiboot.img" bs=1M count=8 status=none
+dd if=/dev/zero of="$WORK/efiboot.img" bs=1M count=16 status=none
 mkfs.vfat "$WORK/efiboot.img" >/dev/null
-mmd -i "$WORK/efiboot.img" ::/EFI ::/EFI/BOOT
-mcopy -i "$WORK/efiboot.img" "$WORK/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+mmd -i "$WORK/efiboot.img" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/.disk ::/boot ::/boot/grub
+mcopy -i "$WORK/efiboot.img" "$ISO_ROOT/.disk/info" ::/.disk/info
+mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
+
+if [[ -n "${SHOAL_LIVE_SIGN_KEY:-}" && -n "${SHOAL_LIVE_SIGN_CERT:-}" && -f "${SHOAL_LIVE_SIGN_KEY}" && -f "${SHOAL_LIVE_SIGN_CERT}" ]] && command -v sbsign >/dev/null 2>&1; then
+  grub-mkstandalone \
+    --format=x86_64-efi \
+    --output="$WORK/unsigned-bootx64.efi" \
+    --locales="" \
+    --fonts="" \
+    "boot/grub/grub.cfg=$WORK/grub.cfg"
+  sbsign --key "$SHOAL_LIVE_SIGN_KEY" --cert "$SHOAL_LIVE_SIGN_CERT" \
+    --output "$WORK/bootx64.efi" "$WORK/unsigned-bootx64.efi"
+  mcopy -i "$WORK/efiboot.img" "$WORK/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+  cp "$WORK/bootx64.efi" "$OUT_DIR/shoal-live.efi"
+  echo "Signed customer-PK UEFI image emitted: $OUT_DIR/shoal-live.efi"
+elif [[ -n "$SHIM_BIN" && -n "$GRUB_SIGNED" ]]; then
+  mcopy -i "$WORK/efiboot.img" "$SHIM_BIN" ::/EFI/BOOT/BOOTX64.EFI
+  mcopy -i "$WORK/efiboot.img" "$GRUB_SIGNED" ::/EFI/BOOT/grubx64.efi
+  if [[ -n "$MM_BIN" ]]; then
+    mcopy -i "$WORK/efiboot.img" "$MM_BIN" ::/EFI/BOOT/mmx64.efi
+  fi
+  mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/EFI/debian/grub.cfg
+  mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/EFI/BOOT/grub.cfg
+  echo "Using Microsoft-signed shim + signed GRUB UEFI Secure Boot chain"
+else
+  grub-mkstandalone \
+    --format=x86_64-efi \
+    --output="$WORK/bootx64.efi" \
+    --locales="" \
+    --fonts="" \
+    "boot/grub/grub.cfg=$WORK/grub.cfg"
+  mcopy -i "$WORK/efiboot.img" "$WORK/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+fi
 cp "$WORK/efiboot.img" "$ISO_ROOT/boot/efiboot.img"
 
 # 3. BIOS isolinux entry.
@@ -382,6 +489,11 @@ cp "$AGENT_BIN" "$LIVE_BUNDLE/shoal-agent"
 if [[ -f "$ISO_ROOT/live/filesystem.squashfs" ]]; then
   cp "$ISO_ROOT/live/filesystem.squashfs" "$LIVE_BUNDLE/filesystem.squashfs"
 fi
+if [[ -f "$ISO_ROOT/live/filesystem.squashfs.verity" ]]; then
+  cp "$ISO_ROOT/live/filesystem.squashfs.verity" "$LIVE_BUNDLE/filesystem.squashfs.verity"
+  chmod 0644 "$LIVE_BUNDLE/filesystem.squashfs.verity"
+fi
+cp "$WORK/grub.cfg" "$LIVE_BUNDLE/grub.cfg"
 tar -czf "$OUT_DIR/shoal-live-image-amd64.tar.gz" -C "$LIVE_BUNDLE" .
 
 (cd "$OUT_DIR" && sha256sum shoal-live-amd64.iso shoal-live-image-amd64.tar.gz > SHA256SUMS)

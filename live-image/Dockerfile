@@ -42,6 +42,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       smartmontools \
       ethtool \
       ipmitool \
+      cryptsetup-bin \
+      hdparm \
+      sg3-utils \
+      mokutil \
+      sbsigntool \
       busybox-static \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 
@@ -63,7 +68,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       isolinux \
       syslinux-common \
       grub-efi-amd64-bin \
+      grub-efi-amd64-signed \
+      shim-signed \
       grub-common \
+      cryptsetup-bin \
+      sbsigntool \
+      binutils \
       mtools \
       dosfstools \
     && rm -rf /var/lib/apt/lists/*

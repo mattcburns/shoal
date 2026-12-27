@@ -23,45 +23,64 @@ var (
 )
 
 var allowedPrimitives = map[string]bool{
-	"redfish.map":          true,
-	"redfish.request":      true,
-	"redfish.power":        true,
-	"redfish.wait-task":    true,
-	"blob.put":             true,
-	"blob.fetch":           true,
-	"blob.pull-oci":        true,
-	"blob.expose":          true,
-	"media.compose-iso":    true,
-	"media.insert":         true,
-	"media.eject":          true,
-	"console.read":         true,
-	"console.expect":       true,
-	"console.send":         true,
-	"console.screenshot":   true,
-	"guest.boot-live":      true,
-	"guest.exec":           true,
-	"guest.stream-image":   true,
-	"guest.put-file":       true,
-	"guest.get-file":       true,
-	"verify.bmc-hygiene":   true,
-	"verify.redfish":       true,
-	"verify.inband":        true,
-	"verify.boot-evidence": true,
-	"verify.all-oob":       true,
+	"redfish.map":                 true,
+	"redfish.request":             true,
+	"redfish.power":               true,
+	"redfish.wait-task":           true,
+	"redfish.secure-boot":         true,
+	"redfish.sanitize":            true,
+	"blob.put":                    true,
+	"blob.fetch":                  true,
+	"blob.pull-oci":               true,
+	"blob.expose":                 true,
+	"media.compose-iso":           true,
+	"media.insert":                true,
+	"media.eject":                 true,
+	"console.read":                true,
+	"console.expect":              true,
+	"console.send":                true,
+	"console.screenshot":          true,
+	"guest.boot-live":             true,
+	"guest.exec":                  true,
+	"guest.stream-image":          true,
+	"guest.put-file":              true,
+	"guest.get-file":              true,
+	"guest.sanitize":              true,
+	"attest.tpm":                  true,
+	"cc.configure":                true,
+	"cc.probe":                    true,
+	"cc.attest":                   true,
+	"verify.bmc-hygiene":          true,
+	"verify.redfish":              true,
+	"verify.inband":               true,
+	"verify.boot-evidence":        true,
+	"verify.all-oob":              true,
+	"verify.confidential-compute": true,
 }
 
 var disruptivePrimitives = map[string]bool{
-	"redfish.power":      true,
-	"media.insert":       true,
-	"console.send":       true,
-	"guest.boot-live":    true,
-	"guest.exec":         true,
-	"guest.stream-image": true,
-	"guest.put-file":     true,
+	"redfish.power":       true,
+	"redfish.secure-boot": true,
+	"redfish.sanitize":    true,
+	"media.insert":        true,
+	"console.send":        true,
+	"guest.boot-live":     true,
+	"guest.exec":          true,
+	"guest.stream-image":  true,
+	"guest.put-file":      true,
+	"guest.sanitize":      true,
+	"cc.configure":        true,
 }
 
 var destructivePrimitives = map[string]bool{
 	"guest.stream-image": true,
+	"guest.sanitize":     true,
+	"redfish.sanitize":   true,
+}
+
+var sanitizePrimitives = map[string]bool{
+	"guest.sanitize":   true,
+	"redfish.sanitize": true,
 }
 
 func ParseStrict(raw []byte) (Script, error) {
@@ -131,6 +150,7 @@ func Validate(pkg Package) []string {
 	hasHygiene := false
 	needsDisruptive := false
 	needsDestructive := false
+	needsSanitize := false
 
 	for idx, st := range s.Steps {
 		loc := fmt.Sprintf("steps[%d] (%s)", idx, st.ID)
@@ -144,6 +164,9 @@ func Validate(pkg Package) []string {
 		if strings.TrimSpace(st.Title) == "" {
 			errs = append(errs, fmt.Sprintf("%s: title is required", loc))
 		}
+		if st.When != "" {
+			errs = append(errs, checkTemplateRefs(loc, st.When, s.Params, definedVars, false)...)
+		}
 		if !allowedPrimitives[st.Primitive] {
 			errs = append(errs, fmt.Sprintf("%s: unknown primitive %q", loc, st.Primitive))
 		}
@@ -152,6 +175,9 @@ func Validate(pkg Package) []string {
 		}
 		if destructivePrimitives[st.Primitive] {
 			needsDestructive = true
+		}
+		if sanitizePrimitives[st.Primitive] {
+			needsSanitize = true
 		}
 		if st.Primitive == "verify.bmc-hygiene" || st.Primitive == "verify.all-oob" {
 			hasHygiene = true
@@ -175,6 +201,9 @@ func Validate(pkg Package) []string {
 	}
 	if needsDestructive && !s.Capabilities.AllowDestructive {
 		errs = append(errs, "script invokes destructive primitives (e.g. guest.stream-image) but capabilities.allow_destructive is false")
+	}
+	if needsSanitize && !s.Capabilities.AllowSanitize {
+		errs = append(errs, "script invokes sanitization primitives but capabilities.allow_sanitize is false")
 	}
 	if !hasHygiene {
 		errs = append(errs, "script must include a verify.bmc-hygiene or verify.all-oob step")

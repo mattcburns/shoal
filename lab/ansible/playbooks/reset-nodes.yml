@@ -64,6 +64,18 @@
     - name: Detect host OVMF UEFI and Secure Boot firmware paths
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../roles/libvirt_infra/tasks/detect_ovmf.yml"
 
+    - name: Ensure OVMF Secure Boot code image exists at manual path for uefi-secboot nodes
+      ansible.builtin.copy:
+        src: "{{ lab_ovmf_secboot_code }}"
+        dest: "{{ lab_libvirt_nvram_dir }}/{{ item.name }}_CODE.fd"
+        remote_src: true
+        force: false
+        mode: "0644"
+      when: item.firmware == 'uefi-secboot'
+      loop: "{{ nodes_to_reset }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.firmware }})"
+
     - name: Reset writable OVMF UEFI / SecureBoot NVRAM vars from clean template
       ansible.builtin.copy:
         src: >-

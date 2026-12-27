@@ -26,6 +26,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/agent/cc"
+	"github.com/mattcburns/shoal/internal/agent/tpm"
 )
 
 const MaxGuestChunkBase64Len = 36
@@ -73,6 +76,7 @@ type GuestRPCRequest struct {
 	Mode          uint32            `json:"mode,omitempty"`
 	MaxBytes      int64             `json:"max_bytes,omitempty"`
 	Checks        []InbandCheckSpec `json:"checks,omitempty"`
+	Payload       json.RawMessage   `json:"payload,omitempty"`
 	Timeout       string            `json:"timeout,omitempty"`
 }
 
@@ -89,6 +93,7 @@ type GuestRPCResponse struct {
 	DurationMS    int64               `json:"duration_ms"`
 	Hello         *GuestHello         `json:"hello,omitempty"`
 	CheckResults  []InbandCheckResult `json:"check_results,omitempty"`
+	Data          json.RawMessage     `json:"data,omitempty"`
 	Error         string              `json:"error,omitempty"`
 }
 
@@ -506,6 +511,18 @@ func (d *GuestDaemon) dispatchForTransport(ctx context.Context, req GuestRPCRequ
 		resp = d.getFile(rctx, req, int64(captureMax))
 	case "inband_check":
 		resp = d.runInbandChecks(rctx, req.Checks)
+	case "tpm_attest":
+		resp = d.runTPMAttest(req.Payload)
+	case "tpm_clear":
+		resp = d.runTPMClear()
+	case "sanitize":
+		resp = d.runSanitizeRPC(rctx, req.Payload)
+	case "cc_probe":
+		rep := cc.Probe(rctx)
+		raw, _ := json.Marshal(rep)
+		resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
+	case "cc_attest":
+		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "cc_attest evidence collection must be supplied via hardware TEE tool container or offline evidence bundle"}
 	default:
 		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "unknown method " + req.Method}
 	}
@@ -955,6 +972,46 @@ func evalSingleInbandCheck(ctx context.Context, c InbandCheckSpec) InbandCheckRe
 		}
 		return InbandCheckResult{Kind: kind, Target: label, Passed: false, Detail: "partition label not found"}
 
+	case "secure_boot_state":
+		efiDir := strings.TrimSpace(c.Path)
+		if efiDir == "" {
+			efiDir = "/sys/firmware/efi/efivars"
+		}
+		sbPath := filepath.Join(efiDir, "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+		smPath := filepath.Join(efiDir, "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+		sbRaw, sbErr := os.ReadFile(sbPath)
+		verityNote := ""
+		for _, vPath := range []string{"/etc/shoal-verity.status", "/run/shoal-verity.status"} {
+			if vb, vErr := os.ReadFile(vPath); vErr == nil {
+				verityNote = " " + strings.ReplaceAll(strings.TrimSpace(string(vb)), "\n", " ")
+				break
+			}
+		}
+		if sbErr != nil || len(sbRaw) < 5 {
+			want := strings.ToLower(strings.TrimSpace(c.Expect))
+			if want == "any" {
+				return InbandCheckResult{Kind: kind, Target: efiDir, Passed: true, Detail: "efivars unavailable (non-UEFI or missing var)" + verityNote}
+			}
+			return InbandCheckResult{Kind: kind, Target: efiDir, Passed: false, Detail: "SecureBoot efivar unavailable" + verityNote}
+		}
+		sbEnabled := sbRaw[4] == 1
+		setupMode := false
+		if smRaw, smErr := os.ReadFile(smPath); smErr == nil && len(smRaw) >= 5 {
+			setupMode = smRaw[4] == 1
+		}
+		state := "disabled"
+		if setupMode {
+			state = "setup_mode"
+		} else if sbEnabled {
+			state = "enabled"
+		}
+		want := strings.ToLower(strings.TrimSpace(c.Expect))
+		if want == "" {
+			want = "enabled"
+		}
+		passed := want == "any" || state == want
+		return InbandCheckResult{Kind: kind, Target: efiDir, Passed: passed, Detail: fmt.Sprintf("secure_boot=%s setup_mode=%v%s", state, setupMode, verityNote)}
+
 	case "cmd_zero":
 		if strings.TrimSpace(c.Command) == "" {
 			return InbandCheckResult{Kind: kind, Target: "", Passed: false, Detail: "command required"}
@@ -969,6 +1026,63 @@ func evalSingleInbandCheck(ctx context.Context, c InbandCheckSpec) InbandCheckRe
 	default:
 		return InbandCheckResult{Kind: kind, Target: c.Path, Passed: false, Detail: "unknown check kind " + kind}
 	}
+}
+
+func (d *GuestDaemon) runTPMAttest(payload json.RawMessage) GuestRPCResponse {
+	var req tpm.AttestRequest
+	if len(bytes.TrimSpace(payload)) > 0 {
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 2, Error: "invalid tpm_attest payload: " + err.Error()}
+		}
+	}
+	client, err := tpm.OpenDefault()
+	if err != nil {
+		return GuestRPCResponse{OK: false, ExitCode: 6, Error: err.Error()}
+	}
+	defer func() { _ = client.Close() }()
+	ev, err := client.CollectEvidence(req)
+	if err != nil {
+		return GuestRPCResponse{OK: false, ExitCode: 6, Error: err.Error()}
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+	}
+	return GuestRPCResponse{OK: true, ExitCode: 0, Data: raw}
+}
+
+func (d *GuestDaemon) runTPMClear() GuestRPCResponse {
+	if d.ReadOnlyDisks {
+		return GuestRPCResponse{OK: false, ExitCode: 3, Error: "blocked: read-only guard active"}
+	}
+	client, err := tpm.OpenDefault()
+	if err != nil {
+		return GuestRPCResponse{OK: false, ExitCode: 6, Error: err.Error()}
+	}
+	defer func() { _ = client.Close() }()
+	if err := client.Clear(); err != nil {
+		return GuestRPCResponse{OK: false, ExitCode: 6, Error: err.Error()}
+	}
+	return GuestRPCResponse{OK: true, ExitCode: 0, Stdout: "TPM2_Clear completed"}
+}
+
+func (d *GuestDaemon) runSanitizeRPC(ctx context.Context, payload json.RawMessage) GuestRPCResponse {
+	if d.ReadOnlyDisks {
+		return GuestRPCResponse{OK: false, ExitCode: 3, Error: "blocked: job lease lacks allow_destructive (read-only disk guard active)"}
+	}
+	var req SanitizeRequest
+	if len(bytes.TrimSpace(payload)) > 0 {
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 2, Error: "invalid sanitize payload: " + err.Error()}
+		}
+	}
+	sResp := runGuestSanitize(ctx, req)
+	raw, _ := json.Marshal(sResp)
+	code := 0
+	if !sResp.Passed {
+		code = 1
+	}
+	return GuestRPCResponse{OK: sResp.Passed, ExitCode: code, Data: raw, Error: sResp.Error}
 }
 
 func (d *GuestDaemon) collectHello() GuestHello {

@@ -542,6 +542,16 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 		if st, err := os.Stat(squashP); err == nil && !st.IsDir() {
 			_ = putFile(composeTreeFile{relPath: "live/filesystem.squashfs", diskPath: squashP, size: st.Size()})
 		}
+		verityP := filepath.Join(dir, "filesystem.squashfs.verity")
+		if st, err := os.Stat(verityP); err == nil && !st.IsDir() {
+			_ = putFile(composeTreeFile{relPath: "live/filesystem.squashfs.verity", diskPath: verityP, size: st.Size()})
+		}
+		grubCfgP := filepath.Join(dir, "grub.cfg")
+		if st, err := os.Stat(grubCfgP); err == nil && !st.IsDir() {
+			_ = putFile(composeTreeFile{relPath: "boot/grub/grub.cfg", diskPath: grubCfgP, size: st.Size()})
+			_ = putFile(composeTreeFile{relPath: "EFI/debian/grub.cfg", diskPath: grubCfgP, size: st.Size()})
+			_ = putFile(composeTreeFile{relPath: "EFI/BOOT/grub.cfg", diskPath: grubCfgP, size: st.Size()})
+		}
 	}
 
 	if opts.BaseISO != nil {

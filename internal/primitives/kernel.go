@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/audit"
 	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/directory"
@@ -32,9 +33,13 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/security"
 	"github.com/mattcburns/shoal/internal/common/seediso"
 	"github.com/mattcburns/shoal/internal/observe/sol"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
+	"github.com/mattcburns/shoal/internal/primitives/sanitize"
+	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
 type ImagePuller interface {
@@ -81,6 +86,12 @@ type KernelOptions struct {
 	DefaultBMCUsername    string
 	DefaultBMCPassword    string
 	Tracer                *observability.Tracer
+	ReceiptSigner         *security.ReceiptSigner
+	TrustBundles          *trustbundle.Store
+	AttestStore           *attest.Store
+	AttestVerifier        *attest.Verifier
+	SanitizeStore         *sanitize.Store
+	AuditStore            audit.Store
 }
 
 type OverlaySpec struct {
@@ -147,6 +158,12 @@ type Kernel struct {
 	defBMCUser               string
 	defBMCPass               string
 	tracer                   *observability.Tracer
+	receiptSigner            *security.ReceiptSigner
+	trustBundles             *trustbundle.Store
+	attestStore              *attest.Store
+	attestVerifier           *attest.Verifier
+	sanitizeStore            *sanitize.Store
+	auditStore               audit.Store
 
 	mu              sync.Mutex
 	draining        bool
@@ -209,6 +226,26 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if tracer == nil {
 		tracer = observability.NewTracer("", observability.DefaultRingSize, "", log)
 	}
+	signer := opts.ReceiptSigner
+	if signer == nil {
+		signer = security.NewDisabledSigner()
+	}
+	tbStore := opts.TrustBundles
+	if tbStore == nil {
+		tbStore, _ = trustbundle.NewStore("")
+	}
+	attStore := opts.AttestStore
+	if attStore == nil {
+		attStore, _ = attest.NewStore("", "")
+	}
+	attVer := opts.AttestVerifier
+	if attVer == nil {
+		attVer = attest.NewVerifier(attest.VerifierOptions{})
+	}
+	sanStore := opts.SanitizeStore
+	if sanStore == nil {
+		sanStore, _ = sanitize.NewStore("")
+	}
 
 	k := &Kernel{
 		log:                      log,
@@ -245,6 +282,12 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		defBMCUser:               opts.DefaultBMCUsername,
 		defBMCPass:               opts.DefaultBMCPassword,
 		tracer:                   tracer,
+		receiptSigner:            signer,
+		trustBundles:             tbStore,
+		attestStore:              attStore,
+		attestVerifier:           attVer,
+		sanitizeStore:            sanStore,
+		auditStore:               opts.AuditStore,
 		jobs:                     make(map[string]*AgentJob),
 		deviceLeases:             make(map[string]string),
 		solSessions:              make(map[string]*jobSOLSession),
@@ -277,6 +320,14 @@ func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
 func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
 
 func (k *Kernel) VendorProfiles() *profiles.Registry { return k.vendorProfiles }
+
+func (k *Kernel) ReceiptSigner() *security.ReceiptSigner { return k.receiptSigner }
+
+func (k *Kernel) TrustBundles() *trustbundle.Store { return k.trustBundles }
+
+func (k *Kernel) AttestStore() *attest.Store { return k.attestStore }
+
+func (k *Kernel) SanitizeStore() *sanitize.Store { return k.sanitizeStore }
 
 func (k *Kernel) Tracer() *observability.Tracer { return k.tracer }
 
@@ -637,6 +688,9 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		if in.AllowCredentialMutation {
 			reqCaps = append(reqCaps, auth.CapBMCAuthMutation)
 		}
+		if in.AllowSanitize {
+			reqCaps = append(reqCaps, auth.CapSanitize)
+		}
 		if allowed, reason := p.AllowsCapabilities(devLabels, reqCaps); !allowed {
 			return StartJobResult{}, fmt.Errorf("%w: %s", ErrPolicyBlocked, reason)
 		}
@@ -701,6 +755,8 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		AllowDisruptive:         in.AllowDisruptive,
 		AllowDestructive:        in.AllowDestructive,
 		AllowCredentialMutation: in.AllowCredentialMutation,
+		AllowSanitize:           in.AllowSanitize,
+		RequireAttestation:      in.RequireAttestation,
 		MaintenanceOverride:     in.MaintenanceOverride,
 		CreatedBy:               createdBy,
 		IdempotencyKey:          idemKey,
@@ -1474,8 +1530,12 @@ func (k *Kernel) clearFlashLockIfMatch(ctx context.Context, jobID, devID, taskUR
 
 func (k *Kernel) BlobPut(ctx context.Context, jobID, filename string, data []byte, secret bool) (blobstore.Meta, error) {
 	if jobID != "" {
-		if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+		j, err := k.getActiveOrPausedJob(jobID)
+		if err != nil {
 			return blobstore.Meta{}, err
+		}
+		if (secret || bytes.Contains(data, []byte("{{secret:"))) && j.RequireAttestation && !j.Attested {
+			return blobstore.Meta{}, fmt.Errorf("%w: job requires attestation before storing secret blobs", ErrPolicyBlocked)
 		}
 	}
 	tmplSecrets := map[string]string{}

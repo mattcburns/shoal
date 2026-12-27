@@ -1,6 +1,6 @@
 # Design: Confidential Computing, Secure Boot, TPM 2.0 Attestation & NIST SP 800-88 Sanitization
 
-**Status:** Planned (Phase 5 — After Phase 4)  
+**Status:** Implemented (Phase 5)  
 **Related:** [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [../live-image.md](../live-image.md)  
 **Scope:** End-to-end platform security and confidential computing in Shoal using zero new `go.mod` dependencies:
 1. Native Secure Boot for both `shoal-live` (with `dm-verity`) and installed server OSes.

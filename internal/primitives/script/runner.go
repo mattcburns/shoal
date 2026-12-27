@@ -60,6 +60,8 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		AllowDisruptive:         pkg.Script.Capabilities.AllowDisruptive,
 		AllowDestructive:        pkg.Script.Capabilities.AllowDestructive,
 		AllowCredentialMutation: pkg.Script.Capabilities.AllowCredentialMutation,
+		AllowSanitize:           pkg.Script.Capabilities.AllowSanitize,
+		RequireAttestation:      pkg.Script.Capabilities.RequireAttestation,
 		MaintenanceOverride:     req.MaintenanceOverride,
 		IdempotencyKey:          req.IdempotencyKey,
 	})
@@ -90,6 +92,25 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	stepsRun := 0
 
 	for _, st := range pkg.Script.Steps {
+		if st.When != "" {
+			condVal, cErr := r.interpolate(ctx, st.When, params, vars)
+			if cErr != nil {
+				return RunResult{JobID: jobID, ScriptID: pkg.Script.ID, Version: pkg.Script.Version, Status: "failed", FailedStep: st.ID, Error: cErr.Error(), StepsRun: stepsRun}, cErr
+			}
+			if !evalWhen(condVal) {
+				_, _ = r.Kernel.CheckpointTask(ctx, jobID, st.ID, "skipped", "when="+condVal)
+				continue
+			}
+		}
+		if st.RequireAttestation {
+			j, jErr := r.Kernel.GetJob(jobID)
+			if jErr != nil || !j.Attested {
+				stepErr := fmt.Errorf("%w: step %q requires passing attestation", primitives.ErrPolicyBlocked, st.ID)
+				_, _ = r.Kernel.CheckpointTask(ctx, jobID, st.ID, "failed", stepErr.Error())
+				_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, stepErr.Error())
+				return RunResult{JobID: jobID, ScriptID: pkg.Script.ID, Version: pkg.Script.Version, Status: "failed", FailedStep: st.ID, Error: stepErr.Error(), StepsRun: stepsRun}, stepErr
+			}
+		}
 		_, _ = r.Kernel.CheckpointTask(ctx, jobID, st.ID, "in_progress", "")
 		out, stepErr := r.execStep(ctx, jobID, req.SerialTarget, pkg, st, params, vars)
 		if stepErr != nil {
@@ -252,6 +273,144 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			return nil, err
 		}
 		return toMap(map[string]any{"response": resp}), nil
+
+	case "redfish.secure-boot":
+		action, _ := strField("action")
+		rkType, _ := strField("reset_keys_type")
+		db, _ := strField("database")
+		certPEM, _ := strField("cert_pem")
+		certID, _ := strField("cert_id")
+		res, err := r.Kernel.RedfishSecureBoot(ctx, jobID, primitives.RedfishSecureBootRequest{
+			Action:        action,
+			ResetKeysType: rkType,
+			Database:      db,
+			CertPEM:       certPEM,
+			CertID:        certID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "attest.tpm":
+		polID, _ := strField("policy_id")
+		tbID, _ := strField("trust_bundle_id")
+		bank, _ := strField("pcr_bank")
+		rec, seq, err := r.Kernel.AttestTPM(ctx, jobID, primitives.AttestTPMRequest{
+			PolicyID:      polID,
+			TrustBundleID: tbID,
+			PCRBank:       bank,
+			SerialTarget:  serialTarget,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), nil
+
+	case "guest.sanitize":
+		level, _ := strField("level")
+		method, _ := strField("method")
+		psidBlob, _ := strField("psid_secret_blob")
+		incPlat := boolField("include_platform", true)
+		if raw, ok := st.With["include_platform"].(string); ok {
+			if v, e := interp(raw); e == nil {
+				incPlat = evalWhen(v)
+			}
+		}
+		sampleCount := 0
+		switch v := st.With["sample_count"].(type) {
+		case float64:
+			sampleCount = int(v)
+		case int:
+			sampleCount = v
+		case string:
+			if s, e := interp(v); e == nil {
+				if n, pe := strconv.Atoi(strings.TrimSpace(s)); pe == nil {
+					sampleCount = n
+				}
+			}
+		}
+		var targets []string
+		if rawT, ok := st.With["targets"].([]any); ok {
+			for _, it := range rawT {
+				if s, ok := it.(string); ok {
+					if v, e := interp(s); e == nil && v != "" {
+						targets = append(targets, v)
+					}
+				}
+			}
+		}
+		res, err := r.Kernel.GuestSanitize(ctx, jobID, primitives.GuestSanitizeRequest{
+			Targets:         targets,
+			Level:           level,
+			Method:          method,
+			PSIDSecretBlob:  psidBlob,
+			IncludePlatform: incPlat,
+			SampleCount:     sampleCount,
+			SerialTarget:    serialTarget,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "redfish.sanitize":
+		level, _ := strField("level")
+		incPlat := boolField("include_platform", false)
+		res, err := r.Kernel.RedfishSanitize(ctx, jobID, primitives.RedfishSanitizeRequest{
+			Level:           level,
+			IncludePlatform: incPlat,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "cc.configure":
+		tech, _ := strField("technology")
+		reboot := boolField("reboot", false)
+		attrs, _ := st.With["attributes"].(map[string]any)
+		res, err := r.Kernel.CCConfigure(ctx, jobID, primitives.CCConfigureRequest{
+			Technology: tech,
+			Attributes: attrs,
+			Reboot:     reboot,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "cc.probe":
+		rep, seq, err := r.Kernel.CCProbe(ctx, jobID, serialTarget)
+		if err != nil {
+			return nil, err
+		}
+		return toMap(map[string]any{"report": rep, "latest_seq": seq}), nil
+
+	case "cc.attest":
+		tbID, _ := strField("trust_bundle_id")
+		rec, seq, err := r.Kernel.CCAttest(ctx, jobID, primitives.CCAttestRequest{
+			TrustBundleID: tbID,
+			SerialTarget:  serialTarget,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), nil
+
+	case "verify.confidential-compute":
+		polID, _ := strField("policy_id")
+		tbID, _ := strField("trust_bundle_id")
+		reqSB := boolField("require_secure_boot", false)
+		res, err := r.Kernel.VerifyConfidentialCompute(ctx, jobID, primitives.VerifyConfidentialComputeRequest{
+			PolicyID:          polID,
+			TrustBundleID:     tbID,
+			RequireSecureBoot: reqSB,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
 
 	case "redfish.wait-task":
 		uri, err := strField("task_uri")
@@ -810,6 +969,25 @@ func extractDotPath(m map[string]any, expr string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprint(cur), true
+}
+
+func evalWhen(expr string) bool {
+	s := strings.TrimSpace(expr)
+	if s == "" {
+		return true
+	}
+	if lhs, rhs, ok := strings.Cut(s, "=="); ok {
+		return strings.EqualFold(strings.Trim(strings.TrimSpace(lhs), `"'`), strings.Trim(strings.TrimSpace(rhs), `"'`))
+	}
+	if lhs, rhs, ok := strings.Cut(s, "!="); ok {
+		return !strings.EqualFold(strings.Trim(strings.TrimSpace(lhs), `"'`), strings.Trim(strings.TrimSpace(rhs), `"'`))
+	}
+	switch strings.ToLower(s) {
+	case "false", "0", "no", "off", "null", "nil":
+		return false
+	default:
+		return true
+	}
 }
 
 func copyStringMap(in map[string]string) map[string]string {

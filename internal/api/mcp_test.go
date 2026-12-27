@@ -225,8 +225,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 18 {
-		t.Fatalf("expected 18 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 22 {
+		t.Fatalf("expected 22 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 

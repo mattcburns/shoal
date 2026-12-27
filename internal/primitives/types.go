@@ -32,10 +32,11 @@ const (
 )
 
 const (
-	SchemeOOBBMCHygiene  = "oob.bmc_hygiene"
-	SchemeOOBRedfish     = "oob.redfish"
-	SchemeOOBSOL         = "oob.sol"
-	SchemeOOBInbandGuest = "oob.inband_guest"
+	SchemeOOBBMCHygiene          = "oob.bmc_hygiene"
+	SchemeOOBRedfish             = "oob.redfish"
+	SchemeOOBSOL                 = "oob.sol"
+	SchemeOOBInbandGuest         = "oob.inband_guest"
+	SchemeOOBConfidentialCompute = "oob.confidential_compute"
 
 	SchemeNetTCPProbe  = "net.tcp_probe"
 	SchemeNetSSHBanner = "net.ssh_banner"
@@ -132,6 +133,11 @@ type AgentJob struct {
 	AllowDisruptive         bool                    `json:"allow_disruptive"`
 	AllowDestructive        bool                    `json:"allow_destructive"`
 	AllowCredentialMutation bool                    `json:"allow_credential_mutation"`
+	AllowSanitize           bool                    `json:"allow_sanitize,omitempty"`
+	RequireAttestation      bool                    `json:"require_attestation,omitempty"`
+	Attested                bool                    `json:"attested,omitempty"`
+	AttestationReceiptID    string                  `json:"attestation_receipt_id,omitempty"`
+	AttestationPolicyID     string                  `json:"attestation_policy_id,omitempty"`
 	MaintenanceOverride     bool                    `json:"maintenance_override,omitempty"`
 	CreatedBy               string                  `json:"created_by,omitempty"`
 	IdempotencyKey          string                  `json:"idempotency_key,omitempty"`
@@ -166,6 +172,8 @@ type StartJobInput struct {
 	AllowDisruptive         bool             `json:"allow_disruptive"`
 	AllowDestructive        bool             `json:"allow_destructive"`
 	AllowCredentialMutation bool             `json:"allow_credential_mutation"`
+	AllowSanitize           bool             `json:"allow_sanitize,omitempty"`
+	RequireAttestation      bool             `json:"require_attestation,omitempty"`
 	MaintenanceOverride     bool             `json:"maintenance_override,omitempty"`
 	IdempotencyKey          string           `json:"idempotency_key,omitempty"`
 }

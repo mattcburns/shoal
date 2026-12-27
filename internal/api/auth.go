@@ -131,6 +131,26 @@ func requiredPermission(method, path string) string {
 		return auth.PermAuthManage
 	case strings.HasPrefix(path, "/v1/audit"):
 		return auth.PermAuditRead
+	case path == "/v1/security/signing-key":
+		return auth.PermDeviceRead
+	case strings.HasPrefix(path, "/v1/attest/policies"):
+		if method == http.MethodGet {
+			return auth.PermSecurityAttest
+		}
+		return auth.PermSecurityTrustWrite
+	case strings.HasPrefix(path, "/v1/attest/receipts"):
+		return auth.PermSecurityAttest
+	case strings.HasPrefix(path, "/v1/sanitization/certificates"):
+		return auth.PermSecuritySanitize
+	case strings.HasPrefix(path, "/v1/agent/trust-bundles"):
+		if method == http.MethodGet || strings.HasSuffix(path, "/verify") {
+			return auth.PermSecurityAttest
+		}
+		return auth.PermSecurityTrustWrite
+	case strings.HasSuffix(path, "/guest/sanitize") || strings.HasSuffix(path, "/redfish/sanitize"):
+		return auth.PermSecuritySanitize
+	case strings.HasSuffix(path, "/attest/tpm") || strings.HasSuffix(path, "/cc/probe") || strings.HasSuffix(path, "/cc/attest") || strings.HasSuffix(path, "/verify/confidential-compute"):
+		return auth.PermSecurityAttest
 	case path == "/v1/admin/drain":
 		return auth.PermAdminDrain
 	case path == "/v1/guide" || strings.HasPrefix(path, "/v1/primitives"):

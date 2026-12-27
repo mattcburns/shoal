@@ -16,14 +16,16 @@
 #   6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, append-only audit log, and anonymous-mode restoration
 #   7. Phase 4 `dual` guest transport (SOL + HTTPS side-channel), `blob:<id>` streaming, >128 KiB RPC stdout,
 #      transparent SOL fallback on HTTPS disconnect, and BYO-iPXE `/v1/boot/*` endpoints
+#   8. Phase 5 Secure Boot + `dm-verity` `shoal-live` boot, `swtpm` TPM 2.0 attestation, CC probe,
+#      offline HW trust bundle + MCP resources, and NIST SP 800-88 sanitization certificate
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 
-- name: Reset shoal-uefi-1 to factory-blank before smoke testing
+- name: Reset shoal-uefi-1 and shoal-secboot-1 to factory-blank before smoke testing
   ansible.builtin.import_playbook: reset-nodes.yml
   vars:
-    target_nodes: shoal-uefi-1
+    target_nodes: shoal-uefi-1,shoal-secboot-1
 
 - name: Run Shoal unit, Redfish integration, and live Primitives Kernel KVM E2E smoke tests
   hosts: all
@@ -482,3 +484,131 @@
     - name: Print Layer 7 dual transport smoke summary
       ansible.builtin.debug:
         var: layer7_result.stdout_lines
+
+    - name: Layer 8 — Phase 5 Secure Boot, dm-verity, TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          export SHOAL_API_URL="http://{{ lab_shoal_http_addr }}"
+          SEC_NODE="shoal-secboot-1"
+          SEC_SERIAL_PORT="4403"
+
+          # 1. Verify receipt signing disabled warning
+          shoal security signing-key | jq -e '
+            .enabled == false and
+            ((.warnings // []) | any(contains("receipt_signing_disabled")))
+          ' >/dev/null
+
+          # 2. Create & verify an offline HW trust bundle + check MCP resource
+          TB_JSON="$(mktemp /tmp/shoal-tb-XXXXXX.json)"
+          cat > "$TB_JSON" <<'TBEOF'
+          {
+            "id": "smoke-tb",
+            "version": "1.0.0",
+            "description": "Layer 8 smoke test trust bundle",
+            "files": [
+              {
+                "category": "amd_sev",
+                "path": "amd_sev/min_tcb.json",
+                "content": "{\"boot_loader\":1,\"tee\":0,\"snp\":1,\"microcode\":1}"
+              }
+            ]
+          }
+          TBEOF
+          shoal trust-bundle put -id smoke-tb -file "$TB_JSON" | jq -e '.id == "smoke-tb"' >/dev/null
+          shoal trust-bundle verify -id smoke-tb | jq -e '.valid == true and .json_count == 1' >/dev/null
+          rm -f "$TB_JSON"
+
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"shoal://trust-bundles/smoke-tb"}}' \
+            | jq -e '.result.contents[0].uri == "shoal://trust-bundles/smoke-tb"' >/dev/null
+
+          # 3. Create an enforcing Secure Boot + TPM 2.0 attestation policy
+          POL_JSON="$(mktemp /tmp/shoal-pol-XXXXXX.json)"
+          cat > "$POL_JSON" <<'POLEOF'
+          {
+            "id": "smoke-tpm-policy",
+            "description": "Layer 8 enforcing Secure Boot + swtpm measured-boot policy",
+            "pcr_bank": "sha256",
+            "require_secure_boot": true,
+            "require_ek_cert": false
+          }
+          POLEOF
+          shoal attest policy put -id smoke-tpm-policy -file "$POL_JSON" | jq -e '.id == "smoke-tpm-policy"' >/dev/null
+          rm -f "$POL_JSON"
+
+          # 4. Boot shoal-secboot-1 (enforcing OVMF Secure Boot + swtpm TPM 2.0) into shoal-live
+          START_JSON="$(shoal job start \
+            -device "$SEC_NODE" \
+            -system-id "$SEC_NODE" \
+            -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -serial-target "{{ lab_serial_bind_ip }}:${SEC_SERIAL_PORT}" \
+            -intent "Phase 5 Secure Boot, TPM 2.0, CC, and NIST SP 800-88 smoke test" \
+            -allow-disruptive \
+            -allow-destructive \
+            -allow-sanitize)"
+          JOB_ID="$(echo "$START_JSON" | jq -r '.job.job_id')"
+          trap 'shoal job cancel -job "$JOB_ID" -reason "layer8 cleanup" >/dev/null 2>&1 || true; shoal attest policy delete -id smoke-tpm-policy >/dev/null 2>&1 || true; shoal trust-bundle delete -id smoke-tb >/dev/null 2>&1 || true' EXIT
+
+          shoal guest boot-live -job "$JOB_ID" -timeout 3m | jq -e '.hello.os == "linux"' >/dev/null
+
+          # 5. Verify Redfish SecureBoot, dm-verity status, and enforcing secure_boot_state in-band check
+          shoal redfish secure-boot -job "$JOB_ID" -action status | jq -e '
+            (.secure_boot_enable == true) or (.current_boot == "Enabled")
+          ' >/dev/null
+          VERITY_OUT="$(shoal guest exec -job "$JOB_ID" -- cat /etc/shoal-verity.status)"
+          echo "$VERITY_OUT" | jq -e '.response.ok == true and (.response.stdout | contains("dm_verity=active"))' >/dev/null
+          shoal verify inband -job "$JOB_ID" -check secure_boot_state:enabled | jq -e '
+            .assertion.passed == true and
+            (.assertion.details.checks[0].detail | contains("dm_verity=active"))
+          ' >/dev/null
+
+          # 6. Live TPM 2.0 measured-boot attestation against swtpm /dev/tpmrm0 (with TCG event-log replay)
+          ATT_JSON="$(shoal attest tpm -job "$JOB_ID" -policy smoke-tpm-policy -trust-bundle smoke-tb -pcr-bank sha256)"
+          echo "$ATT_JSON" | jq -e '
+            .receipt.passed == true and
+            .receipt.secure_boot_verified == true and
+            .receipt.event_log_replayed == true and
+            (.receipt.event_log_count // 0) > 0 and
+            (.receipt.pcrs | length) > 0 and
+            ((.receipt.warnings // []) | any(contains("receipt_signing_disabled")))
+          ' >/dev/null
+          RCPT_ID="$(echo "$ATT_JSON" | jq -r '.receipt.receipt_id')"
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://attest/receipts/${RCPT_ID}\"}}" \
+            | jq -e '.result.contents[0].text | fromjson | .passed == true' >/dev/null
+
+          # 7. Live CC probe
+          shoal cc probe -job "$JOB_ID" | jq -e '.report.host_summary | length > 0' >/dev/null
+
+          # 8. Live NIST SP 800-88 clear sanitization + platform TPM clear + Certificate of Sanitization
+          SAN_JSON="$(shoal sanitize run -job "$JOB_ID" -level clear -include-platform -sample-count 4)"
+          echo "$SAN_JSON" | jq -e '
+            .certificate.passed == true and
+            (.certificate.media | length) > 0 and
+            .certificate.media[0].samples_checked > 0 and
+            .certificate.media[0].non_zero_samples == 0 and
+            ((.certificate.warnings // []) | any(contains("receipt_signing_disabled")))
+          ' >/dev/null
+          CERT_ID="$(echo "$SAN_JSON" | jq -r '.certificate.cert_id')"
+          shoal sanitize cert get -id "$CERT_ID" -format markdown | grep -q "Certificate of Sanitization"
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://sanitization/${CERT_ID}\"}}" \
+            | jq -e '.result.contents[0].text | fromjson | .passed == true' >/dev/null
+
+          shoal media eject -job "$JOB_ID" >/dev/null
+          shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null
+          shoal job complete -job "$JOB_ID" -summary "Phase 5 security smoke test passed" | jq -e '.state == "completed"' >/dev/null
+
+          shoal attest policy delete -id smoke-tpm-policy >/dev/null
+          shoal trust-bundle delete -id smoke-tb >/dev/null
+          trap - EXIT
+          echo "Layer 8 Secure Boot, dm-verity, swtpm TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization passed"
+      register: layer8_result
+      changed_when: false
+
+    - name: Print Layer 8 Phase 5 smoke summary
+      ansible.builtin.debug:
+        var: layer8_result.stdout_lines

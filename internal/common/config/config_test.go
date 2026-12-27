@@ -118,3 +118,33 @@ func TestLoadGuestTransportConfig(t *testing.T) {
 		t.Fatal("expected error for zero SHOAL_GUEST_RPC_MAX_BYTES")
 	}
 }
+
+func TestLoadPhase5SecurityConfig(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("SHOAL_DATA_DIR", dataDir)
+	t.Setenv("SHOAL_RECEIPT_SIGNING_KEY_FILE", "/etc/shoal/signing.key")
+	t.Setenv("SHOAL_ATTEST_VERIFIER_URL", "https://verifier.example.com/v1/verify")
+	t.Setenv("SHOAL_ATTEST_VERIFIER_CMD", "/usr/local/bin/verify-attest")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ReceiptSigningKeyFile != "/etc/shoal/signing.key" {
+		t.Fatalf("ReceiptSigningKeyFile=%q", c.ReceiptSigningKeyFile)
+	}
+	if c.TrustBundlesDir != filepath.Join(dataDir, "trust-bundles") {
+		t.Fatalf("TrustBundlesDir=%q", c.TrustBundlesDir)
+	}
+	if c.AttestPoliciesDir != filepath.Join(dataDir, "attest-policies") {
+		t.Fatalf("AttestPoliciesDir=%q", c.AttestPoliciesDir)
+	}
+	if c.SanitizationDir != filepath.Join(dataDir, "sanitization") {
+		t.Fatalf("SanitizationDir=%q", c.SanitizationDir)
+	}
+	if c.AttestVerifierURL != "https://verifier.example.com/v1/verify" {
+		t.Fatalf("AttestVerifierURL=%q", c.AttestVerifierURL)
+	}
+	if c.AttestVerifierCmd != "/usr/local/bin/verify-attest" {
+		t.Fatalf("AttestVerifierCmd=%q", c.AttestVerifierCmd)
+	}
+}

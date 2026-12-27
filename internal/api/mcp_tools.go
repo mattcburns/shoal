@@ -20,6 +20,8 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
+	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
@@ -237,6 +239,60 @@ func mcpToolCatalog() []mcpToolSpec {
 				"params":        objProp("Additional verifier params for kind=boot_evidence"),
 			}, []string{"job_id", "kind"}),
 		},
+		{
+			Name:        "secure_boot",
+			Description: "Manage UEFI Secure Boot over Redfish (status|enable|disable|reset-keys|enroll-key|delete-key).",
+			InputSchema: objSchema(map[string]any{
+				"job_id":          strProp("Active job ID"),
+				"action":          strProp("status | enable | disable | reset-keys | enroll-key | delete-key"),
+				"reset_keys_type": strProp("ResetKeysType for reset-keys"),
+				"database":        strProp("PK | KEK | db | dbx"),
+				"cert_pem":        strProp("PEM certificate for enroll-key"),
+				"cert_id":         strProp("Certificate ID for delete-key"),
+			}, []string{"job_id", "action"}),
+		},
+		{
+			Name:        "attest_verify",
+			Description: "Run TPM 2.0 or composite confidential-computing attestation and manage attestation policies and receipts.",
+			InputSchema: objSchema(map[string]any{
+				"action":              strProp("attest_tpm | verify_cc | list_policies | get_policy | put_policy | delete_policy | list_receipts | get_receipt"),
+				"job_id":              strProp("Active job ID (for attest_tpm / verify_cc)"),
+				"policy_id":           strProp("Attestation policy ID"),
+				"receipt_id":          strProp("Attestation receipt ID"),
+				"trust_bundle_id":     strProp("Optional HW trust bundle ID"),
+				"pcr_bank":            strProp("sha256 | sha384"),
+				"device_id":           strProp("Optional device filter for list_receipts"),
+				"require_secure_boot": boolProp("Require Secure Boot for verify_cc"),
+				"policy":              objProp("Policy JSON object for put_policy"),
+			}, []string{"action"}),
+		},
+		{
+			Name:        "sanitize",
+			Description: "Run NIST SP 800-88 Clear/Purge sanitization (in-band or Redfish) and query Certificates of Sanitization.",
+			InputSchema: objSchema(map[string]any{
+				"action":           strProp("guest | redfish | list_certs | get_cert"),
+				"job_id":           strProp("Active job ID (for guest / redfish)"),
+				"cert_id":          strProp("Certificate ID (for get_cert)"),
+				"device_id":        strProp("Optional device filter for list_certs"),
+				"level":            strProp("clear | purge"),
+				"method":           strProp("Optional explicit purge method"),
+				"include_platform": boolProp("Also clear TPM 2.0 and platform state"),
+				"format":           strProp("json | markdown (for get_cert)"),
+			}, []string{"action"}),
+		},
+		{
+			Name:        "cc_manage",
+			Description: "Configure BIOS for confidential computing, probe SEV-SNP/TDX/TDISP/NVIDIA CC readiness, attest CC evidence, and inspect HW trust bundles.",
+			InputSchema: objSchema(map[string]any{
+				"action":          strProp("configure | probe | attest | trust_bundle_list | trust_bundle_get | trust_bundle_verify"),
+				"job_id":          strProp("Active job ID (for configure / probe / attest)"),
+				"technology":      strProp("amd-sev-snp | intel-tdx | pcie-tdisp | nvidia-cc"),
+				"attributes":      objProp("Optional BIOS attribute overrides for configure"),
+				"reboot":          boolProp("Reboot host after configure"),
+				"trust_bundle_id": strProp("HW trust bundle ID"),
+				"evidence":        objProp("Optional CC evidence bundle for attest"),
+			}, []string{"action"}),
+		},
 	}
 }
 
@@ -309,6 +365,12 @@ func mcpToolPermission(name string) string {
 		return auth.PermJobRead
 	case "events_wait":
 		return auth.PermEventRead
+	case "attest_verify":
+		return auth.PermSecurityAttest
+	case "sanitize":
+		return auth.PermSecuritySanitize
+	case "cc_manage":
+		return auth.PermSecurityAttest
 	default:
 		return auth.PermJobManage
 	}
@@ -361,6 +423,14 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpGuestRPC(ctx, rawArgs)
 	case "verify":
 		res, err = s.mcpVerify(ctx, rawArgs)
+	case "secure_boot":
+		res, err = s.mcpSecureBoot(ctx, rawArgs)
+	case "attest_verify":
+		res, err = s.mcpAttestVerify(ctx, rawArgs)
+	case "sanitize":
+		res, err = s.mcpSanitize(ctx, rawArgs)
+	case "cc_manage":
+		res, err = s.mcpCCManage(ctx, rawArgs)
 	default:
 		return nil, false, nil
 	}
@@ -903,4 +973,196 @@ func (s *Server) mcpVerify(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	return map[string]any{"assertion": a, "latest_seq": s.primitives.Events().LatestSeq()}, nil
+}
+
+func (s *Server) mcpSecureBoot(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		JobID         string `json:"job_id"`
+		Action        string `json:"action"`
+		ResetKeysType string `json:"reset_keys_type"`
+		Database      string `json:"database"`
+		CertPEM       string `json:"cert_pem"`
+		CertID        string `json:"cert_id"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	return s.primitives.RedfishSecureBoot(ctx, args.JobID, primitives.RedfishSecureBootRequest{
+		Action:        args.Action,
+		ResetKeysType: args.ResetKeysType,
+		Database:      args.Database,
+		CertPEM:       args.CertPEM,
+		CertID:        args.CertID,
+	})
+}
+
+func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action            string          `json:"action"`
+		JobID             string          `json:"job_id"`
+		PolicyID          string          `json:"policy_id"`
+		ReceiptID         string          `json:"receipt_id"`
+		TrustBundleID     string          `json:"trust_bundle_id"`
+		PCRBank           string          `json:"pcr_bank"`
+		DeviceID          string          `json:"device_id"`
+		RequireSecureBoot bool            `json:"require_secure_boot"`
+		Policy            json.RawMessage `json:"policy"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "attest_tpm":
+		rec, seq, err := s.primitives.AttestTPM(ctx, args.JobID, primitives.AttestTPMRequest{
+			PolicyID:      args.PolicyID,
+			TrustBundleID: args.TrustBundleID,
+			PCRBank:       args.PCRBank,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"receipt": rec, "latest_seq": seq}, nil
+	case "verify_cc":
+		return s.primitives.VerifyConfidentialCompute(ctx, args.JobID, primitives.VerifyConfidentialComputeRequest{
+			PolicyID:          args.PolicyID,
+			TrustBundleID:     args.TrustBundleID,
+			RequireSecureBoot: args.RequireSecureBoot,
+		})
+	case "list_policies":
+		return map[string]any{"policies": s.primitives.AttestStore().ListPolicies()}, nil
+	case "get_policy":
+		return s.primitives.AttestStore().GetPolicy(args.PolicyID)
+	case "put_policy":
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityTrustWrite) {
+			return nil, fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, auth.PermSecurityTrustWrite)
+		}
+		var pol struct {
+			ID                 string            `json:"id"`
+			Description        string            `json:"description"`
+			PCRBank            string            `json:"pcr_bank"`
+			ExpectedPCRs       map[string]string `json:"expected_pcrs"`
+			RequireSecureBoot  bool              `json:"require_secure_boot"`
+			RequireEKCert      bool              `json:"require_ek_cert"`
+			MinFirmwareVersion string            `json:"min_firmware_version"`
+			AllowedEKVendors   []string          `json:"allowed_ek_vendors"`
+			TrustBundleID      string            `json:"trust_bundle_id"`
+		}
+		if err := json.Unmarshal(args.Policy, &pol); err != nil {
+			return nil, fmt.Errorf("%w: invalid policy: %w", primitives.ErrValidation, err)
+		}
+		if pol.ID == "" {
+			pol.ID = args.PolicyID
+		}
+		return s.primitives.AttestStore().PutPolicy(attest.Policy{
+			ID:                 pol.ID,
+			Description:        pol.Description,
+			PCRBank:            pol.PCRBank,
+			ExpectedPCRs:       pol.ExpectedPCRs,
+			RequireSecureBoot:  pol.RequireSecureBoot,
+			RequireEKCert:      pol.RequireEKCert,
+			MinFirmwareVersion: pol.MinFirmwareVersion,
+			AllowedEKVendors:   pol.AllowedEKVendors,
+			TrustBundleID:      pol.TrustBundleID,
+		})
+	case "delete_policy":
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityTrustWrite) {
+			return nil, fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, auth.PermSecurityTrustWrite)
+		}
+		if err := s.primitives.AttestStore().DeletePolicy(args.PolicyID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": args.PolicyID}, nil
+	case "list_receipts":
+		return map[string]any{"receipts": s.primitives.AttestStore().ListReceipts(args.DeviceID, args.JobID)}, nil
+	case "get_receipt":
+		return s.primitives.AttestStore().GetReceipt(args.ReceiptID)
+	default:
+		return nil, fmt.Errorf("%w: unknown attest_verify action %q", primitives.ErrValidation, args.Action)
+	}
+}
+
+func (s *Server) mcpSanitize(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action          string `json:"action"`
+		JobID           string `json:"job_id"`
+		CertID          string `json:"cert_id"`
+		DeviceID        string `json:"device_id"`
+		Level           string `json:"level"`
+		Method          string `json:"method"`
+		IncludePlatform bool   `json:"include_platform"`
+		Format          string `json:"format"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "guest":
+		return s.primitives.GuestSanitize(ctx, args.JobID, primitives.GuestSanitizeRequest{
+			Level:           args.Level,
+			Method:          args.Method,
+			IncludePlatform: args.IncludePlatform,
+		})
+	case "redfish":
+		return s.primitives.RedfishSanitize(ctx, args.JobID, primitives.RedfishSanitizeRequest{
+			Level:           args.Level,
+			IncludePlatform: args.IncludePlatform,
+		})
+	case "list_certs":
+		return map[string]any{"certificates": s.primitives.SanitizeStore().List(args.DeviceID, args.JobID)}, nil
+	case "get_cert":
+		cert, err := s.primitives.SanitizeStore().Get(args.CertID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(args.Format, "markdown") {
+			return map[string]any{"cert_id": cert.CertID, "markdown": sanitize.RenderMarkdown(cert)}, nil
+		}
+		return cert, nil
+	default:
+		return nil, fmt.Errorf("%w: unknown sanitize action %q", primitives.ErrValidation, args.Action)
+	}
+}
+
+func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action        string         `json:"action"`
+		JobID         string         `json:"job_id"`
+		Technology    string         `json:"technology"`
+		Attributes    map[string]any `json:"attributes"`
+		Reboot        bool           `json:"reboot"`
+		TrustBundleID string         `json:"trust_bundle_id"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "configure":
+		return s.primitives.CCConfigure(ctx, args.JobID, primitives.CCConfigureRequest{
+			Technology: args.Technology,
+			Attributes: args.Attributes,
+			Reboot:     args.Reboot,
+		})
+	case "probe":
+		rep, seq, err := s.primitives.CCProbe(ctx, args.JobID, "")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"report": rep, "latest_seq": seq}, nil
+	case "attest":
+		rec, seq, err := s.primitives.CCAttest(ctx, args.JobID, primitives.CCAttestRequest{
+			TrustBundleID: args.TrustBundleID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"receipt": rec, "latest_seq": seq}, nil
+	case "trust_bundle_list":
+		return map[string]any{"trust_bundles": s.primitives.TrustBundles().List()}, nil
+	case "trust_bundle_get":
+		return s.primitives.TrustBundles().Get(args.TrustBundleID)
+	case "trust_bundle_verify":
+		return s.primitives.TrustBundles().VerifyID(args.TrustBundleID)
+	default:
+		return nil, fmt.Errorf("%w: unknown cc_manage action %q", primitives.ErrValidation, args.Action)
+	}
 }

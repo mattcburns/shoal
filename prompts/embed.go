@@ -7,6 +7,7 @@ import "embed"
 //go:embed schemas/script.v1.json
 //go:embed schemas/bundle_manifest.v1.json
 //go:embed schemas/vendor_profile.v1.json
+//go:embed schemas/trust_bundle.v1.json
 var fs embed.FS
 
 func ScriptSchema() string {
@@ -21,5 +22,10 @@ func BundleManifestSchema() string {
 
 func VendorProfileSchema() string {
 	b, _ := fs.ReadFile("schemas/vendor_profile.v1.json")
+	return string(b)
+}
+
+func TrustBundleSchema() string {
+	b, _ := fs.ReadFile("schemas/trust_bundle.v1.json")
 	return string(b)
 }

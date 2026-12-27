@@ -34,6 +34,8 @@ type Capabilities struct {
 	AllowDisruptive         bool `json:"allow_disruptive,omitempty"`
 	AllowDestructive        bool `json:"allow_destructive,omitempty"`
 	AllowCredentialMutation bool `json:"allow_credential_mutation,omitempty"`
+	AllowSanitize           bool `json:"allow_sanitize,omitempty"`
+	RequireAttestation      bool `json:"require_attestation,omitempty"`
 }
 
 type ParamSpec struct {
@@ -46,11 +48,13 @@ type ParamSpec struct {
 }
 
 type Step struct {
-	ID        string            `json:"id"`
-	Title     string            `json:"title"`
-	Primitive string            `json:"primitive"`
-	With      map[string]any    `json:"with,omitempty"`
-	Register  map[string]string `json:"register,omitempty"`
+	ID                 string            `json:"id"`
+	Title              string            `json:"title"`
+	When               string            `json:"when,omitempty"`
+	RequireAttestation bool              `json:"require_attestation,omitempty"`
+	Primitive          string            `json:"primitive"`
+	With               map[string]any    `json:"with,omitempty"`
+	Register           map[string]string `json:"register,omitempty"`
 }
 
 type Package struct {

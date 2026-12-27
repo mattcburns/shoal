@@ -111,7 +111,11 @@ linters:
         linters:
           - gosec
         text: "G402"
-      - path: internal/agent/(guestd|container|net_linux)\.go
+      - path: internal/agent/(guestd|container|net_linux|sanitize_linux)\.go
+        linters:
+          - gosec
+        text: "G204"
+      - path: internal/primitives/attest/external\.go
         linters:
           - gosec
         text: "G204"

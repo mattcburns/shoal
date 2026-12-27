@@ -31,9 +31,21 @@
       "type": "string",
       "default": "",
       "description": "Optional patched BOOT.CFG content with kernelopt=ks=cdrom:/KS.CFG."
+    },
+    "secure_boot": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enable UEFI Secure Boot via Redfish before booting ESXi installer."
     }
   },
   "steps": [
+    {
+      "id": "enable-secure-boot",
+      "title": "Enable UEFI Secure Boot via Redfish when requested",
+      "when": "{{param.secure_boot}}",
+      "primitive": "redfish.secure-boot",
+      "with": { "action": "enable" }
+    },
     {
       "id": "fetch-iso",
       "title": "Resolve ESXi installer ISO",

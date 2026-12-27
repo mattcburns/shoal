@@ -244,6 +244,24 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					Description: "Effective Layer 0/1/2 vendor profile JSON for a BMC platform",
 					MimeType:    "application/json",
 				},
+				{
+					URITemplate: "shoal://trust-bundles/{id}",
+					Name:        "HW Trust Bundle",
+					Description: "Offline hardware trust bundle metadata and manifest JSON",
+					MimeType:    "application/json",
+				},
+				{
+					URITemplate: "shoal://sanitization/{id}",
+					Name:        "Sanitization Certificate",
+					Description: "NIST SP 800-88 Appendix G Certificate of Sanitization JSON",
+					MimeType:    "application/json",
+				},
+				{
+					URITemplate: "shoal://attest/receipts/{id}",
+					Name:        "Attestation Receipt",
+					Description: "TPM 2.0 or Confidential Computing Attestation Receipt JSON",
+					MimeType:    "application/json",
+				},
 			},
 		}, nil)
 
@@ -421,6 +439,51 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			reg = profiles.DefaultRegistry()
 		}
 		rec, err := reg.Get(id)
+		if err != nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		raw, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
+
+	case strings.HasPrefix(uri, "shoal://trust-bundles/"):
+		id := strings.TrimPrefix(uri, "shoal://trust-bundles/")
+		if s.primitives == nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		rec, err := s.primitives.TrustBundles().Get(id)
+		if err != nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		raw, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
+
+	case strings.HasPrefix(uri, "shoal://sanitization/"):
+		id := strings.TrimPrefix(uri, "shoal://sanitization/")
+		if s.primitives == nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		cert, err := s.primitives.SanitizeStore().Get(id)
+		if err != nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		raw, err := json.MarshalIndent(cert, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
+
+	case strings.HasPrefix(uri, "shoal://attest/receipts/"):
+		id := strings.TrimPrefix(uri, "shoal://attest/receipts/")
+		if s.primitives == nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		rec, err := s.primitives.AttestStore().GetReceipt(id)
 		if err != nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
 		}

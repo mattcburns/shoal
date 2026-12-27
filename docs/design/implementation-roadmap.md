@@ -45,7 +45,7 @@ Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
 | **2** | [vendor-behavior-as-data.md](./vendor-behavior-as-data.md) | Implemented | 2 PRs | Phase 1 |
 | **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Implemented | 2 PRs | Phase 2 |
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Implemented | 2 PRs | Phase 3 |
-| **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Planned | 4–5 PRs | Phases 2, 3, 4 |
+| **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Implemented | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Planned | 2–3 PRs | Phase 4 |
 
 ---
@@ -169,27 +169,27 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [confidential-computing-and-security.md](./confidential-computing-and-security.md)
 
 **PR 5A — Receipt Signing Helper & Native Secure Boot**
-- [ ] Implement pure-Go Ed25519 receipt signer (`SHOAL_RECEIPT_SIGNING_KEY_FILE`, `GET /v1/security/signing-key`) that logs a startup warning and attaches explicit `"warnings": ["receipt_signing_disabled: ..."]` whenever unset.
-- [ ] Upgrade `live-image/Dockerfile` and `build.sh` to Microsoft-signed `shim-signed` + `grub-efi-{amd64,arm64}-signed` + signed kernel + `dm-verity` rootfs Merkle tree + optional customer-PK UKI (`SHOAL_LIVE_SIGN_KEY` / `SHOAL_LIVE_SIGN_CERT`).
-- [ ] Add `redfish.secure-boot` (`status|enable|disable|reset-keys|enroll-key|delete-key`), `verify.inband` `secure_boot_state`, and `secure_boot` param in Layer 0 OS seeds (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`).
+- [x] Implement pure-Go Ed25519 receipt signer (`SHOAL_RECEIPT_SIGNING_KEY_FILE`, `GET /v1/security/signing-key`) that logs a startup warning and attaches explicit `"warnings": ["receipt_signing_disabled: ..."]` whenever unset.
+- [x] Upgrade `live-image/Dockerfile` and `build.sh` to Microsoft-signed `shim-signed` + `grub-efi-{amd64,arm64}-signed` + signed kernel + `dm-verity` rootfs Merkle tree + optional customer-PK UKI (`SHOAL_LIVE_SIGN_KEY` / `SHOAL_LIVE_SIGN_CERT`).
+- [x] Add `redfish.secure-boot` (`status|enable|disable|reset-keys|enroll-key|delete-key`), `verify.inband` `secure_boot_state`, and `secure_boot` param in Layer 0 OS seeds (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`).
 
 **PR 5B — Pure-Go TPM 2.0 Attestation**
-- [ ] Build `internal/agent/tpm/` (`//go:build linux` `/dev/tpmrm0` client + `!linux` stub): `ReadPublic`, `NV_Read` (EK cert chain), `CreatePrimary`/`Create` (AK), `Quote` (fresh 32-byte nonce), TCG binary event log reader, and `tpm_attest` RPC.
-- [ ] Build `internal/primitives/attest/` verifier (EK chain vs. HW Trust Bundle, `TPMS_ATTEST` signature/nonce/PCR check, TCG event-log replay, Attestation Policies CRUD, optional `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD`).
-- [ ] Add `attest.tpm`, policy CRUD (`/v1/attest/policies*`, `/v1/attest/receipts*`), and `require_attestation` script/secret-release gates.
+- [x] Build `internal/agent/tpm/` (`//go:build linux` `/dev/tpmrm0` client + `!linux` stub): `ReadPublic`, `NV_Read` (EK cert chain), `CreatePrimary`/`Create` (AK), `Quote` (fresh 32-byte nonce), TCG binary event log reader, and `tpm_attest` RPC.
+- [x] Build `internal/primitives/attest/` verifier (EK chain vs. HW Trust Bundle, `TPMS_ATTEST` signature/nonce/PCR check, TCG event-log replay, Attestation Policies CRUD, optional `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD`).
+- [x] Add `attest.tpm`, policy CRUD (`/v1/attest/policies*`, `/v1/attest/receipts*`), and `require_attestation` script/secret-release gates.
 
 **PR 5C — NIST SP 800-88 Sanitization & Certificates**
-- [ ] Add `hdparm`, `sg3-utils`, `mokutil`, `sbsigntool`, `cryptsetup-bin` to `live-image/Dockerfile`.
-- [ ] Implement `guest.sanitize` and `redfish.sanitize` (`clear` / `purge` for NVMe/SATA/SAS/Opal SED + `-include-platform` TPM/UEFI/BMC purge + mandatory status & random-sector verification).
-- [ ] Implement durable Certificates of Sanitization (`$SHOAL_DATA_DIR/sanitization/`, Appendix G fields, JSON + Markdown export, RBAC principal attribution, optional Ed25519 signature or unsigned warning) + Layer 0 seed `deprovision-sanitize-nist800-88`.
+- [x] Add `hdparm`, `sg3-utils`, `mokutil`, `sbsigntool`, `cryptsetup-bin` to `live-image/Dockerfile`.
+- [x] Implement `guest.sanitize` and `redfish.sanitize` (`clear` / `purge` for NVMe/SATA/SAS/Opal SED + `-include-platform` TPM/UEFI/BMC purge + mandatory status & random-sector verification).
+- [x] Implement durable Certificates of Sanitization (`$SHOAL_DATA_DIR/sanitization/`, Appendix G fields, JSON + Markdown export, RBAC principal attribution, optional Ed25519 signature or unsigned warning) + Layer 0 seed `deprovision-sanitize-nist800-88`.
 
 **PR 5D — Offline HW Trust Bundle & AMD SEV-SNP / Intel TDX / PCIe TDISP / NVIDIA CC**
-- [ ] Add `prompts/schemas/trust_bundle.v1.json`, Layer 0/1/2 immutable HW Trust Bundle overlay (`SHOAL_TRUST_BUNDLES_DIR`, CRUD + import/export/verify).
-- [ ] Add `tpm_tis`, `tpm_crb`, `dm_verity`, `ccp`, `sev-guest`, `tdx-guest` kernel modules to `live-image/build.sh` (keep heavy `nvtrust` / `nvidia-smi` tools as air-gapped OCI containers).
-- [ ] Implement `cc.configure` (Vendor Profile BIOS attrs), `cc.probe` (SEV-SNP, TDX, PCIe DOE/IDE/CMA-SPDM/ACS/IOMMU, NVIDIA CC/PPCIE/NVSwitch), `cc.attest`, and `verify.confidential-compute` emitting composite Confidential Compute Attestation Receipts.
-- [ ] Update `guide.go`, `spec.go`, MCP (`secure_boot`, `attest_verify`, `sanitize`, `cc_manage` + resources), `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
-- [ ] **Local Lab Scenario:** Add lab scenarios on `shoal-secboot-1` (OVMF Secure Boot) + `swtpm` virtual TPM 2.0: Secure Boot + `dm-verity` `shoal-live` boot, `attest.tpm` against a local HW Trust Bundle, `deprovision-sanitize-nist800-88` (Certificate of Sanitization with unsigned-receipt warning and Ed25519 signed receipt), and `cc.probe`.
-- [ ] **Exit Gate:** OVMF Secure Boot KVM boot, `swtpm` attestation test in Tier 2 E2E, NIST 800-88 loop/emulated sanitize + cert verification, fixture-based SEV-SNP/TDX/TDISP/NVIDIA crypto tests, Windows `CGO_ENABLED=0` build, and full verification suite.
+- [x] Add `prompts/schemas/trust_bundle.v1.json`, Layer 0/1/2 immutable HW Trust Bundle overlay (`SHOAL_TRUST_BUNDLES_DIR`, CRUD + import/export/verify).
+- [x] Add `tpm_tis`, `tpm_crb`, `dm_verity`, `ccp`, `sev-guest`, `tdx-guest` kernel modules to `live-image/build.sh` (keep heavy `nvtrust` / `nvidia-smi` tools as air-gapped OCI containers).
+- [x] Implement `cc.configure` (Vendor Profile BIOS attrs), `cc.probe` (SEV-SNP, TDX, PCIe DOE/IDE/CMA-SPDM/ACS/IOMMU, NVIDIA CC/PPCIE/NVSwitch), `cc.attest`, and `verify.confidential-compute` emitting composite Confidential Compute Attestation Receipts.
+- [x] Update `guide.go`, `spec.go`, MCP (`secure_boot`, `attest_verify`, `sanitize`, `cc_manage` + resources), `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
+- [x] **Local Lab Scenario:** Add lab scenarios on `shoal-secboot-1` (OVMF Secure Boot) + `swtpm` virtual TPM 2.0: Secure Boot + `dm-verity` `shoal-live` boot, `attest.tpm` against a local HW Trust Bundle, `deprovision-sanitize-nist800-88` (Certificate of Sanitization with unsigned-receipt warning and Ed25519 signed receipt), and `cc.probe`.
+- [x] **Exit Gate:** OVMF Secure Boot KVM boot, `swtpm` attestation test in Tier 2 E2E, NIST 800-88 loop/emulated sanitize + cert verification, fixture-based SEV-SNP/TDX/TDISP/NVIDIA crypto tests, Windows `CGO_ENABLED=0` build, and full verification suite.
 
 ---
 
