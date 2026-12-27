@@ -95,13 +95,20 @@ func (s *Store) PutPolicy(p Policy) (Policy, error) {
 
 func (s *Store) DeletePolicy(id string) error {
 	id = strings.TrimSpace(id)
+	if !policyIDRe.MatchString(id) {
+		return fmt.Errorf("%w: policy %q", ErrNotFound, id)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.policies[id]; !ok {
+	p, ok := s.policies[id]
+	if !ok {
 		return fmt.Errorf("%w: policy %q", ErrNotFound, id)
 	}
 	if s.policiesDir != "" {
-		_ = os.Remove(filepath.Join(s.policiesDir, id+".json"))
+		if root, err := os.OpenRoot(s.policiesDir); err == nil {
+			_ = root.Remove(p.ID + ".json")
+			_ = root.Close()
+		}
 	}
 	delete(s.policies, id)
 	return nil

@@ -796,6 +796,7 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 
 		startArgs := []string{"job", "start", "-api", sbDaemon.apiURL, "-token", sbDaemon.token,
 			"-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL,
+			"-bmc-user", cfg.bmcUser, "-bmc-pass", cfg.bmcPass,
 			"-serial-target", cfg.secbootSerialTarget, "-intent", "secboot measured boot e2e",
 			"-allow-disruptive", "-allow-destructive", "-allow-sanitize"}
 		code, out, errOut := runShoal(t, cfg, startArgs...)

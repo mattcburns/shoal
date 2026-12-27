@@ -245,3 +245,50 @@ func TestReplayTCGEventLogNoActionAndUTF16SecureBoot(t *testing.T) {
 		t.Fatalf("PCR0 mismatch after EV_NO_ACTION: got %x want %x", pcrs[0], wantPCR0)
 	}
 }
+
+func TestAttestBoundsRejected(t *testing.T) {
+	var big2B bytes.Buffer
+	_ = binary.Write(&big2B, binary.BigEndian, uint16(maxTPMS2BBytes+1))
+	if _, err := read2B(bytes.NewReader(big2B.Bytes())); err == nil {
+		t.Fatal("expected oversized read2B to fail")
+	}
+
+	var bigSpec bytes.Buffer
+	_ = binary.Write(&bigSpec, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&bigSpec, binary.LittleEndian, uint32(3))
+	_, _ = bigSpec.Write(make([]byte, 20))
+	_ = binary.Write(&bigSpec, binary.LittleEndian, uint32(maxTCGSpecBytes+1))
+	if _, _, _, err := replayTCGEventLog(bigSpec.Bytes(), "sha256"); err == nil {
+		t.Fatal("expected oversized specLen to fail")
+	}
+
+	var bigEv bytes.Buffer
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(3))
+	_, _ = bigEv.Write(make([]byte, 20))
+	spec := []byte("Spec ID Event03\x00")
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(len(spec)))
+	_, _ = bigEv.Write(spec)
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(1))
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&bigEv, binary.LittleEndian, uint32(maxTCGEventBytes+1))
+	if _, _, _, err := replayTCGEventLog(bigEv.Bytes(), "sha256"); err == nil {
+		t.Fatal("expected oversized evSz to fail")
+	}
+
+	var bigSel bytes.Buffer
+	_ = binary.Write(&bigSel, binary.BigEndian, tpm.AttestMagic)
+	_ = binary.Write(&bigSel, binary.BigEndian, tpm.AttestQuote)
+	_ = binary.Write(&bigSel, binary.BigEndian, uint16(0))
+	_ = binary.Write(&bigSel, binary.BigEndian, uint16(0))
+	_ = binary.Write(&bigSel, binary.BigEndian, uint64(0))
+	_ = binary.Write(&bigSel, binary.BigEndian, uint32(0))
+	_ = binary.Write(&bigSel, binary.BigEndian, uint32(0))
+	bigSel.WriteByte(0)
+	_ = binary.Write(&bigSel, binary.BigEndian, uint64(0))
+	_ = binary.Write(&bigSel, binary.BigEndian, uint32(maxTPMSPCRSelectCount+1))
+	if _, err := parseTPMSAttest(bigSel.Bytes()); err == nil {
+		t.Fatal("expected oversized pcr selection count to fail")
+	}
+}

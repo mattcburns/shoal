@@ -30,6 +30,14 @@ const (
 	algSHA1   uint16 = 0x0004
 	algSHA256 uint16 = 0x000B
 	algSHA384 uint16 = 0x000C
+
+	maxTPMSPCRSelectCount = 16
+	maxTPMSPCRMaskBytes   = 16
+	maxTPMS2BBytes        = 4096
+	maxTCGSpecBytes       = 65536
+	maxTCGDigestCount     = 16
+	maxTCGDigestBytes     = 64
+	maxTCGEventBytes      = 1 << 20
 )
 
 type VerifierOptions struct {
@@ -98,8 +106,12 @@ func parseTPMSAttest(raw []byte) (parsedQuote, error) {
 	if err := binary.Read(r, binary.BigEndian, &selCount); err != nil {
 		return parsedQuote{}, fmt.Errorf("attest: read pcr selection count: %w", err)
 	}
+	if selCount > maxTPMSPCRSelectCount {
+		return parsedQuote{}, fmt.Errorf("attest: pcr selection count %d exceeds limit", selCount)
+	}
 	var pq parsedQuote
 	pq.extraData = extra
+	var maskBuf [maxTPMSPCRMaskBytes]byte
 	for i := range selCount {
 		var alg uint16
 		var sz byte
@@ -109,7 +121,10 @@ func parseTPMSAttest(raw []byte) (parsedQuote, error) {
 		if err := binary.Read(r, binary.BigEndian, &sz); err != nil {
 			return parsedQuote{}, err
 		}
-		mask := make([]byte, int(sz))
+		if int(sz) > maxTPMSPCRMaskBytes || int(sz) > r.Len() {
+			return parsedQuote{}, fmt.Errorf("attest: pcr mask size %d exceeds limit", sz)
+		}
+		mask := maskBuf[:int(sz)]
 		if _, err := io.ReadFull(r, mask); err != nil {
 			return parsedQuote{}, err
 		}
@@ -136,6 +151,9 @@ func read2B(r *bytes.Reader) ([]byte, error) {
 	var n uint16
 	if err := binary.Read(r, binary.BigEndian, &n); err != nil {
 		return nil, err
+	}
+	if int(n) > maxTPMS2BBytes || int(n) > r.Len() {
+		return nil, fmt.Errorf("attest: 2B field size %d exceeds limit", n)
 	}
 	out := make([]byte, int(n))
 	if n == 0 {
@@ -428,6 +446,9 @@ func replayTCGEventLog(data []byte, bank string) (pcrs map[int][]byte, count int
 	if err := binary.Read(r, binary.LittleEndian, &specLen); err != nil {
 		return nil, 0, "", err
 	}
+	if specLen > maxTCGSpecBytes || int(specLen) > r.Len() {
+		return nil, 0, "", fmt.Errorf("event log spec size %d exceeds limit", specLen)
+	}
 	specData := make([]byte, int(specLen))
 	if _, err := io.ReadFull(r, specData); err != nil {
 		return nil, 0, "", err
@@ -443,11 +464,13 @@ func replayTCGEventLog(data []byte, bank string) (pcrs map[int][]byte, count int
 	if len(specData) >= 28 {
 		sr := bytes.NewReader(specData[24:])
 		var numAlgs uint32
-		if binary.Read(sr, binary.LittleEndian, &numAlgs) == nil {
+		if binary.Read(sr, binary.LittleEndian, &numAlgs) == nil && numAlgs <= maxTCGDigestCount {
 			for range numAlgs {
 				var aID, aSz uint16
 				if binary.Read(sr, binary.LittleEndian, &aID) == nil && binary.Read(sr, binary.LittleEndian, &aSz) == nil {
-					algSizes[aID] = int(aSz)
+					if aSz > 0 && aSz <= maxTCGDigestBytes {
+						algSizes[aID] = int(aSz)
+					}
 				}
 			}
 		}
@@ -455,6 +478,7 @@ func replayTCGEventLog(data []byte, bank string) (pcrs map[int][]byte, count int
 
 	utf16SecureBoot := []byte("S\x00e\x00c\x00u\x00r\x00e\x00B\x00o\x00o\x00t\x00")
 	startupLocalityPrefix := []byte("StartupLocality\x00")
+	var digestBuf [maxTCGDigestBytes]byte
 
 	for r.Len() > 0 {
 		var pcrIdx, evType, dCount uint32
@@ -470,6 +494,9 @@ func replayTCGEventLog(data []byte, bank string) (pcrs map[int][]byte, count int
 		if err := binary.Read(r, binary.LittleEndian, &dCount); err != nil {
 			return nil, 0, "", err
 		}
+		if dCount > maxTCGDigestCount {
+			return nil, 0, "", fmt.Errorf("event log digest count %d exceeds limit", dCount)
+		}
 		var matchedDigest []byte
 		for range dCount {
 			var algID uint16
@@ -480,17 +507,23 @@ func replayTCGEventLog(data []byte, bank string) (pcrs map[int][]byte, count int
 			if !ok {
 				return nil, 0, "", fmt.Errorf("unknown digest algorithm 0x%04x in event log", algID)
 			}
-			d := make([]byte, sz)
+			if sz <= 0 || sz > maxTCGDigestBytes || sz > r.Len() {
+				return nil, 0, "", fmt.Errorf("event log digest size %d exceeds limit", sz)
+			}
+			d := digestBuf[:sz]
 			if _, err := io.ReadFull(r, d); err != nil {
 				return nil, 0, "", err
 			}
 			if algID == wantAlg && pcrIdx < 24 {
-				matchedDigest = d
+				matchedDigest = append(matchedDigest[:0], d...)
 			}
 		}
 		var evSz uint32
 		if err := binary.Read(r, binary.LittleEndian, &evSz); err != nil {
 			return nil, 0, "", err
+		}
+		if evSz > maxTCGEventBytes || int(evSz) > r.Len() {
+			return nil, 0, "", fmt.Errorf("event log event size %d exceeds limit", evSz)
 		}
 		evData := make([]byte, int(evSz))
 		if _, err := io.ReadFull(r, evData); err != nil {
