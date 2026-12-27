@@ -819,11 +819,26 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if code, out, errOut = runShoal(t, cfg, "guest", "boot-live", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-timeout", "4m"); code != 0 {
 			t.Fatalf("secboot guest boot-live failed code=%d err=%s out=%s", code, errOut, out)
 		}
-		if code, out, errOut = runShoal(t, cfg, "redfish", "secure-boot", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-action", "status"); code != 0 || (!strings.Contains(out, `"Enabled"`) && !strings.Contains(out, `"secure_boot_enable":true`)) {
-			t.Fatalf("secboot redfish status unexpected code=%d err=%s out=%s", code, errOut, out)
+		if code, out, errOut = runShoal(t, cfg, "redfish", "secure-boot", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-action", "status"); code != 0 {
+			t.Fatalf("secboot redfish status failed code=%d err=%s out=%s", code, errOut, out)
 		}
-		if code, out, errOut = runShoal(t, cfg, "verify", "inband", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-check", "secure_boot_state:enabled"); code != 0 || !strings.Contains(out, `"passed":true`) || !strings.Contains(out, "dm_verity=active") {
+		var sbStatus struct {
+			SecureBootEnable bool   `json:"secure_boot_enable"`
+			CurrentBoot      string `json:"current_boot"`
+		}
+		if err := json.Unmarshal([]byte(out), &sbStatus); err != nil || (!sbStatus.SecureBootEnable && sbStatus.CurrentBoot != "Enabled") {
+			t.Fatalf("secboot redfish status unexpected err=%v status=%+v out=%s", err, sbStatus, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "verify", "inband", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-check", "secure_boot_state:enabled"); code != 0 {
 			t.Fatalf("secboot verify inband failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var inbandOut struct {
+			Assertion struct {
+				Passed bool `json:"passed"`
+			} `json:"assertion"`
+		}
+		if err := json.Unmarshal([]byte(out), &inbandOut); err != nil || !inbandOut.Assertion.Passed || !strings.Contains(out, "dm_verity=active") {
+			t.Fatalf("secboot verify inband unexpected err=%v out=%s", err, out)
 		}
 		if code, out, errOut = runShoal(t, cfg, "attest", "tpm", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-policy", "e2e-sb-policy", "-pcr-bank", "sha256"); code != 0 {
 			t.Fatalf("secboot attest tpm failed code=%d err=%s out=%s", code, errOut, out)
@@ -863,11 +878,25 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if code, out, errOut = runShoal(t, cfg, "media", "eject", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID); code != 0 {
 			t.Fatalf("secboot media eject failed code=%d err=%s out=%s", code, errOut, out)
 		}
-		if code, out, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID); code != 0 || !strings.Contains(out, `"passed":true`) {
+		if code, out, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID); code != 0 {
 			t.Fatalf("secboot bmc-hygiene failed code=%d err=%s out=%s", code, errOut, out)
 		}
-		if code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-summary", "secboot measured boot verified"); code != 0 || !strings.Contains(out, `"completed"`) {
+		var hygieneOut struct {
+			Assertion struct {
+				Passed bool `json:"passed"`
+			} `json:"assertion"`
+		}
+		if err := json.Unmarshal([]byte(out), &hygieneOut); err != nil || !hygieneOut.Assertion.Passed {
+			t.Fatalf("secboot bmc-hygiene unexpected err=%v out=%s", err, out)
+		}
+		if code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-summary", "secboot measured boot verified"); code != 0 {
 			t.Fatalf("secboot job complete failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var completeOut struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(out), &completeOut); err != nil || completeOut.State != "completed" {
+			t.Fatalf("secboot job complete unexpected err=%v out=%s", err, out)
 		}
 	})
 }

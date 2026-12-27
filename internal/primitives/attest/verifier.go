@@ -152,17 +152,17 @@ func read2B(r *bytes.Reader) ([]byte, error) {
 	if err := binary.Read(r, binary.BigEndian, &n); err != nil {
 		return nil, err
 	}
-	if int(n) > maxTPMS2BBytes || int(n) > r.Len() {
+	if n > maxTPMS2BBytes || int(n) > r.Len() {
 		return nil, fmt.Errorf("attest: 2B field size %d exceeds limit", n)
 	}
-	out := make([]byte, int(n))
 	if n == 0 {
-		return out, nil
+		return []byte{}, nil
 	}
-	if _, err := io.ReadFull(r, out); err != nil {
+	var buf [maxTPMS2BBytes]byte
+	if _, err := io.ReadFull(r, buf[:n]); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return bytes.Clone(buf[:n]), nil
 }
 
 func verifyQuoteSignature(akDER, attestBytes, sigBytes []byte, hashAlg string) error {
