@@ -1,7 +1,7 @@
 # Design: External-First Secrets Architecture & Local State Hygiene (Zero New Dependencies)
 
 **Status:** Implemented (`internal/common/secrets` `encrypted_file`/`vault`/`exec`/`cached` + `shoal secrets rekey`, `redfish.rotate-password`, and `eventlog`/`telemetry` retention pruning)  
-**Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md)  
+**Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
 **Scope:** Keeping Shoal's `go.mod` strictly at zero added dependencies (`golang.org/x/crypto` + `golang.org/x/sys` only) by retaining the atomic JSON / segmented JSONL state stores (adding configurable TTL retention pruning) while moving BMC credentials to an **external-first, zero-passwords-on-disk** `secrets.Backend` (`vault`, `exec`, or AES-256-GCM encrypted local store) in 100% Go standard library.
 
 ---
@@ -9,6 +9,8 @@
 ## 1. Architectural Choice: Zero-Dependency Single-Site Engine
 
 Shoal is designed as an **autonomous single-site capability kernel** (`shoal serve`). Any future multi-site federation or global fleet control plane sits externally as a consumer of Shoal's standard northbound contracts (`GET /v1/events/since?after_seq=...`, `/v1/*`, `/v1/agent/bundles*`, and `POST /mcp`).
+
+> **Note (Scaling Roadmap):** The zero-dependency JSON/JSONL stores described below are implemented and active for Phases 1–6. [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) (Phase S3, Planned) proposes migrating the 8 operational state stores to embedded pure-Go SQLite (`modernc.org/sqlite`, still `CGO_ENABLED=0`) for 2,000–10,000+ device scale while keeping the external-first `secrets.Backend` (`vault` / `exec` / `encrypted_file`) unchanged.
 
 Because a single-site `shoal serve` instance manages facility-scoped state (tens to hundreds of servers) with in-memory maps/rings backed by atomic `.tmp` + `fsync` + `os.Rename` files and segmented JSONL logs:
 - **No embedded SQL database (`modernc.org/sqlite`) is needed:** Avoiding `modernc.org/sqlite` keeps `go.mod` free of ~10 transitive C-to-Go runtime modules (`modernc.org/libc`, `modernc.org/memory`, etc.), keeps the binary ~10 MB smaller, and preserves pure-stdlib auditability.
