@@ -10,10 +10,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 )
 
 type TCPTransport struct {
 	DialTimeout time.Duration
+	VRF         string
 
 	mu       sync.Mutex
 	cancel   context.CancelFunc
@@ -35,7 +38,10 @@ func (t *TCPTransport) Open(ctx context.Context, target string) (<-chan string, 
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	dialer := net.Dialer{Timeout: timeout}
+	dialer, err := netvrf.Dialer(t.VRF, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("sol: tcp dialer: %w", err)
+	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("sol: tcp dial %s: %w", addr, err)

@@ -101,6 +101,7 @@ func cmdObserveStatus(args []string) int {
 			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+			VRF:                   cfg.BMCVRF,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
@@ -185,6 +186,7 @@ func cmdObservePoll(args []string) int {
 			SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 			SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 			SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+			VRF:                   cfg.BMCVRF,
 		},
 	})
 	out := map[string]any{
@@ -245,6 +247,7 @@ func cmdObserveScreenshot(args []string) int {
 		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 		SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+		VRF:                   cfg.BMCVRF,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bmc: %v\n", err)

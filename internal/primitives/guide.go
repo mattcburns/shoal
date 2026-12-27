@@ -113,6 +113,13 @@ type GuideRuntimeStatus struct {
 	ISOBaseURLConfigured   bool   `json:"iso_base_url_configured"`
 	GuestBaseURLConfigured bool   `json:"guest_base_url_configured"`
 	GuestTransport         string `json:"guest_transport,omitempty"`
+	StorageProfile         string `json:"storage_profile,omitempty"`
+	TelemetryStore         string `json:"telemetry_store,omitempty"`
+	SplitISOListener       bool   `json:"split_iso_listener,omitempty"`
+	HTTPVRF                string `json:"http_vrf,omitempty"`
+	ISOHTTPVRF             string `json:"iso_http_vrf,omitempty"`
+	BMCVRF                 string `json:"bmc_vrf,omitempty"`
+	ArtifactVRF            string `json:"artifact_vrf,omitempty"`
 	Draining               bool   `json:"draining"`
 	AuthEnabled            bool   `json:"auth_enabled"`
 	TLSEnabled             bool   `json:"tls_enabled"`
@@ -177,6 +184,7 @@ func defaultGuideSafetyRules() []string {
 		"Zero-trust secrets: BMC passwords never cross the API/CLI/guide in plaintext; ephemeral customer secrets use shoal blob put -secret (RAM-only) and {{secret:name}} server-side interpolation.",
 		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/agent/* or /mcp) and revoked on job end.",
 		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion after the last media or boot mutation (unless -hold-rescue is requested).",
+		"Switch pass-through invariant: under SHOAL_STORAGE_PROFILE=switch, local OS/ISO disk caching is disabled; large images and VirtualISO assets must stream over HTTP Range pass-through with zero flash writes.",
 		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, API request fields, and script params over hardcoded paths or assumptions.",
 	}
 }
@@ -187,6 +195,16 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_API_TOKEN", Purpose: "Bearer token for /v1/* API authentication"},
 		{Name: "SHOAL_MCP_ENABLED", Default: "true", Purpose: "Enable Streamable HTTP MCP endpoint at POST /mcp"},
 		{Name: "SHOAL_HTTP_ADDR", Default: ":8088", Purpose: "Listen address for shoal serve"},
+		{Name: "SHOAL_HTTP_VRF", Purpose: "Linux VRF interface binding for northbound /v1/* and /mcp listener"},
+		{Name: "SHOAL_ISO_HTTP_ADDR", Purpose: "Optional dedicated listen address for BMC-facing /iso/* traffic"},
+		{Name: "SHOAL_ISO_HTTP_VRF", Purpose: "Linux VRF interface binding for dedicated /iso/* listener (requires SHOAL_ISO_HTTP_ADDR)"},
+		{Name: "SHOAL_BMC_VRF", Purpose: "Linux VRF interface binding for outbound Redfish, IPMI, WebSocket SOL, SSH SOL, and TCP SOL dialers"},
+		{Name: "SHOAL_ARTIFACT_VRF", Purpose: "Linux VRF interface binding for outbound HTTP Range pass-through and OCI fetches"},
+		{Name: "SHOAL_STORAGE_PROFILE", Default: "standard", Purpose: "Storage profile: standard or switch (flash-sparing, RAM telemetry, pass-through-only ISOs)"},
+		{Name: "SHOAL_EPHEMERAL_DIR", Purpose: "Optional tmpfs directory (e.g., /run/shoal) for ephemeral scratch files such as SOL raw logs and OCI cache"},
+		{Name: "SHOAL_TELEMETRY_STORE", Default: "file", Purpose: "Telemetry backend: file (JSONL) or memory (bounded RAM ring; default under switch profile)"},
+		{Name: "SHOAL_PASSTHROUGH_BUFFER_MB", Default: "4", Purpose: "Per-stream bounded RAM read-ahead buffer (1-64 MiB) for HTTP Range pass-through VirtualISOs"},
+		{Name: "SHOAL_MAX_CONCURRENT_POLLS", Default: "32", Purpose: "Max concurrent background BMC polls (defaults to 8 under switch profile)"},
 		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for jobs, events, blobs, devices, scripts, bundles, vendors, knowledge, and secrets"},
 		{Name: "SHOAL_VENDORS_DIR", Default: "$SHOAL_DATA_DIR/vendors", Purpose: "Directory for Layer 2 local vendor_profile.v1.json overrides"},
 		{Name: "SHOAL_AUTH_DIR", Default: "$SHOAL_DATA_DIR/auth", Purpose: "Directory for scoped API keys, custom roles, and OIDC claim mappings"},
@@ -347,6 +365,10 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 		b.WriteString("\n## Runtime\n\n")
 		fmt.Fprintf(&b, "- **Active Jobs:** %d (draining: %t)\n", rt.ActiveJobs, rt.Draining)
 		fmt.Fprintf(&b, "- **Media:** live_image=%t, iso_dir=%t, iso_base_url=%t, guest_transport=%s, guest_base_url=%t\n", rt.LiveImageConfigured, rt.ISODirConfigured, rt.ISOBaseURLConfigured, rt.GuestTransport, rt.GuestBaseURLConfigured)
+		if rt.StorageProfile != "" || rt.SplitISOListener || rt.HTTPVRF != "" || rt.ISOHTTPVRF != "" || rt.BMCVRF != "" || rt.ArtifactVRF != "" {
+			fmt.Fprintf(&b, "- **Switch/VRF:** storage_profile=%s, telemetry_store=%s, split_iso_listener=%t, http_vrf=%q, iso_vrf=%q, bmc_vrf=%q, artifact_vrf=%q\n",
+				rt.StorageProfile, rt.TelemetryStore, rt.SplitISOListener, rt.HTTPVRF, rt.ISOHTTPVRF, rt.BMCVRF, rt.ArtifactVRF)
+		}
 		fmt.Fprintf(&b, "- **Security:** auth=%t, tls=%t, mcp=%t, tls_pqc=%s, bmc_tls_pqc=%s, secrets=%s\n",
 			rt.AuthEnabled, rt.TLSEnabled, rt.MCPEnabled, rt.TLSPQCMode, rt.BMCTLSPQCMode, rt.SecretsBackend)
 	}

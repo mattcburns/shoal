@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
@@ -183,7 +184,11 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, prof profiles.P
 
 	sshCfg := c.sshClientConfig(add)
 
-	dialer := &net.Dialer{Timeout: sshCfg.Timeout}
+	dialer, err := netvrf.Dialer(c.cfg.VRF, sshCfg.Timeout)
+	if err != nil {
+		add(CaptureDebugStep{Phase: "request", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: err.Error()})
+		return SOLStream{}, fmt.Errorf("redfish: ssh sol dialer: %w", err)
+	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "request", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: err.Error()})

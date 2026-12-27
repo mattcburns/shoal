@@ -15,16 +15,52 @@ import (
 	"github.com/mattcburns/shoal/internal/common/validate"
 )
 
+const (
+	defaultMemMaxEvents   = 2000
+	defaultMemMaxSensors  = 4000
+	defaultMemMaxFirmware = 2000
+)
+
 type Memory struct {
-	mu       sync.RWMutex
-	events   []models.NormalizedEvent
-	sensors  []SensorReading
-	power    map[string]PowerReading
-	firmware []FirmwareComponent
+	mu          sync.RWMutex
+	maxEvents   int
+	maxSensors  int
+	maxFirmware int
+	events      []models.NormalizedEvent
+	sensors     []SensorReading
+	power       map[string]PowerReading
+	firmware    []FirmwareComponent
 }
 
 func NewMemory() *Memory {
-	return &Memory{}
+	return NewMemoryRing(defaultMemMaxEvents, defaultMemMaxSensors, defaultMemMaxFirmware)
+}
+
+func NewMemoryRing(maxEvents, maxSensors, maxFirmware int) *Memory {
+	if maxEvents <= 0 {
+		maxEvents = defaultMemMaxEvents
+	}
+	if maxSensors <= 0 {
+		maxSensors = defaultMemMaxSensors
+	}
+	if maxFirmware <= 0 {
+		maxFirmware = defaultMemMaxFirmware
+	}
+	return &Memory{
+		maxEvents:   maxEvents,
+		maxSensors:  maxSensors,
+		maxFirmware: maxFirmware,
+	}
+}
+
+func trimRing[T any](items []T, maxLen int) []T {
+	if maxLen <= 0 || len(items) <= maxLen {
+		return items
+	}
+	drop := len(items) - maxLen
+	out := make([]T, maxLen)
+	copy(out, items[drop:])
+	return out
 }
 
 func (m *Memory) WriteEvent(_ context.Context, e models.NormalizedEvent) error {
@@ -43,6 +79,7 @@ func (m *Memory) WriteEvent(_ context.Context, e models.NormalizedEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, e)
+	m.events = trimRing(m.events, m.maxEvents)
 	return nil
 }
 
@@ -61,6 +98,7 @@ func (m *Memory) WriteSensor(_ context.Context, r SensorReading) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sensors = append(m.sensors, r)
+	m.sensors = trimRing(m.sensors, m.maxSensors)
 	return nil
 }
 
@@ -100,6 +138,7 @@ func (m *Memory) WriteFirmware(_ context.Context, c FirmwareComponent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.firmware = append(m.firmware, c)
+	m.firmware = trimRing(m.firmware, m.maxFirmware)
 	return nil
 }
 

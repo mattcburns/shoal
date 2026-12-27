@@ -135,6 +135,16 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_AUDIT_WEBHOOK_URL` / `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional HTTP endpoint and Bearer token for async batched SIEM audit forwarding. |
 | `SHOAL_AUDIT_SYSLOG_ADDR` | *(empty)* | Optional RFC 5424 syslog forwarder address (`udp://...`, `tcp://...`, `tls://...`). |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
+| `SHOAL_HTTP_VRF` | *(empty)* | Linux VRF interface binding for northbound `/v1/*` and `/mcp` listener. |
+| `SHOAL_ISO_HTTP_ADDR` | *(empty)* | Optional dedicated listen address for BMC-facing `/iso/*` traffic (splits `/iso/*` off `SHOAL_HTTP_ADDR`). |
+| `SHOAL_ISO_HTTP_VRF` | *(empty)* | Linux VRF interface binding for the dedicated `/iso/*` listener (requires `SHOAL_ISO_HTTP_ADDR`). |
+| `SHOAL_BMC_VRF` | *(empty)* | Linux VRF interface binding for outbound Redfish, IPMI, WebSocket SOL, SSH SOL, and TCP SOL dialers. |
+| `SHOAL_ARTIFACT_VRF` | *(empty)* | Linux VRF interface binding for outbound HTTP Range pass-through and OCI artifact fetches. |
+| `SHOAL_STORAGE_PROFILE` | `standard` | `standard` or `switch` (flash-sparing: disables local OS/ISO disk caching, defaults telemetry to bounded RAM ring, enables pass-through-only ISOs). |
+| `SHOAL_EPHEMERAL_DIR` | *(empty)* | Optional `tmpfs` directory (e.g., `/run/shoal`) for ephemeral scratch files (SOL raw logs, OCI cache). |
+| `SHOAL_TELEMETRY_STORE` | `file` | `file` (JSONL) or `memory` (bounded in-RAM ring; default under `SHOAL_STORAGE_PROFILE=switch`). |
+| `SHOAL_PASSTHROUGH_BUFFER_MB` | `4` | Per-stream bounded RAM read-ahead buffer (`1`–`64` MiB) for HTTP Range pass-through `VirtualISO` streams. |
+| `SHOAL_MAX_CONCURRENT_POLLS` | `32` | Max simultaneous background BMC polls (defaults to `8` under `SHOAL_STORAGE_PROFILE=switch`). |
 | `SHOAL_API_URL` | *(derived from `SHOAL_HTTP_ADDR`)* | Base URL targeted by stateless `shoal` CLI primitive commands (`job`, `events`, `redfish`, `guest`, etc.). |
 | `SHOAL_API_TOKEN` | *(empty)* | Optional Bearer token protecting `/v1/*` and `/mcp`. Does **not** gate `/iso/`. |
 | `SHOAL_MCP_ENABLED` | `true` | Enable Streamable HTTP MCP endpoint at `POST /mcp` when the Primitives Kernel is active. |

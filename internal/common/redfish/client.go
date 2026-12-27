@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
@@ -119,6 +120,9 @@ func (c *client) httpClient() (*http.Client, error) {
 		return nil, fmt.Errorf("redfish: %w", err)
 	}
 	transport.TLSClientConfig = tlsCfg
+	if err := netvrf.ConfigureTransport(transport, c.cfg.VRF); err != nil {
+		return nil, fmt.Errorf("redfish: %w", err)
+	}
 	return &http.Client{Transport: transport}, nil
 }
 

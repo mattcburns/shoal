@@ -25,6 +25,7 @@ type isoExtent struct {
 	end        int64
 	data       []byte
 	path       string
+	readerAt   io.ReaderAt
 	fileOffset int64
 	label      string
 }
@@ -133,6 +134,14 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 	want := min(int64(len(p)), avail)
 	rel := r.pos - ext.start
 
+	if ext.readerAt != nil {
+		n, rerr := ext.readerAt.ReadAt(p[:want], ext.fileOffset+rel)
+		r.pos += int64(n)
+		if rerr != nil && rerr != io.EOF {
+			return n, rerr
+		}
+		return n, nil
+	}
 	if ext.path != "" {
 		f, err := openRootFile(ext.path)
 		if err != nil {

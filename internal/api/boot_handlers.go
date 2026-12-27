@@ -59,7 +59,7 @@ func (s *Server) handleBootInitrd(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveLiveBootAsset(w http.ResponseWriter, r *http.Request, name string) {
 	dir := strings.TrimSpace(s.cfg.LiveImageDir)
-	if dir == "" {
+	if dir == "" || strings.HasPrefix(dir, "http://") || strings.HasPrefix(dir, "https://") {
 		http.NotFound(w, r)
 		return
 	}

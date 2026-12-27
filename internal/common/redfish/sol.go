@@ -131,6 +131,7 @@ func (c *client) tryIPMISOL(ctx context.Context, sys *rfComputerSystem, vendor V
 		Port:     ipmiPort,
 		Username: c.cfg.Username,
 		Password: c.cfg.Password,
+		VRF:      c.cfg.VRF,
 		Timeout:  ipmiTimeout,
 	}
 	add(CaptureDebugStep{

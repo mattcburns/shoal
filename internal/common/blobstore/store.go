@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
@@ -39,6 +40,8 @@ type Meta struct {
 	SHA256       string            `json:"sha256,omitempty"`
 	SizeBytes    int64             `json:"size_bytes"`
 	EphemeralRAM bool              `json:"ephemeral_ram,omitempty"`
+	Passthrough  bool              `json:"passthrough,omitempty"`
+	ETag         string            `json:"etag,omitempty"`
 	Source       string            `json:"source"`
 	Labels       map[string]string `json:"labels,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
@@ -68,6 +71,7 @@ type FetchRequest struct {
 	Source         string
 	ExpectedSHA256 string
 	Filename       string
+	Passthrough    bool
 }
 
 type Exposure struct {
@@ -83,6 +87,7 @@ type ResolvedSource struct {
 	Meta     Meta
 	DiskPath string
 	RAMData  []byte
+	ReaderAt io.ReaderAt
 }
 
 type ramEntry struct {
@@ -95,6 +100,11 @@ type localRef struct {
 	diskPath string
 }
 
+type passthroughRef struct {
+	meta   Meta
+	reader *RangeReader
+}
+
 type inflightPull struct {
 	done chan struct{}
 	meta Meta
@@ -102,39 +112,54 @@ type inflightPull struct {
 }
 
 type Store struct {
-	dir           string
-	isoDir        string
-	httpClient    *http.Client
-	maxCacheBytes int64
-	allowedHosts  []string
-	authUser      string
-	authPass      string
-	bearerToken   string
+	dir                 string
+	isoDir              string
+	storageProfile      string
+	ephemeralDir        string
+	passthroughBufBytes int
+	httpClient          *http.Client
+	maxCacheBytes       int64
+	allowedHosts        []string
+	authUser            string
+	authPass            string
+	bearerToken         string
 
-	mu        sync.RWMutex
-	casMeta   map[string]Meta
-	localRefs map[string]localRef
-	ramBlobs  map[string]ramEntry
-	exposures map[string]Exposure
-	pins      map[string]map[string]struct{}
-	inflight  map[string]*inflightPull
+	mu              sync.RWMutex
+	casMeta         map[string]Meta
+	localRefs       map[string]localRef
+	ramBlobs        map[string]ramEntry
+	passthroughRefs map[string]passthroughRef
+	exposures       map[string]Exposure
+	pins            map[string]map[string]struct{}
+	inflight        map[string]*inflightPull
 }
 
 type Options struct {
-	Dir           string
-	ISODir        string
-	HTTPClient    *http.Client
-	MaxCacheBytes int64
-	AllowedHosts  []string
-	Username      string
-	Password      string
-	BearerToken   string
-	CAFile        string
-	TLSPQCMode    tlsutil.PQCMode
+	Dir                 string
+	ISODir              string
+	StorageProfile      string
+	EphemeralDir        string
+	PassthroughBufferMB int
+	ArtifactVRF         string
+	HTTPClient          *http.Client
+	MaxCacheBytes       int64
+	AllowedHosts        []string
+	Username            string
+	Password            string
+	BearerToken         string
+	CAFile              string
+	TLSPQCMode          tlsutil.PQCMode
 }
 
 func New(opts Options) (*Store, error) {
+	profile := strings.ToLower(strings.TrimSpace(opts.StorageProfile))
+	if profile == "" {
+		profile = "standard"
+	}
 	dir := strings.TrimSpace(opts.Dir)
+	if profile == "switch" {
+		dir = ""
+	}
 	if dir != "" {
 		if err := os.MkdirAll(filepath.Join(dir, "sha256"), 0o700); err != nil {
 			return nil, fmt.Errorf("blobstore: mkdir: %w", err)
@@ -157,6 +182,9 @@ func New(opts Options) (*Store, error) {
 			return nil, err
 		}
 		tr.TLSClientConfig = tlsCfg
+		if err := netvrf.ConfigureTransport(tr, opts.ArtifactVRF); err != nil {
+			return nil, fmt.Errorf("blobstore: %w", err)
+		}
 		hc = &http.Client{Transport: tr, Timeout: 30 * time.Minute}
 	}
 	var hosts []string
@@ -165,27 +193,39 @@ func New(opts Options) (*Store, error) {
 			hosts = append(hosts, sh)
 		}
 	}
+	bufBytes := defaultPassthroughBufBytes
+	if opts.PassthroughBufferMB > 0 {
+		bufBytes = clampPassthroughBuffer(opts.PassthroughBufferMB << 20)
+	}
 	s := &Store{
-		dir:           dir,
-		isoDir:        strings.TrimSpace(opts.ISODir),
-		httpClient:    hc,
-		maxCacheBytes: opts.MaxCacheBytes,
-		allowedHosts:  hosts,
-		authUser:      opts.Username,
-		authPass:      opts.Password,
-		bearerToken:   opts.BearerToken,
-		casMeta:       make(map[string]Meta),
-		localRefs:     make(map[string]localRef),
-		ramBlobs:      make(map[string]ramEntry),
-		exposures:     make(map[string]Exposure),
-		pins:          make(map[string]map[string]struct{}),
-		inflight:      make(map[string]*inflightPull),
+		dir:                 dir,
+		isoDir:              strings.TrimSpace(opts.ISODir),
+		storageProfile:      profile,
+		ephemeralDir:        strings.TrimSpace(opts.EphemeralDir),
+		passthroughBufBytes: bufBytes,
+		httpClient:          hc,
+		maxCacheBytes:       opts.MaxCacheBytes,
+		allowedHosts:        hosts,
+		authUser:            opts.Username,
+		authPass:            opts.Password,
+		bearerToken:         opts.BearerToken,
+		casMeta:             make(map[string]Meta),
+		localRefs:           make(map[string]localRef),
+		ramBlobs:            make(map[string]ramEntry),
+		passthroughRefs:     make(map[string]passthroughRef),
+		exposures:           make(map[string]Exposure),
+		pins:                make(map[string]map[string]struct{}),
+		inflight:            make(map[string]*inflightPull),
 	}
 	if dir != "" {
 		s.sweepTempFiles()
 		_ = s.loadCASMeta()
 	}
 	return s, nil
+}
+
+func (s *Store) isSwitch() bool {
+	return s.storageProfile == "switch"
 }
 
 func (s *Store) sweepTempFiles() {
@@ -233,6 +273,9 @@ func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 		name = "blob.bin"
 	}
 	payload := append([]byte(nil), req.Data...)
+	if s.isSwitch() && len(payload) > defaultPassthroughBufBytes {
+		return Meta{}, fmt.Errorf("%w: inline blob exceeds %d bytes", ErrSwitchStorageForbidden, defaultPassthroughBufBytes)
+	}
 	isSecret := req.Secret || len(req.TemplateSecrets) > 0 || s.dir == ""
 	if len(req.TemplateSecrets) > 0 {
 		rendered := string(payload)
@@ -304,8 +347,12 @@ func (s *Store) PutReader(_ context.Context, req PutReaderRequest) (Meta, error)
 		maps.Copy(labels, req.Labels)
 	}
 	r := req.Reader
-	if req.MaxBytes > 0 {
-		r = io.LimitReader(req.Reader, req.MaxBytes+1)
+	maxBytes := req.MaxBytes
+	if s.isSwitch() && maxBytes <= 0 {
+		maxBytes = 16 << 20
+	}
+	if maxBytes > 0 {
+		r = io.LimitReader(req.Reader, maxBytes+1)
 	}
 	now := time.Now().UTC()
 
@@ -316,8 +363,8 @@ func (s *Store) PutReader(_ context.Context, req PutReaderRequest) (Meta, error)
 		if err != nil {
 			return Meta{}, fmt.Errorf("blobstore: read upload: %w", err)
 		}
-		if req.MaxBytes > 0 && n > req.MaxBytes {
-			return Meta{}, fmt.Errorf("%w: max %d bytes", ErrBlobTooLarge, req.MaxBytes)
+		if maxBytes > 0 && n > maxBytes {
+			return Meta{}, fmt.Errorf("%w: max %d bytes", ErrBlobTooLarge, maxBytes)
 		}
 		hexSum := hex.EncodeToString(h.Sum(nil))
 		id := "ram:" + randHex(12)
@@ -401,6 +448,9 @@ func (s *Store) PutReader(_ context.Context, req PutReaderRequest) (Meta, error)
 }
 
 func (s *Store) RegisterDiskFile(diskPath, filename, source string) (Meta, error) {
+	if s.isSwitch() {
+		return Meta{}, fmt.Errorf("%w: %s", ErrSwitchStorageForbidden, filename)
+	}
 	st, err := os.Stat(diskPath)
 	if err != nil || st.IsDir() {
 		return Meta{}, fmt.Errorf("blobstore: stat %s: %w", diskPath, err)
@@ -443,11 +493,21 @@ func (s *Store) Fetch(ctx context.Context, req FetchRequest) (Meta, error) {
 	wantSHA := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		m, err := s.fetchHTTP(ctx, src, wantSHA, req.Filename)
+		var m Meta
+		var err error
+		if s.isSwitch() || req.Passthrough {
+			m, err = s.fetchHTTPPassthrough(ctx, src, wantSHA, req.Filename, req.JobID)
+		} else {
+			m, err = s.fetchHTTP(ctx, src, wantSHA, req.Filename)
+		}
 		if err == nil && req.JobID != "" {
 			s.Pin(req.JobID, m.ID)
 		}
 		return m, err
+	}
+
+	if s.isSwitch() {
+		return Meta{}, fmt.Errorf("%w: local source %q", ErrSwitchStorageForbidden, src)
 	}
 
 	if s.isoDir == "" {
@@ -528,6 +588,54 @@ func (s *Store) checkAllowedHost(u *url.URL) error {
 		}
 	}
 	return fmt.Errorf("%w: %q", ErrHostNotAllowed, host)
+}
+
+func (s *Store) fetchHTTPPassthrough(ctx context.Context, rawURL, wantSHA, filename, jobID string) (Meta, error) {
+	if wantSHA != "" {
+		return Meta{}, fmt.Errorf("%w: expected_sha256 verification requires full download", ErrSwitchStorageForbidden)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return Meta{}, fmt.Errorf("blobstore: invalid URL: %w", err)
+	}
+	if err := s.checkAllowedHost(u); err != nil {
+		return Meta{}, err
+	}
+	name := cleanFilename(filename)
+	if name == "" {
+		name = cleanFilename(path.Base(u.Path))
+		if name == "" || name == "." || name == "/" {
+			name = "artifact.bin"
+		}
+	}
+	rr, err := NewRangeReader(ctx, RangeReaderOptions{
+		Client:      s.httpClient,
+		URL:         rawURL,
+		Username:    s.authUser,
+		Password:    s.authPass,
+		BearerToken: s.bearerToken,
+		BufferBytes: s.passthroughBufBytes,
+	})
+	if err != nil {
+		return Meta{}, err
+	}
+	sum := sha256.Sum256([]byte(rawURL + "|" + rr.ETag()))
+	id := "pt:" + hex.EncodeToString(sum[:8])
+	meta := Meta{
+		ID:          id,
+		Filename:    name,
+		SizeBytes:   rr.Size(),
+		Passthrough: true,
+		ETag:        rr.ETag(),
+		Source:      "http_passthrough",
+		CreatedAt:   rr.ModTime(),
+		LastUsedAt:  time.Now().UTC(),
+		JobID:       strings.TrimSpace(jobID),
+	}
+	s.mu.Lock()
+	s.passthroughRefs[id] = passthroughRef{meta: meta, reader: rr}
+	s.mu.Unlock()
+	return meta, nil
 }
 
 func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string) (Meta, error) {
@@ -702,6 +810,11 @@ func (s *Store) SetLabels(blobID string, labels map[string]string) Meta {
 		s.localRefs[blobID] = loc
 		return loc.meta
 	}
+	if pt, ok := s.passthroughRefs[blobID]; ok {
+		pt.meta.Labels = labels
+		s.passthroughRefs[blobID] = pt
+		return pt.meta
+	}
 	if cas, ok := s.casMeta[blobID]; ok {
 		cas.Labels = labels
 		s.casMeta[blobID] = cas
@@ -716,6 +829,14 @@ func (s *Store) Evict(blobID string) error {
 	defer s.mu.Unlock()
 	if _, ok := s.localRefs[id]; ok {
 		return fmt.Errorf("%w: %s", ErrNotEvictable, id)
+	}
+	if _, ok := s.passthroughRefs[id]; ok {
+		if len(s.pins[id]) > 0 {
+			return fmt.Errorf("%w: %s", ErrBlobPinned, id)
+		}
+		delete(s.passthroughRefs, id)
+		delete(s.pins, id)
+		return nil
 	}
 	meta, ok := s.casMeta[id]
 	if !ok {
@@ -821,6 +942,10 @@ func (s *Store) Resolve(blobID string) (ResolvedSource, error) {
 		s.mu.RUnlock()
 		return ResolvedSource{Meta: loc.meta, DiskPath: loc.diskPath}, nil
 	}
+	if pt, ok := s.passthroughRefs[id]; ok {
+		s.mu.RUnlock()
+		return ResolvedSource{Meta: pt.meta, ReaderAt: pt.reader}, nil
+	}
 	if cas, ok := s.casMeta[id]; ok {
 		s.mu.RUnlock()
 		hexSum := cas.SHA256
@@ -840,7 +965,7 @@ func (s *Store) Resolve(blobID string) (ResolvedSource, error) {
 func (s *Store) List() []Meta {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]Meta, 0, len(s.casMeta)+len(s.localRefs)+len(s.ramBlobs))
+	out := make([]Meta, 0, len(s.casMeta)+len(s.localRefs)+len(s.ramBlobs)+len(s.passthroughRefs))
 	for _, m := range s.casMeta {
 		out = append(out, m)
 	}
@@ -848,6 +973,9 @@ func (s *Store) List() []Meta {
 		out = append(out, r.meta)
 	}
 	for _, r := range s.ramBlobs {
+		out = append(out, r.meta)
+	}
+	for _, r := range s.passthroughRefs {
 		out = append(out, r.meta)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

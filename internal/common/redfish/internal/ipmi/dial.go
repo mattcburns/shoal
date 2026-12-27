@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 )
 
 type Config struct {
@@ -18,6 +20,7 @@ type Config struct {
 	Port     int
 	Username string
 	Password string
+	VRF      string
 	Timeout  time.Duration
 }
 
@@ -40,7 +43,10 @@ func DialSOL(ctx context.Context, cfg Config) (io.ReadWriteCloser, error) {
 		return nil, fmt.Errorf("ipmi: empty host")
 	}
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.port()))
-	d := net.Dialer{}
+	d, err := netvrf.Dialer(cfg.VRF, cfg.timeout())
+	if err != nil {
+		return nil, fmt.Errorf("ipmi: udp dialer: %w", err)
+	}
 	c, err := d.DialContext(ctx, "udp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("ipmi: udp dial: %w", err)

@@ -9,10 +9,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 )
 
 type Config struct {
 	HTTPAddr                  string
+	HTTPVRF                   string
+	ISOHTTPAddr               string
+	ISOHTTPVRF                string
+	BMCVRF                    string
+	ArtifactVRF               string
+	StorageProfile            string
+	EphemeralDir              string
+	TelemetryStore            string
+	PassthroughBufferMB       int
+	MaxConcurrentPolls        int
 	LogLevel                  string
 	LogFormat                 string
 	DataDir                   string
@@ -116,6 +128,16 @@ func Load() (Config, error) {
 
 	c := Config{
 		HTTPAddr:                 envOr("SHOAL_HTTP_ADDR", ":8088"),
+		HTTPVRF:                  strings.TrimSpace(os.Getenv("SHOAL_HTTP_VRF")),
+		ISOHTTPAddr:              strings.TrimSpace(os.Getenv("SHOAL_ISO_HTTP_ADDR")),
+		ISOHTTPVRF:               strings.TrimSpace(os.Getenv("SHOAL_ISO_HTTP_VRF")),
+		BMCVRF:                   strings.TrimSpace(os.Getenv("SHOAL_BMC_VRF")),
+		ArtifactVRF:              strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_VRF")),
+		StorageProfile:           strings.ToLower(envOr("SHOAL_STORAGE_PROFILE", "standard")),
+		EphemeralDir:             strings.TrimSpace(os.Getenv("SHOAL_EPHEMERAL_DIR")),
+		TelemetryStore:           strings.ToLower(envOr("SHOAL_TELEMETRY_STORE", "file")),
+		PassthroughBufferMB:      4,
+		MaxConcurrentPolls:       32,
 		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:                  dataDir,
@@ -212,6 +234,23 @@ func Load() (Config, error) {
 		}
 		c.ArtifactCacheMaxGB = n
 	}
+	explicitTelemetry := strings.TrimSpace(os.Getenv("SHOAL_TELEMETRY_STORE")) != ""
+	explicitPolls := strings.TrimSpace(os.Getenv("SHOAL_MAX_CONCURRENT_POLLS")) != ""
+	explicitTrace := strings.TrimSpace(os.Getenv("SHOAL_TRACE_RING_SIZE")) != ""
+	if v := strings.TrimSpace(os.Getenv("SHOAL_PASSTHROUGH_BUFFER_MB")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 64 {
+			return Config{}, fmt.Errorf("config: SHOAL_PASSTHROUGH_BUFFER_MB must be between 1 and 64")
+		}
+		c.PassthroughBufferMB = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_MAX_CONCURRENT_POLLS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_MAX_CONCURRENT_POLLS must be > 0")
+		}
+		c.MaxConcurrentPolls = n
+	}
 	if v := strings.TrimSpace(os.Getenv("SHOAL_TRACE_RING_SIZE")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
@@ -219,6 +258,7 @@ func Load() (Config, error) {
 		}
 		c.TraceRingSize = n
 	}
+	c.ApplySwitchDefaults(explicitTelemetry, explicitPolls, explicitTrace)
 	if v := os.Getenv("SHOAL_PPROF_ENABLED"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -323,13 +363,64 @@ func Load() (Config, error) {
 		c.SecretsCacheTTL = d
 	}
 
-	if err := c.validateBasics(); err != nil {
+	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}
 	return c, nil
 }
 
+func (c *Config) ApplySwitchDefaults(explicitTelemetry, explicitPolls, explicitTrace bool) {
+	if c.StorageProfile != "switch" {
+		return
+	}
+	if !explicitTelemetry {
+		c.TelemetryStore = "memory"
+	}
+	if !explicitPolls {
+		c.MaxConcurrentPolls = 8
+	}
+	if !explicitTrace {
+		c.TraceRingSize = 50
+	}
+}
+
+func (c Config) Validate() error {
+	return c.validateBasics()
+}
+
 func (c Config) validateBasics() error {
+	switch c.StorageProfile {
+	case "standard", "switch":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_STORAGE_PROFILE %q", c.StorageProfile)
+	}
+	switch c.TelemetryStore {
+	case "file", "memory":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_TELEMETRY_STORE %q", c.TelemetryStore)
+	}
+	if c.PassthroughBufferMB < 1 || c.PassthroughBufferMB > 64 {
+		return fmt.Errorf("config: SHOAL_PASSTHROUGH_BUFFER_MB must be between 1 and 64")
+	}
+	if c.MaxConcurrentPolls <= 0 {
+		return fmt.Errorf("config: SHOAL_MAX_CONCURRENT_POLLS must be > 0")
+	}
+	for _, item := range []struct {
+		key string
+		val string
+	}{
+		{"SHOAL_HTTP_VRF", c.HTTPVRF},
+		{"SHOAL_ISO_HTTP_VRF", c.ISOHTTPVRF},
+		{"SHOAL_BMC_VRF", c.BMCVRF},
+		{"SHOAL_ARTIFACT_VRF", c.ArtifactVRF},
+	} {
+		if err := netvrf.ValidateName(item.val); err != nil {
+			return fmt.Errorf("config: %s: %w", item.key, err)
+		}
+	}
+	if c.ISOHTTPVRF != "" && c.ISOHTTPAddr == "" {
+		return fmt.Errorf("config: SHOAL_ISO_HTTP_ADDR required when SHOAL_ISO_HTTP_VRF is set")
+	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:

@@ -59,6 +59,7 @@ jobs:
           # shellcheck disable=SC1091
           source /tmp/shoal-switch-e2e.env
           set +a
+          CGO_ENABLED=0 go build -o /tmp/shoal-switch-bin ./cmd/shoal
           go test -tags=e2e_switch -c -o /tmp/shoal-switch-e2e.test ./test/e2e
           sudo ip netns exec "$SHOAL_SWITCH_NETNS" env \
             SHOAL_SWITCH_CTRL_VRF="$SHOAL_SWITCH_CTRL_VRF" \
@@ -70,6 +71,8 @@ jobs:
             SHOAL_SWITCH_MGMT_PROBE_URL="$SHOAL_SWITCH_MGMT_PROBE_URL" \
             SHOAL_SWITCH_ART_URL="$SHOAL_SWITCH_ART_URL" \
             SHOAL_SWITCH_FLASH_DIR="$SHOAL_SWITCH_FLASH_DIR" \
+            SHOAL_SWITCH_TMPFS_DIR="$SHOAL_SWITCH_TMPFS_DIR" \
+            SHOAL_SWITCH_BIN=/tmp/shoal-switch-bin \
             /tmp/shoal-switch-e2e.test -test.v -test.count=1
 
       - name: Collect switch lab diagnostic logs

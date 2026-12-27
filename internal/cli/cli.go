@@ -21,6 +21,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
@@ -180,11 +181,32 @@ func cmdServe(args []string) int {
 	fs.SetOutput(os.Stderr)
 	addr := fs.String("addr", cfg.HTTPAddr, "HTTP listen address")
 	isoDir := fs.String("iso-dir", cfg.ISODir, "optional directory of ISO/media files to serve at /iso/")
+	storageProfile := fs.String("storage-profile", cfg.StorageProfile, "storage profile: standard | switch")
+	httpVRF := fs.String("http-vrf", cfg.HTTPVRF, "optional Linux VRF interface for northbound HTTP listener")
+	isoAddr := fs.String("iso-addr", cfg.ISOHTTPAddr, "optional dedicated listen address for BMC-facing /iso/* traffic")
+	isoVRF := fs.String("iso-vrf", cfg.ISOHTTPVRF, "optional Linux VRF interface for dedicated /iso/* listener")
+	bmcVRF := fs.String("bmc-vrf", cfg.BMCVRF, "optional Linux VRF interface for outbound BMC dialers")
+	artifactVRF := fs.String("artifact-vrf", cfg.ArtifactVRF, "optional Linux VRF interface for outbound artifact/OCI dialers")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	cfg.HTTPAddr = *addr
 	cfg.ISODir = *isoDir
+	cfg.StorageProfile = strings.ToLower(strings.TrimSpace(*storageProfile))
+	cfg.HTTPVRF = strings.TrimSpace(*httpVRF)
+	cfg.ISOHTTPAddr = strings.TrimSpace(*isoAddr)
+	cfg.ISOHTTPVRF = strings.TrimSpace(*isoVRF)
+	cfg.BMCVRF = strings.TrimSpace(*bmcVRF)
+	cfg.ArtifactVRF = strings.TrimSpace(*artifactVRF)
+	cfg.ApplySwitchDefaults(
+		strings.TrimSpace(os.Getenv("SHOAL_TELEMETRY_STORE")) != "",
+		strings.TrimSpace(os.Getenv("SHOAL_MAX_CONCURRENT_POLLS")) != "",
+		strings.TrimSpace(os.Getenv("SHOAL_TRACE_RING_SIZE")) != "",
+	)
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "config: %v\n", err)
+		return 1
+	}
 
 	log := newLoggerWithFormat(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
@@ -345,7 +367,10 @@ func cmdServe(args []string) int {
 		ImagePuller:           imgPuller,
 		ISOBaseURL:            cfg.ISOBaseURL,
 		HTTPListenAddr:        cfg.HTTPAddr,
+		ISOListenAddr:         cfg.ISOHTTPAddr,
 		LiveImageDir:          cfg.LiveImageDir,
+		EphemeralDir:          cfg.EphemeralDir,
+		BMCVRF:                cfg.BMCVRF,
 		SerialTransport:       cfg.SerialTransport,
 		GuestTransport:        cfg.GuestTransport,
 		GuestBaseURL:          cfg.GuestBaseURL,
@@ -421,6 +446,7 @@ func cmdServe(args []string) int {
 
 	if telemStore != nil {
 		poller := poll.New(log, telemStore, redfish.NewBMC)
+		poller.SetMaxConcurrent(cfg.MaxConcurrentPolls)
 		if cfg.PollIdleInterval > 0 {
 			poller.IdleInterval = cfg.PollIdleInterval
 		}
@@ -452,19 +478,33 @@ func cmdServe(args []string) int {
 		)
 	}
 
-	topMux := http.NewServeMux()
-	topMux.Handle("/", srvAPI.Handler())
-	if cfg.ISODir != "" {
-		if err := os.MkdirAll(cfg.ISODir, 0o750); err != nil {
-			log.Warn("iso dir unavailable", "dir", cfg.ISODir, "err", err.Error())
+	effectiveISODir := cfg.ISODir
+	if cfg.StorageProfile == "switch" && effectiveISODir != "" {
+		log.Warn("SHOAL_ISO_DIR local disk serving is disabled under SHOAL_STORAGE_PROFILE=switch", "dir", effectiveISODir)
+		effectiveISODir = ""
+	}
+	if effectiveISODir != "" {
+		if err := os.MkdirAll(effectiveISODir, 0o750); err != nil {
+			log.Warn("iso dir unavailable", "dir", effectiveISODir, "err", err.Error())
 		}
 	}
-	topMux.Handle("/iso/", http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual(cfg.ISODir, virtISOs)))
-	log.Info("built-in ISO HTTP server enabled", "dir", cfg.ISODir, "live_image", cfg.LiveImageDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
+	isoHandler := http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual(effectiveISODir, virtISOs))
+	splitISO := cfg.ISOHTTPAddr != ""
+
+	var httpHandler http.Handler
+	if splitISO {
+		httpHandler = srvAPI.Handler()
+	} else {
+		topMux := http.NewServeMux()
+		topMux.Handle("/", srvAPI.Handler())
+		topMux.Handle("/iso/", isoHandler)
+		httpHandler = topMux
+		log.Info("built-in ISO HTTP server enabled", "dir", effectiveISODir, "live_image", cfg.LiveImageDir, "debug_dir", cfg.ISODebugDir, "path", "/iso/")
+	}
 
 	httpSrv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           topMux,
+		Handler:           httpHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	if cfg.TLSCertFile != "" {
@@ -482,6 +522,61 @@ func cmdServe(args []string) int {
 		httpSrv.TLSConfig = tlsCfg
 	}
 
+	httpLn, err := netvrf.Listen(ctx, "tcp", cfg.HTTPAddr, cfg.HTTPVRF)
+	if err != nil {
+		log.Error("api listener bind failed", "addr", cfg.HTTPAddr, "vrf", cfg.HTTPVRF, "err", err.Error())
+		return 1
+	}
+
+	var isoSrv *http.Server
+	var isoLn interface{ Close() error }
+	if splitISO {
+		isoMux := http.NewServeMux()
+		isoMux.Handle("/iso/", isoHandler)
+		isoSrv = &http.Server{
+			Addr:              cfg.ISOHTTPAddr,
+			Handler:           isoMux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		ln, lerr := netvrf.Listen(ctx, "tcp", cfg.ISOHTTPAddr, cfg.ISOHTTPVRF)
+		if lerr != nil {
+			_ = httpLn.Close()
+			log.Error("iso listener bind failed", "addr", cfg.ISOHTTPAddr, "vrf", cfg.ISOHTTPVRF, "err", lerr.Error())
+			return 1
+		}
+		isoLn = ln
+		log.Info("dedicated ISO HTTP listener enabled", "addr", cfg.ISOHTTPAddr, "vrf", cfg.ISOHTTPVRF, "storage_profile", cfg.StorageProfile)
+		errCh := make(chan error, 2)
+		if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
+			go runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
+		}
+		go func() {
+			if httpSrv.TLSConfig != nil {
+				log.Info("shoal serve listening (TLS 1.3)", "addr", cfg.HTTPAddr, "vrf", cfg.HTTPVRF, "version", Version, "pqc_mode", cfg.TLSPQCMode, "mtls", cfg.TLSClientCAFile != "")
+				errCh <- httpSrv.ServeTLS(httpLn, "", "")
+				return
+			}
+			log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "vrf", cfg.HTTPVRF, "version", Version, "storage_profile", cfg.StorageProfile)
+			errCh <- httpSrv.Serve(httpLn)
+		}()
+		go func() {
+			errCh <- isoSrv.Serve(ln)
+		}()
+		select {
+		case <-ctx.Done():
+			drainAndShutdown(log, primKernel, cfg, httpSrv, isoSrv)
+			return 0
+		case err := <-errCh:
+			_ = isoLn.Close()
+			_ = httpLn.Close()
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("server error", "err", err.Error())
+				return 1
+			}
+			return 0
+		}
+	}
+
 	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
 		go runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
 	}
@@ -489,38 +584,17 @@ func cmdServe(args []string) int {
 	errCh := make(chan error, 1)
 	go func() {
 		if httpSrv.TLSConfig != nil {
-			log.Info("shoal serve listening (TLS 1.3)", "addr", cfg.HTTPAddr, "version", Version, "pqc_mode", cfg.TLSPQCMode, "mtls", cfg.TLSClientCAFile != "")
-			errCh <- httpSrv.ListenAndServeTLS("", "")
+			log.Info("shoal serve listening (TLS 1.3)", "addr", cfg.HTTPAddr, "vrf", cfg.HTTPVRF, "version", Version, "pqc_mode", cfg.TLSPQCMode, "mtls", cfg.TLSClientCAFile != "")
+			errCh <- httpSrv.ServeTLS(httpLn, "", "")
 			return
 		}
-		log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "version", Version)
-		errCh <- httpSrv.ListenAndServe()
+		log.Info("shoal serve listening", "addr", cfg.HTTPAddr, "vrf", cfg.HTTPVRF, "version", Version, "storage_profile", cfg.StorageProfile)
+		errCh <- httpSrv.Serve(httpLn)
 	}()
 
 	select {
 	case <-ctx.Done():
-		if primKernel != nil {
-			primKernel.SetDraining(true)
-			if active := primKernel.ActiveJobCount(); active > 0 && cfg.DrainTimeout > 0 {
-				log.Info("draining active jobs before shutdown", "active_jobs", active, "timeout", cfg.DrainTimeout.String())
-				deadline := time.Now().Add(cfg.DrainTimeout)
-				ticker := time.NewTicker(500 * time.Millisecond)
-				for primKernel.ActiveJobCount() > 0 && time.Now().Before(deadline) {
-					<-ticker.C
-				}
-				ticker.Stop()
-				if rem := primKernel.ActiveJobCount(); rem > 0 {
-					log.Warn("drain timeout reached with active jobs still running", "active_jobs", rem)
-				}
-			}
-		}
-		log.Info("shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-			log.Error("shutdown error", "err", err.Error())
-			return 1
-		}
+		drainAndShutdown(log, primKernel, cfg, httpSrv, nil)
 		return 0
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -528,6 +602,35 @@ func cmdServe(args []string) int {
 			return 1
 		}
 		return 0
+	}
+}
+
+func drainAndShutdown(log *slog.Logger, primKernel *primitives.Kernel, cfg config.Config, httpSrv, isoSrv *http.Server) {
+	if primKernel != nil {
+		primKernel.SetDraining(true)
+		if active := primKernel.ActiveJobCount(); active > 0 && cfg.DrainTimeout > 0 {
+			log.Info("draining active jobs before shutdown", "active_jobs", active, "timeout", cfg.DrainTimeout.String())
+			deadline := time.Now().Add(cfg.DrainTimeout)
+			ticker := time.NewTicker(500 * time.Millisecond)
+			for primKernel.ActiveJobCount() > 0 && time.Now().Before(deadline) {
+				<-ticker.C
+			}
+			ticker.Stop()
+			if rem := primKernel.ActiveJobCount(); rem > 0 {
+				log.Warn("drain timeout reached with active jobs still running", "active_jobs", rem)
+			}
+		}
+	}
+	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		log.Error("shutdown error", "err", err.Error())
+	}
+	if isoSrv != nil {
+		if err := isoSrv.Shutdown(shutdownCtx); err != nil {
+			log.Error("iso server shutdown error", "err", err.Error())
+		}
 	}
 }
 
@@ -583,6 +686,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 						SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 						SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 						SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+						VRF:                   cfg.BMCVRF,
 						VendorProfiles:        vendorReg,
 					},
 				})
@@ -610,6 +714,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 					SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 					SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 					SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
+					VRF:                   cfg.BMCVRF,
 					VendorProfiles:        vendorReg,
 				},
 			})

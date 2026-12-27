@@ -50,6 +50,9 @@ func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error
 }
 
 func openTelemetryStore(cfg config.Config) (telemetry.Store, error) {
+	if cfg.TelemetryStore == "memory" {
+		return telemetry.NewMemory(), nil
+	}
 	dir := cfg.TelemetryDir
 	if dir == "" {
 		dir = defaultDataSubdir("telemetry")
@@ -109,6 +112,9 @@ func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
 
 func openImagePuller(cfg config.Config) primitives.ImagePuller {
 	dir := cfg.OCICacheDir
+	if cfg.StorageProfile == "switch" && cfg.EphemeralDir != "" {
+		dir = filepath.Join(cfg.EphemeralDir, "oci-cache")
+	}
 	if dir == "" {
 		dir = defaultDataSubdir("oci-cache")
 	}
@@ -118,6 +124,7 @@ func openImagePuller(cfg config.Config) primitives.ImagePuller {
 		Password:   cfg.OCIPassword,
 		Insecure:   cfg.OCIInsecure,
 		TLSPQCMode: tlsutil.PQCMode(cfg.TLSPQCMode),
+		VRF:        cfg.ArtifactVRF,
 	})
 	if err != nil {
 		return nil
@@ -135,19 +142,23 @@ func openEventStore(cfg config.Config) (eventlog.Store, error) {
 
 func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 	dir := cfg.BlobsDir
-	if dir == "" {
+	if cfg.StorageProfile != "switch" && dir == "" {
 		dir = defaultDataSubdir("blobs")
 	}
 	return blobstore.New(blobstore.Options{
-		Dir:           dir,
-		ISODir:        cfg.ISODir,
-		MaxCacheBytes: cfg.ArtifactCacheMaxGB * (1 << 30),
-		AllowedHosts:  cfg.ArtifactAllowedHosts,
-		Username:      cfg.ArtifactUser,
-		Password:      cfg.ArtifactPass,
-		BearerToken:   cfg.ArtifactBearerToken,
-		CAFile:        cfg.ArtifactCAFile,
-		TLSPQCMode:    tlsutil.PQCMode(cfg.TLSPQCMode),
+		Dir:                 dir,
+		ISODir:              cfg.ISODir,
+		StorageProfile:      cfg.StorageProfile,
+		EphemeralDir:        cfg.EphemeralDir,
+		PassthroughBufferMB: cfg.PassthroughBufferMB,
+		ArtifactVRF:         cfg.ArtifactVRF,
+		MaxCacheBytes:       cfg.ArtifactCacheMaxGB * (1 << 30),
+		AllowedHosts:        cfg.ArtifactAllowedHosts,
+		Username:            cfg.ArtifactUser,
+		Password:            cfg.ArtifactPass,
+		BearerToken:         cfg.ArtifactBearerToken,
+		CAFile:              cfg.ArtifactCAFile,
+		TLSPQCMode:          tlsutil.PQCMode(cfg.TLSPQCMode),
 	})
 }
 

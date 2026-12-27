@@ -122,8 +122,10 @@
           set -a && source /etc/shoal/switch-lab-runtime.env && set +a
           export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
           TEST_BIN="/tmp/shoal-switch-e2e.test"
+          SHOAL_BIN="/tmp/shoal-switch-bin"
           TMP_GOCACHE="$(mktemp -d /tmp/shoal-switch-gocache-XXXXXX)"
-          trap 'rm -rf "$TMP_GOCACHE" "$TEST_BIN"' EXIT
+          trap 'rm -rf "$TMP_GOCACHE" "$TEST_BIN" "$SHOAL_BIN"' EXIT
+          CGO_ENABLED=0 GOCACHE="$TMP_GOCACHE" go build -o "$SHOAL_BIN" ./cmd/shoal
           GOCACHE="$TMP_GOCACHE" go test -tags=e2e_switch -c -o "$TEST_BIN" ./test/e2e
           ip netns exec "$SHOAL_SWITCH_NETNS" env \
             SHOAL_SWITCH_CTRL_VRF="$SHOAL_SWITCH_CTRL_VRF" \
@@ -135,6 +137,12 @@
             SHOAL_SWITCH_MGMT_PROBE_URL="$SHOAL_SWITCH_MGMT_PROBE_URL" \
             SHOAL_SWITCH_ART_URL="$SHOAL_SWITCH_ART_URL" \
             SHOAL_SWITCH_FLASH_DIR="$SHOAL_SWITCH_FLASH_DIR" \
+            SHOAL_SWITCH_TMPFS_DIR="$SHOAL_SWITCH_TMPFS_DIR" \
+            SHOAL_SWITCH_BIN="$SHOAL_BIN" \
+            SHOAL_SWITCH_BMC_URL="http://${SHOAL_SWITCH_MGMT_HOST_IP}:{{ lab_bmc_port }}" \
+            SHOAL_SWITCH_BMC_USER="{{ lab_bmc_user }}" \
+            SHOAL_SWITCH_BMC_PASS="{{ lab_bmc_password }}" \
+            SHOAL_SWITCH_SYSTEM_ID="shoal-uefi-1" \
             "$TEST_BIN" -test.v -test.count=1
       register: go_switch_e2e
       changed_when: false

@@ -253,10 +253,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "blob.fetch",
 			Group:      "blob",
-			CLI:        "shoal blob fetch -job <job_id> -source <local_iso_or_url> [-sha256 <hex>] [-name <filename>] [-json]",
+			CLI:        "shoal blob fetch -job <job_id> -source <local_iso_or_url> [-sha256 <hex>] [-name <filename>] [-passthrough] [-json]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/v1/agent/blobs/fetch",
-			Summary:    "Resolve a local SHOAL_ISO_DIR image zero-copy or pull and SHA-256 verify a remote HTTP/presigned artifact into CAS.",
+			Summary:    "Resolve a local SHOAL_ISO_DIR image zero-copy, pull and SHA-256 verify a remote HTTP/presigned artifact into CAS, or register an HTTP Range pass-through reader (required under SHOAL_STORAGE_PROFILE=switch).",
 		},
 		{
 			Name:       "blob.pull-oci",
@@ -354,7 +354,7 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:         "guest.boot-live",
 			Group:        "guest",
-			CLI:          "shoal guest boot-live -job <job_id> [-transport sol|dual|https] [-boot-delivery virtual-media|ipxe] [-net-mode dhcp|static] [-net-iface <if>] [-net-addr <cidr>] [-net-gw <ip>] [-net-vlan <id>] [-overlay <iso_path>=<blob_id|@text>...] [-serial-target <host:port>] [-timeout 5m] [-json]",
+			CLI:          "shoal guest boot-live -job <job_id> [-base <shoal-live|blob_id>] [-transport sol|dual|https] [-boot-delivery virtual-media|ipxe] [-net-mode dhcp|static] [-net-iface <if>] [-net-addr <cidr>] [-net-gw <ip>] [-net-vlan <id>] [-overlay <iso_path>=<blob_id|@text>...] [-serial-target <host:port>] [-timeout 5m] [-json]",
 			HTTPMethod:   "POST",
 			HTTPPath:     "/v1/agent/jobs/{id}/guest/boot-live",
 			Summary:      "Boot shoal-live via Virtual Media or BYO-iPXE with sol (primary default), dual (SOL + HTTPS side-channel), or https transport and wait for shoal-guestd readiness.",

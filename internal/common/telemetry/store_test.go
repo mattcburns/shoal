@@ -153,3 +153,59 @@ func TestMemoryFirmwareAndPower(t *testing.T) {
 		t.Fatalf("upsert %+v", pw)
 	}
 }
+
+func TestMemoryRingTrimming(t *testing.T) {
+	st := telemetry.NewMemoryRing(3, 2, 2)
+	ctx := context.Background()
+	base := time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC)
+
+	for i := range 5 {
+		if err := st.WriteEvent(ctx, models.NormalizedEvent{
+			DeviceID:  "d1",
+			Message:   string(rune('a' + i)),
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.WriteSensor(ctx, telemetry.SensorReading{
+			DeviceID: "d1",
+			TS:       base.Add(time.Duration(i) * time.Second),
+			Sensor:   string(rune('s' + i)),
+			Value:    telemetry.SensorValue(float64(i)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.WriteFirmware(ctx, telemetry.FirmwareComponent{
+			DeviceID: "d1",
+			TS:       base,
+			ID:       string(rune('f' + i)),
+			Name:     string(rune('f' + i)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	evs, err := st.ListEvents(ctx, "d1", time.Time{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 3 || evs[0].Message != "e" || evs[2].Message != "c" {
+		t.Fatalf("events ring trimmed unexpectedly: %+v", evs)
+	}
+
+	sens, err := st.ListSensors(ctx, "d1", base, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sens) != 2 {
+		t.Fatalf("sensors ring want 2, got %d", len(sens))
+	}
+
+	fw, err := st.ListFirmware(ctx, "d1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fw) != 2 {
+		t.Fatalf("firmware ring want 2, got %d", len(fw))
+	}
+}

@@ -3,14 +3,18 @@
 package api_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mattcburns/shoal/internal/api"
+	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/seediso"
 )
 
@@ -112,5 +116,49 @@ func TestVirtualISORegistryServesRangeWithoutDiskDuplication(t *testing.T) {
 	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/jobs/job-99.iso", http.NoBody))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("after unregister status=%d want 404", rr.Code)
+	}
+}
+
+func TestISOHandlerServesPassthroughBlobExposure(t *testing.T) {
+	payload := []byte("PASSTHROUGH-EXPOSED-BLOB-CONTENT-0123456789")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"pt-expose-1"`)
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeContent(w, r, "asset.bin", time.Unix(1700000000, 0).UTC(), bytes.NewReader(payload))
+	}))
+	defer upstream.Close()
+
+	bs, err := blobstore.New(blobstore.Options{
+		StorageProfile: "switch",
+		HTTPClient:     upstream.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := bs.Fetch(context.Background(), blobstore.FetchRequest{
+		JobID:  "job-pt",
+		Source: upstream.URL + "/asset.bin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, err := bs.Expose("job-pt", meta.ID, "asset.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := api.NewVirtualISORegistry()
+	reg.SetBlobStore(bs)
+	h := http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual("", reg))
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/"+exp.RelPath, http.NoBody)
+	req.Header.Set("Range", "bytes=12-18")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusPartialContent {
+		t.Fatalf("exposure range status=%d want 206 body=%s", rr.Code, rr.Body.String())
+	}
+	if rr.Body.String() != "EXPOSED" {
+		t.Fatalf("exposure range body=%q want EXPOSED", rr.Body.String())
 	}
 }

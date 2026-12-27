@@ -15,6 +15,7 @@ import (
 
 	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/auth"
+	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
@@ -160,6 +161,7 @@ func mcpToolCatalog() []mcpToolSpec {
 				"job_id":         strProp("Optional job ID (required for expose and secret put)"),
 				"source":         strProp("Local SHOAL_ISO_DIR filename or http(s):// URL for fetch"),
 				"sha256":         strProp("Optional expected SHA-256 hex digest for fetch"),
+				"passthrough":    boolProp("Stream HTTP(S) source on demand via Range pass-through with zero flash caching"),
 				"filename":       strProp("Optional filename"),
 				"content":        strProp("Inline UTF-8 content for put"),
 				"content_base64": strProp("Base64 content for put"),
@@ -195,6 +197,7 @@ func mcpToolCatalog() []mcpToolSpec {
 			Description: "Boot shoal-live via Virtual Media or BYO-iPXE with sol (primary default), dual (SOL + HTTPS side-channel), or https transport and wait for shoal-guestd readiness.",
 			InputSchema: objSchema(map[string]any{
 				"job_id":        strProp("Job ID"),
+				"base":          strProp("Optional base ISO: shoal-live (default) or pass-through/local blob ID"),
 				"overlays":      arrayObjProp("Optional overlay specs ({iso_path, blob_id, inline_text})"),
 				"serial_target": strProp("Optional host:port for tcp_sol"),
 				"transport":     strProp("Optional guest transport: sol | dual | https"),
@@ -723,6 +726,7 @@ func (s *Server) mcpBlobStage(ctx context.Context, raw json.RawMessage) (any, er
 		JobID         string `json:"job_id"`
 		Source        string `json:"source"`
 		SHA256        string `json:"sha256"`
+		Passthrough   bool   `json:"passthrough"`
 		Filename      string `json:"filename"`
 		Content       string `json:"content"`
 		ContentBase64 string `json:"content_base64"`
@@ -754,7 +758,13 @@ func (s *Server) mcpBlobStage(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		return map[string]any{"blob": meta, "latest_seq": s.primitives.Events().LatestSeq()}, nil
 	case "fetch":
-		meta, err := s.primitives.BlobFetch(ctx, args.JobID, args.Source, args.SHA256, args.Filename)
+		meta, err := s.primitives.BlobFetchWithOptions(ctx, blobstore.FetchRequest{
+			JobID:          args.JobID,
+			Source:         args.Source,
+			ExpectedSHA256: args.SHA256,
+			Filename:       args.Filename,
+			Passthrough:    args.Passthrough,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -833,6 +843,7 @@ func (s *Server) mcpMediaManage(ctx context.Context, raw json.RawMessage) (any, 
 func (s *Server) mcpGuestBootLive(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
 		JobID        string                    `json:"job_id"`
+		Base         string                    `json:"base"`
 		Overlays     []primitives.OverlaySpec  `json:"overlays"`
 		SerialTarget string                    `json:"serial_target"`
 		Transport    string                    `json:"transport"`
@@ -847,6 +858,7 @@ func (s *Server) mcpGuestBootLive(ctx context.Context, raw json.RawMessage) (any
 	defer cancel()
 	return s.primitives.GuestBootLive(bootCtx, primitives.GuestBootLiveRequest{
 		JobID:        args.JobID,
+		Base:         args.Base,
 		Overlays:     args.Overlays,
 		SerialTarget: args.SerialTarget,
 		Transport:    args.Transport,

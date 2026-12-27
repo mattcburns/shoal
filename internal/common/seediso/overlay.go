@@ -38,6 +38,7 @@ type BaseISOIndex struct {
 	BIOSBoot *BootEntry    `json:"bios_boot,omitempty"`
 	UEFIBoot *BootEntry    `json:"uefi_boot,omitempty"`
 	Files    []IndexedFile `json:"files"`
+	ReaderAt io.ReaderAt   `json:"-"`
 }
 
 func openRootFile(p string) (*os.File, error) {
@@ -71,7 +72,12 @@ func IndexISO(isoPath string) (*BaseISOIndex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("seediso: stat iso: %w", err)
 	}
-	return IndexReaderAt(f, st.Size(), isoPath)
+	idx, err := IndexReaderAt(f, st.Size(), isoPath)
+	if err != nil {
+		return nil, err
+	}
+	idx.ReaderAt = nil
+	return idx, nil
 }
 
 func IndexReaderAt(r io.ReaderAt, totalSize int64, sourcePath string) (*BaseISOIndex, error) {
@@ -127,6 +133,7 @@ func IndexReaderAt(r io.ReaderAt, totalSize int64, sourcePath string) (*BaseISOI
 		VolumeID: volID,
 		Size:     totalSize,
 		Files:    files,
+		ReaderAt: r,
 	}
 
 	if catalogLBA > 0 && int64(catalogLBA)*sectorSize+sectorSize <= totalSize {
@@ -340,8 +347,8 @@ func parseElToritoCatalog(cat []byte, isoSize int64, files []IndexedFile, idx *B
 }
 
 func ReadIndexedFile(idx *BaseISOIndex, wantPath string, maxBytes int64) ([]byte, error) {
-	if idx == nil || idx.Path == "" {
-		return nil, fmt.Errorf("seediso: BaseISOIndex has no backing file")
+	if idx == nil || (idx.Path == "" && idx.ReaderAt == nil) {
+		return nil, fmt.Errorf("seediso: BaseISOIndex has no backing source")
 	}
 	if maxBytes <= 0 {
 		maxBytes = 256 << 10
@@ -363,12 +370,18 @@ func ReadIndexedFile(idx *BaseISOIndex, wantPath string, maxBytes int64) ([]byte
 	if matched.Size > maxBytes {
 		return nil, fmt.Errorf("seediso: file %q (%d bytes) exceeds max read limit (%d bytes)", matched.Path, matched.Size, maxBytes)
 	}
+	out := make([]byte, matched.Size)
+	if idx.ReaderAt != nil {
+		if _, err := io.ReadFull(io.NewSectionReader(idx.ReaderAt, matched.Offset, matched.Size), out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	f, err := openRootFile(idx.Path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	out := make([]byte, matched.Size)
 	if _, err := io.ReadFull(io.NewSectionReader(f, matched.Offset, matched.Size), out); err != nil {
 		return nil, err
 	}
@@ -379,6 +392,7 @@ type OverlayFile struct {
 	ISOPath    string
 	Data       []byte
 	DiskPath   string
+	ReaderAt   io.ReaderAt
 	FileOffset int64
 	Size       int64
 }
@@ -396,6 +410,7 @@ type composeTreeFile struct {
 	isoFileID  string
 	data       []byte
 	diskPath   string
+	readerAt   io.ReaderAt
 	fileOffset int64
 	size       int64
 	isBIOSBoot bool
@@ -562,16 +577,18 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 			tf := composeTreeFile{
 				relPath:    bf.Path,
 				diskPath:   opts.BaseISO.Path,
+				readerAt:   opts.BaseISO.ReaderAt,
 				fileOffset: bf.Offset,
 				size:       bf.Size,
 			}
 			if opts.BaseISO.BIOSBoot != nil && opts.BaseISO.BIOSBoot.MatchedPath == bf.Path {
 				tf.isBIOSBoot = true
 				biosLoadSectors = opts.BaseISO.BIOSBoot.LoadSectors
-				if strings.HasSuffix(strings.ToLower(bf.Path), "isolinux.bin") && opts.BaseISO.Path != "" {
+				if strings.HasSuffix(strings.ToLower(bf.Path), "isolinux.bin") && (opts.BaseISO.Path != "" || opts.BaseISO.ReaderAt != nil) {
 					if raw, rerr := ReadIndexedFile(opts.BaseISO, bf.Path, 1<<20); rerr == nil {
 						tf.data = raw
 						tf.diskPath = ""
+						tf.readerAt = nil
 						tf.fileOffset = 0
 						tf.patchBIT = true
 					}
@@ -616,6 +633,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 			relPath:    ov.ISOPath,
 			data:       ov.Data,
 			diskPath:   ov.DiskPath,
+			readerAt:   ov.ReaderAt,
 			fileOffset: ov.FileOffset,
 			size:       sz,
 		}); err != nil {
@@ -761,7 +779,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 	fileLBAs := map[*composeTreeFile]uint32{}
 	var biosRBA, uefiRBA uint32
 
-	placeExtent := func(size int64, data []byte, diskPath string, fileOffset int64, label string) uint32 {
+	placeExtent := func(size int64, data []byte, diskPath string, readerAt io.ReaderAt, fileOffset int64, label string) uint32 {
 		lba := curLBA
 		nSec := sectorsFor64(size)
 		if nSec == 0 {
@@ -774,6 +792,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 			end:        start + size,
 			data:       data,
 			path:       diskPath,
+			readerAt:   readerAt,
 			fileOffset: fileOffset,
 			label:      label,
 		})
@@ -782,10 +801,10 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 	}
 
 	if rawBIOSUnmatched != nil {
-		biosRBA = placeExtent(rawBIOSUnmatched.ImageByteSize, nil, opts.BaseISO.Path, int64(rawBIOSUnmatched.LoadRBA)*sectorSize, "<eltorito-bios-image>")
+		biosRBA = placeExtent(rawBIOSUnmatched.ImageByteSize, nil, opts.BaseISO.Path, opts.BaseISO.ReaderAt, int64(rawBIOSUnmatched.LoadRBA)*sectorSize, "<eltorito-bios-image>")
 	}
 	if rawUEFIUnmatched != nil {
-		uefiRBA = placeExtent(rawUEFIUnmatched.ImageByteSize, nil, opts.BaseISO.Path, int64(rawUEFIUnmatched.LoadRBA)*sectorSize, "<eltorito-uefi-image>")
+		uefiRBA = placeExtent(rawUEFIUnmatched.ImageByteSize, nil, opts.BaseISO.Path, opts.BaseISO.ReaderAt, int64(rawUEFIUnmatched.LoadRBA)*sectorSize, "<eltorito-uefi-image>")
 	}
 
 	for _, dn := range orderedDirs {
@@ -794,7 +813,7 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 			if tf.patchBIT && len(data) >= 64 {
 				data = patchBootInfoTable(data, cPVDSector, curLBA)
 			}
-			lba := placeExtent(tf.size, data, tf.diskPath, tf.fileOffset, "/"+tf.relPath)
+			lba := placeExtent(tf.size, data, tf.diskPath, tf.readerAt, tf.fileOffset, "/"+tf.relPath)
 			fileLBAs[tf] = lba
 			if tf.isBIOSBoot {
 				biosRBA = lba

@@ -19,6 +19,7 @@ type Config struct {
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
 	SSHRequirePQKEX       bool
+	VRF                   string
 	MaxConcurrent         int
 	RequestTimeout        time.Duration
 	VendorProfiles        *profiles.Registry
