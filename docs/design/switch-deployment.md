@@ -77,7 +77,7 @@ Extend `.github/workflows/` release and container workflows to produce both **`l
 
 ### 5.1 SONiC (`packaging/switch/sonic/`)
 - Multi-arch container image + SONiC `systemd` unit (`shoal.service`) using `ip vrf exec mgmt` (or `--network host` with `SHOAL_BMC_VRF=mgmt` + `SHOAL_ISO_HTTP_VRF=mgmt`).
-- Persistent volume at `/host/shoal` (survives SONiC warm/fast reboot & image upgrades), `tmpfs` at `/run/shoal`, `SHOAL_STORAGE_PROFILE=switch`.
+- Persistent volume at `/host/shoal/data` (owned by container user `10001:10001`, survives SONiC warm/fast reboot & image upgrades), env file at `/host/shoal/shoal-switch.env` (`0600`, outside the bind mount), `tmpfs` at `/run/shoal` (`uid=10001,gid=10001,mode=0750`), `--cap-drop ALL --security-opt no-new-privileges:true` (unprivileged `uid 10001`, VRF `SO_BINDTODEVICE` on Linux 5.7+), and `SHOAL_STORAGE_PROFILE=switch`.
 - Ships example `config_db.json` feature table snippet.
 
 ### 5.2 Generic Open-Source Linux Whitebox NOS (`packaging/switch/linux-whitebox/`)

@@ -13,11 +13,11 @@ TimeoutStopSec=60s
 ExecStartPre=-/usr/bin/docker rm -f shoal
 ExecStart=/usr/bin/docker run --name shoal --rm \
   --network host \
-  --cap-add NET_RAW \
-  --cap-add NET_BIND_SERVICE \
+  --cap-drop ALL \
+  --security-opt no-new-privileges:true \
   --memory 512m \
-  --tmpfs /run/shoal:rw,size=128m,mode=0755 \
-  -v /host/shoal:/var/lib/shoal \
+  --tmpfs /run/shoal:rw,size=128m,uid=10001,gid=10001,mode=0750 \
+  -v /host/shoal/data:/var/lib/shoal \
   --env-file /host/shoal/shoal-switch.env \
   -e GOMEMLIMIT=448MiB \
   ghcr.io/mattcburns/shoal:latest serve
