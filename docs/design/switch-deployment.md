@@ -1,6 +1,6 @@
 # Design: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 
-**Status:** Planned (Phase 6 — After Phase 5)  
+**Status:** Implemented (Phase 6)  
 **Related:** [inband-http-transport.md](./inband-http-transport.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Deploying `shoal serve` directly on open-source Top-of-Rack (ToR) and OOB management switches (**SONiC** and **generic open-source Linux whitebox NOS** such as Debian/ONL/DENT/FRR, `linux/amd64` and `linux/arm64`) with Linux VRF isolation, flash-sparing storage, and **pass-through-only** HTTP Range `VirtualISO` streaming.
 

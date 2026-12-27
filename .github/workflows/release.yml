@@ -76,7 +76,16 @@ jobs:
             rm -rf "$stage"
           done
 
-          (cd dist && sha256sum shoal_* > shoal-SHA256SUMS)
+          for goarch in amd64 arm64; do
+            stage="$(mktemp -d)"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" \
+              go build -trimpath -ldflags "-s -w" -o "$stage/shoal-agent" ./cmd/shoal-agent
+            cp LICENSE NOTICE README.md "$stage/"
+            tar -C "$stage" -czf "dist/shoal-agent_${VER_CLEAN}_linux_${goarch}.tar.gz" shoal-agent LICENSE NOTICE README.md
+            rm -rf "$stage"
+          done
+
+          (cd dist && sha256sum shoal_* shoal-agent_* > shoal-SHA256SUMS)
           ls -lh dist/
           cat dist/shoal-SHA256SUMS
 
@@ -95,6 +104,7 @@ jobs:
           subject-path: |
             dist/shoal_*.tar.gz
             dist/shoal_*.zip
+            dist/shoal-agent_*.tar.gz
             dist/shoal-SHA256SUMS
 
       - name: Upload release artifacts
@@ -111,6 +121,7 @@ jobs:
           files: |
             dist/shoal_*.tar.gz
             dist/shoal_*.zip
+            dist/shoal-agent_*.tar.gz
             dist/shoal-SHA256SUMS
             dist/shoal.spdx.json
 

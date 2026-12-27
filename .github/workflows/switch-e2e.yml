@@ -4,11 +4,17 @@ on:
   pull_request:
     paths:
       - "scripts/e2e-switch-setup.sh"
+      - "scripts/install.sh"
       - "test/e2e/switch_lab_test.go"
       - "internal/common/netvrf/**"
+      - "internal/common/config/**"
+      - "internal/common/telemetry/**"
       - "internal/common/seediso/**"
       - "internal/common/blobstore/**"
       - "internal/api/iso_server.go"
+      - "internal/api/server.go"
+      - "internal/cli/cli.go"
+      - "internal/cli/directory.go"
       - "packaging/switch/**"
       - ".github/workflows/switch-e2e.yml"
   schedule:
@@ -45,6 +51,13 @@ jobs:
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
             sudo modprobe vrf
           fi
+
+      - name: Validate switch packaging and installer syntax
+        run: |
+          set -euo pipefail
+          jq empty packaging/switch/sonic/config_db.feature.json
+          sh -n scripts/install.sh
+          sh scripts/install.sh --help >/dev/null
 
       - name: Set up and verify switch VRF sandbox
         run: |

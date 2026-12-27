@@ -1,0 +1,20 @@
+{
+  "MGMT_VRF_CONFIG": {
+    "vrf_global": {
+      "mgmtVrfEnabled": "true"
+    }
+  },
+  "FEATURE": {
+    "shoal": {
+      "auto_restart": "enabled",
+      "check_up_status": "false",
+      "delayed": "True",
+      "has_global_scope": "True",
+      "has_per_asic_scope": "False",
+      "high_mem_alert": "disabled",
+      "set_owner": "local",
+      "state": "enabled",
+      "support_syslog_rate_limit": "false"
+    }
+  }
+}

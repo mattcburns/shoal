@@ -12,7 +12,7 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 - **[HTTP API Reference](docs/api.md)** — `/v1/*` JSON endpoints and `/iso/*` Range & `VirtualISO` server
 - **[BMC Compatibility & Networking](docs/bmc-compatibility.md)** — Dell iDRAC, HPE iLO (`vsp`), Supermicro, firewall/NAT tips, and debug flags
 - **[Ansible KVM + `sushy-tools` Lab](lab/README.md)** — Reproducible Ubuntu (`apt`) & Arch/CachyOS (`pacman`) KVM bare-metal testbed (UEFI/Secure Boot VMs, Redfish Virtual Media, `tcp_sol`, local OCI registry, SeaweedFS S3, OTel/Grafana, and the Linux VRF Switch Test Lab `switch-lab.yml` with opt-in SONiC `sonic-vs`); see also [Local Developer Lab Workflow](lab/LOCAL_SETUP.md)
-- **[Architecture & Design Docs](docs/design/)** — Implemented: [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), [Service Self-Observability](docs/design/app-observability.md), [Storage & Secrets](docs/design/storage-and-secrets.md), [MCP Interface](docs/design/mcp-interface.md), [4-Tier Testing Strategy](docs/design/testing-strategy-and-e2e.md), [Deterministic Kernel & AI Removal](docs/design/deterministic-kernel-ai-removal.md), [Vendor Behavior as Data](docs/design/vendor-behavior-as-data.md), [Access Control, RBAC & Audit](docs/design/access-control-rbac-audit.md), [In-Band HTTPS Guest Transport](docs/design/inband-http-transport.md), [Confidential Computing & Security](docs/design/confidential-computing-and-security.md) · Planned Roadmap ([Implementation Roadmap](docs/design/implementation-roadmap.md)): [Switch Deployment](docs/design/switch-deployment.md)
+- **[Architecture & Design Docs](docs/design/)** — All Phases 1–6 Implemented ([Implementation Roadmap](docs/design/implementation-roadmap.md)): [Single-Foundation Consolidation & Script Store](docs/design/primitives-foundation-and-playbooks.md), [OS Provisioning Recipes](docs/design/os-provisioning-recipes.md), [Firmware & BMC Config](docs/design/firmware-and-config.md), [Resilience & Cache Hygiene](docs/design/resilience-and-failure-modes.md), [Service Self-Observability](docs/design/app-observability.md), [Storage & Secrets](docs/design/storage-and-secrets.md), [MCP Interface](docs/design/mcp-interface.md), [4-Tier Testing Strategy](docs/design/testing-strategy-and-e2e.md), [Deterministic Kernel & AI Removal](docs/design/deterministic-kernel-ai-removal.md), [Vendor Behavior as Data](docs/design/vendor-behavior-as-data.md), [Access Control, RBAC & Audit](docs/design/access-control-rbac-audit.md), [In-Band HTTPS Guest Transport](docs/design/inband-http-transport.md), [Confidential Computing & Security](docs/design/confidential-computing-and-security.md), [Switch Deployment](docs/design/switch-deployment.md)
 - **[Security Policy](SECURITY.md)** — Vulnerability reporting, supported versions, and artifact attestation verification (`gh attestation verify`)
 
 ---
@@ -91,6 +91,14 @@ curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/insta
 sudo $EDITOR /etc/shoal/shoal.env   # set SHOAL_ISO_BASE_URL and SHOAL_API_TOKEN
 sudo systemctl enable --now shoal
 curl -fsS http://127.0.0.1:8088/readyz
+```
+
+For open-source Linux whitebox switches (pass-through-only; no OS images stored on switch flash), pass `--switch-profile`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mattcburns/shoal/main/scripts/install.sh | sudo sh -s -- --switch-profile
+sudo $EDITOR /etc/shoal/shoal-switch.env
+sudo systemctl enable --now shoal-switch
 ```
 
 ### 3. Run via Docker (GHCR)

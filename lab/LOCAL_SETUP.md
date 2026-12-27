@@ -84,7 +84,7 @@ Expected:
 
 ---
 
-## Step 3 — Run the 8-Layer Smoke Test
+## Step 3 — Run the 9-Layer Smoke Test
 
 ```bash
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
@@ -101,6 +101,7 @@ This resets `shoal-uefi-1` to blank and verifies:
 6. **Layer 6:** Phase 3 scoped RBAC, device labels (`-label` / `-remove-label`), MCP `whoami`/filtered `device_list`, append-only audit log deny recording with no secret leakage, and clean restoration of anonymous local-dev mode.
 7. **Layer 7:** Phase 4 `dual` guest transport over the live `e1000e` transit NIC (`shoal guest boot-live -transport dual -net-mode static`), streaming `blob:<id>` over HTTPS directly to `/dev/sda`, >128 KiB untruncated stdout over HTTPS, transparent SOL fallback on HTTPS disconnect (`guest.transport_fallback`), and BYO-iPXE `/v1/boot/{ipxe,kernel,initrd}` endpoints.
 8. **Layer 8:** Phase 5 Confidential Computing, Secure Boot, `dm-verity`, TPM 2.0 attestation (`swtpm` `/dev/tpmrm0` on `shoal-secboot-1`), CC probe, and NIST SP 800-88 `clear` sanitization + Certificate of Sanitization (JSON, Markdown, MCP resources, and `receipt_signing_disabled` warning).
+9. **Layer 9:** Phase 6 Switch VRF Test Lab (`switch-lab.yml`): VRF isolation, `64 MiB` flash `ENOSPC`, `ETag` drift rejection, `sushy-tools`/SeaweedFS wiring, `e2e_switch` suite, and live KVM pass-through boot of `shoal-uefi-1` from `shoal-switch` with 0 bytes cached on flash.
 
 Expected: Playbook finishes with `failed=0` and prints the Layer 3–8 summaries ending with `Layer 8 Secure Boot, dm-verity, swtpm TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization passed`.
 
@@ -155,7 +156,7 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \
   lab/ansible/playbooks/reset-nodes.yml -e target_nodes=shoal-uefi-1
 
-# 3. Re-run the 8-layer smoke test
+# 3. Re-run the 9-layer smoke test
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \
   lab/ansible/playbooks/smoke-test.yml

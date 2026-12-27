@@ -46,7 +46,7 @@ Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 | **3** | [access-control-rbac-audit.md](./access-control-rbac-audit.md) | Implemented | 2 PRs | Phase 2 |
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Implemented | 2 PRs | Phase 3 |
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Implemented | 4–5 PRs | Phases 2, 3, 4 |
-| **6** | [switch-deployment.md](./switch-deployment.md) | Planned | 2–3 PRs | Phase 4 |
+| **6** | [switch-deployment.md](./switch-deployment.md) | Implemented | 3 PRs | Phase 4 |
 
 ---
 
@@ -208,12 +208,12 @@ Before marking any phase task complete or merging its PR, verify:
 - [x] Implement `SHOAL_STORAGE_PROFILE=switch` (refuse local OS/ISO disk caching, default `SHOAL_TELEMETRY_STORE=memory`, `SHOAL_EPHEMERAL_DIR`, `SHOAL_MAX_CONCURRENT_POLLS=8`, `SHOAL_TRACE_RING_SIZE=50`).
 
 **PR 6C — Multi-Arch CI, Open-Source Switch Packaging & Live Lab Verification**
-- [ ] Extend `.github/workflows/` to build `linux/amd64` and `linux/arm64` binaries, multi-arch GHCR container manifest, and `shoal-live` bundles.
-- [ ] Add `packaging/switch/sonic/` (Docker/systemd unit + `config_db.json` snippet).
-- [ ] Add `packaging/switch/linux-whitebox/` (`shoal-switch.service`, `shoal-switch.env.example`) and `scripts/install.sh --switch-profile`.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
-- [ ] **Local Lab Scenario:** Extend `switch-lab.yml` to run `shoal serve` under `SHOAL_STORAGE_PROFILE=switch` inside `shoal-switch` with pass-through HTTP Range `VirtualISO` streaming from `vrf-art` to boot `shoal-uefi-1` over `mgmt` with 0 bytes cached on flash.
-- [ ] **Exit Gate:** Tests verify pass-through range serving, `ETag` mismatch rejection, switch-mode local cache refusal (0 bytes written to flash), VRF listener wiring, `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, `windows/amd64`, and full verification suite.
+- [x] Extend `.github/workflows/` to build `linux/amd64` and `linux/arm64` binaries, multi-arch GHCR container manifest, and `shoal-live` bundles.
+- [x] Add `packaging/switch/sonic/` (Docker/systemd unit + `config_db.json` snippet).
+- [x] Add `packaging/switch/linux-whitebox/` (`shoal-switch.service`, `shoal-switch.env.example`) and `scripts/install.sh --switch-profile`.
+- [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- [x] **Local Lab Scenario:** Extend `switch-lab.yml` to run `shoal serve` under `SHOAL_STORAGE_PROFILE=switch` inside `shoal-switch` with pass-through HTTP Range `VirtualISO` streaming from `vrf-art` to boot `shoal-uefi-1` over `mgmt` with 0 bytes cached on flash.
+- [x] **Exit Gate:** Tests verify pass-through range serving, `ETag` mismatch rejection, switch-mode local cache refusal (0 bytes written to flash), VRF listener wiring, `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, `windows/amd64`, and full verification suite.
 
 ---
 
