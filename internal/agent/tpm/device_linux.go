@@ -5,8 +5,12 @@
 package tpm
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -16,15 +20,15 @@ const (
 )
 
 type linuxTransport struct {
-	f *os.File
+	fd int
 }
 
 func OpenDefault() (*Client, error) {
 	var lastErr error
 	for _, dev := range []string{"/dev/tpmrm0", "/dev/tpm0"} {
-		f, err := os.OpenFile(dev, os.O_RDWR, 0)
+		fd, err := unix.Open(dev, unix.O_RDWR|unix.O_CLOEXEC, 0)
 		if err == nil {
-			return NewClient(&linuxTransport{f: f}), nil
+			return NewClient(&linuxTransport{fd: fd}), nil
 		}
 		lastErr = err
 	}
@@ -32,19 +36,42 @@ func OpenDefault() (*Client, error) {
 }
 
 func (t *linuxTransport) Transmit(cmd []byte) ([]byte, error) {
-	if _, err := t.f.Write(cmd); err != nil {
-		return nil, fmt.Errorf("tpm: write: %w", err)
+	for {
+		n, err := unix.Write(t.fd, cmd)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tpm: write: %w", err)
+		}
+		if n != len(cmd) {
+			return nil, fmt.Errorf("tpm: short write (%d of %d bytes)", n, len(cmd))
+		}
+		break
 	}
 	buf := make([]byte, 4096)
-	n, err := t.f.Read(buf)
-	if err != nil {
-		return nil, fmt.Errorf("tpm: read: %w", err)
+	for {
+		n, err := unix.Read(t.fd, buf)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tpm: read: %w", err)
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("tpm: read: %w", io.EOF)
+		}
+		return buf[:n], nil
 	}
-	return buf[:n], nil
 }
 
 func (t *linuxTransport) Close() error {
-	return t.f.Close()
+	if t.fd < 0 {
+		return nil
+	}
+	fd := t.fd
+	t.fd = -1
+	return unix.Close(fd)
 }
 
 func readEventLog() ([]byte, error) {
