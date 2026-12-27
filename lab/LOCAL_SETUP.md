@@ -53,8 +53,8 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
 # 1. Go toolchain installed (1.26+)
 go version
 
-# 2. Core systemd services active (expect 5x "active")
-systemctl is-active docker libvirtd shoal-sol-mux shoal-lab ufw
+# 2. Core systemd services active (expect 7x "active")
+systemctl is-active docker libvirtd shoal-sol-mux shoal-lab ufw shoal-switch-lab-net shoal-switch-lab-proxy
 
 # 3. Libvirt air-gap and NAT networks active + autostart
 sudo virsh net-list --all
@@ -75,7 +75,7 @@ ls -la /srv/shoal-lab/live-image-current /srv/shoal-lab/isos/
 ```
 
 Expected:
-- `docker`, `libvirtd`, `shoal-sol-mux`, `shoal-lab`, and `ufw` are all `active`.
+- `docker`, `libvirtd`, `shoal-sol-mux`, `shoal-lab`, `ufw`, `shoal-switch-lab-net`, and `shoal-switch-lab-proxy` are all `active`.
 - `shoal-airgap` and `shoal-verify-nat` are `active` with `Autostart: yes`.
 - All 5 VMs appear in `virsh list --all`.
 - `shoal-sushy-tools`, `shoal-oci-registry`, `shoal-s3-store`, and `shoal-otel-lgtm` are `Up`.
@@ -84,7 +84,7 @@ Expected:
 
 ---
 
-## Step 3 — Run the 7-Layer Smoke Test
+## Step 3 — Run the 8-Layer Smoke Test
 
 ```bash
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
@@ -106,7 +106,28 @@ Expected: Playbook finishes with `failed=0` and prints the Layer 3–8 summaries
 
 ---
 
-## Step 4 — Verify Repo CI Gates Locally
+## Step 4 — Verify the Switch VRF Test Lab
+
+```bash
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/switch-lab.yml
+```
+
+Optional — also define a real SONiC virtual switch (`sonic-vs`) KVM VM:
+
+```bash
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/switch-lab.yml \
+  -e lab_enable_sonic_vs=true
+```
+
+Expected: Playbook finishes with `failed=0`, prints `switch lab verify PASSED`, confirms live wiring (`mgmt` → `sushy-tools`, `vrf-art` → `/srv/shoal-lab/isos` + SeaweedFS S3, `shoal-sushy-tools` → `mgmt`-VRF listener proxy), and passes `TestSwitchLabVRFDialIsolation`, `TestSwitchLabVRFListenIsolation`, and `TestSwitchLabRangePassthroughZeroFlashWrites`.
+
+---
+
+## Step 5 — Verify Repo CI Gates Locally
 
 With Go installed, verify repository hygiene and static checks from the repo root:
 
@@ -134,10 +155,21 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \
   lab/ansible/playbooks/reset-nodes.yml -e target_nodes=shoal-uefi-1
 
-# 3. Re-run the 7-layer smoke test
+# 3. Re-run the 8-layer smoke test
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \
   lab/ansible/playbooks/smoke-test.yml
+
+# 4. Converge & verify the Linux VRF Switch Test Lab (shoal-switch netns + sushy-tools/SeaweedFS wiring)
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/switch-lab.yml
+
+# Optional: also define a real SONiC virtual switch (`sonic-vs`) KVM VM:
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/switch-lab.yml \
+  -e lab_enable_sonic_vs=true
 ```
 
 ### Interactive CLI & Foreground Debugging
@@ -164,7 +196,7 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
 
 ---
 
-## Step 5 — Optional / Follow-Up Steps
+## Step 6 — Optional / Follow-Up Steps
 
 ### Seed Upstream OS Images (~3+ GB)
 

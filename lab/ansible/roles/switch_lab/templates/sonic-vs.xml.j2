@@ -1,0 +1,45 @@
+<domain type='kvm'>
+  <name>{{ lab_sonic_vs_vm_name }}</name>
+  <memory unit='MiB'>{{ lab_sonic_vs_memory_mb }}</memory>
+  <vcpu placement='static'>{{ lab_sonic_vs_vcpus }}</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <cpu mode='host-passthrough' check='none'/>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='{{ lab_libvirt_images_dir }}/{{ lab_sonic_vs_vm_name }}.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <interface type='network'>
+      <source network='{{ lab_airgap_net_name }}'/>
+      <model type='e1000'/>
+    </interface>
+    <interface type='network'>
+      <source network='{{ lab_verify_net_name }}'/>
+      <model type='e1000'/>
+    </interface>
+    <serial type='tcp'>
+      <source mode='bind' host='{{ lab_serial_bind_ip }}' service='{{ lab_sonic_vs_serial_port }}'/>
+      <protocol type='raw'/>
+      <target port='0'/>
+    </serial>
+    <console type='tcp'>
+      <source mode='bind' host='{{ lab_serial_bind_ip }}' service='{{ lab_sonic_vs_serial_port }}'/>
+      <protocol type='raw'/>
+      <target type='serial' port='0'/>
+    </console>
+    <memballoon model='virtio'/>
+  </devices>
+</domain>

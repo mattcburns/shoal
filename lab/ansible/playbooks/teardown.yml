@@ -19,6 +19,24 @@
         state: stopped
       failed_when: false
 
+    - name: Stop switch VRF lab services if present
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - shoal-switch-lab-proxy
+        - shoal-switch-lab-net
+      failed_when: false
+
+    - name: Destroy and undefine optional SONiC sonic-vs VM if present
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          virsh destroy "{{ lab_sonic_vs_vm_name }}" >/dev/null 2>&1 || true
+          virsh undefine "{{ lab_sonic_vs_vm_name }}" >/dev/null 2>&1 || true
+      failed_when: false
+      changed_when: false
+
     - name: Destroy and undefine all lab_nodes VMs
       ansible.builtin.shell:
         executable: /bin/bash

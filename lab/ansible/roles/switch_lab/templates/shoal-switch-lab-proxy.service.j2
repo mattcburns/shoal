@@ -1,0 +1,14 @@
+[Unit]
+Description=Shoal Switch VRF Sandbox Artifact Range Server & Host Proxies
+Requires=shoal-switch-lab-net.service
+After=shoal-switch-lab-net.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shoal/switch-lab.env
+ExecStart=/usr/local/bin/shoal-switch-setup run-proxy
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

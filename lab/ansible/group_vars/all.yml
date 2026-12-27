@@ -232,3 +232,22 @@ lab_nodes:
         size: 20G
         bus: virtio
         serial: SHOALBIOS01
+
+# --- 8. Switch-as-a-Service Lab (Open-Source VRF Whitebox + Opt-In SONiC) -----
+lab_enable_switch_lab: true
+lab_switch_dir: "{{ lab_root_dir }}/switch"
+lab_switch_netns: shoal-switch
+lab_switch_flash_mb: 64
+lab_switch_tmpfs_mb: 128
+lab_switch_iso_proxy_port: 8089
+lab_switch_iso_probe_proxy_port: 18089
+
+# Opt-in real SONiC virtual switch KVM VM (`-e lab_enable_sonic_vs=true`)
+lab_enable_sonic_vs: false
+lab_sonic_vs_branch: "202411"
+lab_sonic_vs_url: "https://sonic-build.azurewebsites.net/api/sonic/artifacts?branchName={{ lab_sonic_vs_branch }}&platform=vs&target=target/sonic-vs.img.gz"
+lab_sonic_vs_image_path: ""
+lab_sonic_vs_vm_name: shoal-sonic-1
+lab_sonic_vs_memory_mb: 4096
+lab_sonic_vs_vcpus: 2
+lab_sonic_vs_serial_port: 4410

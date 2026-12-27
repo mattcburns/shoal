@@ -1,0 +1,144 @@
+---
+# Day-2 Playbook: Converge & Verify the Shoal Switch VRF Test Lab
+# Validates:
+#   1. Isolated `shoal-switch` netns (`vrf-ctrl`, `mgmt`, `vrf-art`, `tcp_l3mdev_accept=0`)
+#   2. 64 MiB loopback ext4 flash ENOSPC enforcement & 128 MiB tmpfs scratch
+#   3. Negative cross-VRF isolation & SO_BINDTODEVICE split listeners
+#   4. Live KVM wiring: mgmt -> sushy-tools Redfish, vrf-art -> /srv/shoal-lab/isos + SeaweedFS S3
+#   5. shoal-sushy-tools Docker container -> shoal-switch mgmt-VRF listener proxy
+#   6. Go `e2e_switch` suite (`test/e2e/switch_lab_test.go`) inside `shoal-switch`
+#
+# Usage:
+#   sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+#     ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/switch-lab.yml
+#
+# Optional real SONiC virtual switch KVM VM:
+#   ... -e lab_enable_sonic_vs=true
+
+- name: Converge and verify Shoal Switch VRF Test Lab
+  hosts: all
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  roles:
+    - role: switch_lab
+
+  tasks:
+    - name: Verify switch VRF sandbox isolation, flash ENOSPC, tmpfs, and Range 206+ETag
+      ansible.builtin.command:
+        cmd: /usr/local/bin/shoal-switch-setup verify /etc/shoal/switch-lab-runtime.env
+      register: switch_verify
+      changed_when: false
+
+    - name: Print switch VRF sandbox verification summary
+      ansible.builtin.debug:
+        var: switch_verify.stdout_lines
+
+    - name: Verify live KVM wiring (mgmt -> sushy-tools Redfish, vrf-art -> lab ISOs & SeaweedFS S3)
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/switch-lab-runtime.env && set +a
+
+          SYS_JSON="$(ip netns exec "$SHOAL_SWITCH_NETNS" curl --interface "$SHOAL_SWITCH_MGMT_VRF" \
+            -fsS --max-time 5 -u "{{ lab_bmc_user }}:{{ lab_bmc_password }}" \
+            "http://${SHOAL_SWITCH_MGMT_HOST_IP}:{{ lab_bmc_port }}/redfish/v1/Systems")"
+          echo "$SYS_JSON" | jq -e '.Members | length > 0' >/dev/null
+
+          ISO_HDRS="$(ip netns exec "$SHOAL_SWITCH_NETNS" curl --interface "$SHOAL_SWITCH_ART_VRF" \
+            -fsSI --max-time 5 "http://${SHOAL_SWITCH_ART_HOST_IP}:${SHOAL_SWITCH_ART_PORT}/sparse-64m-test.raw.gz")"
+          printf '%s\n' "$ISO_HDRS" | grep -qi "^Accept-Ranges: bytes"
+          printf '%s\n' "$ISO_HDRS" | grep -qi "^ETag:"
+
+          if [[ -n "${SHOAL_SWITCH_S3_UPSTREAM:-}" ]]; then
+            S3_PORT="${SHOAL_SWITCH_S3_UPSTREAM##*:}"
+            S3_CODE="$(ip netns exec "$SHOAL_SWITCH_NETNS" curl --interface "$SHOAL_SWITCH_ART_VRF" \
+              -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+              "http://${SHOAL_SWITCH_ART_HOST_IP}:${S3_PORT}/")"
+            if [[ "$S3_CODE" == "000" ]]; then
+              echo "error: SeaweedFS S3 unreachable over vrf-art" >&2
+              exit 1
+            fi
+          fi
+          echo "live KVM wiring OK (sushy-tools, lab ISO Range+ETag, SeaweedFS S3)"
+      changed_when: false
+
+    - name: Verify shoal-sushy-tools Docker container reaches mgmt-VRF listener via host proxy
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/switch-lab-runtime.env && set +a
+
+          PROBE_PORT="{{ lab_switch_iso_probe_proxy_port }}"
+          ip netns exec "$SHOAL_SWITCH_NETNS" python3 - "$SHOAL_SWITCH_MGMT_VRF" "$PROBE_PORT" <<'PYEOF' &
+          import http.server
+          import socket
+          import sys
+
+          vrf, port = sys.argv[1], int(sys.argv[2])
+
+          class VRFServer(http.server.HTTPServer):
+              allow_reuse_address = True
+              def server_bind(self):
+                  self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, (vrf + "\0").encode())
+                  super().server_bind()
+
+          body = b"mgmt-vrf-iso-probe-ok"
+          class H(http.server.BaseHTTPRequestHandler):
+              def log_message(self, fmt, *args):
+                  return
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+          srv = VRFServer(("0.0.0.0", port), H)
+          srv.handle_request()
+          srv.server_close()
+          PYEOF
+          LPID=$!
+          trap 'kill "$LPID" 2>/dev/null || true; wait "$LPID" 2>/dev/null || true' EXIT
+          sleep 0.3
+
+          RESP="$(docker exec shoal-sushy-tools python3 -c "import urllib.request; print(urllib.request.urlopen('http://{{ lab_airgap_bridge_ip }}:${PROBE_PORT}/', timeout=5).read().decode())")"
+          if [[ "$RESP" != "mgmt-vrf-iso-probe-ok" ]]; then
+            echo "error: unexpected response from sushy-tools -> mgmt VRF probe: ${RESP}" >&2
+            exit 1
+          fi
+          echo "sushy-tools -> mgmt VRF listener proxy OK (${RESP})"
+      changed_when: false
+
+    - name: Pre-compile and run Go e2e_switch test binary inside shoal-switch netns
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ shoal_repo_dir }}"
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/switch-lab-runtime.env && set +a
+          export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+          TEST_BIN="/tmp/shoal-switch-e2e.test"
+          TMP_GOCACHE="$(mktemp -d /tmp/shoal-switch-gocache-XXXXXX)"
+          trap 'rm -rf "$TMP_GOCACHE" "$TEST_BIN"' EXIT
+          GOCACHE="$TMP_GOCACHE" go test -tags=e2e_switch -c -o "$TEST_BIN" ./test/e2e
+          ip netns exec "$SHOAL_SWITCH_NETNS" env \
+            SHOAL_SWITCH_CTRL_VRF="$SHOAL_SWITCH_CTRL_VRF" \
+            SHOAL_SWITCH_MGMT_VRF="$SHOAL_SWITCH_MGMT_VRF" \
+            SHOAL_SWITCH_ART_VRF="$SHOAL_SWITCH_ART_VRF" \
+            SHOAL_SWITCH_CTRL_SW_IP="$SHOAL_SWITCH_CTRL_SW_IP" \
+            SHOAL_SWITCH_MGMT_SW_IP="$SHOAL_SWITCH_MGMT_SW_IP" \
+            SHOAL_SWITCH_CTRL_PROBE_URL="$SHOAL_SWITCH_CTRL_PROBE_URL" \
+            SHOAL_SWITCH_MGMT_PROBE_URL="$SHOAL_SWITCH_MGMT_PROBE_URL" \
+            SHOAL_SWITCH_ART_URL="$SHOAL_SWITCH_ART_URL" \
+            SHOAL_SWITCH_FLASH_DIR="$SHOAL_SWITCH_FLASH_DIR" \
+            "$TEST_BIN" -test.v -test.count=1
+      register: go_switch_e2e
+      changed_when: false
+
+    - name: Print Go e2e_switch test output
+      ansible.builtin.debug:
+        var: go_switch_e2e.stdout_lines

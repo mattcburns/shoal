@@ -1,0 +1,93 @@
+name: Switch VRF E2E
+
+on:
+  pull_request:
+    paths:
+      - "scripts/e2e-switch-setup.sh"
+      - "test/e2e/switch_lab_test.go"
+      - "internal/common/netvrf/**"
+      - "internal/common/seediso/**"
+      - "internal/common/blobstore/**"
+      - "internal/api/iso_server.go"
+      - "packaging/switch/**"
+      - ".github/workflows/switch-e2e.yml"
+  schedule:
+    - cron: "11 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: switch-e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  switch-vrf-e2e:
+    name: Switch VRF Sandbox E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+
+      - name: Ensure Linux VRF kernel module is available
+        run: |
+          set -euo pipefail
+          if ! sudo modprobe vrf; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe vrf
+          fi
+
+      - name: Set up and verify switch VRF sandbox
+        run: |
+          set -euo pipefail
+          sudo ./scripts/e2e-switch-setup.sh setup /tmp/shoal-switch-e2e.env
+          sudo ./scripts/e2e-switch-setup.sh verify /tmp/shoal-switch-e2e.env
+
+      - name: Run Go e2e_switch test suite inside shoal-switch netns
+        run: |
+          set -euo pipefail
+          set -a
+          # shellcheck disable=SC1091
+          source /tmp/shoal-switch-e2e.env
+          set +a
+          go test -tags=e2e_switch -c -o /tmp/shoal-switch-e2e.test ./test/e2e
+          sudo ip netns exec "$SHOAL_SWITCH_NETNS" env \
+            SHOAL_SWITCH_CTRL_VRF="$SHOAL_SWITCH_CTRL_VRF" \
+            SHOAL_SWITCH_MGMT_VRF="$SHOAL_SWITCH_MGMT_VRF" \
+            SHOAL_SWITCH_ART_VRF="$SHOAL_SWITCH_ART_VRF" \
+            SHOAL_SWITCH_CTRL_SW_IP="$SHOAL_SWITCH_CTRL_SW_IP" \
+            SHOAL_SWITCH_MGMT_SW_IP="$SHOAL_SWITCH_MGMT_SW_IP" \
+            SHOAL_SWITCH_CTRL_PROBE_URL="$SHOAL_SWITCH_CTRL_PROBE_URL" \
+            SHOAL_SWITCH_MGMT_PROBE_URL="$SHOAL_SWITCH_MGMT_PROBE_URL" \
+            SHOAL_SWITCH_ART_URL="$SHOAL_SWITCH_ART_URL" \
+            SHOAL_SWITCH_FLASH_DIR="$SHOAL_SWITCH_FLASH_DIR" \
+            /tmp/shoal-switch-e2e.test -test.v -test.count=1
+
+      - name: Collect switch lab diagnostic logs
+        if: always()
+        run: |
+          mkdir -p /tmp/shoal-switch-artifacts
+          sudo cp -a /var/lib/shoal-switch-lab/logs/. /tmp/shoal-switch-artifacts/ 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" /tmp/shoal-switch-artifacts 2>/dev/null || true
+
+      - name: Upload switch lab diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switch-e2e-artifacts
+          path: /tmp/shoal-switch-artifacts
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Tear down switch VRF sandbox
+        if: always()
+        run: sudo ./scripts/e2e-switch-setup.sh teardown || true

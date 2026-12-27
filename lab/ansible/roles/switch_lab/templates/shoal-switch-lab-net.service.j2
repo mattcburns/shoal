@@ -1,0 +1,14 @@
+[Unit]
+Description=Shoal Switch VRF Sandbox Network & Flash Mounts
+After=network-online.target libvirtd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/shoal/switch-lab.env
+ExecStart=/usr/local/bin/shoal-switch-setup setup-infra /etc/shoal/switch-lab-runtime.env
+ExecStop=/usr/local/bin/shoal-switch-setup teardown
+
+[Install]
+WantedBy=multi-user.target

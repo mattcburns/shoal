@@ -69,6 +69,7 @@ flowchart TB
 ```text
 lab/
 ├── README.md                              # This operator & developer guide
+├── LOCAL_SETUP.md                         # Step-by-step local smoke-test-first bring-up runbook
 ├── bootstrap.sh                           # Installs ansible-core + pinned Galaxy collections (apt or pacman)
 └── ansible/
     ├── ansible.cfg                        # Local defaults, YAML output, SSH pipelining
@@ -82,7 +83,8 @@ lab/
     ├── playbooks/
     │   ├── reset-nodes.yml                # Fast (~2s) wipe of VM qcow2 disks + UEFI NVRAM vars
     │   ├── rebuild-shoal.yml              # Rebuild shoal + content-hashed live-image + symlink swap
-    │   ├── smoke-test.yml                 # Unit + Redfish integration + live UEFI KVM E2E smoke test
+    │   ├── smoke-test.yml                 # 8-layer unit + Redfish + live KVM E2E smoke test
+    │   ├── switch-lab.yml                 # Linux VRF switch sandbox + live KVM wiring + e2e_switch suite
     │   └── teardown.yml                   # Stop services and undefine VMs (optional data purge)
     └── roles/
         ├── host_security/                 # UFW anti-lockout SSH rule + private bridge isolation
@@ -90,7 +92,8 @@ lab/
         ├── host_toolchain/                # Go (1.26 tarball on Ubuntu / repo go on Arch), Docker, KVM, libvirt, OVMF
         ├── libvirt_infra/                 # OVMF auto-detect, pool, networks, 4-archetype VM XMLs
         ├── lab_services/                  # Self-signed OCI TLS cert, sushy-tools, registry:2, MinIO, OTel
-        └── shoal_seed/                    # Build binaries & live-image, systemd unit, OS media & mock OCI
+        ├── shoal_seed/                    # Build binaries & live-image, systemd unit, OS media & mock OCI
+        └── switch_lab/                    # shoal-switch VRF netns, 64 MiB flash, tmpfs, Range proxy & optional sonic-vs
 ```
 
 ---
@@ -236,7 +239,12 @@ ssh -N -o ServerAliveInterval=30 \
 │   └── containers-<hash>/        # Content-addressed extracted shoal-live-image-amd64.tar.gz
 ├── live-image-current -> ...     # Atomic symlink backing SHOAL_LIVE_IMAGE_DIR
 ├── services/                     # Ansible-rendered docker-compose.yml, sushy-conf.py, auth.htpasswd
-└── shoal-data/                   # SHOAL_DATA_DIR (devices, jobs, events, knowledge/, scripts/, bundles/, caches)
+├── shoal-data/                   # SHOAL_DATA_DIR (devices, jobs, events, knowledge/, scripts/, bundles/, caches)
+└── switch/                       # Linux VRF switch sandbox (role: switch_lab)
+    ├── flash.img                 # 64 MiB loopback ext4 backing constrained switch flash
+    ├── flash/                    # Mounted ext4 flash (ENOSPC-enforced)
+    ├── run/                      # 128 MiB tmpfs scratch mount
+    └── logs/                     # Switch lab proxy/artifact server logs
 ```
 
 ### Companion Services & Default Endpoints
@@ -249,6 +257,8 @@ ssh -N -o ServerAliveInterval=30 \
 | **`oci-registry`** (`registry:2` TLS) | `127.0.0.1:5000` | None *(TLS trusted via `/etc/docker/certs.d` + `SHOAL_OCI_INSECURE=true`)* | Hosts Tier-1 hardware action containers (seeded with `127.0.0.1:5000/shoal/mock-hw-tool:1.0`) |
 | **`s3-store`** (`seaweedfs` S3, enabled by default) | `127.0.0.1:9000` (S3)<br>`127.0.0.1:9001` (Filer UI) | `shoaladmin` / `shoal-minio-password` | Bucket `shoal-artifacts` + `/usr/local/bin/shoal-s3-tool` for S3 SigV4 presigned URLs & `ETag` `ArtifactRef` caching |
 | **`otel-lgtm`** (Docker, enabled by default) | `127.0.0.1:4318` (OTLP/HTTP)<br>`127.0.0.1:3000` (Grafana) | `admin` / `admin` | OpenTelemetry Collector + Tempo + Prometheus + Loki + Grafana |
+| **`shoal-switch-lab-net.service`** (`systemd`) | `shoal-switch` netns (`vrf-ctrl` `10.60.1.0/24`, `mgmt` `10.60.2.0/24`, `vrf-art` `10.60.3.0/24`) | Isolated netns | Creates Linux VRFs (`tcp_l3mdev_accept=0`), `64 MiB` loopback `ext4` flash, and `128 MiB` `tmpfs` scratch |
+| **`shoal-switch-lab-proxy.service`** (`systemd`) | `10.60.3.1:9080` (Range + `ETag`), `10.60.1.1:19081`, `10.60.2.1:19082`, `192.168.124.1:{8089,18089}` | Loopback / VRF / air-gap bridge | Serves RFC 9110 Range fixtures + `/srv/shoal-lab/isos`, proxies `sushy-tools`/`shoal-sol-mux`/SeaweedFS S3 across VRFs, and forwards `shoal-sushy-tools` → `mgmt` `/iso/*` |
 
 ---
 
@@ -291,20 +301,36 @@ Recompiles `/usr/local/bin/shoal` and `/usr/local/bin/shoal-agent`. Rebuilds `li
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml
 ```
 
-### Run Full Automated Verification (`smoke-test.yml`, ~60s)
-Runs 3 layers sequentially:
+### Run Full Automated Verification (`smoke-test.yml`, 8 layers)
+Runs 8 layers sequentially across unit/integration tests, live KVM provisioning (`shoal-uefi-1`), and Phases 1–5:
 1. `go vet ./...` + `go test ./...`
 2. `go test ./internal/common/redfish -tags=integration -count=1 -v` against live `sushy-tools`
-3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E job on `shoal-uefi-1`: leases an `AgentJob`, pulls `127.0.0.1:5000/shoal/mock-hw-tool:1.0` (`blob pull-oci`), stages `sparse-64m-test.raw.gz` (`blob fetch`), boots the zero-copy `VirtualISO` (`guest boot-live`), runs the air-gapped Podman container (`guest exec`), reads `/shoal/work/vars.json` (`guest get-file`), streams the `.raw.gz` image to the detected disk (`guest stream-image`), runs `verify inband` + `media eject` + `verify bmc-hygiene`, and completes with a `VerificationReceipt`:
+3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E job on `shoal-uefi-1`: leases an `AgentJob`, pulls `127.0.0.1:5000/shoal/mock-hw-tool:1.0` (`blob pull-oci`), stages `sparse-64m-test.raw.gz` (`blob fetch`), boots the zero-copy `VirtualISO` (`guest boot-live`), runs the air-gapped Podman container (`guest exec`), reads `/shoal/work/vars.json` (`guest get-file`), streams the `.raw.gz` image to the detected disk (`guest stream-image`), runs `verify inband` + `media eject` + `verify bmc-hygiene`, and completes with a `VerificationReceipt`
+4. Phase 1 deterministic kernel API/MCP/CLI parity (`console_screenshot`, removed `/v1/discover/confirm`, `422` ingest validation)
+5. Phase 2 declarative vendor behavior profile CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override & fallback
+6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, and append-only audit log verification
+7. Phase 4 `dual` guest transport over the live transit NIC, `blob:<id>` HTTPS streaming, >128 KiB stdout, SOL fallback, and BYO-iPXE `/v1/boot/*`
+8. Phase 5 Secure Boot + `dm-verity` `shoal-live`, `swtpm` TPM 2.0 attestation on `shoal-secboot-1`, CC probe, HW trust bundle, and NIST SP 800-88 sanitization certificate
 
 ```bash
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 ```
 
+### Converge & Verify Switch VRF Lab (`switch-lab.yml`)
+Converges the `switch_lab` role and validates the isolated `shoal-switch` netns (`vrf-ctrl`, `mgmt`, `vrf-art`, `tcp_l3mdev_accept=0`), `64 MiB` `ext4` flash `ENOSPC` enforcement, `128 MiB` `tmpfs` scratch, RFC 9110 Range `206` + `ETag` serving (including `oversize-flash-80m.raw`), negative cross-VRF isolation, live `mgmt` → `sushy-tools` / `vrf-art` → `/srv/shoal-lab/isos` + SeaweedFS S3 wiring, `shoal-sushy-tools` → `mgmt`-VRF listener proxy, and the Go `e2e_switch` suite (`test/e2e/switch_lab_test.go`):
+
+```bash
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/switch-lab.yml
+
+# Optional: also define a real SONiC virtual switch (`sonic-vs`) KVM VM:
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/switch-lab.yml \
+  -e lab_enable_sonic_vs=true
+```
+
 ### Selective `site.yml` Tags
 ```bash
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml --tags services
-# Available tags: security, storage, toolchain, libvirt, vms, services, shoal, live_image, media
+# Available tags: security, storage, toolchain, libvirt, vms, services, shoal, live_image, media, switch
 ```
 
 ---
@@ -386,6 +412,7 @@ Every piece of infrastructure needed for [`docs/primitives-kernel.md`](../docs/p
 | **[resilience-and-failure-modes.md](../docs/design/resilience-and-failure-modes.md)**<br>*(Crash Recovery, Drain, Symlink Upgrades & `blobstore` Cache)* | • `shoal-lab.service` (`SIGTERM` / `SIGKILL` control)<br>• Versioned `/srv/shoal-lab/live-image-current` symlink<br>• `s3-store` (`http://127.0.0.1:9000`) + `/usr/local/bin/shoal-s3-tool` | • Mint AWS SigV4 presigned URLs via `shoal-s3-tool presign sparse-64m-test.raw.gz 3600` and test `shoal blob fetch` singleflight pull, `sha256` gating, and query-string redaction.<br>• Test `rebuild-shoal.yml -e force_live_image=true` atomic symlink swaps and `SIGKILL` / `SIGTERM` recovery on `shoal-lab.service`. |
 | **[app-observability.md](../docs/design/app-observability.md)**<br>*(Pure-Go OTLP Traces, `/metrics` & Correlated `slog`)* | • `otel-lgtm` (`OTLP/HTTP` at `http://127.0.0.1:4318`, Grafana at `http://127.0.0.1:3000`)<br>• `SHOAL_OTLP_ENDPOINT` pre-set in `/etc/shoal/lab.env` | Inspect `/metrics` in Prometheus and job span waterfalls in Grafana (`localhost:3000` → Explore → **Tempo**) alongside `shoal events since` / `history`. |
 | **[live-image.md](../docs/live-image.md)**<br>*(Boot Pipeline, `/dev/sr*` Polling & Dual UARTs)* | • `shoal-hw-1` (empty SATA DVD + SCSI Virtual Media CD, `:4404` `ttyS0` + `:4414` `ttyS1`) | Boot `shoal-hw-1` via `shoal guest boot-live` to verify 30s `/dev/sr*` enumeration, `virtio_pci` + NVMe + SCSI discovery, and air-gapped Podman execution. |
+| **[switch-deployment.md](../docs/design/switch-deployment.md)**<br>*(SONiC & Open-Source Linux Whitebox VRF Deployment)* | • `shoal-switch` netns (`vrf-ctrl`, `mgmt`, `vrf-art`, `tcp_l3mdev_accept=0`)<br>• `64 MiB` `ext4` flash + `128 MiB` `tmpfs` under `/srv/shoal-lab/switch/`<br>• Optional `shoal-sonic-1` (`sonic-vs`) KVM VM | Run `lab/ansible/playbooks/switch-lab.yml` to verify VRF isolation, `SO_BINDTODEVICE` split listeners, `ENOSPC` flash limits, Range `206` + `ETag` pass-through against `oversize-flash-80m.raw`, and `sushy-tools`/SeaweedFS wiring (add `-e lab_enable_sonic_vs=true` for `sonic-vs`). |
 
 ---
 
@@ -411,6 +438,16 @@ All defaults live in [`lab/ansible/group_vars/all.yml`](ansible/group_vars/all.y
 | `lab_seed_upstream_os_images` | `true` | Download Ubuntu 24.04 Cloud `.raw.gz`, Ubuntu Live-Server `.iso`, and Flatcar `.bin.bz2` |
 | `lab_download_ubuntu_live_iso` | `true` | Toggle the ~2.6 GB Ubuntu Live-Server ISO download independently |
 | `lab_nodes` | *(5 VMs)* | Declarative list of KVM bare-metal test nodes (CPU, RAM, firmware, disks, UARTs) |
+| `lab_enable_switch_lab` | `true` | Converge the `shoal-switch` Linux VRF sandbox via `role: switch_lab` |
+| `lab_switch_dir` | `"{{ lab_root_dir }}/switch"` | Root directory for switch sandbox `flash.img`, `flash/`, `run/`, and `logs/` |
+| `lab_switch_netns` | `shoal-switch` | Isolated Linux network namespace for VRF switch testing |
+| `lab_switch_flash_mb` | `64` | Size of loopback `ext4` mount simulating constrained switch flash |
+| `lab_switch_tmpfs_mb` | `128` | Size of `tmpfs` scratch mount (`/run/shoal` equivalent) |
+| `lab_switch_iso_proxy_port` | `8089` | Host port forwarding `shoal-sushy-tools` → `shoal-switch` `mgmt` `/iso/*` listener |
+| `lab_enable_sonic_vs` | `false` | Opt in to defining a real SONiC virtual switch (`sonic-vs`) KVM VM |
+| `lab_sonic_vs_branch` | `"202411"` | SONiC Azure Pipelines branch used when downloading `sonic-vs.img.gz` |
+| `lab_sonic_vs_image_path` | `""` | Optional local path to a pre-downloaded `sonic-vs.img.gz` archive |
+| `lab_sonic_vs_vm_name` | `shoal-sonic-1` | Libvirt domain name for the optional SONiC virtual switch VM |
 
 ---
 
@@ -434,6 +471,12 @@ curl -s -u "admin:${LAB_PASS}" http://127.0.0.1:8001/redfish/v1/Systems | jq .
 
 # Inspect companion Docker containers:
 docker compose -f /srv/shoal-lab/services/docker-compose.yml ps
+
+# Inspect Switch VRF sandbox status, services, and re-run verification:
+systemctl status shoal-switch-lab-net shoal-switch-lab-proxy
+journalctl -u shoal-switch-lab-proxy -n 50 --no-pager
+sudo ip netns exec shoal-switch ip -br addr
+sudo /usr/local/bin/shoal-switch-setup verify /etc/shoal/switch-lab-runtime.env
 ```
 
 ### Teardown

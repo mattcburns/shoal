@@ -1,8 +1,8 @@
-# Design: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox Linux)
+# Design: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 
 **Status:** Planned (Phase 6 — After Phase 5)  
-**Related:** [inband-http-transport.md](./inband-http-transport.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md)  
-**Scope:** Deploying `shoal serve` directly on Top-of-Rack (ToR) and OOB management switches (Arista EOS, SONiC, Cumulus/generic Debian whitebox, `linux/amd64` and `linux/arm64`) with Linux VRF isolation, flash-sparing storage, and **pass-through-only** HTTP Range `VirtualISO` streaming.
+**Related:** [inband-http-transport.md](./inband-http-transport.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
+**Scope:** Deploying `shoal serve` directly on open-source Top-of-Rack (ToR) and OOB management switches (**SONiC** and **generic open-source Linux whitebox NOS** such as Debian/ONL/DENT/FRR, `linux/amd64` and `linux/arm64`) with Linux VRF isolation, flash-sparing storage, and **pass-through-only** HTTP Range `VirtualISO` streaming.
 
 > **Hard Constraint — Pass-Through Only on Switches:** Top-of-Rack switches cannot store multi-GiB OS images or ISOs on local flash. Under `SHOAL_STORAGE_PROFILE=switch`, **HTTP Range pass-through streaming is the only artifact/ISO delivery mode**—multi-GiB OS images and ISOs are never stored or cached on switch flash.
 
@@ -33,7 +33,7 @@ When `SHOAL_STORAGE_PROFILE=switch`:
 ### 2.2 Storage Split & Low-Footprint Defaults
 | Data Class | Location Under `switch` Profile | Why |
 |---|---|---|
-| **Persistent low-churn state** (`devices`, `jobs`, `auth`, `secrets`, `audit`, `vendors`, `bundles`, `scripts`, `knowledge`) | Persistent flash (`$SHOAL_DATA_DIR`, e.g., `/mnt/flash/shoal` or `/host/shoal`) | Survives switch reload; tiny, infrequent writes |
+| **Persistent low-churn state** (`devices`, `jobs`, `auth`, `secrets`, `audit`, `vendors`, `bundles`, `scripts`, `knowledge`) | Persistent flash (`$SHOAL_DATA_DIR`, e.g., `/host/shoal` or `/var/lib/shoal`) | Survives switch reload; tiny, infrequent writes |
 | **Ephemeral scratch** | `tmpfs` (`SHOAL_EPHEMERAL_DIR=/run/shoal`) | Zero flash wear |
 | **Hardware telemetry** (SEL, sensors, firmware) | **RAM ring only** (`SHOAL_TELEMETRY_STORE=memory`) | Eliminates continuous polling flash writes |
 | **OS ISOs / large artifacts / `shoal-live` squashfs** | **Pass-through HTTP Range only** | 0 bytes stored on switch |
@@ -55,7 +55,7 @@ Uses Go stdlib `net.ListenConfig.Control` / `net.Dialer.Control` with `golang.or
 |---|---|---|
 | `SHOAL_HTTP_VRF` | *(empty)* | Bind northbound API / MCP / metrics listener (`SHOAL_HTTP_ADDR`) to a specific VRF (e.g., `default` or control-plane VRF) |
 | `SHOAL_ISO_HTTP_ADDR` | *(empty)* | Optional dedicated listen address for BMC-facing `/iso/*` traffic (e.g., `:8089`) |
-| `SHOAL_ISO_HTTP_VRF` | *(empty)* | Bind dedicated `/iso/*` listener to the OOB management VRF (e.g., `mgmt` on SONiC/Cumulus) |
+| `SHOAL_ISO_HTTP_VRF` | *(empty)* | Bind dedicated `/iso/*` listener to the OOB management VRF (e.g., `mgmt` on SONiC / Linux whitebox) |
 | `SHOAL_BMC_VRF` | *(empty)* | Bind outbound Redfish, IPMI, WebSocket SOL, and SSH SOL dialers to the OOB management VRF |
 | `SHOAL_ARTIFACT_VRF` | *(empty)* | Optional VRF for outbound HTTP Range pass-through fetches to the central artifact server |
 
@@ -69,36 +69,48 @@ Extend `.github/workflows/` release and container workflows to produce both **`l
 - Static `CGO_ENABLED=0` `shoal` binaries (`shoal_linux_amd64`, `shoal_linux_arm64`).
 - Static `shoal-agent` binaries (`linux/amd64`, `linux/arm64`).
 - Multi-arch GHCR container manifest (`ghcr.io/mattcburns/shoal:latest`).
-- Switch packages (`shoal-<ver>-eos.<arch>.swix` for Arista EOS).
 - `shoal-live` bundles for both `amd64` and `arm64`.
 
 ---
 
 ## 5. Platform Packaging (`packaging/switch/`)
 
-### 5.1 Arista EOS (`packaging/switch/arista-eos/`)
-Two first-class deployment modes:
-1. **EOS `container-manager` (OCI Container):**
-   - Multi-arch Alpine image with documented EOS `container-manager` CLI configuration.
-   - Mounts `/mnt/flash/shoal` (persistent low-churn state) and `tmpfs` at `/run/shoal`.
-   - Binds management VRF (`ns-mgmt` / `SHOAL_BMC_VRF`), sets `SHOAL_STORAGE_PROFILE=switch` and `GOMEMLIMIT=512MiB`.
-2. **Native EOS SWIX Extension (`shoal-<ver>-eos.<arch>.swix`):**
-   - Build script packaging the static `shoal` binary, `/etc/shoal/shoal.env`, and an EOS wrapper script (`shoal-eos-daemon`) into an RPM + `manifest.txt` zipped as a `.swix` archive.
-   - Includes documented EOS `daemon shoal` config snippet (`exec /usr/bin/shoal-eos-daemon`, `option vrf mgmt`, clean `ip netns exec ns-mgmt` / dual-netns helper, and graceful `SIGTERM` drain on switch reload).
-
-### 5.2 SONiC Whitebox (`packaging/switch/sonic/`)
-- Multi-arch Docker image + SONiC `systemd` unit (`shoal.service`) using `ip vrf exec mgmt` (or `--network host` with `SHOAL_BMC_VRF=mgmt` + `SHOAL_ISO_HTTP_VRF=mgmt`).
+### 5.1 SONiC (`packaging/switch/sonic/`)
+- Multi-arch container image + SONiC `systemd` unit (`shoal.service`) using `ip vrf exec mgmt` (or `--network host` with `SHOAL_BMC_VRF=mgmt` + `SHOAL_ISO_HTTP_VRF=mgmt`).
 - Persistent volume at `/host/shoal` (survives SONiC warm/fast reboot & image upgrades), `tmpfs` at `/run/shoal`, `SHOAL_STORAGE_PROFILE=switch`.
 - Ships example `config_db.json` feature table snippet.
 
-### 5.3 Cumulus Linux / Generic Debian Whitebox (`packaging/switch/cumulus-debian/`)
-- `systemd` unit (`shoal-switch.service`) supporting either `vrf-exec mgmt` or native `SO_BINDTODEVICE` via minimal ambient capabilities (`AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE`).
-- Ships `shoal-switch.env.example` preconfigured for `SHOAL_STORAGE_PROFILE=switch`.
+### 5.2 Generic Open-Source Linux Whitebox NOS (`packaging/switch/linux-whitebox/`)
+- Targets Debian, ONL (Open Network Linux), DENT, and FRR-based open Linux switches.
+- `systemd` unit (`shoal-switch.service`) supporting either `ip vrf exec mgmt` or native `SO_BINDTODEVICE` via minimal ambient capabilities (`AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE`).
+- Ships `shoal-switch.env.example` preconfigured for `SHOAL_STORAGE_PROFILE=switch` with `/var/lib/shoal` persistent state and `tmpfs` at `/run/shoal`.
 - Adds `--switch-profile` flag to `scripts/install.sh` to install `shoal-switch.service` and configure `/var/lib/shoal` + `/run/shoal`.
 
 ---
 
-## 6. Configuration Summary (`SHOAL_*`)
+## 6. Switch Test Lab (Local & CI)
+
+Before enabling Shoal's Phase 6 switch features, a reproducible Switch Test Lab validates Linux VRF isolation, flash-size constraints, `tmpfs` scratch, and HTTP Range `VirtualISO` pass-through streaming both locally and in CI:
+
+1. **Deterministic Linux VRF Switch Sandbox (`scripts/e2e-switch-setup.sh`):**
+   - Creates isolated network namespace `shoal-switch` with `tcp_l3mdev_accept=0`, `udp_l3mdev_accept=0`, and `raw_l3mdev_accept=0`.
+   - Defines three Linux VRFs with `unreachable default` routes: `vrf-ctrl` (table `101`, `10.60.1.0/24`), `mgmt` (table `102`, `10.60.2.0/24`), and `vrf-art` (table `103`, `10.60.3.0/24`).
+   - Mounts a `64 MiB` loopback `ext4` filesystem simulating constrained switch flash (`$BASE_DIR/flash`) and a `128 MiB` `tmpfs` scratch mount (`$BASE_DIR/run`).
+   - Runs a host-side RFC 9110 HTTP Range + strong `ETag` artifact server serving deterministic fixtures including `oversize-flash-80m.raw` (strictly larger than the `64 MiB` flash mount), plus per-VRF probe endpoints and optional TCP forwarders.
+   - Uses `curl --interface <vrf>` and `SO_BINDTODEVICE` (no `ip vrf exec` cgroup v2 eBPF dependency).
+
+2. **Local KVM Lab Integration (`lab/ansible/roles/switch_lab/`, `lab/ansible/playbooks/switch-lab.yml`):**
+   - Manages the VRF sandbox via `shoal-switch-lab-net.service` (`Type=oneshot`) and `shoal-switch-lab-proxy.service` (`Type=simple`).
+   - Wires `mgmt` (`10.60.2.1`) to live `sushy-tools` Redfish (`:8001`) and `shoal-sol-mux` TCP SOL ports (`4401–4405`), and exposes `shoal-sushy-tools` → `shoal-switch` `/iso/*` traffic via `192.168.124.1:{8089,18089}` forwarders.
+   - Wires `vrf-art` (`10.60.3.1`) to `/srv/shoal-lab/isos` (`:9080`) and SeaweedFS S3 (`:9000`).
+   - Supports an opt-in real **SONiC `sonic-vs`** KVM VM (`-e lab_enable_sonic_vs=true`) alongside the deterministic VRF whitebox sandbox.
+
+3. **GitHub Actions CI Switch Lab (`.github/workflows/switch-e2e.yml` + `test/e2e/switch_lab_test.go`):**
+   - Runs `scripts/e2e-switch-setup.sh setup` / `verify` on `ubuntu-24.04` runners, executes the Go `e2e_switch` suite inside `shoal-switch` (verifying VRF dial isolation, split-listener `SO_BINDTODEVICE` isolation, and zero-byte flash writes while Range-reading an 80 MiB upstream file), uploads logs, and tears down cleanly.
+
+---
+
+## 7. Configuration Summary (`SHOAL_*`)
 
 | Variable | Default | Description |
 |---|---|---|
@@ -115,10 +127,11 @@ Two first-class deployment modes:
 
 ---
 
-## 7. Implementation Milestones & Verification
+## 8. Implementation Milestones & Verification
 
-1. Add `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and split listener support in `cmd/shoal` / `internal/api`.
-2. Add HTTP Range pass-through `io.ReaderAt` backing in `internal/common/seediso/` and `internal/common/blobstore/` with `ETag` / `Content-Length` drift detection and bounded RAM read-ahead.
-3. Implement `SHOAL_STORAGE_PROFILE=switch` (rejecting local OS/ISO disk storage, enabling `SHOAL_TELEMETRY_STORE=memory`, applying conservative defaults).
-4. Add `packaging/switch/{arista-eos,sonic,cumulus-debian}/`, SWIX builder script, `scripts/install.sh --switch-profile`, and `amd64`/`arm64` CI build matrix.
-5. Update `shoal guide`, `primitives.Catalog()`, `README.md`, `docs/api.md`, and verify with unit tests (pass-through range serving, ETag mismatch rejection, switch-mode local cache refusal, zero-byte flash write check), `go run ./scripts/repoaudit`, and `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, and `windows/amd64`.
+1. Stand up and verify the **Switch Test Lab** (local Ansible `switch_lab` role + `switch-lab.yml`, opt-in `sonic-vs` VM, standalone `scripts/e2e-switch-setup.sh`, `test/e2e/switch_lab_test.go`, and CI `.github/workflows/switch-e2e.yml`).
+2. Add `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and split listener support in `cmd/shoal` / `internal/api`.
+3. Add HTTP Range pass-through `io.ReaderAt` backing in `internal/common/seediso/` and `internal/common/blobstore/` with `ETag` / `Content-Length` drift detection and bounded RAM read-ahead.
+4. Implement `SHOAL_STORAGE_PROFILE=switch` (rejecting local OS/ISO disk storage, enabling `SHOAL_TELEMETRY_STORE=memory`, applying conservative defaults).
+5. Add `packaging/switch/{sonic,linux-whitebox}/`, `scripts/install.sh --switch-profile`, and `amd64`/`arm64` CI build matrix.
+6. Update `shoal guide`, `primitives.Catalog()`, `README.md`, `docs/api.md`, and verify with unit tests (pass-through range serving, ETag mismatch rejection, switch-mode local cache refusal, zero-byte flash write check), live `switch-lab.yml` KVM pass-through boot, `go run ./scripts/repoaudit`, and `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, and `windows/amd64`.

@@ -1,0 +1,82 @@
+---
+# Role: switch_lab
+# Provisions the deterministic Linux VRF whitebox switch sandbox (`shoal-switch`)
+# with constrained 64 MiB ext4 flash, 128 MiB tmpfs scratch, host-side RFC 9110
+# Range + ETag artifact server, and live KVM/sushy-tools/SeaweedFS wiring.
+
+- name: Install /usr/local/bin/shoal-switch-setup from repo script
+  ansible.builtin.copy:
+    src: "{{ shoal_repo_dir }}/scripts/e2e-switch-setup.sh"
+    dest: /usr/local/bin/shoal-switch-setup
+    remote_src: true
+    mode: "0755"
+  register: switch_setup_script
+
+- name: Ensure /etc/shoal directory exists
+  ansible.builtin.file:
+    path: /etc/shoal
+    state: directory
+    mode: "0750"
+
+- name: Allow host-side VRF veth interfaces inbound in UFW
+  community.general.ufw:
+    rule: allow
+    interface: "{{ item }}"
+    direction: in
+    comment: "Shoal switch VRF sandbox ({{ item }})"
+  loop:
+    - sw-ctrl-h
+    - sw-mgmt-h
+    - sw-art-h
+  when: lab_enable_ufw | bool
+
+- name: Allow sushy-tools Docker container to reach host switch /iso/* forwarders
+  community.general.ufw:
+    rule: allow
+    to_ip: "{{ lab_airgap_bridge_ip }}"
+    port: "{{ item | string }}"
+    proto: tcp
+    comment: "Allow sushy-tools to reach shoal-switch mgmt VRF listener"
+  loop:
+    - "{{ lab_switch_iso_proxy_port }}"
+    - "{{ lab_switch_iso_probe_proxy_port }}"
+  when: lab_enable_ufw | bool
+
+- name: Render /etc/shoal/switch-lab.env
+  ansible.builtin.template:
+    src: switch-lab.env.j2
+    dest: /etc/shoal/switch-lab.env
+    mode: "0640"
+  register: switch_env_render
+
+- name: Install /etc/systemd/system/shoal-switch-lab-net.service
+  ansible.builtin.template:
+    src: shoal-switch-lab-net.service.j2
+    dest: /etc/systemd/system/shoal-switch-lab-net.service
+    mode: "0644"
+  register: switch_net_unit
+
+- name: Install /etc/systemd/system/shoal-switch-lab-proxy.service
+  ansible.builtin.template:
+    src: shoal-switch-lab-proxy.service.j2
+    dest: /etc/systemd/system/shoal-switch-lab-proxy.service
+    mode: "0644"
+  register: switch_proxy_unit
+
+- name: Enable and start (or restart) shoal-switch-lab-net.service
+  ansible.builtin.systemd:
+    name: shoal-switch-lab-net
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if (switch_setup_script.changed or switch_env_render.changed or switch_net_unit.changed) else 'started' }}"
+
+- name: Enable and start (or restart) shoal-switch-lab-proxy.service
+  ansible.builtin.systemd:
+    name: shoal-switch-lab-proxy
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if (switch_setup_script.changed or switch_env_render.changed or switch_net_unit.changed or switch_proxy_unit.changed) else 'started' }}"
+
+- name: Include opt-in SONiC sonic-vs KVM VM tasks
+  ansible.builtin.include_tasks: sonic_vs.yml
+  when: lab_enable_sonic_vs | default(false) | bool
