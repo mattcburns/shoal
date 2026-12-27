@@ -19,7 +19,7 @@ It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a
 
 ## Architecture
 
-Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC management network — no PXE, no TFTP, no provisioning VLAN, and no guest-to-Shoal HTTP callback.
+Shoal defaults to **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC management network — no PXE, no TFTP, no provisioning VLAN, and no guest-to-Shoal HTTP callback required. For large evidence/image transfers or environments with transit networking, it optionally enables an outbound-only **HTTPS guest transport** (`dual` or `https` mode) and **BYO-iPXE** boot endpoints (`/v1/boot/*`).
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -65,7 +65,7 @@ Shoal stays **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC manageme
 | **Primitives Kernel** | `shoal guide \| primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| vendor \| guidance \| script \| bundle \| device \| secrets \| auth \| audit`<br>`/v1/guide`, `/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`, `/v1/devices*`, `/v1/auth/*`, `/v1/audit` | Single-command agent context loader (`shoal guide` / `GET /v1/guide`), self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), declarative vendor behavior profiles, segmented causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, device inventory CRUD with label filtering, encrypted secret rekeying, scoped API keys/OIDC RBAC, and append-only audit logging. |
 | **Discover** | `shoal discover probe \| ingest`<br>`POST /v1/discover/ingest` | Live Redfish BMC probing and deterministic Redfish JSON & CSV ingestion (returns HTTP `422` with `missing_fields` when incomplete so calling agents can supply normalized fields). |
 | **Observe** | `shoal observe status \| poll \| screenshot \| power`<br>`GET /v1/devices/{id}/status\|events\|jobs\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), host power control, and raw Redfish screenshot capture for operator/agent inspection. |
-| **MCP Interface** | `shoal mcp`<br>`POST /mcp` | Pure-Go Streamable HTTP MCP endpoint exposing 18 curated tools (including `whoami` and `console_screenshot` returning native MCP `image` blocks) and 6 on-demand resources (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`), plus a local stdio-to-HTTP bridge. |
+| **MCP Interface** | `shoal mcp`<br>`POST /mcp` | Pure-Go Streamable HTTP MCP endpoint exposing 22 curated tools (including `whoami`, `console_screenshot` returning native MCP `image` blocks, `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage`) and 9 on-demand resources (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), plus a local stdio-to-HTTP bridge. |
 | **ISO & VirtualISO Server** | `shoal serve -addr :8088 -iso-dir ./isos`<br>`/iso/*` | Built-in BMC-compatible HTTP ISO, `VirtualISO`, and capability-token blob server (`GET`/`HEAD`/`Range` `206`). |
 | **In-Guest Responder** | `cmd/shoal-agent` + `live-image/` | Static Linux Go `shoal-guestd` daemon serving chunked CRC32/SHA-256 SOL JSON-RPC, disk streaming (`.raw`/`.gz`/`.bz2`/`.zst`), and air-gapped `podman` hardware containers. |
 
@@ -229,18 +229,20 @@ internal/
   agent/                  # shoal-guestd SOL JSON-RPC server, SHOAL|1|... marker emitter, PodmanRunner
   api/                    # Stdlib net/http JSON API + /v1/agent/* primitives + /iso/* Range & VirtualISO server
   cli/                    # Flag-based CLI subcommands & self-describing Primitives Kernel clients
-  common/                 # blobstore, config, directory, eventlog (segmented JSONL + reactive wait), models,
-                          # observability (pure-Go W3C tracer + OTLP), ocipull, redact, redfish (+ ipmi & raw client),
-                          # secrets (encrypted_file/vault/exec/cached), seediso (ISO9660 + VirtualISO overlays),
-                          # telemetry, tlsutil (PQC-aware TLS + handshake telemetry), validate
+  common/                 # audit, auth, blobstore, config, directory, eventlog (segmented JSONL + reactive wait),
+                          # models, netvrf (Linux SO_BINDTODEVICE), observability (pure-Go W3C tracer + OTLP),
+                          # ocipull, redact, redfish (+ profiles/, ipmi & raw client), secrets (encrypted_file/vault/
+                          # exec/cached), seediso (ISO9660 + VirtualISO overlays), telemetry, tlsutil (PQC-aware TLS),
+                          # validate
   discover/               # Deterministic discovery pipeline, live Redfish probe, adapters, gate, merge
   observe/                # Status aggregator, screenshot capture, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
-  primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL console/guest RPC, OOB verifiers, guidance/ store
-live-image/               # Reproducible Debian Dockerfile + build.sh for UEFI+BIOS live ISO & bundle
-lab/                      # Reproducible Ansible KVM + sushy-tools bare-metal testbed (Ubuntu 24.04)
-prompts/                  # Embedded JSON schemas (`script.v1.json`, `bundle_manifest.v1.json`, `vendor_profile.v1.json`)
+  primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL/HTTPS guest RPC, attest/, sanitize, guidance/
+live-image/               # Reproducible multi-arch (amd64/arm64) Dockerfile + build.sh (Secure Boot + dm-verity)
+packaging/                # systemd/ unit & env template + switch/{sonic,linux-whitebox}/ switch profiles
+lab/                      # Cross-distro (Ubuntu apt & Arch/CachyOS pacman) Ansible KVM + sushy-tools + switch VRF testbed
+prompts/                  # Embedded JSON schemas (script, bundle_manifest, vendor_profile, trust_bundle)
 scripts/repoaudit/        # Zero-dependency AST, SPDX, go.mod, crypto/PQC, Windows-filename, parity & CRUD CI gate
-.github/workflows/        # CI, CodeQL, OpenSSF Scorecard, release, and live-image workflows
+.github/workflows/        # CI, CodeQL, Scorecard, release, live-image, kvm-e2e, and switch-e2e workflows
 docs/                     # Quickstart, Primitives Kernel, Live Image, API, BMC Compatibility, and Design guides
 ```
 

@@ -34,7 +34,7 @@ MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only tran
 
 ## 3. Curated Tool Surface (Avoiding Schema Bloat)
 
-Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 18-tool surface** backed directly by the Kernel and Script Runner:
+Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 22-tool surface** backed directly by the Kernel and Script Runner:
 
 ### Fleet & Scripts (Fast Path)
 1. `whoami` — Return the authenticated caller's principal ID, effective roles, device label scopes, permissions, and capability ceilings.
@@ -60,6 +60,12 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 17. `guest_rpc` — Run `exec` (with optional air-gapped `container_tar` & `firmware_flash`), `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
 18. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
 
+### Security, Attestation, Sanitization & Confidential Computing
+19. `secure_boot` — Query or manage server OS Secure Boot state and keys via Redfish.
+20. `attest_verify` — Run TPM 2.0 measured-boot attestation (and TCG event-log replay) against an attestation policy and HW Trust Bundle.
+21. `sanitize` — Execute NIST SP 800-88 Clear/Purge sanitization and emit a durable Certificate of Sanitization.
+22. `cc_manage` — Configure, probe, attest, and verify AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC environments.
+
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
 - `shoal://guide` — Consolidated agent context guide from `GET /v1/guide` / `primitives.BuildGuide`.
@@ -68,6 +74,9 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - `shoal://vendors/{id}` — Declarative `vendor_profile.v1.json` definition and active layer provenance.
 - `shoal://jobs/{id}/trace` — W3C distributed trace waterfall from the in-memory trace ring.
 - `shoal://primitives/{name}` — Full primitive catalog spec from `primitives.Catalog()`.
+- `shoal://trust-bundles/{id}` — Offline HW Trust Bundle JSON definition.
+- `shoal://sanitization/{id}` — Durable NIST SP 800-88 Certificate of Sanitization.
+- `shoal://attest/receipts/{id}` — Stored TPM 2.0 / Confidential Compute attestation receipt.
 
 ---
 
@@ -88,4 +97,4 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - **`internal/cli/mcp_cmd.go`:**
   - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
 - **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
-  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (18 curated tools including `whoami`, `console_screenshot`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (22 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
