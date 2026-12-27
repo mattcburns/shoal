@@ -1,8 +1,8 @@
 # Design & Implementation Plan: 4-Tier Testing Strategy (Vendor Redfish Contracts, KVM CI & Remote Lab)
 
-**Status:** Tier 0, Tier 1 & Tier 2 Implemented; Tier 3 Planned  
+**Status:** Implemented (Tiers 0–3)  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [../bmc-compatibility.md](../bmc-compatibility.md), [../../lab/README.md](../../lab/README.md), [mcp-interface.md](./mcp-interface.md)  
-**Scope:** Defining a fast, high-signal 4-tier testing pyramid spanning every-PR static/unit gates, anonymized vendor Redfish contract suites, nested-KVM GitHub Actions E2E tests (`sushy-tools` + `virtualbmc`), and full OS provisioning on a dedicated Ubuntu 26.04 Xeon laptop driven remotely from a Chromebook.
+**Scope:** Defining a fast, high-signal 4-tier testing pyramid spanning every-PR static/unit gates, anonymized vendor Redfish contract suites, nested-KVM GitHub Actions E2E tests (`sushy-tools` + `virtualbmc`), and full OS provisioning on a cross-distro (Ubuntu `apt` / Arch `pacman`) Ansible KVM lab run locally or remotely over SSH (`lab/ansible/`).
 
 ---
 
@@ -13,7 +13,7 @@
 | **0. Unit, Race, Fuzz, Security & Parity** | Every PR in GitHub CI | ~1–2 min | Implemented | Races (`-race`), CodeQL, Trivy, `govulncheck`, `deadcode`, 12 native Go fuzz targets, and API/CLI/`shoal guide`/MCP/docs/`SHOAL_*`/CRUD parity (`scripts/repoaudit`) |
 | **1. Vendor Redfish Contract Suite** | Every PR in `go test` | `<1s` | Implemented | Dell iDRAC9, HPE iLO6, Supermicro X13, and OpenBMC quirks (`ETag` `412`/`428` retry, Basic & Session auth, Manager- vs System-scoped `VirtualMedia`, OEM boot overrides, `Continuous+Hdd` fallback, async `202` `TaskService` + `flash_lock`, `AccountService` password rotation, `VerifyBMCHygiene` + Critical SEL) |
 | **2. GitHub Actions KVM + `sushy-tools` + `vbmc` E2E & Switch VRF Sandbox** | Path-filtered PRs + nightly + `workflow_dispatch` | ~2–4 min | Implemented | Real OVMF UEFI El Torito boot, HTTP `Range` serving, `media.first_byte_read`, live Linux `shoal-guestd` UART framing, `SIGKILL` orphan recovery, MCP `POST /mcp` + `shoal mcp`, external IPMI 2.0 RMCP+ interop, plus Linux VRF switch sandbox (`switch-e2e.yml`) |
-| **3. Full OS Provisioning & Fleet Lab** | Pre-release & OS/hardware recipe changes | 10–30 min | Planned | Multi-GB OS installs (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Secure Boot, air-gapped `podman` hardware containers, OCI registry, S3, OTel/Grafana, and Switch VRF lab (`switch-lab.yml` + opt-in SONiC `sonic-vs`) |
+| **3. Full OS Provisioning & Fleet Lab** | Pre-release & OS/hardware recipe changes | 10–30 min | Implemented | Multi-GB OS installs (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Secure Boot, air-gapped `podman` hardware containers, OCI registry, S3, OTel/Grafana, and Switch VRF lab (`switch-lab.yml` + opt-in SONiC `sonic-vs`) |
 
 ---
 
@@ -47,9 +47,9 @@
 
 ---
 
-## 4. Tier 3 — Full OS Provisioning Lab (Dedicated KVM Host)
+## 4. Tier 3 — Full OS Provisioning Lab (Implemented — Dedicated KVM Host)
 
-Keep multi-GB OS installations and full companion services out of GitHub CI and run them on a dedicated **x86_64 KVM host (16–32+ GB RAM)** running either **Ubuntu (`apt`)** or **Arch/CachyOS (`pacman`)**, locally or remotely over SSH:
+Keep multi-GB OS installations and full companion services out of GitHub CI and run them on a dedicated **x86_64 KVM host (16–32+ GB RAM)** running either **Ubuntu (`apt`)** or **Arch/CachyOS (`pacman`)**, locally or remotely over SSH. All 9 layers in `lab/ansible/playbooks/smoke-test.yml` (Phases 1–6, including the Switch VRF Test Lab and live KVM pass-through boot) are implemented and verified:
 
 - **Cross-Distro `lab/ansible/`:** Supports both Ubuntu (`apt`, pinned Go `1.26.0` tarball) and Arch/CachyOS (`pacman`, repo `go`), auto-detects OVMF UEFI/Secure Boot firmware paths (`/usr/share/OVMF` and `/usr/share/edk2/x64`), and defaults to `lab_format_storage_device: false` so single-disk hosts safely use `/srv/shoal-lab` on the existing filesystem.
 - **Fast Smoke Bring-Up:** Pass `-e lab_seed_upstream_os_images=false` to `site.yml` to skip multi-GB upstream OS image downloads when bringing up the lab solely for `smoke-test.yml`. See [`lab/LOCAL_SETUP.md`](../../lab/LOCAL_SETUP.md) for the step-by-step checklist.
