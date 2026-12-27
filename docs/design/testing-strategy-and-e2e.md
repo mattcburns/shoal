@@ -12,8 +12,8 @@
 |---|---|---|---|---|
 | **0. Unit, Race, Fuzz, Security & Parity** | Every PR in GitHub CI | ~1–2 min | Implemented | Races (`-race`), CodeQL, Trivy, `govulncheck`, `deadcode`, 12 native Go fuzz targets, and API/CLI/`shoal guide`/MCP/docs/`SHOAL_*`/CRUD parity (`scripts/repoaudit`) |
 | **1. Vendor Redfish Contract Suite** | Every PR in `go test` | `<1s` | Implemented | Dell iDRAC9, HPE iLO6, Supermicro X13, and OpenBMC quirks (`ETag` `412`/`428` retry, Basic & Session auth, Manager- vs System-scoped `VirtualMedia`, OEM boot overrides, `Continuous+Hdd` fallback, async `202` `TaskService` + `flash_lock`, `AccountService` password rotation, `VerifyBMCHygiene` + Critical SEL) |
-| **2. GitHub Actions KVM + `sushy-tools` + `vbmc` E2E** | Path-filtered PRs + nightly + `workflow_dispatch` | ~2–4 min | Implemented | Real OVMF UEFI El Torito boot, HTTP `Range` serving, `media.first_byte_read`, live Linux `shoal-guestd` UART framing, `SIGKILL` orphan recovery, MCP `POST /mcp` + `shoal mcp`, and external IPMI 2.0 RMCP+ interop |
-| **3. Full OS Provisioning & Fleet Lab** | Pre-release & OS/hardware recipe changes | 10–30 min | Planned | Multi-GB OS installs (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Secure Boot, air-gapped `podman` hardware containers, OCI registry, S3, and OTel/Grafana |
+| **2. GitHub Actions KVM + `sushy-tools` + `vbmc` E2E & Switch VRF Sandbox** | Path-filtered PRs + nightly + `workflow_dispatch` | ~2–4 min | Implemented | Real OVMF UEFI El Torito boot, HTTP `Range` serving, `media.first_byte_read`, live Linux `shoal-guestd` UART framing, `SIGKILL` orphan recovery, MCP `POST /mcp` + `shoal mcp`, external IPMI 2.0 RMCP+ interop, plus Linux VRF switch sandbox (`switch-e2e.yml`) |
+| **3. Full OS Provisioning & Fleet Lab** | Pre-release & OS/hardware recipe changes | 10–30 min | Planned | Multi-GB OS installs (`deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Secure Boot, air-gapped `podman` hardware containers, OCI registry, S3, OTel/Grafana, and Switch VRF lab (`switch-lab.yml` + opt-in SONiC `sonic-vs`) |
 
 ---
 
@@ -55,4 +55,10 @@ Keep multi-GB OS installations and full companion services out of GitHub CI and 
 - **Fast Smoke Bring-Up:** Pass `-e lab_seed_upstream_os_images=false` to `site.yml` to skip multi-GB upstream OS image downloads when bringing up the lab solely for `smoke-test.yml`. See [`lab/LOCAL_SETUP.md`](../../lab/LOCAL_SETUP.md) for the step-by-step checklist.
 - **Remote Workflow:** Copy `lab/ansible/inventory/remote.example.yml` to `hosts.yml` (gitignored), run Ansible over SSH, and forward `shoal serve` (`:8088`) and Grafana (`:3000`) via `ssh -L` tunnels (`ufw` keeps only `:22` open).
 - **Headless Host Prep (Laptops):** Set `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf.d/` so closing the lid never suspends running VMs.
-- **Tier 3 Coverage:** `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`, UEFI Secure Boot, air-gapped `podman` hardware containers, local TLS OCI registry, SeaweedFS S3, and OTel/Grafana traces.
+- **Tier 3 Coverage:** `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`, UEFI Secure Boot, air-gapped `podman` hardware containers, local TLS OCI registry, SeaweedFS S3, OTel/Grafana traces, and the Switch VRF lab (`lab/ansible/playbooks/switch-lab.yml` with opt-in SONiC `sonic-vs` KVM VM).
+
+## 5. Switch VRF Test Sandbox (Tier 2 CI & Tier 3 Local Lab)
+
+- **Sandbox Script (`scripts/e2e-switch-setup.sh`):** Creates an isolated `shoal-switch` network namespace with `vrf-ctrl` (table `101`), `mgmt` (table `102`), and `vrf-art` (table `103`), enforces `tcp_l3mdev_accept=0`, mounts a `64 MiB` loopback `ext4` flash image and `128 MiB` `tmpfs` scratch mount, and runs an RFC 9110 Range + strong `ETag` HTTP artifact server serving `test-image-8m.bin` and `oversize-flash-80m.raw`.
+- **Tier 2 CI (`.github/workflows/switch-e2e.yml` + `test/e2e/switch_lab_test.go`):** Validates VRF dial isolation, `SO_BINDTODEVICE` split-listener isolation, and zero-byte flash writes while HTTP Range-streaming an 80 MiB upstream artifact.
+- **Tier 3 Local Lab (`lab/ansible/playbooks/switch-lab.yml`):** Wires `mgmt` to live `sushy-tools` + `shoal-sol-mux` (plus host-side `/iso/*` proxies for `shoal-sushy-tools`), wires `vrf-art` to `/srv/shoal-lab/isos` + SeaweedFS S3, and supports an opt-in real SONiC `sonic-vs` KVM VM (`-e lab_enable_sonic_vs=true`).

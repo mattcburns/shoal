@@ -32,9 +32,9 @@ Phase 5: Confidential Computing, Secure Boot, TPM 2.0 & NIST SP 800-88
    │  c) NIST SP 800-88 Clear/Purge + Certificates of Sanitization
    │  d) AMD SEV-SNP, Intel TDX, PCIe TDISP, NVIDIA CC + offline HW Trust Bundles
    ▼
-Phase 6: Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
-      Multi-arch (amd64/arm64), Linux VRF split listeners, flash-sparing profile,
-      pass-through-only HTTP Range VirtualISO streaming, and EOS/SONiC/Debian packaging.
+Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
+      Switch VRF test lab (local + CI), multi-arch (amd64/arm64), Linux VRF split listeners,
+      flash-sparing profile, pass-through-only HTTP Range VirtualISO streaming, and SONiC/Linux whitebox packaging.
 ```
 
 ### Progress Overview
@@ -193,21 +193,26 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-### Phase 6 — Switch-as-a-Service Deployment (Arista EOS, SONiC & Whitebox)
+### Phase 6 — Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 **Design:** [switch-deployment.md](./switch-deployment.md)
 
-**PR 6A — VRF Split Listeners, Pass-Through VirtualISO & Switch Profile**
+**PR 6A — Switch Test Lab (Local & CI)**
+- [x] Add `scripts/e2e-switch-setup.sh` creating isolated `shoal-switch` netns (`vrf-ctrl`, `mgmt`, `vrf-art`, `tcp_l3mdev_accept=0`), `64 MiB` loopback `ext4` flash, `128 MiB` `tmpfs`, and RFC 9110 Range + `ETag` artifact server with `oversize-flash-80m.raw`.
+- [x] Add `test/e2e/switch_lab_test.go` (`//go:build e2e_switch && linux`) verifying VRF dial isolation, `SO_BINDTODEVICE` split-listener isolation, and zero-byte flash writes while streaming >64 MiB via HTTP Range.
+- [x] Add `lab/ansible/roles/switch_lab/` and `lab/ansible/playbooks/switch-lab.yml` wiring `mgmt` to `sushy-tools`/`shoal-sol-mux`, `vrf-art` to `/srv/shoal-lab/isos`/SeaweedFS, and opt-in **SONiC `sonic-vs`** KVM VM (`-e lab_enable_sonic_vs=true`).
+- [x] Add `.github/workflows/switch-e2e.yml` running the VRF switch sandbox + `e2e_switch` suite in CI and add `scripts/e2e-switch-setup.sh` to `shellcheck` in `.github/workflows/ci.yml`.
+
+**PR 6B — VRF Split Listeners, Pass-Through VirtualISO & Switch Profile**
 - [ ] Build `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and wire `SHOAL_HTTP_VRF`, `SHOAL_ISO_HTTP_ADDR`, `SHOAL_ISO_HTTP_VRF`, `SHOAL_BMC_VRF`, `SHOAL_ARTIFACT_VRF`.
 - [ ] Implement HTTP Range pass-through `io.ReaderAt` in `internal/common/seediso/` and `internal/common/blobstore/` (bounded RAM buffer `SHOAL_PASSTHROUGH_BUFFER_MB`, `ETag`/`Content-Length` drift checks).
 - [ ] Implement `SHOAL_STORAGE_PROFILE=switch` (refuse local OS/ISO disk caching, default `SHOAL_TELEMETRY_STORE=memory`, `SHOAL_EPHEMERAL_DIR`, `SHOAL_MAX_CONCURRENT_POLLS=8`, `SHOAL_TRACE_RING_SIZE=50`).
 
-**PR 6B — Multi-Arch CI & Switch Platform Packaging**
+**PR 6C — Multi-Arch CI, Open-Source Switch Packaging & Live Lab Verification**
 - [ ] Extend `.github/workflows/` to build `linux/amd64` and `linux/arm64` binaries, multi-arch GHCR container manifest, and `shoal-live` bundles.
-- [ ] Add `packaging/switch/arista-eos/` (`container-manager` config + native SWIX builder script + `daemon shoal` wrapper).
 - [ ] Add `packaging/switch/sonic/` (Docker/systemd unit + `config_db.json` snippet).
-- [ ] Add `packaging/switch/cumulus-debian/` (`shoal-switch.service`, `shoal-switch.env.example`) and `scripts/install.sh --switch-profile`.
+- [ ] Add `packaging/switch/linux-whitebox/` (`shoal-switch.service`, `shoal-switch.env.example`) and `scripts/install.sh --switch-profile`.
 - [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
-- [ ] **Local Lab Scenario:** Add lab scenario running `shoal serve` under `SHOAL_STORAGE_PROFILE=switch` with pass-through HTTP Range `VirtualISO` streaming from `shoal-s3-store` to boot `shoal-uefi-1` with 0 bytes cached on local disk.
+- [ ] **Local Lab Scenario:** Extend `switch-lab.yml` to run `shoal serve` under `SHOAL_STORAGE_PROFILE=switch` inside `shoal-switch` with pass-through HTTP Range `VirtualISO` streaming from `vrf-art` to boot `shoal-uefi-1` over `mgmt` with 0 bytes cached on flash.
 - [ ] **Exit Gate:** Tests verify pass-through range serving, `ETag` mismatch rejection, switch-mode local cache refusal (0 bytes written to flash), VRF listener wiring, `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, `windows/amd64`, and full verification suite.
 
 ---

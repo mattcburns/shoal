@@ -46,6 +46,10 @@
     - role: shoal_seed
       tags: [shoal, live_image, media]
 
+    - role: switch_lab
+      tags: [switch]
+      when: lab_enable_switch_lab | default(true) | bool
+
   post_tasks:
     - name: Display Shoal KVM Lab convergence summary
       tags: [always]

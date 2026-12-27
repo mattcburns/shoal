@@ -1,0 +1,48 @@
+---
+# Opt-in real SONiC virtual switch (`sonic-vs`) KVM VM for open-source switch testing.
+
+- name: Ensure switch lab directory exists
+  ansible.builtin.file:
+    path: "{{ lab_switch_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy local sonic-vs image when lab_sonic_vs_image_path is specified
+  ansible.builtin.copy:
+    src: "{{ lab_sonic_vs_image_path }}"
+    dest: "{{ lab_switch_dir }}/sonic-vs.img.gz"
+    remote_src: true
+    mode: "0644"
+  when: (lab_sonic_vs_image_path | default('')) != ''
+
+- name: Download sonic-vs image when no local path is provided
+  ansible.builtin.get_url:
+    url: "{{ lab_sonic_vs_url }}"
+    dest: "{{ lab_switch_dir }}/sonic-vs.img.gz"
+    mode: "0644"
+    timeout: 600
+  when: (lab_sonic_vs_image_path | default('')) == ''
+
+- name: Convert sonic-vs.img.gz to qcow2 disk (idempotent)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    creates: "{{ lab_libvirt_images_dir }}/{{ lab_sonic_vs_vm_name }}.qcow2"
+    cmd: |
+      set -euo pipefail
+      TMP_RAW="$(mktemp "{{ lab_switch_dir }}/.sonic-vs-XXXXXX.raw")"
+      trap 'rm -f "$TMP_RAW"' EXIT
+      gunzip -c "{{ lab_switch_dir }}/sonic-vs.img.gz" > "$TMP_RAW"
+      qemu-img convert -f raw -O qcow2 "$TMP_RAW" "{{ lab_libvirt_images_dir }}/{{ lab_sonic_vs_vm_name }}.qcow2"
+
+- name: Render libvirt XML for {{ lab_sonic_vs_vm_name }}
+  ansible.builtin.template:
+    src: sonic-vs.xml.j2
+    dest: "{{ lab_root_dir }}/libvirt/{{ lab_sonic_vs_vm_name }}.xml"
+    mode: "0644"
+  register: sonic_xml
+
+- name: Define {{ lab_sonic_vs_vm_name }} in libvirt
+  ansible.builtin.command:
+    cmd: "virsh define {{ lab_root_dir }}/libvirt/{{ lab_sonic_vs_vm_name }}.xml"
+  when: sonic_xml.changed
+  changed_when: true

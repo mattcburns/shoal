@@ -114,6 +114,7 @@ jobs:
           shellcheck \
             scripts/install.sh \
             scripts/e2e-kvm-setup.sh \
+            scripts/e2e-switch-setup.sh \
             live-image/build.sh \
             lab/bootstrap.sh \
             internal/primitives/script/seeds/deploy-ubuntu-cloud/files/seed-cidata.sh
