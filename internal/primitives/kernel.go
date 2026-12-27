@@ -66,7 +66,10 @@ type KernelOptions struct {
 	ImagePuller           ImagePuller
 	ISOBaseURL            string
 	HTTPListenAddr        string
+	ISOListenAddr         string
 	LiveImageDir          string
+	EphemeralDir          string
+	BMCVRF                string
 	SerialTransport       string
 	GuestTransport        string
 	GuestBaseURL          string
@@ -138,7 +141,10 @@ type Kernel struct {
 	imagePuller              ImagePuller
 	isoBaseURL               string
 	httpAddr                 string
+	isoListenAddr            string
 	liveImgDir               string
+	ephemeralDir             string
+	bmcVRF                   string
 	serialTransport          string
 	defaultGuestTransport    string
 	guestBaseURL             string
@@ -262,7 +268,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		imagePuller:              opts.ImagePuller,
 		isoBaseURL:               strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
 		httpAddr:                 strings.TrimSpace(opts.HTTPListenAddr),
+		isoListenAddr:            strings.TrimSpace(opts.ISOListenAddr),
 		liveImgDir:               strings.TrimSpace(opts.LiveImageDir),
+		ephemeralDir:             strings.TrimSpace(opts.EphemeralDir),
+		bmcVRF:                   strings.TrimSpace(opts.BMCVRF),
 		serialTransport:          strings.TrimSpace(opts.SerialTransport),
 		defaultGuestTransport:    strings.ToLower(strings.TrimSpace(opts.GuestTransport)),
 		guestBaseURL:             strings.TrimRight(strings.TrimSpace(opts.GuestBaseURL), "/"),
@@ -1575,34 +1584,41 @@ func extractSecretPlaceholders(s string) []string {
 	return out
 }
 
-func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, filename string) (_ blobstore.Meta, retErr error) {
-	sp := k.startSpan(jobID, "blob.fetch", "CLIENT", map[string]string{"shoal.blob_source": source})
-	defer func() { sp.End(retErr) }()
-	var devID string
-	if jobID != "" {
-		j, err := k.getActiveOrPausedJob(jobID)
-		if err != nil {
-			return blobstore.Meta{}, err
-		}
-		devID = j.DeviceID
-	}
-	m, err := k.blobs.Fetch(ctx, blobstore.FetchRequest{
+func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, filename string) (blobstore.Meta, error) {
+	return k.BlobFetchWithOptions(ctx, blobstore.FetchRequest{
 		JobID:          jobID,
 		Source:         source,
 		ExpectedSHA256: expectedSHA256,
 		Filename:       filename,
 	})
+}
+
+func (k *Kernel) BlobFetchWithOptions(ctx context.Context, req blobstore.FetchRequest) (_ blobstore.Meta, retErr error) {
+	sp := k.startSpan(req.JobID, "blob.fetch", "CLIENT", map[string]string{"shoal.blob_source": req.Source})
+	defer func() { sp.End(retErr) }()
+	var devID string
+	if req.JobID != "" {
+		j, err := k.getActiveOrPausedJob(req.JobID)
+		if err != nil {
+			return blobstore.Meta{}, err
+		}
+		devID = j.DeviceID
+	}
+	m, err := k.blobs.Fetch(ctx, req)
 	if err != nil {
+		if errors.Is(err, blobstore.ErrSwitchStorageForbidden) {
+			return blobstore.Meta{}, fmt.Errorf("%w: %w", ErrPolicyBlocked, err)
+		}
 		return blobstore.Meta{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
-	if jobID != "" {
+	if req.JobID != "" {
 		_, _ = k.events.Append(ctx, eventlog.Event{
 			DeviceID: devID,
-			JobID:    jobID,
+			JobID:    req.JobID,
 			Source:   "blob",
 			Type:     "blob.fetched",
 			Summary:  fmt.Sprintf("resolved artifact %s (%d bytes)", m.Filename, m.SizeBytes),
-			Data:     map[string]any{"blob_id": m.ID, "filename": m.Filename, "size_bytes": m.SizeBytes, "source": m.Source},
+			Data:     map[string]any{"blob_id": m.ID, "filename": m.Filename, "size_bytes": m.SizeBytes, "source": m.Source, "passthrough": m.Passthrough},
 		})
 	}
 	return m, nil
@@ -1649,19 +1665,20 @@ func (k *Kernel) BlobInspectISO(blobID, readPath string) (*seediso.BaseISOIndex,
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
-	if res.DiskPath == "" {
-		idx, err := seediso.IndexReaderAt(bytes.NewReader(res.RAMData), int64(len(res.RAMData)), "")
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: %w", ErrValidation, err)
-		}
-		return idx, "", nil
+	var idx *seediso.BaseISOIndex
+	switch {
+	case res.ReaderAt != nil:
+		idx, err = seediso.IndexReaderAt(res.ReaderAt, res.Meta.SizeBytes, "")
+	case res.DiskPath == "":
+		idx, err = seediso.IndexReaderAt(bytes.NewReader(res.RAMData), int64(len(res.RAMData)), "")
+	default:
+		idx, err = seediso.IndexISO(res.DiskPath)
 	}
-	idx, err := seediso.IndexISO(res.DiskPath)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	content := ""
-	if strings.TrimSpace(readPath) != "" {
+	if strings.TrimSpace(readPath) != "" && (idx.Path != "" || idx.ReaderAt != nil) {
 		raw, err := seediso.ReadIndexedFile(idx, readPath, 256<<10)
 		if err != nil {
 			return nil, "", fmt.Errorf("%w: %w", ErrNotFound, err)
@@ -1710,20 +1727,45 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 		if k.liveImgDir == "" {
 			return ComposeISOResult{}, fmt.Errorf("%w: base 'shoal-live' requires SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
-		liveDir := k.liveImgDir
-		if resolved, rerr := filepath.EvalSymlinks(liveDir); rerr == nil && resolved != "" {
-			liveDir = resolved
+		if strings.HasPrefix(k.liveImgDir, "http://") || strings.HasPrefix(k.liveImgDir, "https://") {
+			meta, ferr := k.blobs.Fetch(ctx, blobstore.FetchRequest{
+				JobID:       req.JobID,
+				Source:      k.liveImgDir,
+				Passthrough: true,
+			})
+			if ferr != nil {
+				return ComposeISOResult{}, fmt.Errorf("%w: fetch remote shoal-live ISO: %w", ErrValidation, ferr)
+			}
+			res, rerr := k.blobs.Resolve(meta.ID)
+			if rerr != nil || res.ReaderAt == nil {
+				return ComposeISOResult{}, fmt.Errorf("%w: resolve remote shoal-live ISO: %w", ErrValidation, rerr)
+			}
+			idx, ierr := seediso.IndexReaderAt(res.ReaderAt, res.Meta.SizeBytes, "")
+			if ierr != nil {
+				return ComposeISOResult{}, fmt.Errorf("%w: index remote shoal-live ISO: %w", ErrValidation, ierr)
+			}
+			compOpts.BaseISO = idx
+		} else {
+			liveDir := k.liveImgDir
+			if resolved, rerr := filepath.EvalSymlinks(liveDir); rerr == nil && resolved != "" {
+				liveDir = resolved
+			}
+			compOpts.LiveImage = &seediso.LiveImageConfig{Dir: liveDir}
 		}
-		compOpts.LiveImage = &seediso.LiveImageConfig{Dir: liveDir}
 	default:
 		res, err := k.blobs.Resolve(base)
 		if err != nil {
 			return ComposeISOResult{}, fmt.Errorf("%w: resolve base blob %q: %w", ErrNotFound, base, err)
 		}
-		if res.DiskPath == "" {
-			return ComposeISOResult{}, fmt.Errorf("%w: base ISO %q must be a file-backed blob", ErrValidation, base)
+		var idx *seediso.BaseISOIndex
+		switch {
+		case res.ReaderAt != nil:
+			idx, err = seediso.IndexReaderAt(res.ReaderAt, res.Meta.SizeBytes, "")
+		case res.DiskPath != "":
+			idx, err = seediso.IndexISO(res.DiskPath)
+		default:
+			return ComposeISOResult{}, fmt.Errorf("%w: base ISO %q must be a file-backed or pass-through blob", ErrValidation, base)
 		}
-		idx, err := seediso.IndexISO(res.DiskPath)
 		if err != nil {
 			return ComposeISOResult{}, fmt.Errorf("%w: index base ISO %q: %w", ErrValidation, base, err)
 		}
@@ -1744,6 +1786,7 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 				ISOPath:  isoPath,
 				Data:     res.RAMData,
 				DiskPath: res.DiskPath,
+				ReaderAt: res.ReaderAt,
 				Size:     res.Meta.SizeBytes,
 			})
 		} else {
@@ -2511,6 +2554,7 @@ func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfi
 		SSHHostKeyFingerprint: k.sshHostKeyFP,
 		SSHStrictHostKey:      k.sshStrictKey,
 		SSHRequirePQKEX:       k.sshRequirePQKEX,
+		VRF:                   k.bmcVRF,
 		MaxConcurrent:         1,
 		VendorProfiles:        k.vendorProfiles,
 	})
@@ -2598,7 +2642,10 @@ func (k *Kernel) buildISOURL(relPath string) string {
 	if k.isoBaseURL != "" {
 		return k.isoBaseURL + "/" + relPath
 	}
-	addr := k.httpAddr
+	addr := k.isoListenAddr
+	if addr == "" {
+		addr = k.httpAddr
+	}
 	if addr == "" {
 		addr = "localhost:8088"
 	} else if strings.HasPrefix(addr, ":") {

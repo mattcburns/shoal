@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
@@ -573,12 +574,19 @@ func (s *Server) handleAgentBlobFetch(w http.ResponseWriter, r *http.Request) {
 		Source         string `json:"source"`
 		ExpectedSHA256 string `json:"sha256"`
 		Filename       string `json:"filename"`
+		Passthrough    bool   `json:"passthrough"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	meta, err := k.BlobFetch(r.Context(), body.JobID, body.Source, body.ExpectedSHA256, body.Filename)
+	meta, err := k.BlobFetchWithOptions(r.Context(), blobstore.FetchRequest{
+		JobID:          body.JobID,
+		Source:         body.Source,
+		ExpectedSHA256: body.ExpectedSHA256,
+		Filename:       body.Filename,
+		Passthrough:    body.Passthrough,
+	})
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

@@ -219,8 +219,13 @@ func wsDial(ctx context.Context, rawURL string, httpClient *http.Client, header 
 		}
 	}
 
-	var d net.Dialer
-	rawConn, err := d.DialContext(ctx, "tcp", host)
+	dialFn := (&net.Dialer{}).DialContext
+	if httpClient != nil {
+		if t, ok := httpClient.Transport.(*http.Transport); ok && t.DialContext != nil {
+			dialFn = t.DialContext
+		}
+	}
+	rawConn, err := dialFn(ctx, "tcp", host)
 	if err != nil {
 		return nil, 0, fmt.Errorf("websocket: dial: %w", err)
 	}

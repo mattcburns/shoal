@@ -180,6 +180,10 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 					if len(parts) == 2 {
 						if res, exp, ok := bs.LookupExposure(parts[0], parts[1]); ok {
 							w.Header().Set("Content-Type", "application/octet-stream")
+							if res.ReaderAt != nil {
+								http.ServeContent(w, r, exp.Filename, exp.CreatedAt, io.NewSectionReader(res.ReaderAt, 0, res.Meta.SizeBytes))
+								return
+							}
 							if res.DiskPath != "" {
 								blobRoot, err := os.OpenRoot(filepath.Dir(res.DiskPath))
 								if err != nil {

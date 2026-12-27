@@ -3,6 +3,7 @@
 package seediso
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,4 +134,72 @@ func TestComposeVirtualISO_Level3MultiExtentOver4GiB(t *testing.T) {
 	if gotSize != fiveGiB {
 		t.Fatalf("multi-extent indexed size = %d, want %d", gotSize, fiveGiB)
 	}
+}
+
+func TestComposeVirtualISO_ReaderAtOnly(t *testing.T) {
+	dir := t.TempDir()
+	liveDir := filepath.Join(dir, "live")
+	if err := os.MkdirAll(liveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite := func(name string, b []byte) {
+		if err := os.WriteFile(filepath.Join(liveDir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("vmlinuz", []byte("READERAT_KERNEL_PAYLOAD"))
+	mustWrite("initrd.gz", []byte("READERAT_INITRD"))
+	mustWrite("efiboot.img", make([]byte, 4096))
+	mustWrite("isolinux.bin", make([]byte, 2048))
+	mustWrite("ldlinux.c32", []byte("LDLINUX"))
+
+	baseVirt, err := ComposeVirtualISO(ComposeOptions{
+		VolumeID:  "PT_BASE",
+		LiveImage: &LiveImageConfig{Dir: liveDir},
+	})
+	if err != nil {
+		t.Fatalf("ComposeVirtualISO base: %v", err)
+	}
+
+	idx, err := IndexReaderAt(baseVirt, baseVirt.Size(), "")
+	if err != nil {
+		t.Fatalf("IndexReaderAt: %v", err)
+	}
+	if idx.Path != "" || idx.ReaderAt == nil {
+		t.Fatalf("expected ReaderAt-only index, got path=%q readerAt=%v", idx.Path, idx.ReaderAt)
+	}
+
+	overlayData := []byte("STREAMED_BY_READERAT_OVERLAY")
+	composed, err := ComposeVirtualISO(ComposeOptions{
+		BaseISO: idx,
+		Overlays: []OverlayFile{
+			{ISOPath: "images/pt.bin", ReaderAt: &bytesReaderAt{data: overlayData}, Size: int64(len(overlayData))},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ComposeVirtualISO ReaderAt-only: %v", err)
+	}
+	outIdx, err := IndexReaderAt(composed, composed.Size(), "")
+	if err != nil {
+		t.Fatalf("IndexReaderAt composed: %v", err)
+	}
+	gotKernel, err := ReadIndexedFile(outIdx, "BOOT/VMLINUZ", 4096)
+	if err != nil || string(gotKernel) != "READERAT_KERNEL_PAYLOAD" {
+		t.Fatalf("kernel mismatch: got=%q err=%v", string(gotKernel), err)
+	}
+	gotOverlay, err := ReadIndexedFile(outIdx, "IMAGES/PT.BIN", 4096)
+	if err != nil || !bytes.Equal(gotOverlay, overlayData) {
+		t.Fatalf("overlay mismatch: got=%q err=%v", string(gotOverlay), err)
+	}
+}
+
+type bytesReaderAt struct {
+	data []byte
+}
+
+func (b *bytesReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(b.data)) {
+		return 0, os.ErrNotExist
+	}
+	return copy(p, b.data[off:]), nil
 }

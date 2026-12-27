@@ -211,7 +211,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
 | `shoal blob put -job <id> -name <f> [-data "..." \| -file <p> \| -stdin] [-secret]` | `POST /v1/agent/blobs/put` | Store config/script in SHA-256 CAS or RAM-only secret map (`-secret`). |
-| `shoal blob fetch [-job <id>] -source <iso_dir_file_or_url> [-sha256 <hex>]` | `POST /v1/agent/blobs/fetch` | Zero-copy reference a `SHOAL_ISO_DIR` file or singleflight-download an HTTP(S) artifact. |
+| `shoal blob fetch [-job <id>] -source <iso_dir_file_or_url> [-sha256 <hex>] [-passthrough]` | `POST /v1/agent/blobs/fetch` | Zero-copy reference a `SHOAL_ISO_DIR` file, singleflight-download an HTTP(S) artifact, or register an HTTP Range pass-through reader (required under `SHOAL_STORAGE_PROFILE=switch`). |
 | `shoal blob pull-oci [-job <id>] -image <ref>` | `POST /v1/agent/blobs/pull-oci` | Pull `linux/amd64` OCI container into pure-Go cache as a mountable `.tar` blob. |
 | `shoal blob inspect-iso -blob <id> [-read-path <iso_path>]` | `GET /v1/agent/blobs/{id}/inspect-iso` | Inspect ISO9660 + El Torito boot catalog/tree and optionally read a text config (e.g. `efi/boot/boot.cfg`). |
 | `shoal blob expose -job <id> -blob <id> [-name <f>]` | `POST /v1/agent/blobs/expose` | Serve blob at capability URL `/iso/blobs/<token>/<name>` with HTTP `Range` support. |
@@ -221,7 +221,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 ### 4.6 `guest` & `console` — Interactive Live Linux & Serial/KVM I/O
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
-| `shoal guest boot-live -job <id> [-transport sol\|dual\|https] [-boot-delivery virtual-media\|ipxe] [-net-mode dhcp\|static] [-net-iface <if>] [-net-addr <cidr>] [-net-gw <ip>] [-net-vlan <id>] [-overlay <path>=<val>...] [-timeout 5m]` | `POST /v1/agent/jobs/{id}/guest/boot-live` | Boot `shoal-live` via Virtual Media or BYO-iPXE with `sol` (primary default), `dual` (SOL + HTTPS side-channel with automatic fallback), or `https` transport and wait for `shoal-guestd` readiness. |
+| `shoal guest boot-live -job <id> [-base <shoal-live\|blob_id>] [-transport sol\|dual\|https] [-boot-delivery virtual-media\|ipxe] [-net-mode dhcp\|static] [-net-iface <if>] [-net-addr <cidr>] [-net-gw <ip>] [-net-vlan <id>] [-overlay <path>=<val>...] [-timeout 5m]` | `POST /v1/agent/jobs/{id}/guest/boot-live` | Boot `shoal-live` (or a pass-through/local base ISO blob) via Virtual Media or BYO-iPXE with `sol` (primary default), `dual` (SOL + HTTPS side-channel with automatic fallback), or `https` transport and wait for `shoal-guestd` readiness. |
 | `shoal guest exec -job <id> [-container /cdrom/oci/tool.tar] [-env K=V...] [-firmware-flash] -- <cmd...>` | `POST /v1/agent/jobs/{id}/guest/rpc` | Execute Linux command or air-gapped Podman hardware container inside `shoal-guestd` over SOL or HTTPS. |
 | `shoal guest stream-image -job <id> -src /cdrom/...\|blob:<id> -dst /dev/...` | `POST /v1/agent/jobs/{id}/guest/rpc` | Stream `.raw` / `.gz` / `.bz2` / `.zst` image from `/cdrom/...` or `blob:<id>` (over HTTPS) directly to target disk with 1 MiB buffers, `sha256`, `fsync`, `partprobe`, and `udevadm settle`. |
 | `shoal guest put-file -job <id> -path <dst> [-data "..." \| -file <p> \| -stdin] [-mode 0644]` | `POST /v1/agent/jobs/{id}/guest/rpc` | Push config file directly into live guest over CRC32/SHA-256 verified SOL frames. |

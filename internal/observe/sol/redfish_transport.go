@@ -24,6 +24,7 @@ type RedfishTransport struct {
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
 	SSHRequirePQKEX       bool
+	VRF                   string
 	SystemID              string
 
 	Secrets       secrets.Backend
@@ -71,6 +72,7 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 		SSHHostKeyFingerprint: t.SSHHostKeyFingerprint,
 		SSHStrictHostKey:      t.SSHStrictHostKey,
 		SSHRequirePQKEX:       t.SSHRequirePQKEX,
+		VRF:                   t.VRF,
 		VendorProfiles:        t.VendorProfiles,
 	})
 	if err != nil {

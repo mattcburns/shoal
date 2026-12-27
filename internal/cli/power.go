@@ -35,6 +35,7 @@ func (d devicePower) Power(ctx context.Context, deviceID string, req api.DeviceP
 		SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
 		SSHRequirePQKEX:       d.cfg.BMCSSHRequirePQKEX,
+		VRF:                   d.cfg.BMCVRF,
 		VendorProfiles:        d.vendorProfiles,
 	})
 	if err != nil {

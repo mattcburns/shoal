@@ -22,6 +22,7 @@ type RedfishSOLConfig struct {
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
 	SSHRequirePQKEX       bool
+	VRF                   string
 }
 
 func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Transport {
@@ -38,12 +39,13 @@ func NewTransportFactory(rfCfg RedfishSOLConfig) func(models.WatchSession) Trans
 				SSHHostKeyFingerprint: rfCfg.SSHHostKeyFingerprint,
 				SSHStrictHostKey:      rfCfg.SSHStrictHostKey,
 				SSHRequirePQKEX:       rfCfg.SSHRequirePQKEX,
+				VRF:                   rfCfg.VRF,
 				SystemID:              session.RedfishSystemID,
 				Secrets:               rfCfg.Secrets,
 				CredentialRef:         session.CredentialRef,
 			}
 		case "tcp_sol":
-			return &TCPTransport{}
+			return &TCPTransport{VRF: rfCfg.VRF}
 		default:
 			return &errorTransport{err: fmt.Errorf("sol: unsupported serial transport %q", session.Transport)}
 		}

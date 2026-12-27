@@ -74,6 +74,16 @@ func New(log *slog.Logger, store telemetry.Store, newBMC redfish.Factory) *Polle
 	return p
 }
 
+func (p *Poller) SetMaxConcurrent(n int) {
+	if n <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.MaxConcurrent = n
+	p.sem = make(chan struct{}, n)
+}
+
 func (p *Poller) SetTarget(t Target) error {
 	if t.DeviceID == "" {
 		return fmt.Errorf("poll: device_id required")

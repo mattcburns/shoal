@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,6 +117,10 @@ func (s *Server) handleGuestBlobGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if res.Meta.Filename != "" {
 		w.Header().Set("X-Shoal-Filename", res.Meta.Filename)
+	}
+	if res.ReaderAt != nil {
+		http.ServeContent(w, r, res.Meta.Filename, res.Meta.CreatedAt, io.NewSectionReader(res.ReaderAt, 0, res.Meta.SizeBytes))
+		return
 	}
 	if res.DiskPath != "" {
 		root, err := os.OpenRoot(filepath.Dir(res.DiskPath))

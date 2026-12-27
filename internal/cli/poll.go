@@ -35,6 +35,7 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 			SSHHostKeyFingerprint: d.cfg.BMCSSHHostKeyFingerprint,
 			SSHStrictHostKey:      d.cfg.BMCSSHStrictHostKey,
 			SSHRequirePQKEX:       d.cfg.BMCSSHRequirePQKEX,
+			VRF:                   d.cfg.BMCVRF,
 		},
 	}
 	_ = d.p.SetTarget(t)

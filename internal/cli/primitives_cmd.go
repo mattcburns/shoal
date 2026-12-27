@@ -691,6 +691,7 @@ func cmdBlob(args []string) int {
 		source := fs.String("source", "", "local SHOAL_ISO_DIR filename or http(s):// URL")
 		sha := fs.String("sha256", "", "optional expected SHA-256 hex digest")
 		name := fs.String("name", "", "optional filename override")
+		passthrough := fs.Bool("passthrough", false, "stream HTTP(S) source on demand via Range pass-through with zero flash caching")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -699,10 +700,11 @@ func cmdBlob(args []string) int {
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Minute)
 		return c.doJSON(http.MethodPost, "/v1/agent/blobs/fetch", map[string]any{
-			"job_id":   *jobID,
-			"source":   *source,
-			"sha256":   *sha,
-			"filename": *name,
+			"job_id":      *jobID,
+			"source":      *source,
+			"sha256":      *sha,
+			"filename":    *name,
+			"passthrough": *passthrough,
 		})
 
 	case "pull-oci":
@@ -1008,6 +1010,7 @@ func cmdGuest(args []string) int {
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
+		base := fs.String("base", "", "optional base ISO: shoal-live (default) or pass-through/local blob ID")
 		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
 		transport := fs.String("transport", "", "guest transport: sol | dual | https")
 		bootDelivery := fs.String("boot-delivery", "", "boot delivery: virtual-media | ipxe")
@@ -1039,6 +1042,7 @@ func cmdGuest(args []string) int {
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/boot-live", primitives.GuestBootLiveRequest{
+			Base:         *base,
 			Overlays:     specs,
 			SerialTarget: *serialTarget,
 			Transport:    *transport,

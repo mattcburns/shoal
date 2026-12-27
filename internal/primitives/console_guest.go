@@ -174,6 +174,7 @@ type ConsoleScreenshotResult struct {
 
 type GuestBootLiveRequest struct {
 	JobID        string                    `json:"job_id"`
+	Base         string                    `json:"base,omitempty"`
 	Overlays     []OverlaySpec             `json:"overlays,omitempty"`
 	SerialTarget string                    `json:"serial_target,omitempty"`
 	Transport    string                    `json:"transport,omitempty"`
@@ -438,7 +439,11 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 	sess := k.solSessions[j.ID]
 	if sess == nil {
 		pace := max(k.solLinePace, 0)
-		sess = newJobSOLSession(j.ID, j.DeviceID, k.jobsDir, pace)
+		solLogDir := k.jobsDir
+		if k.ephemeralDir != "" {
+			solLogDir = filepath.Join(k.ephemeralDir, "sol")
+		}
+		sess = newJobSOLSession(j.ID, j.DeviceID, solLogDir, pace)
 		k.solSessions[j.ID] = sess
 	}
 	k.mu.Unlock()
@@ -486,6 +491,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 			SSHHostKeyFingerprint: k.sshHostKeyFP,
 			SSHStrictHostKey:      k.sshStrictKey,
 			SSHRequirePQKEX:       k.sshRequirePQKEX,
+			VRF:                   k.bmcVRF,
 		})
 		tr = factory(ws)
 	}
@@ -941,9 +947,13 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 			InlineText: string(cfgJSON),
 		})
 
+		compBase := strings.TrimSpace(req.Base)
+		if compBase == "" {
+			compBase = "shoal-live"
+		}
 		comp, err := k.ComposeISO(ctx, ComposeISORequest{
 			JobID:       req.JobID,
-			Base:        "shoal-live",
+			Base:        compBase,
 			Overlays:    overlays,
 			VolumeLabel: "SHOAL_GUESTD",
 		})

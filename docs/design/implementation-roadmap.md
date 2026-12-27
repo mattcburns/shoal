@@ -203,9 +203,9 @@ Before marking any phase task complete or merging its PR, verify:
 - [x] Add `.github/workflows/switch-e2e.yml` running the VRF switch sandbox + `e2e_switch` suite in CI and add `scripts/e2e-switch-setup.sh` to `shellcheck` in `.github/workflows/ci.yml`.
 
 **PR 6B — VRF Split Listeners, Pass-Through VirtualISO & Switch Profile**
-- [ ] Build `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and wire `SHOAL_HTTP_VRF`, `SHOAL_ISO_HTTP_ADDR`, `SHOAL_ISO_HTTP_VRF`, `SHOAL_BMC_VRF`, `SHOAL_ARTIFACT_VRF`.
-- [ ] Implement HTTP Range pass-through `io.ReaderAt` in `internal/common/seediso/` and `internal/common/blobstore/` (bounded RAM buffer `SHOAL_PASSTHROUGH_BUFFER_MB`, `ETag`/`Content-Length` drift checks).
-- [ ] Implement `SHOAL_STORAGE_PROFILE=switch` (refuse local OS/ISO disk caching, default `SHOAL_TELEMETRY_STORE=memory`, `SHOAL_EPHEMERAL_DIR`, `SHOAL_MAX_CONCURRENT_POLLS=8`, `SHOAL_TRACE_RING_SIZE=50`).
+- [x] Build `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and wire `SHOAL_HTTP_VRF`, `SHOAL_ISO_HTTP_ADDR`, `SHOAL_ISO_HTTP_VRF`, `SHOAL_BMC_VRF`, `SHOAL_ARTIFACT_VRF`.
+- [x] Implement HTTP Range pass-through `io.ReaderAt` in `internal/common/seediso/` and `internal/common/blobstore/` (bounded RAM buffer `SHOAL_PASSTHROUGH_BUFFER_MB`, `ETag`/`Content-Length` drift checks).
+- [x] Implement `SHOAL_STORAGE_PROFILE=switch` (refuse local OS/ISO disk caching, default `SHOAL_TELEMETRY_STORE=memory`, `SHOAL_EPHEMERAL_DIR`, `SHOAL_MAX_CONCURRENT_POLLS=8`, `SHOAL_TRACE_RING_SIZE=50`).
 
 **PR 6C — Multi-Arch CI, Open-Source Switch Packaging & Live Lab Verification**
 - [ ] Extend `.github/workflows/` to build `linux/amd64` and `linux/arm64` binaries, multi-arch GHCR container manifest, and `shoal-live` bundles.

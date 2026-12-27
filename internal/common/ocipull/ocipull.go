@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/netvrf"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
@@ -37,6 +38,7 @@ type Config struct {
 	TargetOS   string
 	TargetArch string
 	TLSPQCMode tlsutil.PQCMode
+	VRF        string
 	HTTPClient *http.Client
 }
 
@@ -72,6 +74,9 @@ func New(cfg Config) (*Client, error) {
 			return nil, err
 		}
 		tr.TLSClientConfig = tlsCfg
+		if err := netvrf.ConfigureTransport(tr, cfg.VRF); err != nil {
+			return nil, fmt.Errorf("ocipull: %w", err)
+		}
 		hc = &http.Client{Transport: tr, Timeout: 10 * time.Minute}
 	}
 	return &Client{cfg: cfg, http: hc}, nil
