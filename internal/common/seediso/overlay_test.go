@@ -203,3 +203,33 @@ func (b *bytesReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	}
 	return copy(p, b.data[off:]), nil
 }
+
+func TestComposeVirtualISO_UEFIOnlyLiveImage(t *testing.T) {
+	dir := t.TempDir()
+	for name, b := range map[string][]byte{
+		"vmlinuz":     []byte("ARM64_KERNEL"),
+		"initrd.gz":   []byte("ARM64_INITRD"),
+		"efiboot.img": make([]byte, 4096),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	viso, err := ComposeVirtualISO(ComposeOptions{
+		VolumeID:  "SHOAL_ARM64",
+		LiveImage: &LiveImageConfig{Dir: dir},
+	})
+	if err != nil {
+		t.Fatalf("ComposeVirtualISO UEFI-only: %v", err)
+	}
+	idx, err := IndexReaderAt(viso, viso.Size(), "")
+	if err != nil {
+		t.Fatalf("IndexReaderAt UEFI-only: %v", err)
+	}
+	if idx.BIOSBoot != nil {
+		t.Fatalf("expected nil BIOSBoot for UEFI-only live image, got %+v", idx.BIOSBoot)
+	}
+	if idx.UEFIBoot == nil {
+		t.Fatalf("expected non-nil UEFIBoot for UEFI-only live image")
+	}
+}

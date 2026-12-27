@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ type switchLabConfig struct {
 	artVRF       string
 	ctrlSWIP     string
 	mgmtSWIP     string
+	artSWIP      string
 	ctrlProbeURL string
 	mgmtProbeURL string
 	artURL       string
@@ -55,6 +57,7 @@ func loadSwitchLabConfig(t *testing.T) switchLabConfig {
 		artVRF:       envOrDefault("SHOAL_SWITCH_ART_VRF", "vrf-art"),
 		ctrlSWIP:     envOrDefault("SHOAL_SWITCH_CTRL_SW_IP", "10.60.1.2"),
 		mgmtSWIP:     envOrDefault("SHOAL_SWITCH_MGMT_SW_IP", "10.60.2.2"),
+		artSWIP:      envOrDefault("SHOAL_SWITCH_ART_SW_IP", "10.60.3.2"),
 		ctrlProbeURL: envOrDefault("SHOAL_SWITCH_CTRL_PROBE_URL", "http://10.60.1.1:19081"),
 		mgmtProbeURL: envOrDefault("SHOAL_SWITCH_MGMT_PROBE_URL", "http://10.60.2.1:19082"),
 		artURL:       strings.TrimRight(artURL, "/"),
@@ -623,6 +626,83 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 		code, body, err := httpGetBody(ctrlClient, apiBase+"/v1/agent/jobs/"+jobID+"/redfish/map")
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("live Redfish map over BMC VRF %q failed: code=%d err=%v body=%s", cfg.mgmtVRF, code, err, body)
+		}
+	}
+
+	payload := bytes.Repeat([]byte("M"), 5*1024*1024)
+	var etag atomic.Value
+	etag.Store(`"mutable-v1"`)
+	upLn := listenVRF(t, cfg.artVRF, cfg.artSWIP+":19085")
+	upSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cur, _ := etag.Load().(string)
+			w.Header().Set("ETag", cur)
+			w.Header().Set("Accept-Ranges", "bytes")
+			http.ServeContent(w, r, "drift.bin", time.Unix(1700000000, 0).UTC(), bytes.NewReader(payload))
+		}),
+		ReadHeaderTimeout: 2 * time.Second,
+	}
+	go func() { _ = upSrv.Serve(upLn) }()
+	defer func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutCancel()
+		_ = upSrv.Shutdown(shutCtx)
+	}()
+
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/blobs/fetch", map[string]any{
+		"job_id":      jobID,
+		"source":      fmt.Sprintf("http://%s:19085/drift.bin", cfg.artSWIP),
+		"passthrough": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("mutable pass-through fetch failed: code=%d body=%s", code, string(raw))
+	}
+	var driftFetch struct {
+		Blob struct {
+			ID string `json:"blob_id"`
+		} `json:"blob"`
+	}
+	if err := json.Unmarshal(raw, &driftFetch); err != nil {
+		t.Fatalf("decode drift fetch: %v", err)
+	}
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/jobs/"+jobID+"/media/compose-iso", map[string]any{
+		"base": "empty",
+		"overlays": []map[string]any{
+			{"iso_path": "images/drift.bin", "blob_id": driftFetch.Blob.ID},
+		},
+		"volume_label": "DRIFT_PT",
+	})
+	if code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("compose drift iso failed: code=%d body=%s", code, string(raw))
+	}
+	var driftComp struct {
+		Mount struct {
+			BMCURL string `json:"bmc_url"`
+		} `json:"mount"`
+		LayoutSummary string `json:"layout_summary"`
+	}
+	if err := json.Unmarshal(raw, &driftComp); err != nil {
+		t.Fatalf("decode drift compose: %v", err)
+	}
+	driftOff, ok := parseLayoutLBA(driftComp.LayoutSummary, "/images/drift.bin")
+	if !ok {
+		t.Fatalf("missing /images/drift.bin LBA in layout:\n%s", driftComp.LayoutSummary)
+	}
+	if st, got := rangeGetSwitch(t, mgmtClient, driftComp.Mount.BMCURL, fmt.Sprintf("bytes=%d-%d", driftOff, driftOff+15)); st != http.StatusPartialContent || !bytes.Equal(got, payload[:16]) {
+		t.Fatalf("initial drift read failed: status=%d got=%q", st, string(got))
+	}
+	etag.Store(`"mutable-v2"`)
+	req, err := http.NewRequest(http.MethodGet, driftComp.Mount.BMCURL, nil)
+	if err != nil {
+		t.Fatalf("build drift GET: %v", err)
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", driftOff+3*1024*1024, driftOff+3*1024*1024+15))
+	resp, err := mgmtClient.Do(req)
+	if err == nil {
+		got, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr == nil && resp.StatusCode == http.StatusPartialContent && len(got) == 16 {
+			t.Fatalf("expected ETag drift to fail loudly, got 206 with 16 bytes")
 		}
 	}
 }

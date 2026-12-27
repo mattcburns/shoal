@@ -1,6 +1,6 @@
 # Design: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 
-**Status:** Planned (Phase 6 — After Phase 5)  
+**Status:** Implemented (Phase 6)  
 **Related:** [inband-http-transport.md](./inband-http-transport.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Deploying `shoal serve` directly on open-source Top-of-Rack (ToR) and OOB management switches (**SONiC** and **generic open-source Linux whitebox NOS** such as Debian/ONL/DENT/FRR, `linux/amd64` and `linux/arm64`) with Linux VRF isolation, flash-sparing storage, and **pass-through-only** HTTP Range `VirtualISO` streaming.
 
@@ -77,7 +77,7 @@ Extend `.github/workflows/` release and container workflows to produce both **`l
 
 ### 5.1 SONiC (`packaging/switch/sonic/`)
 - Multi-arch container image + SONiC `systemd` unit (`shoal.service`) using `ip vrf exec mgmt` (or `--network host` with `SHOAL_BMC_VRF=mgmt` + `SHOAL_ISO_HTTP_VRF=mgmt`).
-- Persistent volume at `/host/shoal` (survives SONiC warm/fast reboot & image upgrades), `tmpfs` at `/run/shoal`, `SHOAL_STORAGE_PROFILE=switch`.
+- Persistent volume at `/host/shoal/data` (owned by container user `10001:10001`, survives SONiC warm/fast reboot & image upgrades), env file at `/host/shoal/shoal-switch.env` (`0600`, outside the bind mount), `tmpfs` at `/run/shoal` (`uid=10001,gid=10001,mode=0750`), `--cap-drop ALL --security-opt no-new-privileges:true` (unprivileged `uid 10001`, VRF `SO_BINDTODEVICE` on Linux 5.7+), and `SHOAL_STORAGE_PROFILE=switch`.
 - Ships example `config_db.json` feature table snippet.
 
 ### 5.2 Generic Open-Source Linux Whitebox NOS (`packaging/switch/linux-whitebox/`)

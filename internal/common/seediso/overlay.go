@@ -527,26 +527,19 @@ func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 		if err != nil {
 			return nil, err
 		}
-		isolinuxP, _, err := req("isolinux.bin")
-		if err != nil {
-			return nil, err
-		}
-		isolinuxRaw, err := os.ReadFile(isolinuxP)
-		if err != nil {
-			return nil, err
-		}
-		ldlinuxP, ldlinuxSz, err := req("ldlinux.c32")
-		if err != nil {
-			return nil, err
-		}
-		isolinuxCfg := []byte("DEFAULT shoal\nTIMEOUT 10\nPROMPT 0\nLABEL shoal\n  KERNEL /boot/vmlinuz\n  APPEND initrd=/boot/initrd.gz console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 quiet\n")
-
 		_ = putFile(composeTreeFile{relPath: "boot/vmlinuz", diskPath: vmlinuzP, size: vmlinuzSz})
 		_ = putFile(composeTreeFile{relPath: "boot/initrd.gz", diskPath: initrdP, size: initrdSz})
 		_ = putFile(composeTreeFile{relPath: "boot/efiboot.img", diskPath: efiP, size: efiSz, isUEFIBoot: true})
-		_ = putFile(composeTreeFile{relPath: "boot/isolinux/isolinux.bin", data: isolinuxRaw, size: int64(len(isolinuxRaw)), isBIOSBoot: true, patchBIT: true})
-		_ = putFile(composeTreeFile{relPath: "boot/isolinux/ldlinux.c32", diskPath: ldlinuxP, size: ldlinuxSz})
-		_ = putFile(composeTreeFile{relPath: "boot/isolinux/isolinux.cfg", data: isolinuxCfg, size: int64(len(isolinuxCfg))})
+		if isolinuxP, _, ierr := req("isolinux.bin"); ierr == nil {
+			if isolinuxRaw, rerr := os.ReadFile(isolinuxP); rerr == nil {
+				_ = putFile(composeTreeFile{relPath: "boot/isolinux/isolinux.bin", data: isolinuxRaw, size: int64(len(isolinuxRaw)), isBIOSBoot: true, patchBIT: true})
+				if ldlinuxP, ldlinuxSz, lerr := req("ldlinux.c32"); lerr == nil {
+					_ = putFile(composeTreeFile{relPath: "boot/isolinux/ldlinux.c32", diskPath: ldlinuxP, size: ldlinuxSz})
+				}
+				isolinuxCfg := []byte("DEFAULT shoal\nTIMEOUT 10\nPROMPT 0\nLABEL shoal\n  KERNEL /boot/vmlinuz\n  APPEND initrd=/boot/initrd.gz console=tty0 console=ttyS0,115200n8 console=ttyS1,115200n8 quiet\n")
+				_ = putFile(composeTreeFile{relPath: "boot/isolinux/isolinux.cfg", data: isolinuxCfg, size: int64(len(isolinuxCfg))})
+			}
+		}
 		efiSectors := (efiSz + 511) / 512
 		if efiSectors < 0 || efiSectors > 0xFFFF {
 			return nil, fmt.Errorf("seediso: efiboot.img sector count %d out of uint16 range", efiSectors)

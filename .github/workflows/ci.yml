@@ -118,6 +118,11 @@ jobs:
             live-image/build.sh \
             lab/bootstrap.sh \
             internal/primitives/script/seeds/deploy-ubuntu-cloud/files/seed-cidata.sh
+      - name: Validate switch packaging JSON and POSIX installer syntax
+        run: |
+          sh -n scripts/install.sh
+          sh scripts/install.sh --help >/dev/null
+          jq empty packaging/switch/sonic/config_db.feature.json
       - name: Lint Dockerfile (hadolint)
         uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
@@ -182,6 +187,7 @@ jobs:
           CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o /tmp/shoal-linux-arm64 ./cmd/shoal
           CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/shoal-darwin-arm64 ./cmd/shoal
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/shoal-agent ./cmd/shoal-agent
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -o /tmp/shoal-agent-arm64 ./cmd/shoal-agent
 
   fuzz-smoke:
     name: Fuzz Smoke

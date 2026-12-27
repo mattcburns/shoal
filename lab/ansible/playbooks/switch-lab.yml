@@ -150,3 +150,150 @@
     - name: Print Go e2e_switch test output
       ansible.builtin.debug:
         var: go_switch_e2e.stdout_lines
+
+- name: Reset shoal-uefi-1 to factory-blank for live switch pass-through KVM boot
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+
+- name: Verify live switch VRF pass-through KVM boot
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Live KVM pass-through boot of shoal-uefi-1 from shoal-switch (0 bytes cached on flash)
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ shoal_repo_dir }}"
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/switch-lab-runtime.env && set +a
+          export PATH="{{ go_install_dir }}/bin:/usr/local/bin:$PATH"
+
+          SHOAL_BIN="/tmp/shoal-switch-kvm-bin"
+          TMP_GOCACHE="$(mktemp -d /tmp/shoal-switch-kvm-gocache-XXXXXX)"
+          DATA_DIR="${SHOAL_SWITCH_FLASH_DIR}/kvm-boot-data"
+          EPH_DIR="${SHOAL_SWITCH_TMPFS_DIR}/kvm-boot-run"
+          LOG_FILE="${SHOAL_SWITCH_BASE_DIR}/logs/kvm-passthrough-boot.log"
+          SW_PID=""
+          JOB_ID=""
+          cleanup() {
+            local rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              if [[ -n "$JOB_ID" && -f "${EPH_DIR}/sol/${JOB_ID}.sol.raw" ]]; then
+                echo "=== tail ${EPH_DIR}/sol/${JOB_ID}.sol.raw ===" >&2
+                tail -n 120 "${EPH_DIR}/sol/${JOB_ID}.sol.raw" >&2 || true
+              fi
+              if [[ -f "$LOG_FILE" ]]; then
+                echo "=== tail ${LOG_FILE} ===" >&2
+                tail -n 120 "$LOG_FILE" >&2 || true
+              fi
+            fi
+            if [[ -n "$JOB_ID" ]]; then
+              "$SHOAL_BIN" job cancel -api "http://${SHOAL_SWITCH_CTRL_SW_IP}:8088" -job "$JOB_ID" -reason "switch-lab cleanup" >/dev/null 2>&1 || true
+            fi
+            if [[ -n "$SW_PID" ]]; then
+              kill "$SW_PID" >/dev/null 2>&1 || true
+              wait "$SW_PID" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$DATA_DIR" "$EPH_DIR" "$SHOAL_BIN" "$TMP_GOCACHE"
+          }
+          trap cleanup EXIT
+
+          rm -rf "$DATA_DIR" "$EPH_DIR"
+          mkdir -p "$DATA_DIR" "$EPH_DIR" "$(dirname "$LOG_FILE")"
+          CGO_ENABLED=0 GOCACHE="$TMP_GOCACHE" go build -o "$SHOAL_BIN" ./cmd/shoal
+
+          ip netns exec "$SHOAL_SWITCH_NETNS" env \
+            SHOAL_DATA_DIR="$DATA_DIR" \
+            SHOAL_EPHEMERAL_DIR="$EPH_DIR" \
+            SHOAL_STORAGE_PROFILE=switch \
+            SHOAL_PASSTHROUGH_BUFFER_MB=4 \
+            SHOAL_HTTP_ADDR=:8088 \
+            SHOAL_HTTP_VRF="$SHOAL_SWITCH_CTRL_VRF" \
+            SHOAL_ISO_HTTP_ADDR=:8089 \
+            SHOAL_ISO_HTTP_VRF="$SHOAL_SWITCH_MGMT_VRF" \
+            SHOAL_ISO_BASE_URL="http://{{ lab_airgap_bridge_ip }}:{{ lab_switch_iso_proxy_port }}/iso" \
+            SHOAL_LIVE_IMAGE_DIR="http://${SHOAL_SWITCH_ART_HOST_IP}:${SHOAL_SWITCH_ART_PORT}/shoal-live-amd64.iso" \
+            SHOAL_BMC_VRF="$SHOAL_SWITCH_MGMT_VRF" \
+            SHOAL_ARTIFACT_VRF="$SHOAL_SWITCH_ART_VRF" \
+            SHOAL_SERIAL_TRANSPORT=tcp_sol \
+            SHOAL_BMC_USERNAME="{{ lab_bmc_user }}" \
+            SHOAL_BMC_PASSWORD="{{ lab_bmc_password }}" \
+            "$SHOAL_BIN" serve >"$LOG_FILE" 2>&1 &
+          SW_PID=$!
+
+          API="http://${SHOAL_SWITCH_CTRL_SW_IP}:8088"
+          READY=0
+          for _ in $(seq 1 50); do
+            if curl -fsS --max-time 2 "${API}/healthz" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.1
+          done
+          if [[ "$READY" -ne 1 ]]; then
+            echo "error: switch shoal serve failed to become ready" >&2
+            cat "$LOG_FILE" >&2 || true
+            exit 1
+          fi
+
+          JOB_JSON="$("$SHOAL_BIN" job start \
+            -api "$API" \
+            -device shoal-uefi-1 \
+            -system-id shoal-uefi-1 \
+            -bmc-url "http://${SHOAL_SWITCH_MGMT_HOST_IP}:{{ lab_bmc_port }}" \
+            -serial-target "${SHOAL_SWITCH_MGMT_HOST_IP}:4401" \
+            -intent "Switch VRF pass-through live KVM boot" \
+            -allow-disruptive)"
+          JOB_ID="$(echo "$JOB_JSON" | jq -r '.job.job_id')"
+          if [[ -z "$JOB_ID" || "$JOB_ID" == "null" ]]; then
+            echo "error: job start failed: $JOB_JSON" >&2
+            exit 1
+          fi
+
+          IMG_JSON="$("$SHOAL_BIN" blob fetch \
+            -api "$API" \
+            -job "$JOB_ID" \
+            -source "http://${SHOAL_SWITCH_ART_HOST_IP}:${SHOAL_SWITCH_ART_PORT}/sparse-64m-test.raw.gz" \
+            -passthrough)"
+          echo "$IMG_JSON" | jq -e '.blob.passthrough == true' >/dev/null
+          IMG_BLOB="$(echo "$IMG_JSON" | jq -r '.blob.blob_id')"
+
+          BOOT_JSON="$("$SHOAL_BIN" guest boot-live \
+            -api "$API" \
+            -job "$JOB_ID" \
+            -overlay "images/smoke.raw.gz=${IMG_BLOB}" \
+            -timeout 3m)"
+          echo "$BOOT_JSON" | jq -e '.hello.mode != ""' >/dev/null
+
+          EXEC_JSON="$("$SHOAL_BIN" guest exec \
+            -api "$API" \
+            -job "$JOB_ID" \
+            -- /bin/sh -c 'test -e /cdrom/images/SMOKE.RAW.GZ -o -e /cdrom/images/smoke.raw.gz && uname -m')"
+          echo "$EXEC_JSON" | jq -e '.response.ok == true and .response.exit_code == 0' >/dev/null
+
+          "$SHOAL_BIN" media eject -api "$API" -job "$JOB_ID" >/dev/null
+          "$SHOAL_BIN" verify bmc-hygiene -api "$API" -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null
+          "$SHOAL_BIN" job complete -api "$API" -job "$JOB_ID" -summary "Verified live switch VRF pass-through KVM boot" >/dev/null
+          JOB_ID=""
+
+          if [[ -e "${DATA_DIR}/blobs" ]]; then
+            echo "error: blobs/ directory unexpectedly created on switch flash" >&2
+            exit 1
+          fi
+          USED_BYTES="$(du -sb "$DATA_DIR" | awk '{print $1}')"
+          if (( USED_BYTES > 1048576 )); then
+            echo "error: switch flash usage ${USED_BYTES} exceeds 1 MiB" >&2
+            exit 1
+          fi
+          echo "live switch KVM pass-through boot PASSED (flash_used_bytes=${USED_BYTES}, 0 blobs cached)"
+      register: kvm_pt_boot
+      changed_when: false
+
+    - name: Print live switch KVM pass-through boot summary
+      ansible.builtin.debug:
+        var: kvm_pt_boot.stdout_lines

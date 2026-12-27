@@ -2,8 +2,8 @@
 # build.sh — packages kernel, storage/CD/overlay modules, UEFI GRUB stub, BIOS isolinux,
 # static shoal-agent, and (when SHOAL_LIVE_FLAVOR=containers) a Debian glibc + podman
 # squashfs rootfs into:
-#   - shoal-live-amd64.iso       (dual-boot UEFI + BIOS El Torito ISO)
-#   - shoal-live-image-amd64.tar.gz (reusable vmlinuz + initrd.gz + efiboot.img + isolinux + shoal-agent)
+#   - shoal-live-<arch>.iso          (dual-boot UEFI+BIOS on amd64; UEFI-only on arm64)
+#   - shoal-live-image-<arch>.tar.gz (reusable vmlinuz + initrd.gz + efiboot.img + shoal-agent)
 #   - SHA256SUMS
 set -euo pipefail
 
@@ -13,6 +13,27 @@ OUT_DIR="${1:-/out}"
 AGENT_BIN="${SHOAL_AGENT_BIN:-/build/shoal-agent}"
 ROOTFS_DIR="${SHOAL_ROOTFS_DIR:-/build/rootfs}"
 FLAVOR="${SHOAL_LIVE_FLAVOR:-containers}"
+ARCH="${SHOAL_LIVE_ARCH:-amd64}"
+case "$ARCH" in
+  amd64)
+    GRUB_FMT="x86_64-efi"
+    EFI_BOOT_NAME="BOOTX64.EFI"
+    GRUB_EFI_NAME="grubx64.efi"
+    MM_EFI_NAME="mmx64.efi"
+    CMDLINE="console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 quiet"
+    ;;
+  arm64)
+    GRUB_FMT="arm64-efi"
+    EFI_BOOT_NAME="BOOTAA64.EFI"
+    GRUB_EFI_NAME="grubaa64.efi"
+    MM_EFI_NAME="mmaa64.efi"
+    CMDLINE="console=ttyAMA0,115200n8 console=tty0 quiet"
+    ;;
+  *)
+    echo "error: unsupported SHOAL_LIVE_ARCH '$ARCH' (want amd64 or arm64)" >&2
+    exit 1
+    ;;
+esac
 
 mkdir -p "$OUT_DIR"
 WORK="$(mktemp -d)"
@@ -375,8 +396,6 @@ cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
 cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
 mkdir -p "$ISO_ROOT/boot/grub"
 
-CMDLINE="console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 quiet"
-
 cat > "$WORK/grub.cfg" <<EOF
 set timeout_style=hidden
 set timeout=0
@@ -394,11 +413,11 @@ cp "$WORK/grub.cfg" "$ISO_ROOT/EFI/BOOT/grub.cfg"
 printf 'Shoal Live Agent (%s)\n' "$FLAVOR" > "$ISO_ROOT/.disk/info"
 
 SHIM_BIN=""
-for cand in /usr/lib/shim/shimx64.efi.signed /usr/lib/shim/shimx64.efi /usr/lib/shim/shimaa64.efi.signed; do
+for cand in /usr/lib/shim/shimx64.efi.signed /usr/lib/shim/shimx64.efi /usr/lib/shim/shimaa64.efi.signed /usr/lib/shim/shimaa64.efi; do
   [[ -f "$cand" ]] && SHIM_BIN="$cand" && break
 done
 GRUB_SIGNED=""
-for cand in /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed /usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed; do
+for cand in /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed /usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed /usr/lib/grub/arm64-efi-signed/grubnetaa64.efi.signed; do
   [[ -f "$cand" ]] && GRUB_SIGNED="$cand" && break
 done
 MM_BIN=""
@@ -414,40 +433,43 @@ mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
 
 if [[ -n "${SHOAL_LIVE_SIGN_KEY:-}" && -n "${SHOAL_LIVE_SIGN_CERT:-}" && -f "${SHOAL_LIVE_SIGN_KEY}" && -f "${SHOAL_LIVE_SIGN_CERT}" ]] && command -v sbsign >/dev/null 2>&1; then
   grub-mkstandalone \
-    --format=x86_64-efi \
-    --output="$WORK/unsigned-bootx64.efi" \
+    --format="$GRUB_FMT" \
+    --output="$WORK/unsigned-boot.efi" \
     --locales="" \
     --fonts="" \
     "boot/grub/grub.cfg=$WORK/grub.cfg"
   sbsign --key "$SHOAL_LIVE_SIGN_KEY" --cert "$SHOAL_LIVE_SIGN_CERT" \
-    --output "$WORK/bootx64.efi" "$WORK/unsigned-bootx64.efi"
-  mcopy -i "$WORK/efiboot.img" "$WORK/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
-  cp "$WORK/bootx64.efi" "$OUT_DIR/shoal-live.efi"
+    --output "$WORK/boot.efi" "$WORK/unsigned-boot.efi"
+  mcopy -i "$WORK/efiboot.img" "$WORK/boot.efi" "::/EFI/BOOT/${EFI_BOOT_NAME}"
+  cp "$WORK/boot.efi" "$OUT_DIR/shoal-live.efi"
   echo "Signed customer-PK UEFI image emitted: $OUT_DIR/shoal-live.efi"
 elif [[ -n "$SHIM_BIN" && -n "$GRUB_SIGNED" ]]; then
-  mcopy -i "$WORK/efiboot.img" "$SHIM_BIN" ::/EFI/BOOT/BOOTX64.EFI
-  mcopy -i "$WORK/efiboot.img" "$GRUB_SIGNED" ::/EFI/BOOT/grubx64.efi
+  mcopy -i "$WORK/efiboot.img" "$SHIM_BIN" "::/EFI/BOOT/${EFI_BOOT_NAME}"
+  mcopy -i "$WORK/efiboot.img" "$GRUB_SIGNED" "::/EFI/BOOT/${GRUB_EFI_NAME}"
   if [[ -n "$MM_BIN" ]]; then
-    mcopy -i "$WORK/efiboot.img" "$MM_BIN" ::/EFI/BOOT/mmx64.efi
+    mcopy -i "$WORK/efiboot.img" "$MM_BIN" "::/EFI/BOOT/${MM_EFI_NAME}"
   fi
   mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/EFI/debian/grub.cfg
   mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/EFI/BOOT/grub.cfg
-  echo "Using Microsoft-signed shim + signed GRUB UEFI Secure Boot chain"
+  echo "Using Microsoft-signed shim + signed GRUB UEFI Secure Boot chain ($ARCH)"
 else
   grub-mkstandalone \
-    --format=x86_64-efi \
-    --output="$WORK/bootx64.efi" \
+    --format="$GRUB_FMT" \
+    --output="$WORK/boot.efi" \
     --locales="" \
     --fonts="" \
     "boot/grub/grub.cfg=$WORK/grub.cfg"
-  mcopy -i "$WORK/efiboot.img" "$WORK/bootx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+  mcopy -i "$WORK/efiboot.img" "$WORK/boot.efi" "::/EFI/BOOT/${EFI_BOOT_NAME}"
 fi
 cp "$WORK/efiboot.img" "$ISO_ROOT/boot/efiboot.img"
 
-# 3. BIOS isolinux entry.
-cp /usr/lib/ISOLINUX/isolinux.bin "$ISO_ROOT/boot/isolinux/isolinux.bin"
-cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$ISO_ROOT/boot/isolinux/ldlinux.c32"
-cat > "$ISO_ROOT/boot/isolinux/isolinux.cfg" <<EOF
+# 3. BIOS isolinux entry (amd64 only).
+HAS_BIOS=0
+if [[ "$ARCH" == "amd64" && -f /usr/lib/ISOLINUX/isolinux.bin && -f /usr/lib/syslinux/modules/bios/ldlinux.c32 ]]; then
+  HAS_BIOS=1
+  cp /usr/lib/ISOLINUX/isolinux.bin "$ISO_ROOT/boot/isolinux/isolinux.bin"
+  cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$ISO_ROOT/boot/isolinux/ldlinux.c32"
+  cat > "$ISO_ROOT/boot/isolinux/isolinux.cfg" <<EOF
 DEFAULT shoal
 TIMEOUT 10
 PROMPT 0
@@ -455,6 +477,7 @@ LABEL shoal
   KERNEL /boot/vmlinuz
   APPEND initrd=/boot/initrd.gz ${CMDLINE}
 EOF
+fi
 
 # Optional pre-baked offline container tarballs (live-image/images/*.tar).
 if [[ -d /build/images ]]; then
@@ -464,18 +487,30 @@ if [[ -d /build/images ]]; then
   done
 fi
 
-# 4. Stamp dual-boot UEFI + BIOS El Torito ISO.
-xorriso -as mkisofs \
-  -o "$OUT_DIR/shoal-live-amd64.iso" \
-  -V "SHOAL_LIVE" \
-  -r -J \
-  -b boot/isolinux/isolinux.bin \
-  -c boot/isolinux/boot.cat \
-  -no-emul-boot -boot-load-size 4 -boot-info-table \
-  -eltorito-alt-boot \
-  -e boot/efiboot.img \
-  -no-emul-boot \
-  "$ISO_ROOT"
+# 4. Stamp El Torito ISO (dual-boot UEFI+BIOS on amd64; UEFI-only on arm64).
+ISO_FILE="shoal-live-${ARCH}.iso"
+BUNDLE_FILE="shoal-live-image-${ARCH}.tar.gz"
+if [[ "$HAS_BIOS" -eq 1 ]]; then
+  xorriso -as mkisofs \
+    -o "$OUT_DIR/$ISO_FILE" \
+    -V "SHOAL_LIVE" \
+    -r -J \
+    -b boot/isolinux/isolinux.bin \
+    -c boot/isolinux/boot.cat \
+    -no-emul-boot -boot-load-size 4 -boot-info-table \
+    -eltorito-alt-boot \
+    -e boot/efiboot.img \
+    -no-emul-boot \
+    "$ISO_ROOT"
+else
+  xorriso -as mkisofs \
+    -o "$OUT_DIR/$ISO_FILE" \
+    -V "SHOAL_LIVE" \
+    -r -J \
+    -e boot/efiboot.img \
+    -no-emul-boot \
+    "$ISO_ROOT"
+fi
 
 # 5. Export standalone live-image bundle tarball for zero-copy VirtualISO assembly.
 LIVE_BUNDLE="$WORK/live-image"
@@ -483,8 +518,10 @@ mkdir -p "$LIVE_BUNDLE"
 cp "$KERNEL" "$LIVE_BUNDLE/vmlinuz"
 cp "$WORK/initrd.gz" "$LIVE_BUNDLE/initrd.gz"
 cp "$WORK/efiboot.img" "$LIVE_BUNDLE/efiboot.img"
-cp /usr/lib/ISOLINUX/isolinux.bin "$LIVE_BUNDLE/isolinux.bin"
-cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$LIVE_BUNDLE/ldlinux.c32"
+if [[ "$HAS_BIOS" -eq 1 ]]; then
+  cp /usr/lib/ISOLINUX/isolinux.bin "$LIVE_BUNDLE/isolinux.bin"
+  cp /usr/lib/syslinux/modules/bios/ldlinux.c32 "$LIVE_BUNDLE/ldlinux.c32"
+fi
 cp "$AGENT_BIN" "$LIVE_BUNDLE/shoal-agent"
 if [[ -f "$ISO_ROOT/live/filesystem.squashfs" ]]; then
   cp "$ISO_ROOT/live/filesystem.squashfs" "$LIVE_BUNDLE/filesystem.squashfs"
@@ -494,7 +531,7 @@ if [[ -f "$ISO_ROOT/live/filesystem.squashfs.verity" ]]; then
   chmod 0644 "$LIVE_BUNDLE/filesystem.squashfs.verity"
 fi
 cp "$WORK/grub.cfg" "$LIVE_BUNDLE/grub.cfg"
-tar -czf "$OUT_DIR/shoal-live-image-amd64.tar.gz" -C "$LIVE_BUNDLE" .
+tar -czf "$OUT_DIR/$BUNDLE_FILE" -C "$LIVE_BUNDLE" .
 
-(cd "$OUT_DIR" && sha256sum shoal-live-amd64.iso shoal-live-image-amd64.tar.gz > SHA256SUMS)
+(cd "$OUT_DIR" && sha256sum "$ISO_FILE" "$BUNDLE_FILE" > SHA256SUMS)
 ls -lh "$OUT_DIR"

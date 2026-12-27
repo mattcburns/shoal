@@ -83,7 +83,7 @@ lab/
     ├── playbooks/
     │   ├── reset-nodes.yml                # Fast (~2s) wipe of VM qcow2 disks + UEFI NVRAM vars
     │   ├── rebuild-shoal.yml              # Rebuild shoal + content-hashed live-image + symlink swap
-    │   ├── smoke-test.yml                 # 8-layer unit + Redfish + live KVM E2E smoke test
+    │   ├── smoke-test.yml                 # 9-layer unit + Redfish + live KVM E2E smoke test (Phases 1–6)
     │   ├── switch-lab.yml                 # Linux VRF switch sandbox + live KVM wiring + e2e_switch suite
     │   └── teardown.yml                   # Stop services and undefine VMs (optional data purge)
     └── roles/
@@ -301,8 +301,8 @@ Recompiles `/usr/local/bin/shoal` and `/usr/local/bin/shoal-agent`. Rebuilds `li
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rebuild-shoal.yml
 ```
 
-### Run Full Automated Verification (`smoke-test.yml`, 8 layers)
-Runs 8 layers sequentially across unit/integration tests, live KVM provisioning (`shoal-uefi-1`), and Phases 1–5:
+### Run Full Automated Verification (`smoke-test.yml`, 9 layers)
+Runs 9 layers sequentially across unit/integration tests, live KVM provisioning (`shoal-uefi-1`), and Phases 1–6:
 1. `go vet ./...` + `go test ./...`
 2. `go test ./internal/common/redfish -tags=integration -count=1 -v` against live `sushy-tools`
 3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E job on `shoal-uefi-1`: leases an `AgentJob`, pulls `127.0.0.1:5000/shoal/mock-hw-tool:1.0` (`blob pull-oci`), stages `sparse-64m-test.raw.gz` (`blob fetch`), boots the zero-copy `VirtualISO` (`guest boot-live`), runs the air-gapped Podman container (`guest exec`), reads `/shoal/work/vars.json` (`guest get-file`), streams the `.raw.gz` image to the detected disk (`guest stream-image`), runs `verify inband` + `media eject` + `verify bmc-hygiene`, and completes with a `VerificationReceipt`
@@ -311,6 +311,7 @@ Runs 8 layers sequentially across unit/integration tests, live KVM provisioning 
 6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, and append-only audit log verification
 7. Phase 4 `dual` guest transport over the live transit NIC, `blob:<id>` HTTPS streaming, >128 KiB stdout, SOL fallback, and BYO-iPXE `/v1/boot/*`
 8. Phase 5 Secure Boot + `dm-verity` `shoal-live`, `swtpm` TPM 2.0 attestation on `shoal-secboot-1`, CC probe, HW trust bundle, and NIST SP 800-88 sanitization certificate
+9. Phase 6 Switch VRF Test Lab (`switch-lab.yml`), `ETag` drift rejection, and live KVM pass-through boot of `shoal-uefi-1` with 0 bytes cached on flash
 
 ```bash
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml

@@ -1,5 +1,6 @@
-# Multi-stage reproducible builder for Shoal's dual-boot (UEFI + BIOS) live ISO
-# and standalone kernel/UEFI live-image bundle. No privileged mode or loop mounts required.
+# Multi-stage reproducible builder for Shoal's live ISO (dual-boot UEFI+BIOS on amd64,
+# UEFI-only on arm64) and standalone kernel/UEFI live-image bundle.
+# No privileged mode or loop mounts required.
 #
 # Flavors (SHOAL_LIVE_FLAVOR):
 #   - containers (default): minimal Debian glibc squashfs rootfs with podman,
@@ -7,15 +8,15 @@
 #   - slim:                 fast-boot initramfs only (busybox-static + shoal-agent)
 
 FROM golang:1.26-bookworm AS agent-build
+ARG TARGETARCH=amd64
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
 COPY prompts ./prompts
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -ldflags="-s -w" -o /out/shoal-agent ./cmd/shoal-agent
 
-# Minimal glibc rootfs for the 'containers' flavor (packed into filesystem.squashfs).
 FROM debian:bookworm-slim AS rootfs-build
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -56,19 +57,18 @@ RUN chmod 0755 /usr/local/bin/shoal-agent \
 COPY live-image/storage.conf /etc/containers/storage.conf
 
 FROM debian:bookworm-slim AS iso-build
+ARG TARGETARCH=amd64
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      linux-image-amd64 \
+      "linux-image-${TARGETARCH}" \
       busybox-static \
       kmod \
       cpio \
       gzip \
       squashfs-tools \
       xorriso \
-      isolinux \
-      syslinux-common \
-      grub-efi-amd64-bin \
-      grub-efi-amd64-signed \
+      "grub-efi-${TARGETARCH}-bin" \
+      "grub-efi-${TARGETARCH}-signed" \
       shim-signed \
       grub-common \
       cryptsetup-bin \
@@ -76,6 +76,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       binutils \
       mtools \
       dosfstools \
+    && if [ "${TARGETARCH}" = "amd64" ]; then \
+      apt-get install -y --no-install-recommends isolinux syslinux-common; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -85,7 +88,8 @@ COPY live-image/build.sh /build/build.sh
 RUN chmod +x /build/build.sh
 
 ARG SHOAL_LIVE_FLAVOR=containers
-ENV SHOAL_LIVE_FLAVOR=${SHOAL_LIVE_FLAVOR}
+ENV SHOAL_LIVE_FLAVOR=${SHOAL_LIVE_FLAVOR} \
+    SHOAL_LIVE_ARCH=${TARGETARCH}
 
 RUN /build/build.sh /out
 

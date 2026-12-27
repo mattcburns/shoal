@@ -1,0 +1,27 @@
+[Unit]
+Description=Shoal Bare-Metal Lifecycle Kernel (SONiC Switch Profile)
+Documentation=https://github.com/mattcburns/shoal
+After=docker.service network-online.target mgmt-vrf.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+ExecStartPre=-/usr/bin/docker rm -f shoal
+ExecStart=/usr/bin/docker run --name shoal --rm \
+  --network host \
+  --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  --memory 512m \
+  --tmpfs /run/shoal:rw,size=128m,uid=10001,gid=10001,mode=0750 \
+  -v /host/shoal/data:/var/lib/shoal \
+  --env-file /host/shoal/shoal-switch.env \
+  -e GOMEMLIMIT=448MiB \
+  ghcr.io/mattcburns/shoal:latest serve
+ExecStop=/usr/bin/docker stop -t 60 shoal
+
+[Install]
+WantedBy=multi-user.target
