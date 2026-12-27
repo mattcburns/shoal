@@ -1,8 +1,8 @@
 # Implementation Roadmap: Shoal Next-Phase Execution Plan
 
-**Status:** Complete (All Phases 1–6 Implemented)  
-**Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md)  
-**Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6.
+**Status:** Phases 1–6 Complete (Implemented); Scaling & SQLite Persistence (Phases S1–S4) Planned  
+**Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
+**Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6 (Implemented) and Scaling & SQLite Persistence Phases S1–S4 (Planned).
 
 ---
 
@@ -35,6 +35,19 @@ Phase 5: Confidential Computing, Secure Boot, TPM 2.0 & NIST SP 800-88
 Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
       Switch VRF test lab (local + CI), multi-arch (amd64/arm64), Linux VRF split listeners,
       flash-sparing profile, pass-through-only HTTP Range VirtualISO streaming, and SONiC/Linux whitebox packaging.
+   │
+   ▼  (Scaling & SQLite Persistence Track — Planned)
+Phase S1: Runtime Hot-Path & Concurrency Fixes (Zero Added Deps)
+   │  Concurrent poller, VirtualISO FD + lock-free stats + multi-slot RangeReader, API-key cache, O(1) eventlog ring.
+   ▼
+Phase S2: Cursor Pagination, Bounded Memory & Async Execution (Zero Added Deps)
+   │  Cursor pagination, per-device telemetry rings, JobStore interface + hot/cold jobs, async scripts & admission limits.
+   ▼
+Phase S3: Embedded SQLite Persistence (modernc.org/sqlite, Pure-Go CGO_ENABLED=0)
+   │  Dual-DB WAL (shoal.db + telemetry.db / :memory: on switch), hybrid indexed+JSON schema, online backup.
+   ▼
+Phase S4: Scale Benchmarks & CI/Lab Stress Verification
+      2,000–5,000 device benchmarks, 100 concurrent VirtualISO readers, switch pass-through stress & backup/recovery tests.
 ```
 
 ### Progress Overview
@@ -47,6 +60,10 @@ Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Implemented | 2 PRs | Phase 3 |
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Implemented | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Implemented | 3 PRs | Phase 4 |
+| **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase 6 |
+| **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase S1 |
+| **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 2 PRs | Phase S2 |
+| **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1 PR | Phase S3 |
 
 ---
 
@@ -54,7 +71,7 @@ Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
 
 Before marking any phase task complete or merging its PR, verify:
 
-1. **Zero new `go.mod` dependencies:** Only `golang.org/x/crypto` and `golang.org/x/sys` remain; everything else uses Go stdlib.
+1. **Minimal `go.mod` dependencies:** Phases 1–6 and S1–S2 keep zero added dependencies (`golang.org/x/crypto` and `golang.org/x/sys` only; everything else uses Go stdlib). Phase S3 deliberately allowlists pure-Go `modernc.org/sqlite` (preserving `CGO_ENABLED=0`) and its exact transitive tree in `scripts/repoaudit/main.go`.
 2. **Full-surface parity:** Every new or changed capability ships simultaneously across:
    - HTTP JSON API (`/v1/*` in `internal/api/`)
    - CLI (`internal/cli/`, `printUsage`, `-json`, deterministic exit codes)
@@ -217,7 +234,63 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-## 4. Roadmap Maintenance Convention
+## 4. Scaling & SQLite Persistence Track (Phases S1–S4 — Planned)
+
+### Phase S1 — Runtime Hot-Path & Concurrency Fixes (Zero Added Dependencies)
+**Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
+
+- [ ] Fan out due targets in `Poller.Run` / `pollAll()` across bounded worker goroutines using `p.sem` (`SHOAL_MAX_CONCURRENT_POLLS`) with `inFlight` tracking, exponential backoff for unreachable BMCs, clean transport reuse/close, and bounded `seenSEL` cleaned on `RemoveTarget`.
+- [ ] Keep persistent read-only backing file descriptors in `seediso.VirtualISO` (closed on `Unregister`) instead of `os.OpenRoot` + `Open` + `Close` per 32 KB `Read()`.
+- [ ] Remove `Kernel.mu` from `onMountBytesRead`; maintain lock-free atomic counters on `mountTracker` folded into job snapshots on read or milestone persist.
+- [ ] Upgrade `blobstore.RangeReader` to a multi-slot block cache with per-block singleflight coalescing bounded by `SHOAL_PASSTHROUGH_BUFFER_MB`, and evict unpinned `passthroughRefs` in `ReleaseJob`.
+- [ ] Add short-TTL bounded LRU verified-digest cache in `auth.Store` (`(keyID, sha256(secret))`), invalidated immediately on `UpdateKey`/`RevokeKey`/`DeleteKey`.
+- [ ] Convert `eventlog.MemoryStore` to an O(1) circular buffer `(head, count)` and partition `Wait()` notification channels by `jobID`, `deviceID`, and global scope.
+- [ ] Replace `cloneJob` JSON round-trip with direct Go struct deep-copy and stop `seedPollTargets` from scanning all historical jobs via `jobs.ListJobs("")`.
+- [ ] **Exit Gate:** `-race` tests covering concurrent polling, backoff, concurrent `VirtualISO` reads, `RangeReader` multi-offset coalescing, API-key cache invalidation, and scoped `events.wait`; zero new `go.mod` deps; full verification suite passes.
+
+---
+
+### Phase S2 — Cursor Pagination, Bounded Memory & Async Execution (Zero Added Dependencies)
+**Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
+
+- [ ] Add opaque cursor pagination (`?limit=&cursor=` returning `next_cursor`) to `GET /v1/devices`, `GET /v1/agent/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
+- [ ] Refactor `telemetry.Memory` to keep per-device latest sensor/firmware/power snapshots plus bounded per-device history rings (and buffered per-poll batch writes in `telemetry.FileStore`).
+- [ ] Extract `JobStore` interface from `primitives.Kernel` and keep only lease-holding + bounded recent LRU terminal jobs hot in `Kernel.jobs`.
+- [ ] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/agent/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
+- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `AGENTS.md`.
+- [ ] **Local Lab Scenario:** Verify paginated device/job listing, per-device telemetry stability, and async script execution against live KVM lab via `rebuild-shoal.yml` + `smoke-test.yml`.
+- [ ] **Exit Gate:** Unit/API/CLI/MCP tests for cursor pagination, per-device telemetry eviction isolation, hot/cold job loading, async script drain, and full verification suite.
+
+---
+
+### Phase S3 — Embedded SQLite Persistence (`modernc.org/sqlite`)
+**Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
+
+**PR S3A — SQLite Core, Allowlist & Schema Migrations**
+- [ ] Allowlist `modernc.org/sqlite` (pure-Go, `CGO_ENABLED=0`) and its exact transitive modules in `scripts/repoaudit/main.go`; update `docs/design/storage-and-secrets.md` and `AGENTS.md`.
+- [ ] Build `internal/common/sqlite/` with WAL pragmas (`journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, `auto_vacuum=INCREMENTAL`), split writer (`MaxOpenConns(1)`) + read-only reader pools (`?mode=ro`), portable `database/sql` SQL, cursor helpers, and `PRAGMA user_version` migrations.
+- [ ] Support dual-DB layout: `$SHOAL_DATA_DIR/shoal.db` (durable operational state) and `telemetry.db` (durable on `standard`, `file::memory:?cache=shared` on `SHOAL_STORAGE_PROFILE=switch`).
+
+**PR S3B — Store Adapters, Online Backup, Cutover & Lab Verification**
+- [ ] Implement SQLite adapters for `directory`, `jobs` (`JobStore`), `eventlog`, `telemetry`, `audit`, `auth`, `attest`, and `sanitize` using the hybrid indexed-columns + `data_json` pattern (keeping `blobs/`, `oci-cache/`, `*.sol.raw`, `scripts/`, `knowledge/`, `vendors/`, `bundles/`, `trust-bundles/`, and `secrets/` as files/external).
+- [ ] Replace manual JSONL rewrite pruning with indexed `DELETE` + `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA incremental_vacuum`.
+- [ ] Expose `shoal db backup` (`VACUUM INTO`) across API/CLI/`shoal guide`/docs (plus optional one-time migration helper if needed).
+- [ ] Ensure LIFO `Close()` ordering before `t.TempDir()` cleanup for Windows CI hygiene.
+- [ ] **Local Lab Scenario:** Verify `shoal serve` + `switch-lab.yml` (`SHOAL_STORAGE_PROFILE=switch` with zero flash writes for telemetry), live `shoal db backup`, and restart recovery (`ReconcileOrphans`) in KVM lab.
+- [ ] **Exit Gate:** `CGO_ENABLED=0` builds pass for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`; `-race` concurrency, crash-recovery, and full verification suite pass.
+
+---
+
+### Phase S4 — Scale Benchmarks & CI/Lab Stress Verification
+**Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
+
+- [ ] Add Go benchmark and `-race` stress tests covering 2,000–5,000 devices, 100 concurrent `VirtualISO` readers, 50 concurrent `shoal_ak_*` API-key clients, 10,000 historical jobs, and multi-client switch pass-through Range streaming.
+- [ ] Add `lab/ansible/playbooks/scale-stress.yml` exercising concurrent mock-BMC polling, staggered boot/sanitize waves, live `shoal db backup`, retention pruning, and restart orphan recovery.
+- [ ] **Exit Gate:** Benchmarks meet target envelope without lock stalls or memory growth, `scale-stress.yml` passes, and full verification suite passes.
+
+---
+
+## 5. Roadmap Maintenance Convention
 
 When a phase completes and merges:
 1. Check off its task boxes in this document and update its row in **Progress Overview** (`Planned` → `Implemented`).
