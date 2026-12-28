@@ -19,6 +19,8 @@
 #   8. Phase 5 Secure Boot + `dm-verity` `shoal-live` boot, `swtpm` TPM 2.0 attestation, CC probe,
 #      offline HW trust bundle + MCP resources, and NIST SP 800-88 sanitization certificate
 #   9. Phase 6 Switch VRF Test Lab (VRF isolation, flash ENOSPC, ETag drift, and live KVM pass-through boot)
+#  10. Phase S2B SQLite serve, live db backup, and restart recovery
+#  11. Phase S3 SQL cursor pagination, hot/cold job reads, and async script execution
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
@@ -92,33 +94,51 @@
         cmd: |
           set -euo pipefail
           set -a && source /etc/shoal/lab.env && set +a
+          wait_healthz() {
+            for _ in $(seq 1 50); do
+              if curl -fsS --max-time 2 "http://{{ lab_shoal_http_addr }}/healthz" >/dev/null 2>&1; then
+                return 0
+              fi
+              sleep 0.2
+            done
+            echo "error: shoal-lab.service did not become healthy" >&2
+            return 1
+          }
+          DEVICE_COUNT="$(shoal device list | jq -r '.devices | length')"
           PAGE="$(shoal device list -limit 1 -json)"
           echo "$PAGE" | jq -e '.devices | length == 1'
           CURSOR="$(echo "$PAGE" | jq -r '.next_cursor // empty')"
-          if [[ -n "$CURSOR" ]]; then
-            shoal device list -limit 1 -cursor "$CURSOR" -json | jq -e '.devices | length >= 0'
+          if [[ "$DEVICE_COUNT" -gt 1 ]]; then
+            test -n "$CURSOR"
+            PAGE2="$(shoal device list -limit 1 -cursor "$CURSOR" -json)"
+            echo "$PAGE2" | jq -e '.devices | length == 1'
+            test "$(echo "$PAGE" | jq -r '.devices[0].id')" != "$(echo "$PAGE2" | jq -r '.devices[0].id')"
           fi
-          JOBS="$(shoal job list -limit 1 -json)"
-          echo "$JOBS" | jq -e '.jobs != null'
-          JOB_ID="$(echo "$JOBS" | jq -r '.jobs[0].id // empty')"
-          if [[ -n "$JOB_ID" ]]; then
-            shoal job status -job "$JOB_ID" -json | jq -e --arg id "$JOB_ID" '.id == $id'
-          fi
+          shoal audit query -limit 1 -json | jq -e '.events != null and has("next_cursor")'
+          shoal attest receipt list -limit 1 -json | jq -e '.receipts != null and has("next_cursor")'
+          shoal sanitize cert list -limit 1 -json | jq -e '.certificates != null and has("next_cursor")'
           ASYNC="$(shoal script run -id inspect-hardware -device shoal-uefi-1 -async -json)"
           echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
           ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
-          for _ in $(seq 1 60); do
+          STATE=""
+          for _ in $(seq 1 90); do
             STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
             if [[ "$STATE" == "completed" || "$STATE" == "failed" || "$STATE" == "canceled" || "$STATE" == "awaiting_approval" ]]; then
               break
             fi
             sleep 1
           done
-          shoal job status -job "$ASYNC_JOB" -json | jq -e '.id != ""'
-          STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
-          if [[ "$STATE" == "active" || "$STATE" == "awaiting_approval" ]]; then
-            shoal job cancel -job "$ASYNC_JOB" -json >/dev/null || true
+          test "$STATE" = "completed"
+          JOBS="$(shoal job list -limit 1 -json)"
+          echo "$JOBS" | jq -e '.jobs | length == 1'
+          echo "$JOBS" | jq -e --arg id "$ASYNC_JOB" '.jobs[0].job_id != ""'
+          JOB_CURSOR="$(echo "$JOBS" | jq -r '.next_cursor // empty')"
+          if [[ -n "$JOB_CURSOR" ]]; then
+            shoal job list -limit 1 -cursor "$JOB_CURSOR" -json | jq -e '.jobs | length == 1'
           fi
+          sudo systemctl restart shoal-lab.service
+          wait_healthz
+          shoal job status -job "$ASYNC_JOB" -json | jq -e --arg id "$ASYNC_JOB" '.job_id == $id and .state == "completed"'
           echo "S3 pagination, hot/cold job read, and async script passed"
       changed_when: false
 

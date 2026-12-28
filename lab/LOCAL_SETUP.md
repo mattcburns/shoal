@@ -94,6 +94,7 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
 
 This resets `shoal-uefi-1` to blank and verifies:
 1. **Layer 1:** `go vet ./...` and `go test ./...` across the repository.
+   After healthz, the playbook also checks Phase S2B SQLite serve (`shoal.db`, live `shoal db backup`, restart device-count recovery) and Phase S3 SQL cursor pagination, async `inspect-hardware`, and a cold job read after restart.
 2. **Layer 2:** Live Redfish `-tags=integration` suite against `sushy-tools`.
 3. **Layer 3:** Full live KVM UEFI boot on `shoal-uefi-1` via zero-copy `VirtualISO`, `shoal-guestd` SOL RPC, air-gapped Podman container (`mock-hw-tool`), `stream-image` of `sparse-64m-test.raw.gz`, `verify inband`, `media eject`, `verify bmc-hygiene`, and completion with a `VerificationReceipt`.
 4. **Layer 4:** Phase 1 deterministic kernel API/MCP/CLI parity (`console_screenshot` in MCP `tools/list`, removed `/v1/discover/confirm` returns `404`/`405`, incomplete `/v1/discover/ingest` returns `422` with secret redaction, `shoal guide -online`).
@@ -102,6 +103,7 @@ This resets `shoal-uefi-1` to blank and verifies:
 7. **Layer 7:** Phase 4 `dual` guest transport over the live `e1000e` transit NIC (`shoal guest boot-live -transport dual -net-mode static`), streaming `blob:<id>` over HTTPS directly to `/dev/sda`, >128 KiB untruncated stdout over HTTPS, transparent SOL fallback on HTTPS disconnect (`guest.transport_fallback`), and BYO-iPXE `/v1/boot/{ipxe,kernel,initrd}` endpoints.
 8. **Layer 8:** Phase 5 Confidential Computing, Secure Boot, `dm-verity`, TPM 2.0 attestation (`swtpm` `/dev/tpmrm0` on `shoal-secboot-1`), CC probe, and NIST SP 800-88 `clear` sanitization + Certificate of Sanitization (JSON, Markdown, MCP resources, and `receipt_signing_disabled` warning).
 9. **Layer 9:** Phase 6 Switch VRF Test Lab (`switch-lab.yml`): VRF isolation, `64 MiB` flash `ENOSPC`, `ETag` drift rejection, `sushy-tools`/SeaweedFS wiring, `e2e_switch` suite, and live KVM pass-through boot of `shoal-uefi-1` from `shoal-switch` with 0 bytes cached on flash.
+10. **S2B / S3:** SQLite operational stores, confined `shoal db backup`, SQL `limit`/`cursor` list pages, async script `202` execution, and completed-job reads after `shoal-lab.service` restart.
 
 Expected: Playbook finishes with `failed=0` and prints the Layer 3–8 summaries ending with `Layer 8 Secure Boot, dm-verity, swtpm TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization passed`.
 
