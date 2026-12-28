@@ -104,8 +104,33 @@
             echo "error: shoal-lab.service did not become healthy" >&2
             return 1
           }
-          shoal device upsert -name "{{ smoke_node }}" -serial SN-S3-SMOKE-1 -bmc-ip "127.0.0.1:{{ lab_bmc_port }}" -json >/dev/null
-          shoal device upsert -name s3-page-node -serial SN-S3-SMOKE-2 -bmc-ip 192.0.2.251 -json >/dev/null
+          delete_if_present() {
+            local id="$1"
+            if shoal device get -id "$id" >/dev/null 2>&1; then
+              shoal device delete -id "$id" >/dev/null
+            fi
+          }
+          cleanup_s3_devices() {
+            delete_if_present SN-S3-PAGE-A
+            delete_if_present SN-S3-PAGE-B
+            delete_if_present s3-page-a
+            delete_if_present s3-page-b
+            delete_if_present SN-S3-SMOKE-1
+            delete_if_present SN-S3-SMOKE-2
+            delete_if_present s3-page-node
+            if LEFTOVER="$(shoal device get -id "{{ smoke_node }}" -json 2>/dev/null)"; then
+              LEFTOVER_SERIAL="$(echo "$LEFTOVER" | jq -r '.serial // empty')"
+              case "$LEFTOVER_SERIAL" in
+                SN-S3-SMOKE-1|SN-S3-SMOKE-2|SN-S3-PAGE-A|SN-S3-PAGE-B)
+                  shoal device delete -id "{{ smoke_node }}" >/dev/null
+                  ;;
+              esac
+            fi
+          }
+          trap cleanup_s3_devices EXIT
+          cleanup_s3_devices
+          shoal device upsert -name s3-page-a -serial SN-S3-PAGE-A -bmc-ip "127.0.0.1:{{ lab_bmc_port }}" -json >/dev/null
+          shoal device upsert -name s3-page-b -serial SN-S3-PAGE-B -bmc-ip 192.0.2.251 -json >/dev/null
           DEVICE_COUNT="$(shoal device list | jq -r '.devices | length')"
           test "$DEVICE_COUNT" -ge 2
           PAGE="$(shoal device list -limit 1 -json)"
@@ -118,7 +143,7 @@
           shoal audit query -limit 1 -json | jq -e '.events != null and has("next_cursor")'
           shoal attest receipt list -limit 1 -json | jq -e '.receipts != null and has("next_cursor")'
           shoal sanitize cert list -limit 1 -json | jq -e '.certificates != null and has("next_cursor")'
-          ASYNC="$(shoal script run -id inspect-hardware -device "{{ smoke_node }}" -bmc "http://127.0.0.1:{{ lab_bmc_port }}" -system "{{ smoke_node }}" -async -json)"
+          ASYNC="$(shoal script run -id inspect-hardware -device s3-page-a -bmc "http://127.0.0.1:{{ lab_bmc_port }}" -system "{{ smoke_node }}" -async -json)"
           echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
           ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
           STATE=""
@@ -140,6 +165,16 @@
           sudo systemctl restart shoal-lab.service
           wait_healthz
           shoal job status -job "$ASYNC_JOB" -json | jq -e --arg id "$ASYNC_JOB" '.job_id == $id and .state == "completed"'
+          cleanup_s3_devices
+          if SMOKE_DEV="$(shoal device get -id "{{ smoke_node }}" -json 2>/dev/null)"; then
+            SMOKE_STATE="$(echo "$SMOKE_DEV" | jq -r '.lifecycle_state // empty')"
+            SMOKE_MAINT="$(echo "$SMOKE_DEV" | jq -r '.maintenance_mode')"
+            if [[ ( "$SMOKE_STATE" == "active" || "$SMOKE_STATE" == "provisioned" ) && "$SMOKE_MAINT" != "true" ]]; then
+              echo "error: S3 left {{ smoke_node }} ${SMOKE_STATE} without maintenance_mode" >&2
+              exit 1
+            fi
+          fi
+          trap - EXIT
           echo "S3 pagination, hot/cold job read, and async script passed"
       changed_when: false
 

@@ -94,7 +94,7 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
 
 This resets `shoal-uefi-1` to blank and verifies:
 1. **Layer 1:** `go vet ./...` and `go test ./...` across the repository.
-   After healthz, the playbook also checks Phase S2B SQLite serve (`shoal.db`, live `shoal db backup`, restart device-count recovery) and Phase S3 SQL cursor pagination, async `inspect-hardware`, and a cold job read after restart. The S3 task upserts the devices it needs; the lab does not require a pre-existing inventory row.
+   After healthz, the playbook also checks Phase S2B SQLite serve (`shoal.db`, live `shoal db backup`, restart device-count recovery) and Phase S3 SQL cursor pagination, async `inspect-hardware`, and a cold job read after restart. The S3 task upserts dedicated `s3-page-a` / `s3-page-b` devices, then deletes them so later live jobs on `shoal-uefi-1` are not blocked; the lab does not require a pre-existing inventory row.
 2. **Layer 2:** Live Redfish `-tags=integration` suite against `sushy-tools`.
 3. **Layer 3:** Full live KVM UEFI boot on `shoal-uefi-1` via zero-copy `VirtualISO`, `shoal-guestd` SOL RPC, air-gapped Podman container (`mock-hw-tool`), `stream-image` of `sparse-64m-test.raw.gz`, `verify inband`, `media eject`, `verify bmc-hygiene`, and completion with a `VerificationReceipt`.
 4. **Layer 4:** Phase 1 deterministic kernel API/MCP/CLI parity (`console_screenshot` in MCP `tools/list`, removed `/v1/discover/confirm` returns `404`/`405`, incomplete `/v1/discover/ingest` returns `422` with secret redaction, `shoal guide -online`).
