@@ -104,6 +104,7 @@ This resets `shoal-uefi-1` to blank and verifies:
 8. **Layer 8:** Phase 5 Confidential Computing, Secure Boot, `dm-verity`, TPM 2.0 attestation (`swtpm` `/dev/tpmrm0` on `shoal-secboot-1`), CC probe, and NIST SP 800-88 `clear` sanitization + Certificate of Sanitization (JSON, Markdown, MCP resources, and `receipt_signing_disabled` warning).
 9. **Layer 9:** Phase 6 Switch VRF Test Lab (`switch-lab.yml`): VRF isolation, `64 MiB` flash `ENOSPC`, `ETag` drift rejection, `sushy-tools`/SeaweedFS wiring, `e2e_switch` suite, and live KVM pass-through boot of `shoal-uefi-1` from `shoal-switch` with 0 bytes cached on flash.
 10. **S2B / S3:** SQLite operational stores, confined `shoal db backup`, SQL `limit`/`cursor` list pages, async script `202` execution, and completed-job reads after `shoal-lab.service` restart.
+11. **S4:** After smoke, run `lab/ansible/playbooks/scale-stress.yml` for concurrent mock-BMC polling, staggered inspect/sanitize waves on `s4-stress-*` fixtures, live `shoal db backup`, retention pruning, and restart orphan recovery. The playbook does not reset or rename `shoal-uefi-1`.
 
 Expected: Playbook finishes with `failed=0` and prints the Layer 3–8 summaries ending with `Layer 8 Secure Boot, dm-verity, swtpm TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization passed`.
 
@@ -167,6 +168,13 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \
   lab/ansible/playbooks/switch-lab.yml
+
+# 5. Phase S4 scale/stress: mock-BMC polling, staggered inspect/sanitize waves,
+#    live db backup, retention pruning, and restart orphan recovery.
+#    Uses dedicated s4-stress-* devices and does not reset shoal-uefi-1.
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/scale-stress.yml
 
 # Optional: also define a real SONiC virtual switch (`sonic-vs`) KVM VM:
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
