@@ -11,11 +11,8 @@ import (
 )
 
 func TestStoreSaveListMarkdown(t *testing.T) {
-	st, err := NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved, err := st.Save(Certificate{
+	st := NewStore()
+	saved, err := st.Save(t.Context(), Certificate{
 		JobID: "agjob_1",
 		Device: DeviceMetadata{
 			DeviceID: "node-1",

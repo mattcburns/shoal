@@ -3,16 +3,14 @@
 package auth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -20,15 +18,14 @@ import (
 	"time"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 const (
-	keysFileName         = "keys.json"
-	rolesFileName        = "roles.json"
-	oidcMappingsFileName = "oidc_mappings.json"
-	apiKeyPrefix         = "shoal_ak_"
-	verifiedCacheTTL     = 60 * time.Second
-	verifiedCacheCap     = 256
+	apiKeyPrefix     = "shoal_ak_"
+	verifiedCacheTTL = 60 * time.Second
+	verifiedCacheCap = 256
 )
 
 type verifiedCacheEntry struct {
@@ -165,7 +162,7 @@ func (c *verifiedCache) remove(ent *verifiedCacheEntry) {
 }
 
 type Store struct {
-	dir string
+	db *sqlite.DB
 
 	mu           sync.RWMutex
 	builtins     map[string]Role
@@ -175,117 +172,49 @@ type Store struct {
 	verified     *verifiedCache
 }
 
-func NewStore(dir string) (*Store, error) {
-	dir = strings.TrimSpace(dir)
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("auth store: mkdir %s: %w", dir, err)
-		}
+func NewStore() (*Store, error) {
+	return newStore(nil)
+}
+
+func NewSQLiteStore(db *sqlite.DB) (*Store, error) {
+	if db == nil || db.Writer() == nil || db.Reader() == nil {
+		return nil, fmt.Errorf("auth store: sqlite database is required")
 	}
+	s, err := newStore(db)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.loadSQLite(context.Background()); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func newStore(db *sqlite.DB) (*Store, error) {
 	verified, err := newVerifiedCache()
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{
-		dir:          dir,
+	return &Store{
+		db:           db,
 		builtins:     builtinRoles(),
 		keys:         make(map[string]APIKeyRecord),
 		roles:        make(map[string]Role),
 		oidcMappings: make(map[string]OIDCMapping),
 		verified:     verified,
-	}
-	if dir != "" {
-		if err := s.loadAll(); err != nil {
-			return nil, err
-		}
-	}
-	return s, nil
+	}, nil
 }
 
-func (s *Store) loadAll() error {
-	root, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return fmt.Errorf("auth store: open root: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-
-	if err := readJSONFile(root, keysFileName, &s.keys); err != nil {
-		return err
-	}
-	if s.keys == nil {
-		s.keys = make(map[string]APIKeyRecord)
-	}
-	if err := readJSONFile(root, rolesFileName, &s.roles); err != nil {
-		return err
-	}
-	if s.roles == nil {
-		s.roles = make(map[string]Role)
-	}
-	if err := readJSONFile(root, oidcMappingsFileName, &s.oidcMappings); err != nil {
-		return err
-	}
-	if s.oidcMappings == nil {
-		s.oidcMappings = make(map[string]OIDCMapping)
-	}
-	return nil
+func (s *Store) persistKeysLocked(ctx context.Context) error {
+	return s.persistTableLocked(ctx, "auth_keys")
 }
 
-func readJSONFile(root *os.Root, name string, dst any) error {
-	raw, err := root.ReadFile(name)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("auth store: read %s: %w", name, err)
-	}
-	if len(raw) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return fmt.Errorf("auth store: decode %s: %w", name, err)
-	}
-	return nil
+func (s *Store) persistRolesLocked(ctx context.Context) error {
+	return s.persistTableLocked(ctx, "auth_roles")
 }
 
-func (s *Store) persistFileLocked(name string, data any) error {
-	if s.dir == "" {
-		return nil
-	}
-	raw, err := json.MarshalIndent(data, "", "  ")
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	root, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	tmp := ".tmp-" + name
-	_ = root.Remove(tmp)
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		_ = root.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = root.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = root.Remove(tmp)
-		return err
-	}
-	if err := root.Rename(tmp, name); err != nil {
-		_ = root.Remove(tmp)
-		return err
-	}
-	return nil
+func (s *Store) persistOIDCLocked(ctx context.Context) error {
+	return s.persistTableLocked(ctx, "auth_oidc_mappings")
 }
 
 func (s *Store) HasKeys() bool {
@@ -321,7 +250,7 @@ func (s *Store) GetKey(id string) (APIKeyView, error) {
 	return toKeyView(rec), nil
 }
 
-func (s *Store) CreateKey(in CreateKeyInput) (CreateKeyResult, error) {
+func (s *Store) CreateKey(ctx context.Context, in CreateKeyInput) (CreateKeyResult, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return CreateKeyResult{}, fmt.Errorf("%w: api key name is required", ErrValidation)
@@ -367,7 +296,7 @@ func (s *Store) CreateKey(in CreateKeyInput) (CreateKeyResult, error) {
 		CreatedBy:     strings.TrimSpace(in.CreatedBy),
 	}
 	s.keys[keyID] = rec
-	if err := s.persistFileLocked(keysFileName, s.keys); err != nil {
+	if err := s.persistKeysLocked(ctx); err != nil {
 		delete(s.keys, keyID)
 		return CreateKeyResult{}, err
 	}
@@ -377,7 +306,7 @@ func (s *Store) CreateKey(in CreateKeyInput) (CreateKeyResult, error) {
 	}, nil
 }
 
-func (s *Store) UpdateKey(id string, in UpdateKeyInput) (APIKeyView, error) {
+func (s *Store) UpdateKey(ctx context.Context, id string, in UpdateKeyInput) (APIKeyView, error) {
 	id = strings.TrimSpace(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -420,7 +349,7 @@ func (s *Store) UpdateKey(id string, in UpdateKeyInput) (APIKeyView, error) {
 		rec.Disabled = *in.Disabled
 	}
 	s.keys[id] = rec
-	if err := s.persistFileLocked(keysFileName, s.keys); err != nil {
+	if err := s.persistKeysLocked(ctx); err != nil {
 		s.keys[id] = prev
 		return APIKeyView{}, err
 	}
@@ -428,12 +357,12 @@ func (s *Store) UpdateKey(id string, in UpdateKeyInput) (APIKeyView, error) {
 	return toKeyView(rec), nil
 }
 
-func (s *Store) RevokeKey(id string) (APIKeyView, error) {
+func (s *Store) RevokeKey(ctx context.Context, id string) (APIKeyView, error) {
 	disabled := true
-	return s.UpdateKey(id, UpdateKeyInput{Disabled: &disabled})
+	return s.UpdateKey(ctx, id, UpdateKeyInput{Disabled: &disabled})
 }
 
-func (s *Store) DeleteKey(id string) error {
+func (s *Store) DeleteKey(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -442,7 +371,7 @@ func (s *Store) DeleteKey(id string) error {
 		return fmt.Errorf("%w: api key %q", ErrNotFound, id)
 	}
 	delete(s.keys, id)
-	if err := s.persistFileLocked(keysFileName, s.keys); err != nil {
+	if err := s.persistKeysLocked(ctx); err != nil {
 		s.keys[id] = prev
 		return err
 	}
@@ -536,7 +465,7 @@ func (s *Store) GetRole(id string) (Role, error) {
 	return Role{}, fmt.Errorf("%w: role %q", ErrNotFound, id)
 }
 
-func (s *Store) PutRole(r Role) (Role, error) {
+func (s *Store) PutRole(ctx context.Context, r Role) (Role, error) {
 	r.ID = strings.ToLower(strings.TrimSpace(r.ID))
 	r.Builtin = false
 	if err := validateRole(r); err != nil {
@@ -549,7 +478,7 @@ func (s *Store) PutRole(r Role) (Role, error) {
 	}
 	prev, existed := s.roles[r.ID]
 	s.roles[r.ID] = cloneRole(r)
-	if err := s.persistFileLocked(rolesFileName, s.roles); err != nil {
+	if err := s.persistRolesLocked(ctx); err != nil {
 		if existed {
 			s.roles[r.ID] = prev
 		} else {
@@ -560,7 +489,7 @@ func (s *Store) PutRole(r Role) (Role, error) {
 	return cloneRole(r), nil
 }
 
-func (s *Store) DeleteRole(id string) error {
+func (s *Store) DeleteRole(ctx context.Context, id string) error {
 	id = strings.ToLower(strings.TrimSpace(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -572,7 +501,7 @@ func (s *Store) DeleteRole(id string) error {
 		return fmt.Errorf("%w: role %q", ErrNotFound, id)
 	}
 	delete(s.roles, id)
-	if err := s.persistFileLocked(rolesFileName, s.roles); err != nil {
+	if err := s.persistRolesLocked(ctx); err != nil {
 		s.roles[id] = prev
 		return err
 	}
@@ -601,7 +530,7 @@ func (s *Store) GetOIDCMapping(id string) (OIDCMapping, error) {
 	return cloneOIDCMapping(m), nil
 }
 
-func (s *Store) PutOIDCMapping(m OIDCMapping) (OIDCMapping, error) {
+func (s *Store) PutOIDCMapping(ctx context.Context, m OIDCMapping) (OIDCMapping, error) {
 	m.ID = strings.ToLower(strings.TrimSpace(m.ID))
 	m.Claim = strings.TrimSpace(m.Claim)
 	m.MatchValue = strings.TrimSpace(m.MatchValue)
@@ -626,7 +555,7 @@ func (s *Store) PutOIDCMapping(m OIDCMapping) (OIDCMapping, error) {
 	}
 	prev, existed := s.oidcMappings[m.ID]
 	s.oidcMappings[m.ID] = cloneOIDCMapping(m)
-	if err := s.persistFileLocked(oidcMappingsFileName, s.oidcMappings); err != nil {
+	if err := s.persistOIDCLocked(ctx); err != nil {
 		if existed {
 			s.oidcMappings[m.ID] = prev
 		} else {
@@ -637,7 +566,7 @@ func (s *Store) PutOIDCMapping(m OIDCMapping) (OIDCMapping, error) {
 	return cloneOIDCMapping(m), nil
 }
 
-func (s *Store) DeleteOIDCMapping(id string) error {
+func (s *Store) DeleteOIDCMapping(ctx context.Context, id string) error {
 	id = strings.ToLower(strings.TrimSpace(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -646,7 +575,7 @@ func (s *Store) DeleteOIDCMapping(id string) error {
 		return fmt.Errorf("%w: oidc mapping %q", ErrNotFound, id)
 	}
 	delete(s.oidcMappings, id)
-	if err := s.persistFileLocked(oidcMappingsFileName, s.oidcMappings); err != nil {
+	if err := s.persistOIDCLocked(ctx); err != nil {
 		s.oidcMappings[id] = prev
 		return err
 	}

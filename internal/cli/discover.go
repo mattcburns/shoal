@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/discover"
@@ -82,11 +83,12 @@ func cmdDiscoverProbe(args []string) int {
 		fmt.Fprintf(os.Stderr, "bmc: %v\n", err)
 		return 1
 	}
-	svc, err := openDiscoverService(cfg, log)
+	svc, closeStores, err := openDiscoverService(cfg, log)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "discover: %v\n", err)
 		return 1
 	}
+	defer closeStores()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := svc.Probe(ctx, bmc, *systemID, ip, *bmcUser, *bmcPass)
@@ -153,11 +155,12 @@ func cmdDiscoverIngest(args []string) int {
 		return 2
 	}
 
-	svc, err := openDiscoverService(cfg, log)
+	svc, closeStores, err := openDiscoverService(cfg, log)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "discover: %v\n", err)
 		return 1
 	}
+	defer closeStores()
 	got, err := svc.Ingest(context.Background(), in)
 	if err != nil {
 		if mfErr, ok := errors.AsType[*discover.MissingFieldsError](err); ok {
@@ -177,20 +180,30 @@ func cmdDiscoverIngest(args []string) int {
 	return 0
 }
 
-func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service, error) {
+func openDiscoverService(cfg config.Config, log *slog.Logger) (*discover.Service, func(), error) {
 	if log == nil {
 		log = newLogger(cfg.LogLevel)
 	}
-	dirStore, err := buildDirectory(cfg, log)
+	stores, err := openRuntimeStores(cfg, log)
 	if err != nil {
 		log.Warn("device directory unavailable", "err", err.Error())
-		dirStore = nil
+		stores = nil
+	}
+	closeFn := func() {
+		if stores != nil {
+			_ = stores.Close()
+		}
+	}
+	var dirStore directory.Store
+	if stores != nil {
+		dirStore = stores.dir
 	}
 	sec, err := openSecrets(cfg, log)
 	if err != nil {
-		return nil, err
+		closeFn()
+		return nil, nil, err
 	}
-	return discover.New(log, sec, dirStore), nil
+	return discover.New(log, sec, dirStore), closeFn, nil
 }
 
 func parseCSVRow(raw []byte) (map[string]string, error) {

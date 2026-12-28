@@ -163,24 +163,21 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 		t.Fatal("expected nonce mismatch to fail")
 	}
 
-	st, err := NewStore(t.TempDir(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.PutPolicy(pol); err != nil {
+	st := NewStore()
+	if _, err := st.PutPolicy(t.Context(), pol); err != nil {
 		t.Fatal(err)
 	}
 	if len(st.ListPolicies()) != 1 {
 		t.Fatal("expected 1 policy")
 	}
-	saved, err := st.SaveReceipt(rec)
+	saved, err := st.SaveReceipt(t.Context(), rec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.GetReceipt(saved.ReceiptID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeletePolicy(pol.ID); err != nil {
+	if err := st.DeletePolicy(t.Context(), pol.ID); err != nil {
 		t.Fatal(err)
 	}
 }

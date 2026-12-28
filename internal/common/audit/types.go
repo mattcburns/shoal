@@ -45,7 +45,7 @@ type QueryFilter struct {
 type Store interface {
 	Append(ctx context.Context, rec Record) (Record, error)
 	Query(ctx context.Context, f QueryFilter) ([]Record, error)
-	PruneOlderThan(cutoff time.Time) (int, error)
+	PruneOlderThan(ctx context.Context, cutoff time.Time) (int, error)
 	Close() error
 }
 

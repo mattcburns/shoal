@@ -4,10 +4,11 @@ package eventlog
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 func TestMemoryStoreSinceWaitAndRedaction(t *testing.T) {
@@ -137,21 +138,20 @@ func TestMemoryStoreCircularRingAndScopedWait(t *testing.T) {
 	}
 }
 
-func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
+func TestSQLiteStoreReloadAndHistory(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-
-	st, err := NewFileStore(FileOptions{
-		Dir:             dir,
-		RingCapacity:    4,
-		MaxSegmentBytes: 450,
-		MaxSegments:     10,
-	})
+	path := filepath.Join(dir, "shoal.db")
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
 	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
+		t.Fatalf("Open: %v", err)
+	}
+	st, err := NewSQLiteStore(db, 4)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 
-	for i := range 8 {
+	for range 8 {
 		_, err := st.Append(ctx, Event{
 			DeviceID: "node-a",
 			JobID:    "job-a",
@@ -159,7 +159,7 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 			Summary:  "patched boot override",
 		})
 		if err != nil {
-			t.Fatalf("append %d: %v", i, err)
+			t.Fatalf("append: %v", err)
 		}
 	}
 	if got := st.LatestSeq(); got != 8 {
@@ -168,27 +168,18 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-
-	entries, _ := os.ReadDir(dir)
-	if len(entries) < 2 {
-		t.Fatalf("expected multiple rotated segments, got %d", len(entries))
+	if err := db.Close(); err != nil {
+		t.Fatalf("db close: %v", err)
 	}
-	lastSeg := filepath.Join(dir, entries[len(entries)-1].Name())
-	fh, err := os.OpenFile(lastSeg, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = fh.WriteString(`{"seq":999,"type":"corrupt_half_line`)
-	_ = fh.Close()
 
-	st2, err := NewFileStore(FileOptions{
-		Dir:             dir,
-		RingCapacity:    4,
-		MaxSegmentBytes: 450,
-		MaxSegments:     10,
-	})
+	db2, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
 	if err != nil {
-		t.Fatalf("reopen after torn tail: %v", err)
+		t.Fatalf("reopen: %v", err)
+	}
+	defer db2.Close()
+	st2, err := NewSQLiteStore(db2, 4)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
 	}
 	defer st2.Close()
 
@@ -230,19 +221,18 @@ func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 	}
 }
 
-func TestSegmentedFileStorePruneOlderThan(t *testing.T) {
+func TestSQLiteStorePruneOlderThan(t *testing.T) {
 	dir := t.TempDir()
-	syncOff := false
-	st, err := NewFileStore(FileOptions{
-		Dir:             dir,
-		MaxSegmentBytes: 220,
-		MaxSegments:     20,
-		SyncCritical:    &syncOff,
-	})
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: filepath.Join(dir, "shoal.db"), Kind: sqlite.KindShoal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = st.Close() }()
+	defer db.Close()
+	st, err := NewSQLiteStore(db, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
 
 	ctx := context.Background()
 	oldTS := time.Now().UTC().Add(-40 * 24 * time.Hour)
@@ -256,14 +246,14 @@ func TestSegmentedFileStorePruneOlderThan(t *testing.T) {
 			TS:       ts,
 			DeviceID: "node-p",
 			Type:     "test.ev",
-			Summary:  "padding summary payload to force segment rotation cleanly",
+			Summary:  "padding summary payload",
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
-	kept, err := st.PruneOlderThan(cutoff, 1)
+	kept, err := st.PruneOlderThan(t.Context(), cutoff, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,11 +261,11 @@ func TestSegmentedFileStorePruneOlderThan(t *testing.T) {
 		t.Fatalf("expected active job minKeepSeq=1 to prevent pruning, pruned %d", kept)
 	}
 
-	pruned, err := st.PruneOlderThan(cutoff, 0)
+	pruned, err := st.PruneOlderThan(t.Context(), cutoff, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pruned == 0 {
-		t.Fatal("expected at least one old closed segment to be pruned")
+		t.Fatal("expected old events to be pruned")
 	}
 }

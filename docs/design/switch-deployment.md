@@ -35,11 +35,11 @@ When `SHOAL_STORAGE_PROFILE=switch`:
 |---|---|---|
 | **Persistent low-churn state** (`devices`, `jobs`, `auth`, `secrets`, `audit`, `vendors`, `bundles`, `scripts`, `knowledge`) | Persistent flash (`$SHOAL_DATA_DIR`, e.g., `/host/shoal` or `/var/lib/shoal`) | Survives switch reload; tiny, infrequent writes |
 | **Ephemeral scratch** | `tmpfs` (`SHOAL_EPHEMERAL_DIR=/run/shoal`) | Zero flash wear |
-| **Hardware telemetry** (SEL, sensors, firmware) | **RAM ring only** (`SHOAL_TELEMETRY_STORE=memory`) | Eliminates continuous polling flash writes |
+| **Hardware telemetry** (SEL, sensors, firmware) | **In-memory SQLite** (`telemetry.db` as `file::memory:?cache=shared`; optional `SHOAL_TELEMETRY_STORE=memory` RAM ring) | Eliminates continuous polling flash writes |
 | **OS ISOs / large artifacts / `shoal-live` squashfs** | **Pass-through HTTP Range only** | 0 bytes stored on switch |
 
 Recommended switch defaults automatically applied when `SHOAL_STORAGE_PROFILE=switch` (individually overridable):
-- `SHOAL_TELEMETRY_STORE=memory`
+- `SHOAL_TELEMETRY_STORE=sqlite` (in-memory SQLite under the switch profile)
 - `SHOAL_MAX_CONCURRENT_POLLS=8`
 - `SHOAL_TRACE_RING_SIZE=50`
 - `SHOAL_PASSTHROUGH_BUFFER_MB=4`
@@ -114,9 +114,9 @@ Before enabling Shoal's Phase 6 switch features, a reproducible Switch Test Lab 
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_STORAGE_PROFILE` | `standard` | `standard` (server/VM) or `switch` (flash-sparing, RAM telemetry, pass-through-only ISOs) |
+| `SHOAL_STORAGE_PROFILE` | `standard` | `standard` (server/VM) or `switch` (flash-sparing, in-memory SQLite telemetry, pass-through-only ISOs) |
 | `SHOAL_EPHEMERAL_DIR` | *(empty)* | Optional `tmpfs` directory (e.g., `/run/shoal`) for ephemeral scratch files |
-| `SHOAL_TELEMETRY_STORE` | `file` | `file` (JSONL) or `memory` (in-RAM ring only; default under `switch` profile) |
+| `SHOAL_TELEMETRY_STORE` | `sqlite` | `sqlite` (`telemetry.db` on `standard`, in-memory SQLite under `switch`) or `memory` (bounded RAM ring) |
 | `SHOAL_PASSTHROUGH_BUFFER_MB` | `4` | Per-stream bounded RAM multi-slot block cache for HTTP Range pass-through `VirtualISO` |
 | `SHOAL_MAX_CONCURRENT_POLLS` | `32` (`8` in `switch`) | Max simultaneous background BMC polls |
 | `SHOAL_HTTP_VRF` | *(empty)* | Linux VRF interface binding for `/v1/*` and `/mcp` listener |
@@ -132,6 +132,6 @@ Before enabling Shoal's Phase 6 switch features, a reproducible Switch Test Lab 
 1. Stand up and verify the **Switch Test Lab** (local Ansible `switch_lab` role + `switch-lab.yml`, opt-in `sonic-vs` VM, standalone `scripts/e2e-switch-setup.sh`, `test/e2e/switch_lab_test.go`, and CI `.github/workflows/switch-e2e.yml`).
 2. Add `internal/common/netvrf/` (`//go:build linux` `SO_BINDTODEVICE` + `!linux` stub) and split listener support in `cmd/shoal` / `internal/api`.
 3. Add HTTP Range pass-through `io.ReaderAt` backing in `internal/common/seediso/` and `internal/common/blobstore/` with `ETag` / `Content-Length` drift detection and bounded RAM read-ahead.
-4. Implement `SHOAL_STORAGE_PROFILE=switch` (rejecting local OS/ISO disk storage, enabling `SHOAL_TELEMETRY_STORE=memory`, applying conservative defaults).
+4. Implement `SHOAL_STORAGE_PROFILE=switch` (rejecting local OS/ISO disk storage, keeping telemetry in in-memory SQLite, applying conservative defaults).
 5. Add `packaging/switch/{sonic,linux-whitebox}/`, `scripts/install.sh --switch-profile`, and `amd64`/`arm64` CI build matrix.
 6. Update `shoal guide`, `primitives.Catalog()`, `README.md`, `docs/api.md`, and verify with unit tests (pass-through range serving, ETag mismatch rejection, switch-mode local cache refusal, zero-byte flash write check), live `switch-lab.yml` KVM pass-through boot, `go run ./scripts/repoaudit`, and `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64`, and `windows/amd64`.

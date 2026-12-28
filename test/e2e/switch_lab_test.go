@@ -489,7 +489,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 		t.Fatalf("decode guide: %v", err)
 	}
 	rt := guide.Runtime
-	if rt.StorageProfile != "switch" || rt.TelemetryStore != "memory" || !rt.SplitISOListener ||
+	if rt.StorageProfile != "switch" || rt.TelemetryStore != "sqlite" || !rt.SplitISOListener ||
 		rt.HTTPVRF != cfg.ctrlVRF || rt.ISOHTTPVRF != cfg.mgmtVRF || rt.BMCVRF != cfg.mgmtVRF || rt.ArtifactVRF != cfg.artVRF {
 		t.Fatalf("unexpected switch runtime guide: %+v", rt)
 	}

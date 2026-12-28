@@ -15,7 +15,7 @@ This architecture separates **deterministic safety & transport mechanics** (enfo
 
 - **Safety & Lease Kernel (`shoal job`):** Exclusive per-device leases, zero-trust BMC credential brokering, RAM-only secret interpolation, destructive/disruptive capability gates, anti-bricking `flash_lock`, and mandatory Virtual Media teardown (`EnsureCleanExit`).
 - **Orthogonal Bare-Metal Primitives (`redfish`, `blob`, `media`, `guest`, `console`):** Authenticated Redfish discovery & mutations, CAS/RAM blob storage + pure-Go OCI pulls, zero-copy El Torito `VirtualISO` synthesis (>4 GiB ISO9660 Level 3), and interactive Live Linux over full-duplex SOL (`shoal-guestd`).
-- **Unified Causal Event Ledger (`shoal events`):** Segmented append-only JSONL (`~/.shoal/events/seg-*.jsonl`) + hot RAM ring + `<1ms` pub/sub wakeup unifying lease transitions, Redfish tasks, VirtualISO HTTP byte reads (`media.first_byte_read`), SOL output, and guest RPCs under a single monotonic `seq`.
+- **Unified Causal Event Ledger (`shoal events`):** SQLite `events` in `~/.shoal/shoal.db` + hot RAM ring + `<1ms` pub/sub wakeup unifying lease transitions, Redfish tasks, VirtualISO HTTP byte reads (`media.first_byte_read`), SOL output, and guest RPCs under a single monotonic `seq`.
 - **OOB Verification Receipts (`shoal verify`):** Cryptographic-grade machine proof (`oob.bmc_hygiene`, `oob.redfish`, `oob.inband_guest`, `oob.sol`, `oob.kvm`) required before `shoal job complete` succeeds — with pluggable `VerifierProvider` and `ControlTransport` seams reserved for future non-BMC transports.
 - **Agentic Onboarding + Guidance Store (`shoal guidance`):** Enables CLI-capable AI agents (e.g. Gemini CLI) to onboard unfamiliar servers, BMCs, storage topologies, and OS installers dynamically, recording proven Markdown `quirks/` and `runbooks/` in `~/.shoal/knowledge/` for future runs.
 
@@ -98,22 +98,21 @@ flowchart TB
   - Subsequent reads emit throttled **`media.progress`** milestones at `25%`, `50%`, `75%`, and `100%` (zero per-chunk event spam).
   - Backing file descriptors stay open for the mount lifetime and close on `Unregister`; per-chunk mount byte counters are lock-free and fold into job snapshots on read.
 
-### 2.4 Segmented Causal Event Store (`internal/common/eventlog`)
+### 2.4 SQLite Operational Stores (`internal/common/sqlite`, `internal/common/eventlog`)
 ```text
 $SHOAL_DATA_DIR/
-├── events/
-│   ├── seg-000001.jsonl          # Sealed read-only segment (rotates at 16 MiB)
-│   └── seg-000002.jsonl          # Open append handle (crash-tail truncated on startup)
+├── shoal.db                      # devices, jobs, events, audit, auth, attest, sanitization
+├── telemetry.db                  # SEL, sensors, power, firmware (in-memory SQLite on switch)
 ├── jobs/
-│   ├── <job_id>.json             # Atomic AgentJob + PlanLedger + VerificationReceipt
 │   └── <job_id>.sol.raw          # Unfiltered raw SOL stream capture
 ├── blobs/                        # SHA-256 content-addressed artifact/stdout/screenshot store
 └── knowledge/
     ├── quirks/*.md               # Hardware/BMC/OS gotchas with YAML-style frontmatter
     └── runbooks/*.md             # Proven end-to-end recipes gated on verification assertions
 ```
-- **Crash-Safe Monotonic `seq`:** On startup, `SegmentedFileStore` scans the latest `seg-*.jsonl`, truncating any torn trailing bytes back to the last `\n` and resuming at `last.Seq + 1` with no separate counter file to drift.
+- **Crash-Safe Monotonic `seq`:** SQLite `events.seq` is `INTEGER PRIMARY KEY AUTOINCREMENT`; startup reloads the latest sequence from `shoal.db`.
 - **Zero-Disk Hot Path:** An 8,192-event in-RAM circular ring buffer plus active-job event pinning serves `shoal events since` and `shoal events wait` strictly from memory, waking blocked `wait` callers in `<1ms` via job-, device-, and globally scoped channel broadcast.
+- **Online backup:** `shoal db backup -out <dir>` (`POST /v1/admin/db/backup`, MCP `db_backup`) runs SQLite `VACUUM INTO` while `shoal serve` is running. `<dir>` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Secrets stay in `secrets/` and are not copied into the database files.
 
 ### 2.5 Full-Duplex `shoal-guestd` Over SOL (`internal/agent/guestd.go`)
 - Runs completely air-gapped over `/dev/ttyS0` / `/dev/ttyS1` (`tcp_sol`, BMC SSH SOL, or Redfish WebSocket SOL).
@@ -199,7 +198,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 |---|---|---|
 | `shoal events since [-job <id>] [-device <id>] [-after-seq <N>] [-types <csv>]` | `GET /v1/events/since` | Non-blocking catch-up from RAM hot ring / active-job pin. |
 | `shoal events wait [-job <id>] [-after-seq <N>] -until <csv> [-timeout 2m]` | `GET /v1/events/wait` | Block until any matching event arrives (`media.first_byte_read`, `guest.ready`, `sol.stalled`, etc.). Waiters are scoped by job and device. |
-| `shoal events history -device <id> [-since 24h] [-types <csv>]` | `GET /v1/events/history` | Query cross-job historical events across sealed `seg-*.jsonl` segments. |
+| `shoal events history -device <id> [-since 24h] [-types <csv>]` | `GET /v1/events/history` | Query cross-job historical events from SQLite `events` in `shoal.db`. |
 
 ### 4.4 `redfish` — Brokered Authenticated Redfish Access
 | CLI Command | HTTP Endpoint | Summary |
@@ -261,7 +260,8 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal auth key list \| get <id> \| create \| update <id> \| revoke <id> \| delete <id>` | `/v1/auth/keys*` | Manage salted Argon2id scoped API keys (`-roles`, `-selector k=v`, `-max-caps`, `-expires`). Verified secrets are cached briefly and invalidated on update, revoke, or delete. |
 | `shoal auth role list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/roles*` | Inspect built-in roles and CRUD custom RBAC roles. |
 | `shoal auth oidc-mapping list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/oidc-mappings*` | Manage OIDC claim-to-role/scope mappings for pure-Go JWT verification. |
-| `shoal audit query [-principal] [-device] [-job] [-action] [-decision] [-since] [-until] [-limit]` | `GET /v1/audit` | Query the dedicated append-only segmented JSONL security audit log. |
+| `shoal audit query [-principal] [-device] [-job] [-action] [-decision] [-since] [-until] [-limit]` | `GET /v1/audit` | Query the dedicated append-only security audit log in `shoal.db`. |
+| `shoal db backup -out <dir> [-json]` | `POST /v1/admin/db/backup` | Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db`. `<dir>` must resolve inside `SHOAL_BACKUP_DIR`. |
 
 > [!NOTE]
 > **Extension Seam for Future Non-BMC Transports & Network Verifiers**  

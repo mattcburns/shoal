@@ -18,6 +18,7 @@
 - **`GET /readyz`** → `200 {"status":"ok","store":"local"}` (returns `503 {"status":"draining","active_jobs":N}` while draining)
 - **`GET /metrics`** → Plain-text Prometheus-style metrics (`shoal_http_requests_total`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_draining`, `shoal_agent_jobs_active`, `shoal_blob_cache_bytes`, `go_goroutines`)
 - **`POST /v1/admin/drain`** → Enter graceful drain mode (reject new job leases with `503` + `Retry-After: 30` while allowing active jobs and `/iso/mounts/*` streams to finish)
+- **`POST /v1/admin/db/backup`** → Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` (`{"dest_dir":"<dir>"}`; CLI `shoal db backup -out <dir>`; MCP `db_backup`). `dest_dir` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Requires `admin:drain`.
 - **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`, protected by `SHOAL_API_TOKEN`)
 
 ---
@@ -43,7 +44,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 ### Unified Causal Event Ledger (`/v1/events/*`)
 - **`GET /v1/events/since?job_id=<id>&device_id=<id>&after_seq=<N>&types=<csv>&limit=200`** — Incremental non-blocking catch-up from the in-RAM hot ring / active-job pin.
 - **`GET /v1/events/wait?job_id=<id>&after_seq=<N>&until=<csv>&timeout=2m`** — Reactive blocking wait; returns immediately (<1 ms wakeup) when any matching event type arrives (e.g. `media.first_byte_read,guest.ready`). Waiters are scoped by `job_id` and `device_id` so unrelated jobs do not wake each other.
-- **`GET /v1/events/history?device_id=<id>&since=24h&types=<csv>&limit=100`** — Cross-job historical query across sealed `seg-*.jsonl` segments.
+- **`GET /v1/events/history?device_id=<id>&since=24h&types=<csv>&limit=100`** — Cross-job historical query from SQLite `events` in `shoal.db`.
 
 ### Safety Lease, Jobs & Dynamic Plan Ledger (`/v1/agent/jobs*`)
 - **`POST /v1/agent/jobs`** — Acquire an exclusive device lease, probe Redfish hardware fingerprint (resolving `system_id` by ID or `Name`), and return Turn-0 `matched_guidance` and `matched_vendor_profile` (`id`, `version`, `layer`, `match_reason`). Supports `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `maintenance_override`, and `Idempotency-Key` header / `idempotency_key` field. Blocks disruptive/destructive leases on `active` devices unless `maintenance_mode: true` or `maintenance_override: true`.
@@ -132,7 +133,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation). Successful verifications are cached briefly by `(key_id, HMAC-SHA256(secret))` with a process-local MAC key and invalidated immediately on update, revoke, or delete.
 - **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins).
 - **`GET /v1/auth/oidc-mappings`**, **`POST /v1/auth/oidc-mappings`**, **`GET /v1/auth/oidc-mappings/{id}`**, **`PUT /v1/auth/oidc-mappings/{id}`**, **`DELETE /v1/auth/oidc-mappings/{id}`** — Manage declarative OIDC claim-to-role/scope mappings for pure-Go JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`).
-- **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=]`** — Query the dedicated append-only segmented JSONL audit log (`$SHOAL_AUDIT_DIR`, separate from operational `eventlog`).
+- **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=]`** — Query the dedicated append-only audit log in `shoal.db` (separate from operational `eventlog`).
 
 ---
 
@@ -141,7 +142,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API keys, or OIDC JWT) and enabled by default whenever the Primitives Kernel is active (disable with `SHOAL_MCP_ENABLED=false`). Echoes or generates `Mcp-Session-Id` on `initialize`. Local stdio-only MCP clients can connect via `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]`.
 
 - **Methods:** `initialize`, `notifications/initialized` (`202`), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`.
-- **22 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`.
+- **23 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`.
 - **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`), `shoal://vendors/{id}` (`application/json`), `shoal://trust-bundles/{id}` (`application/json`), `shoal://sanitization/{id}` (`application/json`), `shoal://attest/receipts/{id}` (`application/json`).
 - **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.
 

@@ -761,6 +761,21 @@ func Catalog() []PrimitiveSpec {
 			Summary:    "Enter graceful drain mode, rejecting new job leases while allowing active jobs and VirtualISO streams to finish.",
 		},
 		{
+			Name:         "admin.db_backup",
+			Group:        "admin",
+			CLI:          "shoal db backup -out <dir> [-json]",
+			HTTPMethod:   "POST",
+			HTTPPath:     "/v1/admin/db/backup",
+			Summary:      "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db while shoal serve is running. dest_dir must resolve inside SHOAL_BACKUP_DIR.",
+			Capabilities: []string{"admin:drain"},
+			Flags: []FlagSpec{
+				{Name: "-out", Type: "string", Required: true, Description: "Destination directory for shoal.db and telemetry.db backup files; must resolve inside SHOAL_BACKUP_DIR"},
+			},
+			Examples: []string{
+				`shoal db backup -out "$SHOAL_DATA_DIR/backups/manual"`,
+			},
+		},
+		{
 			Name:       "vendor.schema",
 			Group:      "vendor",
 			CLI:        "shoal vendor schema [-json]",
@@ -1271,7 +1286,7 @@ func Catalog() []PrimitiveSpec {
 			CLI:        "shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/mcp",
-			Summary:    "Pure-Go Streamable HTTP MCP endpoint (22 curated tools + 9 on-demand resources) with shoal mcp stdio bridge.",
+			Summary:    "Pure-Go Streamable HTTP MCP endpoint (23 curated tools + 9 on-demand resources) with shoal mcp stdio bridge.",
 			Flags: []FlagSpec{
 				{Name: "-api", Type: "string", Description: "Shoal daemon base URL (or SHOAL_API_URL)"},
 				{Name: "-token", Type: "string", Description: "API Bearer token (or SHOAL_API_TOKEN)"},

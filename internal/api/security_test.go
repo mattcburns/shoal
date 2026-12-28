@@ -26,14 +26,8 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attStore, err := attest.NewStore(t.TempDir(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sanStore, err := sanitize.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	attStore := attest.NewStore()
+	sanStore := sanitize.NewStore()
 	k, err := primitives.NewKernel(primitives.KernelOptions{
 		JobsDir:       t.TempDir(),
 		NewBMC:        func(_ redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
@@ -45,7 +39,7 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := sanStore.Save(sanitize.Certificate{
+	cert, err := sanStore.Save(t.Context(), sanitize.Certificate{
 		JobID:    "agjob_1",
 		Device:   sanitize.DeviceMetadata{DeviceID: "node-1"},
 		Level:    "clear",
@@ -56,7 +50,7 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rcpt, err := attStore.SaveReceipt(attest.Receipt{
+	rcpt, err := attStore.SaveReceipt(t.Context(), attest.Receipt{
 		Kind:     "tpm",
 		DeviceID: "node-1",
 		Passed:   true,
@@ -66,7 +60,7 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	authStore, err := auth.NewStore(t.TempDir())
+	authStore, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}

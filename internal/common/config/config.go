@@ -28,6 +28,7 @@ type Config struct {
 	LogLevel                  string
 	LogFormat                 string
 	DataDir                   string
+	BackupDir                 string
 	RedfishAuthMode           string
 	RedfishTLSMode            string
 	RedfishCAFile             string
@@ -135,12 +136,13 @@ func Load() (Config, error) {
 		ArtifactVRF:              strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_VRF")),
 		StorageProfile:           strings.ToLower(envOr("SHOAL_STORAGE_PROFILE", "standard")),
 		EphemeralDir:             strings.TrimSpace(os.Getenv("SHOAL_EPHEMERAL_DIR")),
-		TelemetryStore:           strings.ToLower(envOr("SHOAL_TELEMETRY_STORE", "file")),
+		TelemetryStore:           strings.ToLower(envOr("SHOAL_TELEMETRY_STORE", "sqlite")),
 		PassthroughBufferMB:      4,
 		MaxConcurrentPolls:       32,
 		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:                  dataDir,
+		BackupDir:                sub("SHOAL_BACKUP_DIR", "backups"),
 		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
 		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),
@@ -374,7 +376,7 @@ func (c *Config) ApplySwitchDefaults(explicitTelemetry, explicitPolls, explicitT
 		return
 	}
 	if !explicitTelemetry {
-		c.TelemetryStore = "memory"
+		c.TelemetryStore = "sqlite"
 	}
 	if !explicitPolls {
 		c.MaxConcurrentPolls = 8
@@ -395,7 +397,7 @@ func (c Config) validateBasics() error {
 		return fmt.Errorf("config: invalid SHOAL_STORAGE_PROFILE %q", c.StorageProfile)
 	}
 	switch c.TelemetryStore {
-	case "file", "memory":
+	case "sqlite", "memory":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_TELEMETRY_STORE %q", c.TelemetryStore)
 	}

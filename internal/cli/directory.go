@@ -3,10 +3,12 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/audit"
 	"github.com/mattcburns/shoal/internal/common/auth"
@@ -17,11 +19,26 @@ import (
 	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
+	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 )
+
+type runtimeStores struct {
+	pair     *sqlite.Pair
+	dir      directory.Store
+	events   eventlog.Store
+	auth     *auth.Store
+	audit    audit.Store
+	attest   *attest.Store
+	sanitize *sanitize.Store
+	jobs     primitives.JobStore
+	telem    telemetry.Store
+}
 
 func defaultDataSubdir(name string) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -30,34 +47,103 @@ func defaultDataSubdir(name string) string {
 	return filepath.Join(".", "data", name)
 }
 
-func defaultDeviceStoreDir() string {
-	return defaultDataSubdir("devices")
+func dataDir(cfg config.Config) string {
+	if cfg.DataDir != "" {
+		return cfg.DataDir
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".shoal")
+	}
+	return filepath.Join(".", "data")
 }
 
-func buildDirectory(cfg config.Config, log *slog.Logger) (directory.Store, error) {
-	dir := cfg.DeviceStoreDir
-	if dir == "" {
-		dir = defaultDeviceStoreDir()
+func openRuntimeStores(cfg config.Config, log *slog.Logger) (*runtimeStores, error) {
+	backupDir := strings.TrimSpace(cfg.BackupDir)
+	if backupDir == "" {
+		backupDir = filepath.Join(dataDir(cfg), "backups")
 	}
-	st, err := directory.NewFileStore(dir)
+	pair, err := sqlite.OpenLayout(context.Background(), sqlite.Layout{
+		DataDir:        dataDir(cfg),
+		StorageProfile: cfg.StorageProfile,
+		EphemeralDir:   cfg.EphemeralDir,
+		BackupDir:      backupDir,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("device store: %w", err)
+		return nil, err
+	}
+	rs := &runtimeStores{pair: pair}
+	dirStore, err := directory.NewSQLiteStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.dir = dirStore
+	evStore, err := eventlog.NewSQLiteStore(pair.Shoal, eventlog.DefaultRingCapacity)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.events = evStore
+	authStore, err := auth.NewSQLiteStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.auth = authStore
+	auditStore, err := audit.NewSQLiteStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.audit = auditStore
+	attStore, err := attest.NewSQLiteStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.attest = attStore
+	sanStore, err := sanitize.NewSQLiteStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.sanitize = sanStore
+	jobStore, err := primitives.NewSQLiteJobStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.jobs = jobStore
+	if cfg.TelemetryStore == "memory" {
+		rs.telem = telemetry.NewMemory()
+	} else {
+		telem, err := telemetry.NewSQLiteStore(pair.Telemetry)
+		if err != nil {
+			_ = pair.Close()
+			return nil, err
+		}
+		rs.telem = telem
 	}
 	if log != nil {
-		log.Info("local device store enabled", "dir", dir)
+		log.Info("sqlite operational stores enabled", "shoal_db", pair.Shoal.Path(), "telemetry_memory", pair.Telemetry.Memory())
 	}
-	return st, nil
+	return rs, nil
 }
 
-func openTelemetryStore(cfg config.Config) (telemetry.Store, error) {
-	if cfg.TelemetryStore == "memory" {
-		return telemetry.NewMemory(), nil
+func (r *runtimeStores) Close() error {
+	if r == nil {
+		return nil
 	}
-	dir := cfg.TelemetryDir
-	if dir == "" {
-		dir = defaultDataSubdir("telemetry")
+	if r.events != nil {
+		_ = r.events.Close()
 	}
-	return telemetry.NewFileStore(dir)
+	if r.audit != nil {
+		_ = r.audit.Close()
+	}
+	if r.pair != nil {
+		return r.pair.Close()
+	}
+	return nil
 }
 
 func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
@@ -132,14 +218,6 @@ func openImagePuller(cfg config.Config) primitives.ImagePuller {
 	return c
 }
 
-func openEventStore(cfg config.Config) (eventlog.Store, error) {
-	dir := cfg.EventsDir
-	if dir == "" {
-		dir = defaultDataSubdir("events")
-	}
-	return eventlog.NewFileStore(eventlog.FileOptions{Dir: dir})
-}
-
 func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 	dir := cfg.BlobsDir
 	if cfg.StorageProfile != "switch" && dir == "" {
@@ -176,40 +254,6 @@ func openVendorRegistry(cfg config.Config) (*profiles.Registry, error) {
 		dir = defaultDataSubdir("vendors")
 	}
 	return profiles.NewRegistry(dir)
-}
-
-func openAuthStore(cfg config.Config) (*auth.Store, error) {
-	dir := cfg.AuthDir
-	if dir == "" {
-		dir = defaultDataSubdir("auth")
-	}
-	return auth.NewStore(dir)
-}
-
-func openAuditStore(cfg config.Config, log *slog.Logger) (*audit.SegmentedFileStore, error) {
-	dir := cfg.AuditDir
-	if dir == "" {
-		dir = defaultDataSubdir("audit")
-	}
-	st, err := audit.NewFileStore(audit.FileOptions{Dir: dir})
-	if err != nil {
-		return nil, err
-	}
-	var fwds []audit.Forwarder
-	if cfg.AuditWebhookURL != "" {
-		fwds = append(fwds, audit.NewWebhookForwarder(cfg.AuditWebhookURL, cfg.AuditWebhookToken, log))
-	}
-	if cfg.AuditSyslogAddr != "" {
-		if sf, serr := audit.NewSyslogForwarder(cfg.AuditSyslogAddr, log); serr == nil {
-			fwds = append(fwds, sf)
-		} else if log != nil {
-			log.Warn("audit syslog forwarder disabled", "err", serr.Error())
-		}
-	}
-	if len(fwds) > 0 {
-		st.SetForwarders(fwds...)
-	}
-	return st, nil
 }
 
 func jobsDir(cfg config.Config) string {

@@ -13,6 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -42,6 +43,7 @@ type Server struct {
 	auditStore     audit.Store
 	onDrain        func()
 	version        string
+	dbPair         *sqlite.Pair
 }
 
 func (s *Server) WithAuth(st *auth.Store, a *auth.Authenticator) *Server {
@@ -123,6 +125,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
+	s.mux.HandleFunc("POST /v1/admin/db/backup", s.handleDBBackup)
 	s.registerPrimitiveRoutes()
 	s.registerScriptRoutes()
 	s.registerBundleRoutes()

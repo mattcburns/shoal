@@ -27,10 +27,7 @@ import (
 
 func newDiscoverAndScreenshotServer(t *testing.T, shotBytes []byte) (*httptest.Server, *primitives.Kernel, directory.Store) {
 	t.Helper()
-	dir, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := directory.NewMemory()
 	sec := secrets.NewMemory()
 	disc := discover.New(nil, sec, dir)
 

@@ -18,10 +18,7 @@ import (
 )
 
 func TestDeviceAndGuidanceCRUD(t *testing.T) {
-	dir, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := directory.NewMemory()
 	devID, err := dir.UpsertDevice(t.Context(), models.DeviceIdentity{
 		Name:           "node-crud",
 		Serial:         "SN-CRUD-1",

@@ -17,11 +17,7 @@ import (
 
 func newTestDirectory(t *testing.T) directory.Store {
 	t.Helper()
-	st, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("directory.NewFileStore: %v", err)
-	}
-	return st
+	return directory.NewMemory()
 }
 
 func TestListDevicesWithoutStore(t *testing.T) {

@@ -28,10 +28,7 @@ func newGuideTestServer(t *testing.T, apiToken string) (*httptest.Server, *primi
 	fakeBMC.Systems[0].Manufacturer = "Dell Inc."
 	fakeBMC.Systems[0].Model = "PowerEdge R750"
 
-	dir, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := directory.NewMemory()
 	devID, err := dir.UpsertDevice(t.Context(), models.DeviceIdentity{
 		Name:           "r750-01",
 		Serial:         "SN750",
@@ -44,10 +41,7 @@ func newGuideTestServer(t *testing.T, apiToken string) (*httptest.Server, *primi
 	if err != nil {
 		t.Fatal(err)
 	}
-	evStore, err := eventlog.NewFileStore(eventlog.FileOptions{Dir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	evStore := eventlog.NewMemoryStore(128)
 	t.Cleanup(func() { _ = evStore.Close() })
 
 	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})

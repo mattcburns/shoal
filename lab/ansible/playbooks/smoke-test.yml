@@ -56,6 +56,36 @@
         url: "http://{{ lab_shoal_http_addr }}/healthz"
         status_code: 200
 
+    - name: "S2B: Verify SQLite serve, live db backup, and restart recovery"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          DATA_DIR="{{ lab_shoal_data_dir }}"
+          test -f "${DATA_DIR}/shoal.db"
+          test ! -e "${DATA_DIR}/devices/devices.json"
+          test ! -e "${DATA_DIR}/auth/keys.json"
+          BACKUP_DIR="${DATA_DIR}/backups/smoke"
+          rm -rf "$BACKUP_DIR"
+          shoal db backup -out "$BACKUP_DIR" | jq -e '.shoal_path != ""'
+          test -f "${BACKUP_DIR}/shoal.db"
+          BEFORE="$(shoal device list | jq -r '.devices | length')"
+          sudo systemctl restart shoal-lab.service
+          for _ in $(seq 1 50); do
+            if curl -fsS --max-time 2 "http://{{ lab_shoal_http_addr }}/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          AFTER="$(shoal device list | jq -r '.devices | length')"
+          if [[ "$BEFORE" != "$AFTER" ]]; then
+            echo "error: device count changed across restart (${BEFORE} -> ${AFTER})" >&2
+            exit 1
+          fi
+          echo "S2B sqlite serve, backup, and restart recovery passed (devices=${AFTER})"
+      changed_when: false
+
     - name: "Layer 2: Run Redfish + sushy-tools integration test suite"
       ansible.builtin.shell:
         executable: /bin/bash

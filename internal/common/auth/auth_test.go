@@ -23,17 +23,23 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/auth"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 	dir := t.TempDir()
-	st, err := auth.NewStore(dir)
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: filepath.Join(dir, "shoal.db"), Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, err := auth.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	exp := time.Now().UTC().Add(time.Hour)
-	created, err := st.CreateKey(auth.CreateKeyInput{
+	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:      "ci-deploy",
 		Roles:     []string{auth.RoleProvisioner},
 		Scopes:    []auth.Scope{{DeviceSelector: map[string]string{"site": "iad1", "env": "staging"}}},
@@ -47,12 +53,17 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 		t.Fatalf("unexpected token prefix: %q", created.Token)
 	}
 
-	rawOnDisk, err := os.ReadFile(filepath.Join(dir, "keys.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(rawOnDisk), created.Token) {
-		t.Fatal("plaintext API key token must never be persisted on disk")
+	for _, name := range []string{"shoal.db", "shoal.db-wal", "shoal.db-shm"} {
+		rawOnDisk, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Fatal(err)
+		}
+		if strings.Contains(string(rawOnDisk), created.Token) {
+			t.Fatalf("plaintext API key token must never be persisted in %s", name)
+		}
 	}
 
 	p, err := st.AuthenticateKey(created.Token, time.Now().UTC())
@@ -73,14 +84,14 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 		t.Fatalf("expected ErrUnauthorized for expired key, got %v", err)
 	}
 
-	if _, err := st.RevokeKey(created.Key.KeyID); err != nil {
+	if _, err := st.RevokeKey(t.Context(), created.Key.KeyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.AuthenticateKey(created.Token, time.Now().UTC()); !errors.Is(err, auth.ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized for revoked key, got %v", err)
 	}
 
-	if err := st.DeleteKey(created.Key.KeyID); err != nil {
+	if err := st.DeleteKey(t.Context(), created.Key.KeyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.GetKey(created.Key.KeyID); !errors.Is(err, auth.ErrNotFound) {
@@ -89,11 +100,11 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 }
 
 func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
-	st, err := auth.NewStore(t.TempDir())
+	st, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := st.CreateKey(auth.CreateKeyInput{
+	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:  "cache-key",
 		Roles: []string{auth.RoleViewer},
 	})
@@ -123,7 +134,7 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 	}
 
 	roles := []string{auth.RoleOperator}
-	if _, err := st.UpdateKey(created.Key.KeyID, auth.UpdateKeyInput{Roles: roles}); err != nil {
+	if _, err := st.UpdateKey(t.Context(), created.Key.KeyID, auth.UpdateKeyInput{Roles: roles}); err != nil {
 		t.Fatal(err)
 	}
 	p3, err := st.AuthenticateKey(created.Token, time.Now().UTC())
@@ -134,14 +145,14 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 		t.Fatal("expected UpdateKey to invalidate cached viewer principal")
 	}
 
-	if _, err := st.RevokeKey(created.Key.KeyID); err != nil {
+	if _, err := st.RevokeKey(t.Context(), created.Key.KeyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.AuthenticateKey(created.Token, time.Now().UTC()); !errors.Is(err, auth.ErrUnauthorized) {
 		t.Fatalf("expected revoke to invalidate cache, got %v", err)
 	}
 
-	created2, err := st.CreateKey(auth.CreateKeyInput{
+	created2, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:  "delete-key",
 		Roles: []string{auth.RoleViewer},
 	})
@@ -151,7 +162,7 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 	if _, err := st.AuthenticateKey(created2.Token, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteKey(created2.Key.KeyID); err != nil {
+	if err := st.DeleteKey(t.Context(), created2.Key.KeyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.AuthenticateKey(created2.Token, time.Now().UTC()); !errors.Is(err, auth.ErrUnauthorized) {
@@ -160,18 +171,18 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 }
 
 func TestRoleCRUDAndScopeEvaluator(t *testing.T) {
-	st, err := auth.NewStore(t.TempDir())
+	st, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutRole(auth.Role{ID: auth.RoleAdmin, Permissions: []string{auth.PermDeviceRead}}); !errors.Is(err, auth.ErrBuiltinReadOnly) {
+	if _, err := st.PutRole(t.Context(), auth.Role{ID: auth.RoleAdmin, Permissions: []string{auth.PermDeviceRead}}); !errors.Is(err, auth.ErrBuiltinReadOnly) {
 		t.Fatalf("expected ErrBuiltinReadOnly modifying builtin, got %v", err)
 	}
-	if err := st.DeleteRole(auth.RoleViewer); !errors.Is(err, auth.ErrBuiltinReadOnly) {
+	if err := st.DeleteRole(t.Context(), auth.RoleViewer); !errors.Is(err, auth.ErrBuiltinReadOnly) {
 		t.Fatalf("expected ErrBuiltinReadOnly deleting builtin, got %v", err)
 	}
 
-	custom, err := st.PutRole(auth.Role{
+	custom, err := st.PutRole(t.Context(), auth.Role{
 		ID:              "rack-tech",
 		Description:     "Custom rack tech",
 		Permissions:     []string{auth.PermDeviceRead, auth.PermJobStart},
@@ -195,7 +206,7 @@ func TestRoleCRUDAndScopeEvaluator(t *testing.T) {
 	if ok, _ := p2.AllowsCapabilities(map[string]string{"rack": "r1"}, []string{auth.CapDestructive}); ok {
 		t.Fatal("expected destructive blocked by role ceiling")
 	}
-	if err := st.DeleteRole("rack-tech"); err != nil {
+	if err := st.DeleteRole(t.Context(), "rack-tech"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -274,11 +285,11 @@ func TestOIDCVerifierAlgorithmsRotationAndRejections(t *testing.T) {
 	tsURL = ts.URL
 	defer ts.Close()
 
-	st, err := auth.NewStore(t.TempDir())
+	st, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutOIDCMapping(auth.OIDCMapping{
+	if _, err := st.PutOIDCMapping(t.Context(), auth.OIDCMapping{
 		ID:         "ci-group",
 		Claim:      "groups",
 		MatchValue: "baremetal-ci",
@@ -362,5 +373,37 @@ func TestOIDCVerifierAlgorithmsRotationAndRejections(t *testing.T) {
 	wrongAudTok := makeJWT(t, "EdDSA", "ed-rot", wrongAudClaims, func(in []byte) []byte { return ed25519.Sign(edPriv, in) })
 	if _, err := verifier.VerifyToken(t.Context(), wrongAudTok, now); !errors.Is(err, auth.ErrUnauthorized) {
 		t.Fatalf("expected wrong aud rejected, got %v", err)
+	}
+}
+
+func TestSQLiteStoreReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shoal.db")
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := auth.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "reload", Roles: []string{auth.RoleViewer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db2, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	st2, err := auth.NewSQLiteStore(db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st2.AuthenticateKey(created.Token, time.Now().UTC()); err != nil {
+		t.Fatalf("reload authenticate: %v", err)
 	}
 }

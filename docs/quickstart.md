@@ -57,7 +57,7 @@ go run ./cmd/shoal discover probe \
   -bmc-user root \
   -bmc-pass "your-bmc-password"
 ```
-This queries the BMC's Redfish `ComputerSystem`, stashes credentials in the local secrets store (never written to device records or logs), and saves the device in your local directory store (`$SHOAL_DATA_DIR/devices/devices.json`).
+This queries the BMC's Redfish `ComputerSystem`, stashes credentials in the local secrets store (never written to device records or logs), and saves the device in `$SHOAL_DATA_DIR/shoal.db`.
 
 > For self-signed BMC certificates in a lab, set `SHOAL_REDFISH_TLS_MODE=insecure` (or `custom_ca` with `SHOAL_REDFISH_CA_FILE`).
 

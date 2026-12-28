@@ -3,18 +3,19 @@
 package attest
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 var (
@@ -24,34 +25,28 @@ var (
 )
 
 type Store struct {
-	policiesDir string
-	receiptsDir string
-	mu          sync.RWMutex
-	policies    map[string]Policy
-	receipts    map[string]Receipt
+	db       *sqlite.DB
+	mu       sync.RWMutex
+	policies map[string]Policy
+	receipts map[string]Receipt
 }
 
-func NewStore(policiesDir, receiptsDir string) (*Store, error) {
-	policiesDir = strings.TrimSpace(policiesDir)
-	receiptsDir = strings.TrimSpace(receiptsDir)
-	if policiesDir != "" {
-		if err := os.MkdirAll(policiesDir, 0o750); err != nil {
-			return nil, fmt.Errorf("attest store: mkdir policies %s: %w", policiesDir, err)
-		}
+func NewStore() *Store {
+	return &Store{
+		policies: make(map[string]Policy),
+		receipts: make(map[string]Receipt),
 	}
-	if receiptsDir != "" {
-		if err := os.MkdirAll(receiptsDir, 0o750); err != nil {
-			return nil, fmt.Errorf("attest store: mkdir receipts %s: %w", receiptsDir, err)
-		}
+}
+
+func NewSQLiteStore(db *sqlite.DB) (*Store, error) {
+	if db == nil || db.Writer() == nil || db.Reader() == nil {
+		return nil, fmt.Errorf("attest store: sqlite database is required")
 	}
-	st := &Store{
-		policiesDir: policiesDir,
-		receiptsDir: receiptsDir,
-		policies:    make(map[string]Policy),
-		receipts:    make(map[string]Receipt),
+	st := NewStore()
+	st.db = db
+	if err := st.loadSQLite(context.Background()); err != nil {
+		return nil, err
 	}
-	st.loadPolicies()
-	st.loadReceipts()
 	return st, nil
 }
 
@@ -76,16 +71,14 @@ func (s *Store) GetPolicy(id string) (Policy, error) {
 	return p, nil
 }
 
-func (s *Store) PutPolicy(p Policy) (Policy, error) {
+func (s *Store) PutPolicy(ctx context.Context, p Policy) (Policy, error) {
 	p.ID = strings.TrimSpace(p.ID)
 	if !policyIDRe.MatchString(p.ID) {
 		return Policy{}, fmt.Errorf("%w: policy id %q must match %s", ErrValidation, p.ID, policyIDRe.String())
 	}
 	p.UpdatedAt = time.Now().UTC()
-	if s.policiesDir != "" {
-		if err := writeAtomicJSON(filepath.Join(s.policiesDir, p.ID+".json"), p); err != nil {
-			return Policy{}, err
-		}
+	if err := s.persistPolicy(ctx, p); err != nil {
+		return Policy{}, err
 	}
 	s.mu.Lock()
 	s.policies[p.ID] = p
@@ -93,28 +86,26 @@ func (s *Store) PutPolicy(p Policy) (Policy, error) {
 	return p, nil
 }
 
-func (s *Store) DeletePolicy(id string) error {
+func (s *Store) DeletePolicy(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	if !policyIDRe.MatchString(id) {
 		return fmt.Errorf("%w: policy %q", ErrNotFound, id)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.policies[id]
-	if !ok {
+	if _, ok := s.policies[id]; !ok {
 		return fmt.Errorf("%w: policy %q", ErrNotFound, id)
 	}
-	if s.policiesDir != "" {
-		if root, err := os.OpenRoot(s.policiesDir); err == nil {
-			_ = root.Remove(p.ID + ".json")
-			_ = root.Close()
+	if s.db != nil {
+		if _, err := s.db.Writer().ExecContext(ctx, `DELETE FROM attest_policies WHERE id = ?`, id); err != nil {
+			return err
 		}
 	}
 	delete(s.policies, id)
 	return nil
 }
 
-func (s *Store) SaveReceipt(r Receipt) (Receipt, error) {
+func (s *Store) SaveReceipt(ctx context.Context, r Receipt) (Receipt, error) {
 	if strings.TrimSpace(r.ReceiptID) == "" {
 		var buf [8]byte
 		_, _ = rand.Read(buf[:])
@@ -123,10 +114,8 @@ func (s *Store) SaveReceipt(r Receipt) (Receipt, error) {
 	if r.IssuedAt.IsZero() {
 		r.IssuedAt = time.Now().UTC()
 	}
-	if s.receiptsDir != "" {
-		if err := writeAtomicJSON(filepath.Join(s.receiptsDir, r.ReceiptID+".json"), r); err != nil {
-			return Receipt{}, err
-		}
+	if err := s.persistReceipt(ctx, r); err != nil {
+		return Receipt{}, err
 	}
 	s.mu.Lock()
 	s.receipts[r.ReceiptID] = r
@@ -161,81 +150,79 @@ func (s *Store) GetReceipt(id string) (Receipt, error) {
 	return r, nil
 }
 
-func (s *Store) loadPolicies() {
-	if s.policiesDir == "" {
-		return
+func (s *Store) persistPolicy(ctx context.Context, p Policy) error {
+	if s.db == nil {
+		return nil
 	}
-	ents, err := os.ReadDir(s.policiesDir)
+	raw, err := json.Marshal(p)
 	if err != nil {
-		return
+		return err
 	}
-	for _, ent := range ents {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(s.policiesDir, ent.Name()))
-		if err != nil {
-			continue
+	_, err = s.db.Writer().ExecContext(ctx, `
+		INSERT INTO attest_policies (id, updated_at, data_json) VALUES (?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, data_json = excluded.data_json
+	`, p.ID, p.UpdatedAt.UTC().Format(time.RFC3339Nano), string(raw))
+	return err
+}
+
+func (s *Store) persistReceipt(ctx context.Context, r Receipt) error {
+	if s.db == nil {
+		return nil
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Writer().ExecContext(ctx, `
+		INSERT INTO attest_receipts (receipt_id, device_id, job_id, issued_at, data_json) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(receipt_id) DO UPDATE SET device_id = excluded.device_id, job_id = excluded.job_id, issued_at = excluded.issued_at, data_json = excluded.data_json
+	`, r.ReceiptID, nullIfEmpty(r.DeviceID), nullIfEmpty(r.JobID), r.IssuedAt.UTC().Format(time.RFC3339Nano), string(raw))
+	return err
+}
+
+func (s *Store) loadSQLite(ctx context.Context) error {
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM attest_policies`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			_ = rows.Close()
+			return err
 		}
 		var p Policy
-		if json.Unmarshal(raw, &p) == nil && p.ID != "" {
+		if json.Unmarshal([]byte(raw), &p) == nil && p.ID != "" {
 			s.policies[p.ID] = p
 		}
 	}
-}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
 
-func (s *Store) loadReceipts() {
-	if s.receiptsDir == "" {
-		return
-	}
-	ents, err := os.ReadDir(s.receiptsDir)
+	rows, err = s.db.Reader().QueryContext(ctx, `SELECT data_json FROM attest_receipts`)
 	if err != nil {
-		return
+		return err
 	}
-	for _, ent := range ents {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(s.receiptsDir, ent.Name()))
-		if err != nil {
-			continue
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return err
 		}
 		var r Receipt
-		if json.Unmarshal(raw, &r) == nil && r.ReceiptID != "" {
+		if json.Unmarshal([]byte(raw), &r) == nil && r.ReceiptID != "" {
 			s.receipts[r.ReceiptID] = r
 		}
 	}
+	return rows.Err()
 }
 
-func writeAtomicJSON(dst string, v any) error {
-	raw, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
 	}
-	raw = append(raw, '\n')
-	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, ".attest-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return s
 }

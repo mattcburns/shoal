@@ -285,12 +285,22 @@
             echo "error: blobs/ directory unexpectedly created on switch flash" >&2
             exit 1
           fi
+          if [[ -e "${DATA_DIR}/telemetry.db" || -e "${DATA_DIR}/telemetry.db-wal" ]]; then
+            echo "error: telemetry.db unexpectedly written to switch flash" >&2
+            exit 1
+          fi
+          test -f "${DATA_DIR}/shoal.db"
+          BACKUP_DIR="${DATA_DIR}/backups/switch-lab"
+          rm -rf "$BACKUP_DIR"
+          "$SHOAL_BIN" db backup -api "$API" -out "$BACKUP_DIR" | jq -e '.shoal_path != ""' >/dev/null
+          test -f "${BACKUP_DIR}/shoal.db"
+          rm -rf "${DATA_DIR}/backups"
           USED_BYTES="$(du -sb "$DATA_DIR" | awk '{print $1}')"
           if (( USED_BYTES > 1048576 )); then
             echo "error: switch flash usage ${USED_BYTES} exceeds 1 MiB" >&2
             exit 1
           fi
-          echo "live switch KVM pass-through boot PASSED (flash_used_bytes=${USED_BYTES}, 0 blobs cached)"
+          echo "live switch KVM pass-through boot PASSED (flash_used_bytes=${USED_BYTES}, 0 blobs cached, no telemetry.db on flash)"
       register: kvm_pt_boot
       changed_when: false
 

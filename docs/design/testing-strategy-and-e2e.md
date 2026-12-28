@@ -43,7 +43,7 @@
   3. **Destructive Flow via MCP (`POST /mcp` & `shoal mcp`):** `job_start`, `guest_boot_live`, `put_file`/`get_file`, 16 MiB `.raw.gz` `stream_image` to `/dev/vda`, `verify` `inband` (`gpt_or_mbr` + `file_sha256`), `deprovision-wipe`, `verify` `bmc_hygiene`, and `job_complete`.
   4. **Crash / Orphan Recovery & Graceful Drain:** Mount VirtualMedia, `SIGKILL` `shoal serve`, restart, verify `ReconcileOrphans` ejects VirtualMedia and frees the lease; also verify `/v1/admin/drain` + `/readyz` `503`.
   5. **External IPMI 2.0 RMCP+ Interop:** Exercise `internal/common/redfish/internal/ipmi/` against OpenStack `virtualbmc` (`vbmc`) for real RAKP 1–4 auth and chassis power status.
-- **Failure Artifacts:** Always upload `shoal serve` logs, `<job>.sol.raw`, `events/seg-*.jsonl`, and `GET /v1/agent/jobs/{id}/trace` on failure.
+- **Failure Artifacts:** Always upload `shoal serve` logs, `<job>.sol.raw`, `shoal.db`, and `GET /v1/agent/jobs/{id}/trace` on failure.
 
 ---
 

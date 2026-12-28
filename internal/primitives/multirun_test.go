@@ -72,10 +72,7 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 		t.Fatal(err)
 	}
 
-	evStore, err := eventlog.NewFileStore(eventlog.FileOptions{Dir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	evStore := eventlog.NewMemoryStore(128)
 	defer evStore.Close()
 
 	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir(), ISODir: isoDir})

@@ -28,8 +28,8 @@ func TestSwitchProfileDefaultsAndOverrides(t *testing.T) {
 	if cfg.StorageProfile != "switch" {
 		t.Fatalf("StorageProfile=%q, want switch", cfg.StorageProfile)
 	}
-	if cfg.TelemetryStore != "memory" {
-		t.Fatalf("TelemetryStore=%q, want memory", cfg.TelemetryStore)
+	if cfg.TelemetryStore != "sqlite" {
+		t.Fatalf("TelemetryStore=%q, want sqlite", cfg.TelemetryStore)
 	}
 	if cfg.MaxConcurrentPolls != 8 {
 		t.Fatalf("MaxConcurrentPolls=%d, want 8", cfg.MaxConcurrentPolls)
@@ -41,7 +41,7 @@ func TestSwitchProfileDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("PassthroughBufferMB=%d, want 4", cfg.PassthroughBufferMB)
 	}
 
-	t.Setenv("SHOAL_TELEMETRY_STORE", "file")
+	t.Setenv("SHOAL_TELEMETRY_STORE", "memory")
 	t.Setenv("SHOAL_MAX_CONCURRENT_POLLS", "16")
 	t.Setenv("SHOAL_TRACE_RING_SIZE", "120")
 	t.Setenv("SHOAL_PASSTHROUGH_BUFFER_MB", "8")
@@ -49,7 +49,7 @@ func TestSwitchProfileDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load overrides: %v", err)
 	}
-	if cfg.TelemetryStore != "file" || cfg.MaxConcurrentPolls != 16 || cfg.TraceRingSize != 120 || cfg.PassthroughBufferMB != 8 {
+	if cfg.TelemetryStore != "memory" || cfg.MaxConcurrentPolls != 16 || cfg.TraceRingSize != 120 || cfg.PassthroughBufferMB != 8 {
 		t.Fatalf("unexpected overrides: telem=%s polls=%d trace=%d buf=%d", cfg.TelemetryStore, cfg.MaxConcurrentPolls, cfg.TraceRingSize, cfg.PassthroughBufferMB)
 	}
 }
@@ -67,7 +67,7 @@ func TestSwitchProfileValidationErrors(t *testing.T) {
 		},
 		{
 			name: "bad telemetry store",
-			env:  map[string]string{"SHOAL_TELEMETRY_STORE": "sqlite"},
+			env:  map[string]string{"SHOAL_TELEMETRY_STORE": "file"},
 			want: "SHOAL_TELEMETRY_STORE",
 		},
 		{

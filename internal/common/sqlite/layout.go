@@ -22,6 +22,7 @@ type Layout struct {
 	DataDir        string
 	StorageProfile string
 	EphemeralDir   string
+	BackupDir      string
 }
 
 type Paths struct {
@@ -33,6 +34,7 @@ type Paths struct {
 type Pair struct {
 	Shoal     *DB
 	Telemetry *DB
+	BackupDir string
 }
 
 func ResolvePaths(layout Layout) (Paths, error) {
@@ -95,7 +97,17 @@ func OpenLayout(ctx context.Context, layout Layout) (*Pair, error) {
 		_ = shoal.Close()
 		return nil, err
 	}
-	return &Pair{Shoal: shoal, Telemetry: telem}, nil
+	backupDir := strings.TrimSpace(layout.BackupDir)
+	if backupDir == "" {
+		backupDir = filepath.Join(filepath.Dir(paths.ShoalPath), "backups")
+	}
+	absBackup, err := filepath.Abs(backupDir)
+	if err != nil {
+		_ = telem.Close()
+		_ = shoal.Close()
+		return nil, fmt.Errorf("sqlite: resolve backup dir: %w", err)
+	}
+	return &Pair{Shoal: shoal, Telemetry: telem, BackupDir: absBackup}, nil
 }
 
 func (p *Pair) Close() error {

@@ -182,11 +182,3 @@ func matchesScope(ev Event, jobID, deviceID string) bool {
 	}
 	return true
 }
-
-func isCriticalSyncEvent(ev Event) bool {
-	switch ev.Source {
-	case "lease", "verify":
-		return true
-	}
-	return strings.HasPrefix(ev.Type, "job.") || ev.Severity == SeverityCritical
-}

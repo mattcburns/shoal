@@ -88,7 +88,7 @@ func (s *Server) handleAuthKeyCreate(w http.ResponseWriter, r *http.Request) {
 	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
 		in.CreatedBy = p.ID
 	}
-	res, err := st.CreateKey(in)
+	res, err := st.CreateKey(r.Context(), in)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -119,7 +119,7 @@ func (s *Server) handleAuthKeyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	v, err := st.UpdateKey(r.PathValue("id"), in)
+	v, err := st.UpdateKey(r.Context(), r.PathValue("id"), in)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -132,7 +132,7 @@ func (s *Server) handleAuthKeyRevoke(w http.ResponseWriter, r *http.Request) {
 	if st == nil {
 		return
 	}
-	v, err := st.RevokeKey(r.PathValue("id"))
+	v, err := st.RevokeKey(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -146,7 +146,7 @@ func (s *Server) handleAuthKeyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := st.DeleteKey(id); err != nil {
+	if err := st.DeleteKey(r.Context(), id); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -171,7 +171,7 @@ func (s *Server) handleAuthRoleCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	saved, err := st.PutRole(role)
+	saved, err := st.PutRole(r.Context(), role)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -209,7 +209,7 @@ func (s *Server) handleAuthRolePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "role id in body does not match URL path id", "code": "validation_error"})
 		return
 	}
-	saved, err := st.PutRole(role)
+	saved, err := st.PutRole(r.Context(), role)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -223,7 +223,7 @@ func (s *Server) handleAuthRoleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := st.DeleteRole(id); err != nil {
+	if err := st.DeleteRole(r.Context(), id); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -248,7 +248,7 @@ func (s *Server) handleAuthOIDCCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	saved, err := st.PutOIDCMapping(m)
+	saved, err := st.PutOIDCMapping(r.Context(), m)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -286,7 +286,7 @@ func (s *Server) handleAuthOIDCPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mapping id in body does not match URL path id", "code": "validation_error"})
 		return
 	}
-	saved, err := st.PutOIDCMapping(m)
+	saved, err := st.PutOIDCMapping(r.Context(), m)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -300,7 +300,7 @@ func (s *Server) handleAuthOIDCDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := st.DeleteOIDCMapping(id); err != nil {
+	if err := st.DeleteOIDCMapping(r.Context(), id); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
