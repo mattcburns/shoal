@@ -35,6 +35,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/security"
 	"github.com/mattcburns/shoal/internal/common/seediso"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
@@ -96,6 +97,9 @@ type KernelOptions struct {
 	AttestVerifier        *attest.Verifier
 	SanitizeStore         *sanitize.Store
 	AuditStore            audit.Store
+	HotTerminalJobs       int
+	MaxConcurrentJobs     int
+	MaxConcurrentBoots    int
 }
 
 type OverlaySpec struct {
@@ -173,18 +177,24 @@ type Kernel struct {
 	sanitizeStore            *sanitize.Store
 	auditStore               audit.Store
 
-	mu              sync.Mutex
-	draining        bool
-	jobs            map[string]*AgentJob
-	mountTrackers   map[string]*mountTracker
-	deviceLeases    map[string]string
-	solSessions     map[string]*jobSOLSession
-	guestTokens     map[string]*guestBootstrapToken
-	httpSessions    map[string]*jobHTTPSession
-	httpSessionByID map[string]*jobHTTPSession
-	ipxeBindings    map[string]*ipxeBootBinding
-	httpsWaiters    map[string]chan struct{}
-	verifiers       map[string]VerifierProvider
+	mu                 sync.Mutex
+	draining           bool
+	hotTerminalJobs    int
+	maxConcurrentJobs  int
+	maxConcurrentBoots int
+	backgroundScripts  int
+	hotSeq             uint64
+	hotAccess          map[string]uint64
+	jobs               map[string]*AgentJob
+	mountTrackers      map[string]*mountTracker
+	deviceLeases       map[string]string
+	solSessions        map[string]*jobSOLSession
+	guestTokens        map[string]*guestBootstrapToken
+	httpSessions       map[string]*jobHTTPSession
+	httpSessionByID    map[string]*jobHTTPSession
+	ipxeBindings       map[string]*ipxeBootBinding
+	httpsWaiters       map[string]chan struct{}
+	verifiers          map[string]VerifierProvider
 }
 
 func NewKernel(opts KernelOptions) (*Kernel, error) {
@@ -301,6 +311,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		attestVerifier:           attVer,
 		sanitizeStore:            sanStore,
 		auditStore:               opts.AuditStore,
+		hotTerminalJobs:          opts.HotTerminalJobs,
+		maxConcurrentJobs:        opts.MaxConcurrentJobs,
+		maxConcurrentBoots:       opts.MaxConcurrentBoots,
+		hotAccess:                make(map[string]uint64),
 		jobs:                     make(map[string]*AgentJob),
 		mountTrackers:            make(map[string]*mountTracker),
 		deviceLeases:             make(map[string]string),
@@ -311,6 +325,9 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		ipxeBindings:             make(map[string]*ipxeBootBinding),
 		httpsWaiters:             make(map[string]chan struct{}),
 		verifiers:                make(map[string]VerifierProvider),
+	}
+	if k.hotTerminalJobs <= 0 {
+		k.hotTerminalJobs = defaultHotTerminalJobs
 	}
 	if k.jobStore != nil {
 		k.loadJobs()
@@ -399,7 +416,21 @@ func (k *Kernel) IsDraining() bool {
 func (k *Kernel) ActiveJobCount() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return len(k.deviceLeases)
+	return len(k.deviceLeases) + k.backgroundScripts
+}
+
+func (k *Kernel) BeginBackground() {
+	k.mu.Lock()
+	k.backgroundScripts++
+	k.mu.Unlock()
+}
+
+func (k *Kernel) EndBackground() {
+	k.mu.Lock()
+	if k.backgroundScripts > 0 {
+		k.backgroundScripts--
+	}
+	k.mu.Unlock()
 }
 
 func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
@@ -558,7 +589,7 @@ func (k *Kernel) loadJobs() {
 	if k.jobStore == nil {
 		return
 	}
-	jobs, err := k.jobStore.ListJobs()
+	jobs, err := k.jobStore.ListHotJobs(k.hotTerminalJobs)
 	if err != nil {
 		return
 	}
@@ -568,6 +599,7 @@ func (k *Kernel) loadJobs() {
 		}
 		cp := j
 		k.jobs[cp.ID] = &cp
+		k.touchHotLocked(cp.ID)
 		if isLeaseHoldingState(cp.State) && cp.DeviceID != "" {
 			k.deviceLeases[cp.DeviceID] = cp.ID
 			k.events.PinJob(cp.ID)
@@ -605,16 +637,11 @@ func (k *Kernel) AuthorizeJob(ctx context.Context, jobID string) error {
 	if !ok {
 		return nil
 	}
-	k.mu.Lock()
-	j, exists := k.jobs[strings.TrimSpace(jobID)]
-	devID := ""
-	if exists {
-		devID = j.DeviceID
+	j, lookupErr := k.lookupJob(jobID)
+	if lookupErr != nil {
+		return lookupErr
 	}
-	k.mu.Unlock()
-	if !exists {
-		return nil
-	}
+	devID := j.DeviceID
 	if p.MatchesDevice(k.deviceLabels(ctx, devID)) {
 		return nil
 	}
@@ -724,25 +751,25 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	}
 
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
-	k.mu.Lock()
 	if idemKey != "" {
-		for _, existing := range k.jobs {
-			if existing.IdempotencyKey == idemKey && existing.DeviceID == devID {
-				snap := cloneJob(existing)
-				k.mu.Unlock()
-				matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
-				return StartJobResult{
-					Job:                  snap,
-					MatchedGuidance:      matched,
-					MatchedVendorProfile: snap.MatchedVendorProfile,
-					LatestSeq:            k.events.LatestSeq(),
-				}, nil
-			}
+		if snap, ok := k.findIdempotentJob(devID, idemKey); ok {
+			matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
+			return StartJobResult{
+				Job:                  snap,
+				MatchedGuidance:      matched,
+				MatchedVendorProfile: snap.MatchedVendorProfile,
+				LatestSeq:            k.events.LatestSeq(),
+			}, nil
 		}
 	}
+	k.mu.Lock()
 	if k.draining {
 		k.mu.Unlock()
 		return StartJobResult{}, fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
+	}
+	if k.maxConcurrentJobs > 0 && len(k.deviceLeases) >= k.maxConcurrentJobs {
+		k.mu.Unlock()
+		return StartJobResult{}, fmt.Errorf("%w: concurrent job limit %d reached", ErrAdmissionLimited, k.maxConcurrentJobs)
 	}
 	if activeID, busy := k.deviceLeases[devID]; busy {
 		k.mu.Unlock()
@@ -776,6 +803,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		UpdatedAt:               now,
 	}
 	k.jobs[jobID] = j
+	k.touchHotLocked(jobID)
 	k.deviceLeases[devID] = jobID
 	k.events.PinJob(jobID)
 	k.mu.Unlock()
@@ -838,34 +866,66 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 }
 
 func (k *Kernel) GetJob(jobID string) (AgentJob, error) {
+	j, err := k.lookupJob(jobID)
+	if err != nil {
+		return AgentJob{}, err
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	j, ok := k.jobs[strings.TrimSpace(jobID)]
-	if !ok {
-		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
+	if live, ok := k.jobs[j.ID]; ok {
+		live.LatestSeq = k.events.LatestSeq()
+		k.foldMountStatsLocked(live)
+		snap := cloneJob(live)
+		snap.ActiveTransports = k.activeGuestTransportsLocked(live.ID)
+		return snap, nil
 	}
 	j.LatestSeq = k.events.LatestSeq()
-	k.foldMountStatsLocked(j)
-	snap := cloneJob(j)
-	snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
-	return snap, nil
+	return j, nil
 }
 
 func (k *Kernel) ListJobs(deviceID string) []AgentJob {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	out := make([]AgentJob, 0, len(k.jobs))
-	for _, j := range k.jobs {
-		if deviceID != "" && j.DeviceID != deviceID {
-			continue
+	page, err := k.ListJobsPage(JobListQuery{DeviceID: deviceID, Limit: sqlite.MaxPageLimit})
+	if err != nil {
+		return nil
+	}
+	out := page.Jobs
+	for page.NextCursor != "" {
+		page, err = k.ListJobsPage(JobListQuery{DeviceID: deviceID, Limit: sqlite.MaxPageLimit, Cursor: page.NextCursor})
+		if err != nil {
+			break
 		}
+		out = append(out, page.Jobs...)
+	}
+	return out
+}
+
+func (k *Kernel) ListJobsPage(q JobListQuery) (JobPage, error) {
+	if k.jobStore != nil {
+		page, err := k.jobStore.ListJobsPage(q)
+		if err != nil {
+			return JobPage{}, err
+		}
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		for i := range page.Jobs {
+			if live, ok := k.jobs[page.Jobs[i].ID]; ok {
+				k.foldMountStatsLocked(live)
+				page.Jobs[i] = cloneJob(live)
+				page.Jobs[i].ActiveTransports = k.activeGuestTransportsLocked(live.ID)
+			}
+		}
+		return page, nil
+	}
+	k.mu.Lock()
+	all := make([]AgentJob, 0, len(k.jobs))
+	for _, j := range k.jobs {
 		k.foldMountStatsLocked(j)
 		snap := cloneJob(j)
 		snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
-		out = append(out, snap)
+		all = append(all, snap)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
-	return out
+	k.mu.Unlock()
+	return pageJobs(all, q)
 }
 
 func (k *Kernel) ListLeaseHoldingJobs() []AgentJob {
@@ -2356,6 +2416,9 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	}
 	sp := k.startSpan(jobID, "job.cancel", "SERVER", map[string]string{"shoal.reason": reason})
 	defer func() { sp.End(retErr) }()
+	if _, err := k.lookupJob(jobID); err != nil {
+		return AgentJob{}, err
+	}
 	k.mu.Lock()
 	j, ok := k.jobs[strings.TrimSpace(jobID)]
 	if !ok {
@@ -2644,10 +2707,14 @@ func (k *Kernel) getActiveOrPausedJob(jobID string) (AgentJob, error) {
 
 func (k *Kernel) persistJobLocked(j *AgentJob) error {
 	k.foldMountStatsLocked(j)
-	if k.jobStore == nil {
-		return nil
+	k.touchHotLocked(j.ID)
+	if k.jobStore != nil {
+		if err := k.jobStore.SaveJob(cloneJob(j)); err != nil {
+			return err
+		}
 	}
-	return k.jobStore.SaveJob(cloneJob(j))
+	k.evictColdLocked()
+	return nil
 }
 
 func (k *Kernel) buildISOURL(relPath string) string {

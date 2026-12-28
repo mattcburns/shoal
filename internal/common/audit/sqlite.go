@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,9 +58,17 @@ func (s *SQLiteStore) Append(ctx context.Context, rec Record) (Record, error) {
 }
 
 func (s *SQLiteStore) Query(ctx context.Context, f QueryFilter) ([]Record, error) {
+	page, err := s.QueryPage(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	return page.Records, nil
+}
+
+func (s *SQLiteStore) QueryPage(ctx context.Context, f QueryFilter) (QueryPage, error) {
 	limit := clampLimit(f.Limit)
-	q := `SELECT data_json FROM audit_log WHERE 1=1`
-	args := make([]any, 0, 8)
+	q := `SELECT ts, id, data_json FROM audit_log WHERE 1=1`
+	args := make([]any, 0, 12)
 	if f.Principal != "" {
 		q += ` AND principal_id = ?`
 		args = append(args, f.Principal)
@@ -72,6 +81,14 @@ func (s *SQLiteStore) Query(ctx context.Context, f QueryFilter) ([]Record, error
 		q += ` AND action LIKE ?`
 		args = append(args, "%"+f.Action+"%")
 	}
+	if f.JobID != "" {
+		q += ` AND json_extract(data_json, '$.job_id') = ?`
+		args = append(args, f.JobID)
+	}
+	if f.Decision != "" {
+		q += ` AND json_extract(data_json, '$.decision') = ?`
+		args = append(args, f.Decision)
+	}
 	if !f.Since.IsZero() {
 		q += ` AND ts >= ?`
 		args = append(args, f.Since.UTC().Format(time.RFC3339Nano))
@@ -80,30 +97,58 @@ func (s *SQLiteStore) Query(ctx context.Context, f QueryFilter) ([]Record, error
 		q += ` AND ts <= ?`
 		args = append(args, f.Until.UTC().Format(time.RFC3339Nano))
 	}
-	q += ` ORDER BY ts DESC, id DESC`
+	if strings.TrimSpace(f.Cursor) != "" {
+		cur, err := sqlite.DecodeCursor(f.Cursor)
+		if err != nil {
+			return QueryPage{}, fmt.Errorf("audit: invalid cursor: %w", err)
+		}
+		if len(cur.Keys) != 2 {
+			return QueryPage{}, fmt.Errorf("audit: invalid cursor")
+		}
+		pred, err := sqlite.KeysetPredicate([]string{"ts", "id"}, true)
+		if err != nil {
+			return QueryPage{}, err
+		}
+		q += ` AND ` + pred
+		args = append(args, sqlite.KeysetArgs(cur.Keys)...)
+	}
+	q += ` ORDER BY ts DESC, id DESC LIMIT ?`
+	args = append(args, limit+1)
 	rows, err := s.db.Reader().QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("audit: query: %w", err)
+		return QueryPage{}, fmt.Errorf("audit: query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []Record
+	out := make([]Record, 0, limit+1)
+	keys := make([][2]string, 0, limit+1)
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+		var ts, id, raw string
+		if err := rows.Scan(&ts, &id, &raw); err != nil {
+			return QueryPage{}, err
 		}
 		var rec Record
 		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
-			return nil, fmt.Errorf("audit: decode: %w", err)
+			return QueryPage{}, fmt.Errorf("audit: decode: %w", err)
 		}
-		if matchesFilter(rec, f) {
-			out = append(out, rec)
-			if len(out) >= limit {
-				break
-			}
-		}
+		out = append(out, rec)
+		keys = append(keys, [2]string{ts, id})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return QueryPage{}, err
+	}
+	page := QueryPage{Records: out}
+	if len(out) > limit {
+		page.Records = out[:limit]
+		next, err := sqlite.NextCursor(true, keys[limit-1][0], keys[limit-1][1])
+		if err != nil {
+			return QueryPage{}, err
+		}
+		page.NextCursor = next
+	}
+	if page.Records == nil {
+		page.Records = []Record{}
+	}
+	return page, nil
 }
 
 func (s *SQLiteStore) PruneOlderThan(ctx context.Context, cutoff time.Time) (int, error) {

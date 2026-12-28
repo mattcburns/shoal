@@ -12,14 +12,15 @@ import (
 )
 
 var (
-	ErrValidation    = errors.New("validation_error")
-	ErrPolicyBlocked = errors.New("policy_blocked")
-	ErrLeaseConflict = errors.New("lease_conflict")
-	ErrNotFound      = errors.New("not_found")
-	ErrTimeout       = errors.New("timeout")
-	ErrHardware      = errors.New("hardware_error")
-	ErrDraining      = errors.New("draining")
-	ErrUnauthorized  = errors.New("unauthorized")
+	ErrValidation       = errors.New("validation_error")
+	ErrPolicyBlocked    = errors.New("policy_blocked")
+	ErrLeaseConflict    = errors.New("lease_conflict")
+	ErrNotFound         = errors.New("not_found")
+	ErrTimeout          = errors.New("timeout")
+	ErrHardware         = errors.New("hardware_error")
+	ErrDraining         = errors.New("draining")
+	ErrUnauthorized     = errors.New("unauthorized")
+	ErrAdmissionLimited = errors.New("admission_limited")
 )
 
 type ControlTransport string

@@ -222,17 +222,21 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 23 {
-		t.Fatalf("expected 23 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 25 {
+		t.Fatalf("expected 25 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 
 func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 	env := newMCPTestEnv(t, "tok", false)
 
-	txt, isErr := callMCPToolReq(t, env, "tok", "device_list", nil)
+	txt, isErr := callMCPToolReq(t, env, "tok", "device_list", map[string]any{"limit": 1})
 	if isErr || !strings.Contains(txt, env.devID) || strings.Contains(txt, "mcp-secret-cred-ref") {
 		t.Fatalf("device_list unexpected isErr=%t txt=%s", isErr, txt)
+	}
+	txt, isErr = callMCPToolReq(t, env, "tok", "job_list", map[string]any{"limit": 1})
+	if isErr || !strings.Contains(txt, `"jobs"`) {
+		t.Fatalf("job_list unexpected isErr=%t txt=%s", isErr, txt)
 	}
 
 	txt, isErr = callMCPToolReq(t, env, "tok", "device_set_state", map[string]any{

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -180,6 +181,8 @@ func cmdAttestReceipt(args []string) int {
 		apiURL, token := addAPIFlags(fs)
 		deviceID := fs.String("device", "", "filter by device ID")
 		jobID := fs.String("job", "", "filter by job ID")
+		limit := fs.Int("limit", 0, "page size")
+		cursor := fs.String("cursor", "", "opaque pagination cursor")
 		asJSON := fs.Bool("json", false, "emit raw JSON")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -190,6 +193,12 @@ func cmdAttestReceipt(args []string) int {
 		}
 		if *jobID != "" {
 			q.Set("job_id", *jobID)
+		}
+		if *limit > 0 {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		if strings.TrimSpace(*cursor) != "" {
+			q.Set("cursor", strings.TrimSpace(*cursor))
 		}
 		p := "/v1/attest/receipts"
 		if enc := q.Encode(); enc != "" {
@@ -304,6 +313,8 @@ func cmdSanitizeCert(args []string) int {
 		apiURL, token := addAPIFlags(fs)
 		deviceID := fs.String("device", "", "filter by device ID")
 		jobID := fs.String("job", "", "filter by job ID")
+		limit := fs.Int("limit", 0, "page size")
+		cursor := fs.String("cursor", "", "opaque pagination cursor")
 		asJSON := fs.Bool("json", false, "emit raw JSON")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -314,6 +325,12 @@ func cmdSanitizeCert(args []string) int {
 		}
 		if *jobID != "" {
 			q.Set("job_id", *jobID)
+		}
+		if *limit > 0 {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		if strings.TrimSpace(*cursor) != "" {
+			q.Set("cursor", strings.TrimSpace(*cursor))
 		}
 		p := "/v1/sanitization/certificates"
 		if enc := q.Encode(); enc != "" {

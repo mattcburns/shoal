@@ -102,10 +102,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "job.list",
 			Group:      "job",
-			CLI:        "shoal job list [-device <id>] [-json]",
+			CLI:        "shoal job list [-device <id>] [-limit <n>] [-cursor <token>] [-json]",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/agent/jobs",
-			Summary:    "List active and historical agent jobs, optionally filtered by device ID.",
+			Summary:    "List active and historical agent jobs with keyset cursor pagination, optionally filtered by device ID.",
 		},
 		{
 			Name:       "job.trace",
@@ -537,10 +537,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:         "script.run",
 			Group:        "script",
-			CLI:          "shoal script run -id <id> -device <id> [-param k=v...] [-on-error pause|cleanup_and_fail] [-dry-run] [-json]",
+			CLI:          "shoal script run -id <id> -device <id> [-param k=v...] [-on-error pause|cleanup_and_fail] [-dry-run] [-async] [-json]",
 			HTTPMethod:   "POST",
 			HTTPPath:     "/v1/agent/scripts/{id}/run",
-			Summary:      "Execute a validated operator script on the Primitives Kernel with PlanLedger checkpoints and parameter interpolation.",
+			Summary:      "Execute a validated operator script on the Primitives Kernel with PlanLedger checkpoints and parameter interpolation. Pass async=true to return 202 Accepted with job_id while the script continues in the background.",
 			Capabilities: []string{"depends on script.capabilities (allow_disruptive / allow_destructive / allow_credential_mutation)"},
 		},
 		{
@@ -602,10 +602,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "device.list",
 			Group:      "device",
-			CLI:        "shoal device list [-json]",
+			CLI:        "shoal device list [-label k=v] [-limit <n>] [-cursor <token>] [-json]",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/devices",
-			Summary:    "List known bare-metal devices and their resting lifecycle and maintenance states.",
+			Summary:    "List known bare-metal devices with keyset cursor pagination, optional label filters, and resting lifecycle and maintenance states.",
 		},
 		{
 			Name:       "device.get",
@@ -690,10 +690,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "observe.jobs",
 			Group:      "observe",
-			CLI:        "GET /v1/devices/{id}/jobs",
+			CLI:        "GET /v1/devices/{id}/jobs?limit=&cursor=&state=",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/devices/{id}/jobs",
-			Summary:    "List Primitives Kernel job history for a device.",
+			Summary:    "List Primitives Kernel job history for a device with keyset cursor pagination.",
 		},
 		{
 			Name:       "observe.sensors",
@@ -978,10 +978,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "audit.query",
 			Group:      "audit",
-			CLI:        "shoal audit query [-principal <p>] [-device <d>] [-job <j>] [-action <a>] [-decision allow|deny] [-since <ts>] [-until <ts>] [-limit <n>] [-json]",
+			CLI:        "shoal audit query [-principal <p>] [-device <d>] [-job <j>] [-action <a>] [-decision allow|deny] [-since <ts>] [-until <ts>] [-limit <n>] [-cursor <token>] [-json]",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/audit",
-			Summary:    "Query the dedicated append-only security audit log.",
+			Summary:    "Query the dedicated append-only security audit log with keyset cursor pagination.",
 		},
 		{
 			Name:       "guest.ready",
@@ -1115,10 +1115,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "attest.receipt.list",
 			Group:      "attest",
-			CLI:        "shoal attest receipt list [-device <id>] [-job <id>] [-json]",
+			CLI:        "shoal attest receipt list [-device <id>] [-job <id>] [-limit <n>] [-cursor <token>] [-json]",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/attest/receipts",
-			Summary:    "List persisted TPM 2.0 and Confidential Computing attestation receipts.",
+			Summary:    "List persisted TPM 2.0 and Confidential Computing attestation receipts with keyset cursor pagination.",
 		},
 		{
 			Name:       "attest.receipt.get",
@@ -1167,10 +1167,10 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "sanitize.cert.list",
 			Group:      "sanitize",
-			CLI:        "shoal sanitize cert list [-device <id>] [-job <id>] [-json]",
+			CLI:        "shoal sanitize cert list [-device <id>] [-job <id>] [-limit <n>] [-cursor <token>] [-json]",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/sanitization/certificates",
-			Summary:    "List durable NIST SP 800-88 Certificates of Sanitization.",
+			Summary:    "List durable NIST SP 800-88 Certificates of Sanitization with keyset cursor pagination.",
 		},
 		{
 			Name:       "sanitize.cert.get",
@@ -1286,7 +1286,7 @@ func Catalog() []PrimitiveSpec {
 			CLI:        "shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]",
 			HTTPMethod: "POST",
 			HTTPPath:   "/mcp",
-			Summary:    "Pure-Go Streamable HTTP MCP endpoint (23 curated tools + 9 on-demand resources) with shoal mcp stdio bridge.",
+			Summary:    "Pure-Go Streamable HTTP MCP endpoint (25 curated tools + 9 on-demand resources) with shoal mcp stdio bridge.",
 			Flags: []FlagSpec{
 				{Name: "-api", Type: "string", Description: "Shoal daemon base URL (or SHOAL_API_URL)"},
 				{Name: "-token", Type: "string", Description: "API Bearer token (or SHOAL_API_TOKEN)"},

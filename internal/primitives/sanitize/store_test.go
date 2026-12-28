@@ -35,10 +35,10 @@ func TestStoreSaveListMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.List("node-1", "")) != 1 {
+	if len(st.List(t.Context(), "node-1", "")) != 1 {
 		t.Fatal("expected 1 cert")
 	}
-	got, err := st.Get(saved.CertID)
+	got, err := st.Get(t.Context(), saved.CertID)
 	if err != nil {
 		t.Fatal(err)
 	}

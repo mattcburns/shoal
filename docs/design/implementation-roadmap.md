@@ -1,6 +1,6 @@
 # Implementation Roadmap: Shoal Next-Phase Execution Plan
 
-**Status:** Phases 1–6 and S1–S2 Complete (Implemented); Scaling & SQLite Persistence (Phases S3–S4) Planned  
+**Status:** Phases 1–6 and S1–S3 Complete (Implemented); Scaling & SQLite Persistence (Phase S4) Planned  
 **Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
 **Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6 (Implemented) and Scaling & SQLite Persistence Phases S1–S4 (Planned).
 
@@ -62,7 +62,7 @@ Phase S4: Scale Benchmarks & CI/Lab Stress Verification
 | **6** | [switch-deployment.md](./switch-deployment.md) | Implemented | 3 PRs | Phase 4 |
 | **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1–2 PRs | Phase 6 |
 | **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 2 PRs | Phase S1 |
-| **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase S2 |
+| **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1–2 PRs | Phase S2 |
 | **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1 PR | Phase S3 |
 
 ---
@@ -234,7 +234,7 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-## 4. Scaling & SQLite Persistence Track (Phases S1–S2 Implemented; Phases S3–S4 Planned)
+## 4. Scaling & SQLite Persistence Track (Phases S1–S3 Implemented; Phase S4 Planned)
 
 ### Phase S1 — Runtime Hot-Path & Concurrency Fixes (Zero Added Dependencies)
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
@@ -273,12 +273,12 @@ Before marking any phase task complete or merging its PR, verify:
 ### Phase S3 — Native SQL Cursor Pagination, Hot/Cold Job Cache & Async Execution
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
 
-- [ ] Add uniform keyset cursor pagination (`?limit=&cursor=` returning `next_cursor`) directly in SQL across `GET /v1/devices`, `GET /v1/agent/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` (breaking old flat 200-item unpaginated caps cleanly) with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
-- [ ] Keep only lease-holding + bounded recent LRU terminal jobs hot in `Kernel.jobs`, loading older completed jobs on demand from SQLite `JobStore`.
-- [ ] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/agent/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `AGENTS.md`.
-- [ ] **Local Lab Scenario:** Verify SQL paginated device/job listing, hot/cold job reads, and async script execution against live KVM lab via `rebuild-shoal.yml` + `smoke-test.yml`.
-- [ ] **Exit Gate:** Unit/API/CLI/MCP tests for cursor pagination, hot/cold job loading, async script drain, and full verification suite.
+- [x] Add uniform keyset cursor pagination (`?limit=&cursor=` returning `next_cursor`) directly in SQL across `GET /v1/devices`, `GET /v1/agent/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` (breaking old flat 200-item unpaginated caps cleanly) with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
+- [x] Keep only lease-holding + bounded recent LRU terminal jobs hot in `Kernel.jobs`, loading older completed jobs on demand from SQLite `JobStore`.
+- [x] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/agent/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
+- [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `AGENTS.md`.
+- [x] **Local Lab Scenario:** Verify SQL paginated device/job listing, hot/cold job reads, and async script execution against live KVM lab via `rebuild-shoal.yml` + `smoke-test.yml`.
+- [x] **Exit Gate:** Unit/API/CLI/MCP tests for cursor pagination, hot/cold job loading, async script drain, and full verification suite.
 
 ---
 

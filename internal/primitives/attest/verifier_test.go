@@ -174,7 +174,7 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetReceipt(saved.ReceiptID); err != nil {
+	if _, err := st.GetReceipt(t.Context(), saved.ReceiptID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeletePolicy(t.Context(), pol.ID); err != nil {

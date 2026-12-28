@@ -19,6 +19,8 @@
 #   8. Phase 5 Secure Boot + `dm-verity` `shoal-live` boot, `swtpm` TPM 2.0 attestation, CC probe,
 #      offline HW trust bundle + MCP resources, and NIST SP 800-88 sanitization certificate
 #   9. Phase 6 Switch VRF Test Lab (VRF isolation, flash ENOSPC, ETag drift, and live KVM pass-through boot)
+#  10. Phase S2B SQLite serve, live db backup, and restart recovery
+#  11. Phase S3 SQL cursor pagination, hot/cold job reads, and async script execution
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
@@ -84,6 +86,96 @@
             exit 1
           fi
           echo "S2B sqlite serve, backup, and restart recovery passed (devices=${AFTER})"
+      changed_when: false
+
+    - name: "S3: Verify SQL pagination, hot/cold job reads, and async script execution"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          wait_healthz() {
+            for _ in $(seq 1 50); do
+              if curl -fsS --max-time 2 "http://{{ lab_shoal_http_addr }}/healthz" >/dev/null 2>&1; then
+                return 0
+              fi
+              sleep 0.2
+            done
+            echo "error: shoal-lab.service did not become healthy" >&2
+            return 1
+          }
+          delete_if_present() {
+            local id="$1"
+            if shoal device get -id "$id" >/dev/null 2>&1; then
+              shoal device delete -id "$id" >/dev/null
+            fi
+          }
+          cleanup_s3_devices() {
+            delete_if_present SN-S3-PAGE-A
+            delete_if_present SN-S3-PAGE-B
+            delete_if_present s3-page-a
+            delete_if_present s3-page-b
+            delete_if_present SN-S3-SMOKE-1
+            delete_if_present SN-S3-SMOKE-2
+            delete_if_present s3-page-node
+            if LEFTOVER="$(shoal device get -id "{{ smoke_node }}" -json 2>/dev/null)"; then
+              LEFTOVER_SERIAL="$(echo "$LEFTOVER" | jq -r '.serial // empty')"
+              case "$LEFTOVER_SERIAL" in
+                SN-S3-SMOKE-1|SN-S3-SMOKE-2|SN-S3-PAGE-A|SN-S3-PAGE-B)
+                  shoal device delete -id "{{ smoke_node }}" >/dev/null
+                  ;;
+              esac
+            fi
+          }
+          trap cleanup_s3_devices EXIT
+          cleanup_s3_devices
+          shoal device upsert -name s3-page-a -serial SN-S3-PAGE-A -bmc-ip "127.0.0.1:{{ lab_bmc_port }}" -json >/dev/null
+          shoal device upsert -name s3-page-b -serial SN-S3-PAGE-B -bmc-ip 192.0.2.251 -json >/dev/null
+          DEVICE_COUNT="$(shoal device list | jq -r '.devices | length')"
+          test "$DEVICE_COUNT" -ge 2
+          PAGE="$(shoal device list -limit 1 -json)"
+          echo "$PAGE" | jq -e '.devices | length == 1'
+          CURSOR="$(echo "$PAGE" | jq -r '.next_cursor // empty')"
+          test -n "$CURSOR"
+          PAGE2="$(shoal device list -limit 1 -cursor "$CURSOR" -json)"
+          echo "$PAGE2" | jq -e '.devices | length == 1'
+          test "$(echo "$PAGE" | jq -r '.devices[0].id')" != "$(echo "$PAGE2" | jq -r '.devices[0].id')"
+          shoal audit query -limit 1 -json | jq -e '.events != null and has("next_cursor")'
+          shoal attest receipt list -limit 1 -json | jq -e '.receipts != null and has("next_cursor")'
+          shoal sanitize cert list -limit 1 -json | jq -e '.certificates != null and has("next_cursor")'
+          ASYNC="$(shoal script run -id inspect-hardware -device s3-page-a -bmc "http://127.0.0.1:{{ lab_bmc_port }}" -system "{{ smoke_node }}" -async -json)"
+          echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
+          ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
+          STATE=""
+          for _ in $(seq 1 90); do
+            STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
+            if [[ "$STATE" == "completed" || "$STATE" == "failed" || "$STATE" == "canceled" || "$STATE" == "awaiting_approval" ]]; then
+              break
+            fi
+            sleep 1
+          done
+          test "$STATE" = "completed"
+          JOBS="$(shoal job list -limit 1 -json)"
+          echo "$JOBS" | jq -e '.jobs | length == 1'
+          echo "$JOBS" | jq -e --arg id "$ASYNC_JOB" '.jobs[0].job_id != ""'
+          JOB_CURSOR="$(echo "$JOBS" | jq -r '.next_cursor // empty')"
+          if [[ -n "$JOB_CURSOR" ]]; then
+            shoal job list -limit 1 -cursor "$JOB_CURSOR" -json | jq -e '.jobs | length == 1'
+          fi
+          sudo systemctl restart shoal-lab.service
+          wait_healthz
+          shoal job status -job "$ASYNC_JOB" -json | jq -e --arg id "$ASYNC_JOB" '.job_id == $id and .state == "completed"'
+          cleanup_s3_devices
+          if SMOKE_DEV="$(shoal device get -id "{{ smoke_node }}" -json 2>/dev/null)"; then
+            SMOKE_STATE="$(echo "$SMOKE_DEV" | jq -r '.lifecycle_state // empty')"
+            SMOKE_MAINT="$(echo "$SMOKE_DEV" | jq -r '.maintenance_mode')"
+            if [[ ( "$SMOKE_STATE" == "active" || "$SMOKE_STATE" == "provisioned" ) && "$SMOKE_MAINT" != "true" ]]; then
+              echo "error: S3 left {{ smoke_node }} ${SMOKE_STATE} without maintenance_mode" >&2
+              exit 1
+            fi
+          fi
+          trap - EXIT
+          echo "S3 pagination, hot/cold job read, and async script passed"
       changed_when: false
 
     - name: "Layer 2: Run Redfish + sushy-tools integration test suite"

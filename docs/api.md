@@ -48,7 +48,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 ### Safety Lease, Jobs & Dynamic Plan Ledger (`/v1/agent/jobs*`)
 - **`POST /v1/agent/jobs`** — Acquire an exclusive device lease, probe Redfish hardware fingerprint (resolving `system_id` by ID or `Name`), and return Turn-0 `matched_guidance` and `matched_vendor_profile` (`id`, `version`, `layer`, `match_reason`). Supports `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `maintenance_override`, and `Idempotency-Key` header / `idempotency_key` field. Blocks disruptive/destructive leases on `active` devices unless `maintenance_mode: true` or `maintenance_override: true`.
-- **`GET /v1/agent/jobs[?device_id=<id>]`** / **`GET /v1/agent/jobs/{id}`** — List or inspect leased jobs, active `plan`, recorded `assertions`, `receipt`, `trace_id`, and `latest_seq`.
+- **`GET /v1/agent/jobs[?device_id=<id>&limit=&cursor=]`** / **`GET /v1/agent/jobs/{id}`** — List or inspect leased jobs, active `plan`, recorded `assertions`, `receipt`, `trace_id`, and `latest_seq`. List responses use keyset cursor pagination and include `next_cursor` when more rows remain.
 - **`GET /v1/agent/jobs/{id}/trace`** — Return the W3C distributed trace waterfall (`trace_id` + `spans[]`) for a job from the in-memory trace ring (also exported to `SHOAL_OTLP_ENDPOINT` when configured).
 - **`POST /v1/agent/jobs/{id}/complete`** — Require passing `oob.bmc_hygiene` verification, emit a `VerificationReceipt`, tear down ephemeral VirtualISOs/SOL/RAM secrets, and release the device lease (unless `hold_rescue: true`).
 - **`POST /v1/agent/jobs/{id}/cancel`** — Abort job, run best-effort BMC VirtualMedia/BootOverride cleanup (respecting `flash_lock`), and release the lease.
@@ -73,7 +73,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/agent/scripts/schema`** — Embedded Draft 2020-12 JSON Schema (`script.v1.json`) for operator scripts.
 - **`GET /v1/agent/scripts[?tag=...&match_job=<id>]`**, **`GET /v1/agent/scripts/{id}`** — List, rank against a job's hardware fingerprint & intent, or inspect built-in Layer 0 seed packs (`inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Layer 1 bundles, and local Layer 2 overrides (`$SHOAL_DATA_DIR/scripts/`).
 - **`POST /v1/agent/scripts/validate`**, **`POST /v1/agent/scripts`**, **`DELETE /v1/agent/scripts/{id}`** — Validate, save, or delete Layer 2 operator scripts + companion `files/`.
-- **`POST /v1/agent/scripts/{id}/run`** — Execute a validated script directly on the Primitives Kernel with automatic `PlanLedger` checkpointing, `{{param.*}}`/`{{var.*}}`/`{{secret.*}}` interpolation, and optional `"on_error": "pause"` agent handoff.
+- **`POST /v1/agent/scripts/{id}/run`** — Execute a validated script directly on the Primitives Kernel with automatic `PlanLedger` checkpointing, `{{param.*}}`/`{{var.*}}`/`{{secret.*}}` interpolation, and optional `"on_error": "pause"` agent handoff. Pass `"async": true` to receive HTTP `202 Accepted` with `job_id` while the script continues in the background and remains tracked for graceful drain.
 - **`GET /v1/agent/bundles`**, **`GET /v1/agent/bundles/schema`**, **`GET /v1/agent/bundles/export[?id=...&version=...&tags=...]`**, **`POST /v1/agent/bundles/import`** (raw `application/gzip` or JSON `{"url":"...","token":"..."}`), **`DELETE /v1/agent/bundles/{ref}`** — Manage unextracted immutable `.tar.gz` content bundles in `$SHOAL_DATA_DIR/bundles/` (Layer 1 RAM overlay for scripts + guidance + vendor profiles).
 - **`GET /v1/agent/vendors/schema`** — Embedded Draft 2020-12 JSON Schema (`vendor_profile.v1.json`) for declarative BMC vendor behavior profiles.
 - **`GET /v1/agent/vendors[?layer=0|1|2|builtin|bundle|local]`**, **`POST /v1/agent/vendors`**, **`GET /v1/agent/vendors/{id}`**, **`PUT /v1/agent/vendors/{id}`**, **`DELETE /v1/agent/vendors/{id}`** — Full CRUD for the 3-layer vendor behavior profile overlay (`Layer 2 local $SHOAL_VENDORS_DIR > Layer 1 bundles > Layer 0 embedded builtins`: `dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`). Deleting a Layer 2 override falls back cleanly to Layer 1/0 (`403` for read-only builtins, `409` for bundle entries).
@@ -83,7 +83,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 ## Devices & Credentials (`/v1/devices*`)
 
-- **`GET /v1/devices[?label=k=v]`** — List devices matching optional repeatable `label=k=v` filters and scoped to the caller's `device_selector`.
+- **`GET /v1/devices[?label=k=v&limit=&cursor=]`** — List devices matching optional repeatable `label=k=v` filters and scoped to the caller's `device_selector`. Responses include `next_cursor` for the next keyset page.
 - **`POST /v1/devices`** — Create or update a device identity record (including optional `labels`).
   ```json
   {
@@ -113,7 +113,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 - **`GET /v1/devices/{id}/status`** — Aggregated device status (active/latest job state, active task/intent, active `job_id`, last power state, most recent event).
 - **`GET /v1/devices/{id}/events?limit=50`** — Recent normalized SEL events (newest first, max 200).
-- **`GET /v1/devices/{id}/jobs?limit=50[&state=active]`** — Primitives Kernel job history for the device (newest first, max 200).
+- **`GET /v1/devices/{id}/jobs?limit=50[&state=active][&cursor=]`** — Primitives Kernel job history for the device (newest first) with `next_cursor` pagination.
 - **`GET /v1/devices/{id}/sensors?limit=100`** — Latest thermal/power sensor poll snapshot (or time-series when `since=<RFC3339>` is set).
 - **`GET /v1/devices/{id}/firmware?limit=200`** — Latest Redfish `UpdateService/FirmwareInventory` snapshot.
 - **`POST /v1/devices/{id}/poll`** — Trigger an immediate Redfish poll (SEL, sensors, firmware, power).
@@ -133,7 +133,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation). Successful verifications are cached briefly by `(key_id, HMAC-SHA256(secret))` with a process-local MAC key and invalidated immediately on update, revoke, or delete.
 - **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins).
 - **`GET /v1/auth/oidc-mappings`**, **`POST /v1/auth/oidc-mappings`**, **`GET /v1/auth/oidc-mappings/{id}`**, **`PUT /v1/auth/oidc-mappings/{id}`**, **`DELETE /v1/auth/oidc-mappings/{id}`** — Manage declarative OIDC claim-to-role/scope mappings for pure-Go JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`).
-- **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=]`** — Query the dedicated append-only audit log in `shoal.db` (separate from operational `eventlog`).
+- **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=&cursor=]`** — Query the dedicated append-only audit log in `shoal.db` (separate from operational `eventlog`) with `next_cursor` pagination.
 
 ---
 
@@ -142,7 +142,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API keys, or OIDC JWT) and enabled by default whenever the Primitives Kernel is active (disable with `SHOAL_MCP_ENABLED=false`). Echoes or generates `Mcp-Session-Id` on `initialize`. Local stdio-only MCP clients can connect via `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]`.
 
 - **Methods:** `initialize`, `notifications/initialized` (`202`), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`.
-- **23 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`.
+- **25 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_list`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `audit_query`.
 - **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`), `shoal://vendors/{id}` (`application/json`), `shoal://trust-bundles/{id}` (`application/json`), `shoal://sanitization/{id}` (`application/json`), `shoal://attest/receipts/{id}` (`application/json`).
 - **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.
 
@@ -179,11 +179,11 @@ Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FIL
 | `GET` | `/v1/attest/policies/{id}` | Get an attestation policy by ID |
 | `PUT` | `/v1/attest/policies/{id}` | Create or update an attestation policy by ID |
 | `DELETE` | `/v1/attest/policies/{id}` | Delete an attestation policy by ID |
-| `GET` | `/v1/attest/receipts` | List persisted TPM 2.0 and CC attestation receipts (`?device_id=&job_id=`) |
+| `GET` | `/v1/attest/receipts` | List persisted TPM 2.0 and CC attestation receipts (`?device_id=&job_id=&limit=&cursor=`) with `next_cursor` |
 | `GET` | `/v1/attest/receipts/{id}` | Get an attestation receipt by ID |
 | `POST` | `/v1/agent/jobs/{id}/guest/sanitize` | Run NIST SP 800-88 Clear/Purge sanitization in-band with random-sector readback verification |
 | `POST` | `/v1/agent/jobs/{id}/redfish/sanitize` | Run Redfish `Drive.SecureErase` sanitization via Vendor Profile actions |
-| `GET` | `/v1/sanitization/certificates` | List durable Certificates of Sanitization (`?device_id=&job_id=`) |
+| `GET` | `/v1/sanitization/certificates` | List durable Certificates of Sanitization (`?device_id=&job_id=&limit=&cursor=`) with `next_cursor` |
 | `GET` | `/v1/sanitization/certificates/{id}` | Get a Certificate of Sanitization (`?format=json\|markdown`) |
 | `GET` | `/v1/agent/trust-bundles` | List offline HW Trust Bundles |
 | `POST` | `/v1/agent/trust-bundles` | Import offline HW Trust Bundle (`.tar.gz` or JSON payload) |

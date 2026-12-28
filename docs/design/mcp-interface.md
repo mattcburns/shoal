@@ -34,14 +34,14 @@ MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only tran
 
 ## 3. Curated Tool Surface (Avoiding Schema Bloat)
 
-Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 22-tool surface** backed directly by the Kernel and Script Runner:
+Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 25-tool surface** backed directly by the Kernel and Script Runner:
 
 ### Fleet & Scripts (Fast Path)
 1. `whoami` — Return the authenticated caller's principal ID, effective roles, device label scopes, permissions, and capability ceilings.
-2. `device_list` — List known servers filtered by the caller's `device_selector` (`id`, `vendor`, `model`, `labels`, `lifecycle_state`, `maintenance_mode`, `cleanup_pending`).
+2. `device_list` — List known servers filtered by the caller's `device_selector` (`id`, `vendor`, `model`, `labels`, `lifecycle_state`, `maintenance_mode`, `cleanup_pending`) with `limit`/`cursor` pagination.
 3. `device_set_state` — Update resting state (`enroll|manageable|available|active|rescue`) or toggle `maintenance_mode`.
 4. `script_list` — List available Layer 0/1/2 operator scripts (supports `tag` or `match_job`).
-5. `script_run` — Execute a validated operator script (supports `params`, `on_error: "pause"|"cleanup_and_fail"`, `dry_run`).
+5. `script_run` — Execute a validated operator script (supports `params`, `on_error: "pause"|"cleanup_and_fail"`, `dry_run`, `async`).
 
 ### Safety Lease & Reactive Events
 6. `job_start` — Acquire an exclusive device lease, probe Redfish fingerprint, and return Turn-0 `matched_guidance`.
@@ -66,6 +66,8 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 21. `sanitize` — Execute NIST SP 800-88 Clear/Purge sanitization and emit a durable Certificate of Sanitization.
 22. `cc_manage` — Configure, probe, attest, and verify AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC environments.
 23. `db_backup` — Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` into `dest_dir`.
+24. `job_list` — List agent jobs with optional `device_id` filter and `limit`/`cursor` pagination.
+25. `audit_query` — Query the append-only security audit log with filters and `limit`/`cursor` pagination.
 
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
@@ -98,4 +100,4 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - **`internal/cli/mcp_cmd.go`:**
   - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
 - **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
-  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (23 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (25 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.

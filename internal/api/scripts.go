@@ -160,6 +160,10 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 		writeScriptErr(w, err)
 		return
 	}
+	if req.Async && !req.DryRun {
+		writeJSON(w, http.StatusAccepted, res)
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

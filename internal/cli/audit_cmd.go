@@ -30,7 +30,8 @@ func cmdAudit(args []string) int {
 		decision := fs.String("decision", "", "filter by decision (allow|deny)")
 		since := fs.String("since", "", "filter records since RFC3339 timestamp or duration (e.g. 1h)")
 		until := fs.String("until", "", "filter records until RFC3339 timestamp or duration")
-		limit := fs.Int("limit", 0, "max records to return")
+		limit := fs.Int("limit", 0, "page size")
+		cursor := fs.String("cursor", "", "opaque pagination cursor")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -58,6 +59,9 @@ func cmdAudit(args []string) int {
 		}
 		if *limit > 0 {
 			q.Set("limit", strconv.Itoa(*limit))
+		}
+		if strings.TrimSpace(*cursor) != "" {
+			q.Set("cursor", strings.TrimSpace(*cursor))
 		}
 		p := "/v1/audit"
 		if enc := q.Encode(); enc != "" {

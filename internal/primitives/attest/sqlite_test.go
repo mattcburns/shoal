@@ -42,7 +42,7 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if _, err := st2.GetPolicy("lab-tpm"); err != nil {
 		t.Fatalf("policy reload: %v", err)
 	}
-	got, err := st2.GetReceipt(rcpt.ReceiptID)
+	got, err := st2.GetReceipt(t.Context(), rcpt.ReceiptID)
 	if err != nil || !got.Passed {
 		t.Fatalf("receipt reload: %v %+v", err, got)
 	}

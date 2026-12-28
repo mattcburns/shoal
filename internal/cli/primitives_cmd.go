@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -268,15 +269,27 @@ func cmdAgentJob(args []string) int {
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
 		dev := fs.String("device", "", "optional device ID filter")
+		limit := fs.Int("limit", 0, "page size")
+		cursor := fs.String("cursor", "", "opaque pagination cursor")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		q := ""
+		q := url.Values{}
 		if *dev != "" {
-			q = "?device_id=" + url.QueryEscape(*dev)
+			q.Set("device_id", *dev)
+		}
+		if *limit > 0 {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		if strings.TrimSpace(*cursor) != "" {
+			q.Set("cursor", strings.TrimSpace(*cursor))
+		}
+		path := "/v1/agent/jobs"
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs"+q, nil)
+		return c.doJSON(http.MethodGet, path, nil)
 
 	case "trace":
 		fs := flag.NewFlagSet("job trace", flag.ContinueOnError)

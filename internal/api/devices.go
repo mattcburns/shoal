@@ -110,23 +110,31 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
 		return
 	}
-	limit := parseLimit(r, 50)
+	limit, err := parsePageLimit(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	cursor, err := parseCursor(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
 	wantState := strings.TrimSpace(r.URL.Query().Get("state"))
-
-	all := s.primitives.ListJobs(id)
-	jobs := make([]primitives.AgentJob, 0, len(all))
-	for _, j := range all {
-		if wantState != "" && !strings.EqualFold(j.State, wantState) {
-			continue
-		}
-		jobs = append(jobs, j)
-		if len(jobs) >= limit {
-			break
-		}
+	page, err := s.primitives.ListJobsPage(primitives.JobListQuery{
+		DeviceID: id,
+		State:    wantState,
+		Limit:    limit,
+		Cursor:   cursor,
+	})
+	if err != nil {
+		writePageError(w, errInvalidCursor)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"device_id": id,
-		"jobs":      jobs,
+		"device_id":   id,
+		"jobs":        page.Jobs,
+		"next_cursor": page.NextCursor,
 	})
 }
 

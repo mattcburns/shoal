@@ -25,16 +25,24 @@ func cmdDevice(args []string) int {
 		apiURL, tok := addCommonPrimFlags(fs)
 		var labels stringSliceFlag
 		fs.Var(&labels, "label", "repeatable label filter k=v")
+		limit := fs.Int("limit", 0, "page size")
+		cursor := fs.String("cursor", "", "opaque pagination cursor")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
+		q := url.Values{}
+		for _, l := range labels {
+			q.Add("label", l)
+		}
+		if *limit > 0 {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		if strings.TrimSpace(*cursor) != "" {
+			q.Set("cursor", strings.TrimSpace(*cursor))
+		}
 		p := "/v1/devices"
-		if len(labels) > 0 {
-			q := url.Values{}
-			for _, l := range labels {
-				q.Add("label", l)
-			}
-			p += "?" + q.Encode()
+		if enc := q.Encode(); enc != "" {
+			p += "?" + enc
 		}
 		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, p, nil)
 

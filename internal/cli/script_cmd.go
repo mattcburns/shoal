@@ -149,6 +149,7 @@ func cmdScript(args []string) int {
 		maintOverride := flags.Bool("maintenance-override", false, "bypass active-host maintenance_mode gate")
 		idemKey := flags.String("idempotency-key", "", "optional Idempotency-Key")
 		dryRun := flags.Bool("dry-run", false, "validate script and params without acquiring a lease")
+		async := flags.Bool("async", false, "start the script in the background and return 202 with job_id")
 		params := make(kvParamFlag)
 		flags.Var(params, "param", "repeatable script parameter key=value")
 		if flags.Parse(rest) != nil {
@@ -168,6 +169,7 @@ func cmdScript(args []string) int {
 			MaintenanceOverride: *maintOverride,
 			IdempotencyKey:      *idemKey,
 			DryRun:              *dryRun,
+			Async:               *async,
 		}
 		return newPrimClient(*apiURL, *token, 30*time.Minute).doJSON(http.MethodPost, "/v1/agent/scripts/"+url.PathEscape(*id)+"/run", body)
 

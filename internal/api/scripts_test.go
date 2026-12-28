@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
@@ -59,4 +60,37 @@ func TestScriptEndpoints(t *testing.T) {
 	if runRes.Status != "completed" || runRes.StepsRun != 2 {
 		t.Fatalf("unexpected run result: %+v", runRes)
 	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/scripts/inspect-hardware/run",
+		strings.NewReader(`{"device_id":"node-2","bmc_endpoint":"http://fake","async":true}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST async run status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &runRes)
+	if runRes.Status != "accepted" || runRes.JobID == "" {
+		t.Fatalf("unexpected async run result: %+v", runRes)
+	}
+	if k.ActiveJobCount() < 1 {
+		t.Fatalf("async script should count toward drain, active=%d", k.ActiveJobCount())
+	}
+	k.SetDraining(true)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", http.NoBody))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz during async drain status=%d", rec.Code)
+	}
+	k.SetDraining(false)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		j, err := k.GetJob(runRes.JobID)
+		if err == nil && (j.State == primitives.JobStateCompleted || j.State == primitives.JobStateFailed || j.State == primitives.JobStateCanceled) {
+			if k.ActiveJobCount() != 0 {
+				t.Fatalf("async script still counted active: %d", k.ActiveJobCount())
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("async script did not finish")
 }

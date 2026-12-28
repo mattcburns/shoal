@@ -69,7 +69,25 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, err
 	}
 	jobID := startRes.Job.ID
+	if req.Async {
+		r.Kernel.BeginBackground()
+		asyncReq := req
+		asyncReq.Async = false
+		go func() {
+			defer r.Kernel.EndBackground()
+			_, _ = r.executeStarted(context.WithoutCancel(ctx), asyncReq, pkg, params, jobID)
+		}()
+		return RunResult{
+			JobID:    jobID,
+			ScriptID: pkg.Script.ID,
+			Version:  pkg.Script.Version,
+			Status:   "accepted",
+		}, nil
+	}
+	return r.executeStarted(ctx, req, pkg, params, jobID)
+}
 
+func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (RunResult, error) {
 	planTasks := make([]primitives.PlanTask, 0, len(pkg.Script.Steps))
 	for _, st := range pkg.Script.Steps {
 		planTasks = append(planTasks, primitives.PlanTask{

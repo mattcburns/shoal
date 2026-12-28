@@ -388,6 +388,9 @@ func cmdServe(args []string) int {
 		AttestVerifier:        attVer,
 		SanitizeStore:         sanStore,
 		AuditStore:            auditStore,
+		HotTerminalJobs:       cfg.HotJobCache,
+		MaxConcurrentJobs:     cfg.MaxConcurrentJobs,
+		MaxConcurrentBoots:    cfg.MaxConcurrentBoots,
 	})
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())

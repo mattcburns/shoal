@@ -50,6 +50,18 @@ func NewSQLiteStore(db *sqlite.DB) (*Store, error) {
 	return st, nil
 }
 
+type ReceiptListQuery struct {
+	DeviceID string
+	JobID    string
+	Limit    int
+	Cursor   string
+}
+
+type ReceiptPage struct {
+	Receipts   []Receipt
+	NextCursor string
+}
+
 func (s *Store) ListPolicies() []Policy {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -123,27 +135,55 @@ func (s *Store) SaveReceipt(ctx context.Context, r Receipt) (Receipt, error) {
 	return r, nil
 }
 
-func (s *Store) ListReceipts(deviceID, jobID string) []Receipt {
+func (s *Store) ListReceipts(ctx context.Context, deviceID, jobID string) []Receipt {
+	page, err := s.ListReceiptsPage(ctx, ReceiptListQuery{DeviceID: deviceID, JobID: jobID, Limit: sqlite.MaxPageLimit})
+	if err != nil {
+		return nil
+	}
+	out := page.Receipts
+	for page.NextCursor != "" {
+		page, err = s.ListReceiptsPage(ctx, ReceiptListQuery{DeviceID: deviceID, JobID: jobID, Limit: sqlite.MaxPageLimit, Cursor: page.NextCursor})
+		if err != nil {
+			break
+		}
+		out = append(out, page.Receipts...)
+	}
+	return out
+}
+
+func (s *Store) ListReceiptsPage(ctx context.Context, q ReceiptListQuery) (ReceiptPage, error) {
+	if s.db != nil {
+		return s.listReceiptsPageSQL(ctx, q)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []Receipt
 	for _, r := range s.receipts {
-		if deviceID != "" && r.DeviceID != deviceID {
+		if q.DeviceID != "" && r.DeviceID != q.DeviceID {
 			continue
 		}
-		if jobID != "" && r.JobID != jobID {
+		if q.JobID != "" && r.JobID != q.JobID {
 			continue
 		}
 		out = append(out, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].IssuedAt.After(out[j].IssuedAt) })
-	return out
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IssuedAt.Equal(out[j].IssuedAt) {
+			return out[i].ReceiptID > out[j].ReceiptID
+		}
+		return out[i].IssuedAt.After(out[j].IssuedAt)
+	})
+	return pageReceipts(out, q)
 }
 
-func (s *Store) GetReceipt(id string) (Receipt, error) {
+func (s *Store) GetReceipt(ctx context.Context, id string) (Receipt, error) {
+	id = strings.TrimSpace(id)
+	if s.db != nil {
+		return s.getReceiptSQL(ctx, id)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	r, ok := s.receipts[strings.TrimSpace(id)]
+	r, ok := s.receipts[id]
 	if !ok {
 		return Receipt{}, fmt.Errorf("%w: receipt %q", ErrNotFound, id)
 	}
@@ -202,22 +242,7 @@ func (s *Store) loadSQLite(ctx context.Context) error {
 	}
 	_ = rows.Close()
 
-	rows, err = s.db.Reader().QueryContext(ctx, `SELECT data_json FROM attest_receipts`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return err
-		}
-		var r Receipt
-		if json.Unmarshal([]byte(raw), &r) == nil && r.ReceiptID != "" {
-			s.receipts[r.ReceiptID] = r
-		}
-	}
-	return rows.Err()
+	return nil
 }
 
 func nullIfEmpty(s string) any {

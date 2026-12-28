@@ -40,11 +40,18 @@ type QueryFilter struct {
 	Since     time.Time
 	Until     time.Time
 	Limit     int
+	Cursor    string
+}
+
+type QueryPage struct {
+	Records    []Record
+	NextCursor string
 }
 
 type Store interface {
 	Append(ctx context.Context, rec Record) (Record, error)
 	Query(ctx context.Context, f QueryFilter) ([]Record, error)
+	QueryPage(ctx context.Context, f QueryFilter) (QueryPage, error)
 	PruneOlderThan(ctx context.Context, cutoff time.Time) (int, error)
 	Close() error
 }

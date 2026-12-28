@@ -87,6 +87,7 @@ type RunRequest struct {
 	MaintenanceOverride bool           `json:"maintenance_override,omitempty"`
 	IdempotencyKey      string         `json:"idempotency_key,omitempty"`
 	DryRun              bool           `json:"dry_run,omitempty"`
+	Async               bool           `json:"async,omitempty"`
 }
 
 type RunResult struct {

@@ -468,7 +468,7 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		if s.primitives == nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
 		}
-		cert, err := s.primitives.SanitizeStore().Get(id)
+		cert, err := s.primitives.SanitizeStore().Get(ctx, id)
 		if err != nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
 		}
@@ -483,7 +483,7 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		if s.primitives == nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
 		}
-		rec, err := s.primitives.AttestStore().GetReceipt(id)
+		rec, err := s.primitives.AttestStore().GetReceipt(ctx, id)
 		if err != nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
 		}
