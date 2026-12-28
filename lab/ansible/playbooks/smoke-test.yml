@@ -104,20 +104,21 @@
             echo "error: shoal-lab.service did not become healthy" >&2
             return 1
           }
+          shoal device upsert -name "{{ smoke_node }}" -serial SN-S3-SMOKE-1 -bmc-ip "127.0.0.1:{{ lab_bmc_port }}" -json >/dev/null
+          shoal device upsert -name s3-page-node -serial SN-S3-SMOKE-2 -bmc-ip 192.0.2.251 -json >/dev/null
           DEVICE_COUNT="$(shoal device list | jq -r '.devices | length')"
+          test "$DEVICE_COUNT" -ge 2
           PAGE="$(shoal device list -limit 1 -json)"
           echo "$PAGE" | jq -e '.devices | length == 1'
           CURSOR="$(echo "$PAGE" | jq -r '.next_cursor // empty')"
-          if [[ "$DEVICE_COUNT" -gt 1 ]]; then
-            test -n "$CURSOR"
-            PAGE2="$(shoal device list -limit 1 -cursor "$CURSOR" -json)"
-            echo "$PAGE2" | jq -e '.devices | length == 1'
-            test "$(echo "$PAGE" | jq -r '.devices[0].id')" != "$(echo "$PAGE2" | jq -r '.devices[0].id')"
-          fi
+          test -n "$CURSOR"
+          PAGE2="$(shoal device list -limit 1 -cursor "$CURSOR" -json)"
+          echo "$PAGE2" | jq -e '.devices | length == 1'
+          test "$(echo "$PAGE" | jq -r '.devices[0].id')" != "$(echo "$PAGE2" | jq -r '.devices[0].id')"
           shoal audit query -limit 1 -json | jq -e '.events != null and has("next_cursor")'
           shoal attest receipt list -limit 1 -json | jq -e '.receipts != null and has("next_cursor")'
           shoal sanitize cert list -limit 1 -json | jq -e '.certificates != null and has("next_cursor")'
-          ASYNC="$(shoal script run -id inspect-hardware -device shoal-uefi-1 -async -json)"
+          ASYNC="$(shoal script run -id inspect-hardware -device "{{ smoke_node }}" -bmc "http://127.0.0.1:{{ lab_bmc_port }}" -system "{{ smoke_node }}" -async -json)"
           echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
           ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
           STATE=""
