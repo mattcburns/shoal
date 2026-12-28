@@ -65,6 +65,7 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 20. `attest_verify` — Run TPM 2.0 measured-boot attestation (and TCG event-log replay) against an attestation policy and HW Trust Bundle.
 21. `sanitize` — Execute NIST SP 800-88 Clear/Purge sanitization and emit a durable Certificate of Sanitization.
 22. `cc_manage` — Configure, probe, attest, and verify AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC environments.
+23. `db_backup` — Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` into `dest_dir`.
 
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
@@ -97,4 +98,4 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - **`internal/cli/mcp_cmd.go`:**
   - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
 - **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
-  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (22 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (23 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.

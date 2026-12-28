@@ -41,10 +41,7 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 		Image:     []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a},
 	}
 
-	dir, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := directory.NewMemory()
 	devID, err := dir.UpsertDevice(t.Context(), models.DeviceIdentity{
 		Name:           "r750-mcp",
 		Serial:         "SN-MCP-1",
@@ -225,8 +222,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 22 {
-		t.Fatalf("expected 22 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 23 {
+		t.Fatalf("expected 23 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 

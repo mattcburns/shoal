@@ -296,6 +296,13 @@ func mcpToolCatalog() []mcpToolSpec {
 				"evidence":        objProp("Optional CC evidence bundle for attest"),
 			}, []string{"action"}),
 		},
+		{
+			Name:        "db_backup",
+			Description: "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db into dest_dir.",
+			InputSchema: objSchema(map[string]any{
+				"dest_dir": strProp("Destination directory for the backup files"),
+			}, []string{"dest_dir"}),
+		},
 	}
 }
 
@@ -374,6 +381,8 @@ func mcpToolPermission(name string) string {
 		return auth.PermSecuritySanitize
 	case "cc_manage":
 		return auth.PermSecurityAttest
+	case "db_backup":
+		return auth.PermAdminDrain
 	default:
 		return auth.PermJobManage
 	}
@@ -434,6 +443,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpSanitize(ctx, rawArgs)
 	case "cc_manage":
 		res, err = s.mcpCCManage(ctx, rawArgs)
+	case "db_backup":
+		res, err = s.mcpDBBackup(ctx, rawArgs)
 	default:
 		return nil, false, nil
 	}
@@ -1065,7 +1076,7 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		if pol.ID == "" {
 			pol.ID = args.PolicyID
 		}
-		return s.primitives.AttestStore().PutPolicy(attest.Policy{
+		return s.primitives.AttestStore().PutPolicy(ctx, attest.Policy{
 			ID:                 pol.ID,
 			Description:        pol.Description,
 			PCRBank:            pol.PCRBank,
@@ -1080,7 +1091,7 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityTrustWrite) {
 			return nil, fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, auth.PermSecurityTrustWrite)
 		}
-		if err := s.primitives.AttestStore().DeletePolicy(args.PolicyID); err != nil {
+		if err := s.primitives.AttestStore().DeletePolicy(ctx, args.PolicyID); err != nil {
 			return nil, err
 		}
 		return map[string]any{"deleted": args.PolicyID}, nil

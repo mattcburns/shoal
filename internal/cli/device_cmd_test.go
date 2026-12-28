@@ -18,10 +18,7 @@ import (
 )
 
 func TestCLIDeviceAndGuidanceCRUD(t *testing.T) {
-	dir, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := directory.NewMemory()
 	evStore := eventlog.NewMemoryStore(32)
 	defer func() { _ = evStore.Close() }()
 	guid, err := guidance.New(t.TempDir())

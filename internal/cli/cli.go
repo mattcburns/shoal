@@ -36,7 +36,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/bundle"
-	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
@@ -105,6 +104,8 @@ func Run(args []string) int {
 		return cmdTrustBundle(args[1:])
 	case "cc":
 		return cmdCC(args[1:])
+	case "db":
+		return cmdDB(args[1:])
 	case "secrets":
 		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
@@ -154,6 +155,7 @@ Primitives Kernel (CLI -> shoal serve):
   sanitize   NIST SP 800-88 sanitization: run | redfish | cert
   trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
   cc         Confidential computing: configure | probe | attest
+  db         SQLite operational stores: backup
   secrets    Encrypted local secrets maintenance: rekey
 
 Examples:
@@ -221,22 +223,20 @@ func cmdServe(args []string) int {
 		log.Error("secrets backend unavailable", "backend", cfg.SecretsBackend, "err", err.Error())
 		return 1
 	}
-	dirStore, err := buildDirectory(cfg, log)
+	stores, err := openRuntimeStores(cfg, log)
 	if err != nil {
-		log.Warn("device directory unavailable", "err", err.Error())
-		dirStore = nil
+		log.Error("sqlite stores unavailable", "err", err.Error())
+		return 1
 	}
+	defer func() { _ = stores.Close() }()
+	dirStore := stores.dir
 	vendorReg, vErr := openVendorRegistry(cfg)
 	if vErr != nil {
 		log.Warn("vendor profiles registry unavailable; falling back to builtins", "err", vErr.Error())
 		vendorReg = profiles.DefaultRegistry()
 	}
 	srvAPI.WithVendors(vendorReg)
-	authStore, aErr := openAuthStore(cfg)
-	if aErr != nil {
-		log.Error("auth store unavailable", "err", aErr.Error())
-		return 1
-	}
+	authStore := stores.auth
 	var oidcVerifier *auth.OIDCVerifier
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
 		ov, oErr := auth.NewOIDCVerifier(auth.OIDCConfig{
@@ -267,15 +267,25 @@ func cmdServe(args []string) int {
 	} else if cfg.AuthRequired && cfg.APIToken == "" && oidcVerifier == nil && !authStore.HasKeys() {
 		log.Warn("SHOAL_AUTH_REQUIRED=true with no configured auth sources; all /v1/* and /mcp requests will fail closed with 401")
 	}
-	var auditStore audit.Store
-	if audFS, audErr := openAuditStore(cfg, log); audErr != nil {
-		log.Warn("audit file store unavailable; falling back to memory", "err", audErr.Error())
-		auditStore = audit.NewMemoryStore(4096)
-	} else {
-		auditStore = audFS
+	auditStore := stores.audit
+	if st, ok := auditStore.(*audit.SQLiteStore); ok {
+		var fwds []audit.Forwarder
+		if cfg.AuditWebhookURL != "" {
+			fwds = append(fwds, audit.NewWebhookForwarder(cfg.AuditWebhookURL, cfg.AuditWebhookToken, log))
+		}
+		if cfg.AuditSyslogAddr != "" {
+			if sf, serr := audit.NewSyslogForwarder(cfg.AuditSyslogAddr, log); serr == nil {
+				fwds = append(fwds, sf)
+			} else {
+				log.Warn("audit syslog forwarder disabled", "err", serr.Error())
+			}
+		}
+		if len(fwds) > 0 {
+			st.SetForwarders(fwds...)
+		}
 	}
-	defer func() { _ = auditStore.Close() }()
 	srvAPI.WithAudit(auditStore)
+	srvAPI.WithDBBackup(stores.pair)
 	credsSvc := deviceCreds{secrets: secretBackend, dir: dirStore}
 	srvAPI.WithDeviceCredentials(credsSvc)
 	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC, vendorProfiles: vendorReg})
@@ -290,13 +300,7 @@ func cmdServe(args []string) int {
 	virtISOs := api.NewVirtualISORegistry()
 	imgPuller := openImagePuller(cfg)
 
-	evStore, evErr := openEventStore(cfg)
-	if evErr != nil {
-		log.Warn("eventlog file store unavailable; falling back to memory", "err", evErr.Error())
-		evStore = eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
-	} else {
-		defer func() { _ = evStore.Close() }()
-	}
+	evStore := stores.events
 	blobStore, bErr := openBlobStore(cfg)
 	if bErr != nil {
 		log.Warn("blob store unavailable", "err", bErr.Error())
@@ -337,25 +341,16 @@ func cmdServe(args []string) int {
 	if tbErr != nil {
 		log.Warn("trust bundle store unavailable", "err", tbErr.Error())
 	}
-	attestReceiptsDir := ""
-	if cfg.DataDir != "" {
-		attestReceiptsDir = filepath.Join(cfg.DataDir, "attest-receipts")
-	}
-	attStore, attErr := attest.NewStore(cfg.AttestPoliciesDir, attestReceiptsDir)
-	if attErr != nil {
-		log.Warn("attest store unavailable", "err", attErr.Error())
-	}
+	attStore := stores.attest
 	attVer := attest.NewVerifier(attest.VerifierOptions{
 		ExternalURL: cfg.AttestVerifierURL,
 		ExternalCmd: cfg.AttestVerifierCmd,
 	})
-	sanStore, sanErr := sanitize.NewStore(cfg.SanitizationDir)
-	if sanErr != nil {
-		log.Warn("sanitization store unavailable", "err", sanErr.Error())
-	}
+	sanStore := stores.sanitize
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                   log,
 		JobsDir:               jobsDir(cfg),
+		JobStore:              stores.jobs,
 		Events:                evStore,
 		Blobs:                 blobStore,
 		Guidance:              guidStore,
@@ -427,12 +422,7 @@ func cmdServe(args []string) int {
 		log.Info("primitives kernel enabled")
 	}
 
-	var telemStore telemetry.Store
-	if ts, err := openTelemetryStore(cfg); err != nil {
-		log.Error("telemetry store open failed; observe events/poll disabled", "err", err.Error())
-	} else {
-		telemStore = ts
-	}
+	telemStore := stores.telem
 
 	var jobSource observe.JobSource
 	var watchState observe.WatchState
@@ -733,7 +723,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.Store, telemStore telemetry.Store, auditStore audit.Store, kern *primitives.Kernel, cfg config.Config) {
 	pruneOnce := func() {
 		now := time.Now().UTC()
-		if evFS, ok := evStore.(*eventlog.SegmentedFileStore); ok && cfg.EventRetentionDays > 0 {
+		if evSQL, ok := evStore.(*eventlog.SQLiteStore); ok && cfg.EventRetentionDays > 0 {
 			var minKeep uint64
 			if kern != nil {
 				for _, j := range kern.ListJobs("") {
@@ -745,15 +735,15 @@ func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.
 				}
 			}
 			cutoff := now.AddDate(0, 0, -cfg.EventRetentionDays)
-			if pruned, err := evFS.PruneOlderThan(cutoff, minKeep); err != nil {
+			if pruned, err := evSQL.PruneOlderThan(ctx, cutoff, minKeep); err != nil {
 				log.Warn("eventlog retention prune failed", "err", err.Error())
 			} else if pruned > 0 {
-				log.Info("pruned expired eventlog segments", "count", pruned, "retention_days", cfg.EventRetentionDays)
+				log.Info("pruned expired eventlog rows", "count", pruned, "retention_days", cfg.EventRetentionDays)
 			}
 		}
-		if tFS, ok := telemStore.(*telemetry.FileStore); ok && cfg.TelemetryRetentionDays > 0 {
+		if tSQL, ok := telemStore.(*telemetry.SQLiteStore); ok && cfg.TelemetryRetentionDays > 0 {
 			cutoff := now.AddDate(0, 0, -cfg.TelemetryRetentionDays)
-			if dropped, err := tFS.PruneOlderThan(cutoff); err != nil {
+			if dropped, err := tSQL.PruneOlderThan(ctx, cutoff); err != nil {
 				log.Warn("telemetry retention prune failed", "err", err.Error())
 			} else if dropped > 0 {
 				log.Info("pruned expired telemetry samples", "count", dropped, "retention_days", cfg.TelemetryRetentionDays)
@@ -761,10 +751,10 @@ func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.
 		}
 		if auditStore != nil && cfg.AuditRetentionDays > 0 {
 			cutoff := now.AddDate(0, 0, -cfg.AuditRetentionDays)
-			if pruned, err := auditStore.PruneOlderThan(cutoff); err != nil {
+			if pruned, err := auditStore.PruneOlderThan(ctx, cutoff); err != nil {
 				log.Warn("audit retention prune failed", "err", err.Error())
 			} else if pruned > 0 {
-				log.Info("pruned expired audit segments", "count", pruned, "retention_days", cfg.AuditRetentionDays)
+				log.Info("pruned expired audit rows", "count", pruned, "retention_days", cfg.AuditRetentionDays)
 			}
 		}
 	}

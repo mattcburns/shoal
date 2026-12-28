@@ -68,19 +68,23 @@ func cmdObserveStatus(args []string) int {
 
 	var jobSrc observe.JobSource
 	var watchSrc observe.WatchState
+	stores, serr := openRuntimeStores(cfg, log)
+	if serr != nil {
+		fmt.Fprintf(os.Stderr, "stores: %v\n", serr)
+		return 1
+	}
+	defer func() { _ = stores.Close() }()
 	if k, kerr := primitives.NewKernel(primitives.KernelOptions{
-		Log:     log,
-		JobsDir: jobsDir(cfg),
+		Log:      log,
+		JobsDir:  jobsDir(cfg),
+		JobStore: stores.jobs,
+		Events:   stores.events,
 	}); kerr == nil {
 		jobSrc = k
 		watchSrc = k
 	}
 
-	telem, err := openTelemetryStore(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
-		return 1
-	}
+	telem := stores.telem
 
 	svc := observe.New(log, jobSrc, telem, watchSrc)
 	st, err := svc.Status(ctx, *deviceID)
@@ -165,11 +169,13 @@ func cmdObservePoll(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	telem, err := openTelemetryStore(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "telemetry: %v\n", err)
+	stores, serr := openRuntimeStores(cfg, log)
+	if serr != nil {
+		fmt.Fprintf(os.Stderr, "stores: %v\n", serr)
 		return 1
 	}
+	defer func() { _ = stores.Close() }()
+	telem := stores.telem
 
 	p := poll.New(log, telem, redfish.NewBMC)
 	defer p.Close(ctx)

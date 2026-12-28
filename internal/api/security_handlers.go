@@ -112,7 +112,7 @@ func (s *Server) handleAttestPoliciesCreate(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	saved, err := s.primitives.AttestStore().PutPolicy(p)
+	saved, err := s.primitives.AttestStore().PutPolicy(r.Context(), p)
 	if err != nil {
 		writeAttestError(w, err)
 		return
@@ -144,7 +144,7 @@ func (s *Server) handleAttestPolicyPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.ID = r.PathValue("id")
-	saved, err := s.primitives.AttestStore().PutPolicy(p)
+	saved, err := s.primitives.AttestStore().PutPolicy(r.Context(), p)
 	if err != nil {
 		writeAttestError(w, err)
 		return
@@ -158,7 +158,7 @@ func (s *Server) handleAttestPolicyDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.primitives.AttestStore().DeletePolicy(id); err != nil {
+	if err := s.primitives.AttestStore().DeletePolicy(r.Context(), id); err != nil {
 		writeAttestError(w, err)
 		return
 	}

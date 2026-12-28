@@ -75,10 +75,7 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 	fakeBMC.Systems[0].Manufacturer = "HPE"
 	fakeBMC.Systems[0].Model = "ProLiant DL380 Gen11"
 
-	evStore, err := eventlog.NewFileStore(eventlog.FileOptions{Dir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	evStore := eventlog.NewMemoryStore(128)
 	defer evStore.Close()
 
 	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})

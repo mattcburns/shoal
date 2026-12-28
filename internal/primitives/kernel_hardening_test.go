@@ -154,6 +154,7 @@ func TestStartJobIdempotencyAndDrainAndTrace(t *testing.T) {
 func TestReconcileOrphansAndCleanupSweeper(t *testing.T) {
 	ctx := context.Background()
 	jobsDir := t.TempDir()
+	jobStore := NewMemoryJobStore()
 	dir := directory.NewMemory()
 	_, _ = dir.UpsertDevice(ctx, models.DeviceIdentity{
 		ID:             "orphan-1",
@@ -169,6 +170,7 @@ func TestReconcileOrphansAndCleanupSweeper(t *testing.T) {
 	fakeBMC := redfish.NewFake()
 	k1, err := NewKernel(KernelOptions{
 		JobsDir:   jobsDir,
+		JobStore:  jobStore,
 		Events:    eventlog.NewMemoryStore(128),
 		Blobs:     mustBlobStore(t),
 		Directory: dir,
@@ -194,6 +196,7 @@ func TestReconcileOrphansAndCleanupSweeper(t *testing.T) {
 	bmcDown := true
 	k2, err := NewKernel(KernelOptions{
 		JobsDir:   jobsDir,
+		JobStore:  jobStore,
 		Events:    eventlog.NewMemoryStore(128),
 		Blobs:     mustBlobStore(t),
 		Directory: dir,

@@ -23,10 +23,7 @@ import (
 )
 
 func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
-	dir, err := directory.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := directory.NewMemory()
 	inScopeID, err := dir.UpsertDevice(t.Context(), models.DeviceIdentity{
 		Name:           "rack1-node",
 		Serial:         "SN-R1",
@@ -50,7 +47,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 
 	ev := eventlog.NewMemoryStore(64)
 	t.Cleanup(func() { _ = ev.Close() })
-	authStore, err := auth.NewStore(t.TempDir())
+	authStore, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +107,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 		t.Fatalf("label filter failed st=%d body=%s", st, body)
 	}
 
-	viewerRes, err := authStore.CreateKey(auth.CreateKeyInput{
+	viewerRes, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "viewer",
 		Roles:  []string{auth.RoleViewer},
 		Scopes: []auth.Scope{auth.WildcardScope()},
@@ -118,7 +115,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provRes, err := authStore.CreateKey(auth.CreateKeyInput{
+	provRes, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "prov-r1",
 		Roles:  []string{auth.RoleProvisioner},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"rack": "r1", "env": "lab"}}},
@@ -126,7 +123,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	audRes, err := authStore.CreateKey(auth.CreateKeyInput{
+	audRes, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "auditor",
 		Roles:  []string{auth.RoleAuditor},
 		Scopes: []auth.Scope{auth.WildcardScope()},

@@ -77,10 +77,7 @@ func TestCLIGuideFallbackAndOnlineAndNewSubcommands(t *testing.T) {
 		t.Fatalf("expected exit 6 when -online daemon unreachable, got %d", code)
 	}
 
-	evStore, err := eventlog.NewFileStore(eventlog.FileOptions{Dir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	evStore := eventlog.NewMemoryStore(128)
 	defer func() { _ = evStore.Close() }()
 
 	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})

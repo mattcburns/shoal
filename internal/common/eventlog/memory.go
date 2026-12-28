@@ -325,15 +325,6 @@ func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, erro
 	return matched, nil
 }
 
-func (m *MemoryStore) oldestRingSeqTS() (uint64, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.count == 0 {
-		return 0, false
-	}
-	return m.ringAtLocked(0).Seq, true
-}
-
 func (m *MemoryStore) Close() error { return nil }
 
 var _ Store = (*MemoryStore)(nil)

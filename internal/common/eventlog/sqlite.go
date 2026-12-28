@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package eventlog
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
+)
+
+type SQLiteStore struct {
+	db  *sqlite.DB
+	mem *MemoryStore
+	mu  sync.Mutex
+}
+
+func NewSQLiteStore(db *sqlite.DB, ringCap int) (*SQLiteStore, error) {
+	if db == nil || db.Writer() == nil || db.Reader() == nil {
+		return nil, fmt.Errorf("eventlog: sqlite database is required")
+	}
+	if ringCap <= 0 {
+		ringCap = DefaultRingCapacity
+	}
+	s := &SQLiteStore{
+		db:  db,
+		mem: NewMemoryStore(ringCap),
+	}
+	if err := s.recover(ringCap); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *SQLiteStore) recover(ringCap int) error {
+	ctx := context.Background()
+	var maxSeq uint64
+	if err := s.db.Reader().QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&maxSeq); err != nil {
+		return fmt.Errorf("eventlog: max seq: %w", err)
+	}
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM events ORDER BY seq DESC LIMIT ?`, ringCap)
+	if err != nil {
+		return fmt.Errorf("eventlog: load ring: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var rev []Event
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return fmt.Errorf("eventlog: scan: %w", err)
+		}
+		var ev Event
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			return fmt.Errorf("eventlog: decode: %w", err)
+		}
+		rev = append(rev, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	events := make([]Event, len(rev))
+	for i := range rev {
+		events[len(rev)-1-i] = rev[i]
+	}
+	s.mem.loadInitial(events, maxSeq+1)
+	return nil
+}
+
+func (s *SQLiteStore) Append(ctx context.Context, e Event) (Event, error) {
+	e = normalize(e)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.Seq = s.mem.LatestSeq() + 1
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return Event{}, fmt.Errorf("eventlog: marshal: %w", err)
+	}
+	_, err = s.db.Writer().ExecContext(ctx, `
+		INSERT INTO events (seq, job_id, device_id, ts, data_json) VALUES (?, ?, ?, ?, ?)
+	`, e.Seq, nullIfEmpty(e.JobID), nullIfEmpty(e.DeviceID), e.TS.UTC().Format(time.RFC3339Nano), string(raw))
+	if err != nil {
+		return Event{}, fmt.Errorf("eventlog: insert: %w", err)
+	}
+	s.mem.commitPrepared(e)
+	return e, nil
+}
+
+func (s *SQLiteStore) Since(ctx context.Context, f SinceFilter) (SinceResult, error) {
+	limit := clampLimit(f.Limit)
+	latest := s.LatestSeq()
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM events WHERE seq > ? ORDER BY seq ASC`, f.AfterSeq)
+	if err != nil {
+		return SinceResult{}, fmt.Errorf("eventlog: since: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]Event, 0)
+	hasMore := false
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			return SinceResult{}, err
+		}
+		if !matchesScope(ev, f.JobID, f.DeviceID) || !matchesPatterns(ev, f.Types) {
+			continue
+		}
+		if len(out) >= limit {
+			hasMore = true
+			break
+		}
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return SinceResult{}, err
+	}
+	return SinceResult{Events: out, LatestSeq: latest, HasMore: hasMore}, nil
+}
+
+func (s *SQLiteStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error) {
+	return s.mem.Wait(ctx, f)
+}
+
+func (s *SQLiteStore) History(ctx context.Context, f HistoryFilter) ([]Event, error) {
+	limit := clampLimit(f.Limit)
+	q := `SELECT data_json FROM events WHERE 1=1`
+	args := make([]any, 0, 4)
+	if f.JobID != "" {
+		q += ` AND job_id = ?`
+		args = append(args, f.JobID)
+	}
+	if f.DeviceID != "" {
+		q += ` AND device_id = ?`
+		args = append(args, f.DeviceID)
+	}
+	if !f.Since.IsZero() {
+		q += ` AND ts >= ?`
+		args = append(args, f.Since.UTC().Format(time.RFC3339Nano))
+	}
+	q += ` ORDER BY seq ASC`
+	rows, err := s.db.Reader().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("eventlog: history: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var matched []Event
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !matchesPatterns(ev, f.Types) {
+			continue
+		}
+		matched = append(matched, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(matched) > limit {
+		matched = matched[len(matched)-limit:]
+	}
+	return matched, nil
+}
+
+func (s *SQLiteStore) LatestSeq() uint64 { return s.mem.LatestSeq() }
+
+func (s *SQLiteStore) PinJob(jobID string) {
+	if jobID == "" {
+		return
+	}
+	s.mem.mu.Lock()
+	if _, exists := s.mem.pinned[jobID]; exists {
+		s.mem.mu.Unlock()
+		return
+	}
+	s.mem.mu.Unlock()
+
+	rows, err := s.db.Reader().QueryContext(context.Background(), `SELECT data_json FROM events WHERE job_id = ? ORDER BY seq ASC`, jobID)
+	if err != nil {
+		s.mem.PinJob(jobID)
+		return
+	}
+	defer func() { _ = rows.Close() }()
+	var existing []Event
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			continue
+		}
+		existing = append(existing, ev)
+	}
+	s.mem.mu.Lock()
+	if _, exists := s.mem.pinned[jobID]; !exists {
+		s.mem.pinned[jobID] = existing
+	}
+	s.mem.mu.Unlock()
+}
+
+func (s *SQLiteStore) UnpinJob(jobID string) { s.mem.UnpinJob(jobID) }
+
+func (s *SQLiteStore) PruneOlderThan(ctx context.Context, cutoff time.Time, minKeepSeq uint64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := `DELETE FROM events WHERE ts < ?`
+	args := []any{cutoff.UTC().Format(time.RFC3339Nano)}
+	if minKeepSeq > 0 {
+		q += ` AND seq < ?`
+		args = append(args, minKeepSeq)
+	}
+	res, err := s.db.Writer().ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, fmt.Errorf("eventlog: prune: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if err := s.db.Compact(ctx); err != nil {
+		return int(n), err
+	}
+	return int(n), nil
+}
+
+func (s *SQLiteStore) Close() error { return nil }
+
+func scanEvent(sc interface{ Scan(dest ...any) error }) (Event, error) {
+	var raw string
+	if err := sc.Scan(&raw); err != nil {
+		return Event{}, err
+	}
+	var ev Event
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		return Event{}, fmt.Errorf("eventlog: decode: %w", err)
+	}
+	return ev, nil
+}
+
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+var _ Store = (*SQLiteStore)(nil)

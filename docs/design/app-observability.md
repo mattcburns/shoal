@@ -10,7 +10,7 @@
 
 | Subsystem | Audience & Purpose | Storage / Export |
 |---|---|---|
-| **`internal/common/eventlog`** *(implemented)* | **AI Agents, Scripts & Device Audit History:** Causal domain events (`media.first_byte_read`, `guest.ready`, `verify.assertion_recorded`) consumed via `shoal events {since,wait,history}`. | Segmented `$SHOAL_DATA_DIR/events/seg-*.jsonl` + 8,192-event RAM ring |
+| **`internal/common/eventlog`** *(implemented)* | **AI Agents, Scripts & Device Audit History:** Causal domain events (`media.first_byte_read`, `guest.ready`, `verify.assertion_recorded`) consumed via `shoal events {since,wait,history}`. | SQLite `events` in `$SHOAL_DATA_DIR/shoal.db` + 8,192-event RAM ring |
 | **`internal/common/telemetry`** *(implemented)* | **Target Hardware Time-Series:** Periodic numeric fan/temp/watt sensor samples and firmware inventory snapshots. | `$SHOAL_DATA_DIR/telemetry/*.jsonl` |
 | **`internal/common/observability`** *(service health)* | **Platform SREs & Operators:** Timing waterfalls, error-rate alerting, BMC/SOL latency histograms, and Go runtime health. | Pure-Go OTLP/HTTP (`POST /v1/traces`), `GET /metrics`, `slog`, and 200-job RAM trace ring (`GET /v1/agent/jobs/{id}/trace`) |
 

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -15,14 +14,17 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/audit"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
-func TestSegmentedFileStoreRecoveryQueryAndPrune(t *testing.T) {
+func TestSQLiteStoreRecoveryQueryAndPrune(t *testing.T) {
 	dir := t.TempDir()
-	st, err := audit.NewFileStore(audit.FileOptions{
-		Dir:             dir,
-		MaxSegmentBytes: 400,
-	})
+	path := filepath.Join(dir, "shoal.db")
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := audit.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,20 +61,16 @@ func TestSegmentedFileStoreRecoveryQueryAndPrune(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	ents, err := os.ReadDir(dir)
+	db2, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lastName := ents[len(ents)-1].Name()
-	f, err := os.OpenFile(filepath.Join(dir, lastName), os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(`{"truncated":`)
-	_ = f.Close()
-
-	st2, err := audit.NewFileStore(audit.FileOptions{Dir: dir, MaxSegmentBytes: 400})
+	defer db2.Close()
+	st2, err := audit.NewSQLiteStore(db2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +88,9 @@ func TestSegmentedFileStoreRecoveryQueryAndPrune(t *testing.T) {
 		t.Fatalf("expected secret redacted in audit reason, got %q", all[0].Reason)
 	}
 
-	pruned, err := st2.PruneOlderThan(time.Now().UTC().Add(-24 * time.Hour))
+	pruned, err := st2.PruneOlderThan(t.Context(), time.Now().UTC().Add(-24*time.Hour))
 	if err != nil || pruned == 0 {
-		t.Fatalf("expected expired segments pruned, got err=%v pruned=%d", err, pruned)
+		t.Fatalf("expected expired audit rows pruned, got err=%v pruned=%d", err, pruned)
 	}
 }
 

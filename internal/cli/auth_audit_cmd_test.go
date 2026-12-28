@@ -17,7 +17,7 @@ import (
 
 func TestCmdAuthAuditAndDeviceLabels(t *testing.T) {
 	dir := directory.NewMemory()
-	authStore, err := auth.NewStore(t.TempDir())
+	authStore, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}

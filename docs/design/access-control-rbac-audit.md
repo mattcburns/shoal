@@ -23,7 +23,7 @@ This design introduces:
 ### 2.1 Scoped API Keys
 - **Key format:** `shoal_ak_<key_id>_<32-byte-base64url-secret>`
   - `key_id` is a short public identifier (e.g., `ak_01j...`) used for fast lookup and audit attribution without logging the secret.
-- **Storage:** `$SHOAL_DATA_DIR/auth/keys.json` (atomic `.tmp` + `fsync` + `os.Rename`, mode `0600`). Stores **only**:
+- **Storage:** `auth_keys` in `$SHOAL_DATA_DIR/shoal.db` (mode `0600` on the database files). Stores **only**:
   - `key_id`, `name`, `salt_hex`, `secret_hash_hex`, `roles[]`, `scopes[]`, `expires_at`, `disabled`, `created_at`, `created_by`, `last_used_at`.
   - Plaintext secret is returned **once** at creation and never persisted or logged.
 - **Constant-time verification:** Always compare derived Argon2id digests with `crypto/subtle.ConstantTimeCompare`.
@@ -33,7 +33,7 @@ Verify external IdP tokens (Okta, Keycloak, GitHub Actions OIDC, Dex, Microsoft 
 - **JWKS discovery & caching:** Fetch `SHOAL_OIDC_JWKS_URL` (or auto-discover via `<SHOAL_OIDC_ISSUER>/.well-known/openid-configuration`). Cache keys in memory; on an unknown `kid`, trigger a rate-limited background/inline refresh (at most once per `30s`) to handle seamless key rotation.
 - **Supported algorithms:** `RS256`, `RS384`, `RS512` (`crypto/rsa`), `ES256`, `ES384` (`crypto/ecdsa`), `EdDSA` (`crypto/ed25519`). Explicitly reject `alg: "none"` and HMAC symmetric tokens.
 - **Claim validation:** Strict verification of `iss`, `aud`, `exp`, `nbf` (with small clock skew leeway, default `30s`).
-- **Declarative Claim Mapping (`$SHOAL_DATA_DIR/auth/oidc_mappings.json`):** Map OIDC claims (`roles`, `groups`, `sub`, `repository`, `environment`, etc.) to Shoal roles, `device_selector`, and optional capability ceilings.
+- **Declarative Claim Mapping (`auth_oidc_mappings` in `shoal.db`):** Map OIDC claims (`roles`, `groups`, `sub`, `repository`, `environment`, etc.) to Shoal roles, `device_selector`, and optional capability ceilings.
 
 ### 2.3 Bootstrap Compatibility & Fail-Closed Mode
 - If `SHOAL_API_TOKEN` is set, it acts as a built-in static bootstrap `admin` principal (`principal_id: "static:api-token"`, `principal_type: "static_token"`).
@@ -89,7 +89,7 @@ Each API key or OIDC mapping carries one or more `Scope` bindings:
 
 The audit log is intentionally **separate** from operational `eventlog` so security/compliance records have independent retention, strict schemas, and dedicated access (`auditor`/`admin`):
 
-- **Storage:** Segmented append-only JSONL under `$SHOAL_DATA_DIR/audit/audit-000001.jsonl` (reusing `eventlog`'s torn-tail recovery and atomic rotation pattern).
+- **Storage:** Append-only `audit_log` rows in `$SHOAL_DATA_DIR/shoal.db`.
 - **Retention:** `SHOAL_AUDIT_RETENTION_DAYS` (default `365`; `0` disables pruning).
 - **Record schema:**
   ```json
@@ -123,7 +123,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Directory for `keys.json`, `roles.json`, and `oidc_mappings.json` |
+| `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Unused after S2B; keys, roles, and OIDC mappings persist in `shoal.db` |
 | `SHOAL_AUTH_REQUIRED` | `false` | Fail closed when no API token, API keys, or OIDC issuer are configured |
 | `SHOAL_OIDC_ISSUER` | *(empty)* | OIDC issuer URL (enables JWT Bearer verification and `.well-known` discovery) |
 | `SHOAL_OIDC_AUDIENCE` | *(empty)* | Expected JWT `aud` claim |
@@ -131,7 +131,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 | `SHOAL_OIDC_ROLES_CLAIM` | `roles` | JWT claim name carrying role/group identifiers |
 | `SHOAL_OIDC_SCOPE_CLAIM` | *(empty)* | Optional JWT claim carrying device scope tags |
 | `SHOAL_OIDC_CA_FILE` | *(empty)* | Custom PEM CA bundle for OIDC issuer/JWKS TLS |
-| `SHOAL_AUDIT_DIR` | `$SHOAL_DATA_DIR/audit` | Directory for segmented append-only audit JSONL files |
+| `SHOAL_AUDIT_DIR` | `$SHOAL_DATA_DIR/audit` | Unused after S2B; the audit log persists in `shoal.db` |
 | `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit segment retention days (`0` disables pruning) |
 | `SHOAL_AUDIT_WEBHOOK_URL` | *(empty)* | Optional HTTP endpoint for async SIEM audit forwarding |
 | `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token for `SHOAL_AUDIT_WEBHOOK_URL` |

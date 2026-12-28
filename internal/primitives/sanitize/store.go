@@ -3,43 +3,45 @@
 package sanitize
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 var ErrNotFound = errors.New("sanitization certificate not found")
 
 type Store struct {
-	dir   string
+	db    *sqlite.DB
 	mu    sync.RWMutex
 	certs map[string]Certificate
 }
 
-func NewStore(dir string) (*Store, error) {
-	dir = strings.TrimSpace(dir)
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, fmt.Errorf("sanitize store: mkdir %s: %w", dir, err)
-		}
+func NewStore() *Store {
+	return &Store{certs: make(map[string]Certificate)}
+}
+
+func NewSQLiteStore(db *sqlite.DB) (*Store, error) {
+	if db == nil || db.Writer() == nil || db.Reader() == nil {
+		return nil, fmt.Errorf("sanitize store: sqlite database is required")
 	}
-	st := &Store{
-		dir:   dir,
-		certs: make(map[string]Certificate),
+	st := NewStore()
+	st.db = db
+	if err := st.loadSQLite(context.Background()); err != nil {
+		return nil, err
 	}
-	st.loadAll()
 	return st, nil
 }
 
-func (s *Store) Save(c Certificate) (Certificate, error) {
+func (s *Store) Save(ctx context.Context, c Certificate) (Certificate, error) {
 	if strings.TrimSpace(c.CertID) == "" {
 		var buf [8]byte
 		_, _ = rand.Read(buf[:])
@@ -51,36 +53,8 @@ func (s *Store) Save(c Certificate) (Certificate, error) {
 	if c.CompletedAt.IsZero() {
 		c.CompletedAt = time.Now().UTC()
 	}
-	if s.dir != "" {
-		raw, err := json.MarshalIndent(c, "", "  ")
-		if err != nil {
-			return Certificate{}, err
-		}
-		raw = append(raw, '\n')
-		dst := filepath.Join(s.dir, c.CertID+".json")
-		tmp, err := os.CreateTemp(s.dir, ".san-*.tmp")
-		if err != nil {
-			return Certificate{}, err
-		}
-		tmpName := tmp.Name()
-		if _, err := tmp.Write(raw); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return Certificate{}, err
-		}
-		if err := tmp.Sync(); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return Certificate{}, err
-		}
-		if err := tmp.Close(); err != nil {
-			_ = os.Remove(tmpName)
-			return Certificate{}, err
-		}
-		if err := os.Rename(tmpName, dst); err != nil {
-			_ = os.Remove(tmpName)
-			return Certificate{}, err
-		}
+	if err := s.persist(ctx, c); err != nil {
+		return Certificate{}, err
 	}
 	s.mu.Lock()
 	s.certs[c.CertID] = c
@@ -115,27 +89,45 @@ func (s *Store) Get(id string) (Certificate, error) {
 	return c, nil
 }
 
-func (s *Store) loadAll() {
-	if s.dir == "" {
-		return
+func (s *Store) persist(ctx context.Context, c Certificate) error {
+	if s.db == nil {
+		return nil
 	}
-	ents, err := os.ReadDir(s.dir)
+	raw, err := json.Marshal(c)
 	if err != nil {
-		return
+		return err
 	}
-	for _, ent := range ents {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(s.dir, ent.Name()))
-		if err != nil {
-			continue
+	_, err = s.db.Writer().ExecContext(ctx, `
+		INSERT INTO sanitization_certs (cert_id, device_id, job_id, completed_at, data_json) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(cert_id) DO UPDATE SET device_id = excluded.device_id, job_id = excluded.job_id, completed_at = excluded.completed_at, data_json = excluded.data_json
+	`, c.CertID, nullIfEmpty(c.Device.DeviceID), nullIfEmpty(c.JobID), c.CompletedAt.UTC().Format(time.RFC3339Nano), string(raw))
+	return err
+}
+
+func (s *Store) loadSQLite(ctx context.Context) error {
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM sanitization_certs`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return err
 		}
 		var c Certificate
-		if json.Unmarshal(raw, &c) == nil && c.CertID != "" {
+		if json.Unmarshal([]byte(raw), &c) == nil && c.CertID != "" {
 			s.certs[c.CertID] = c
 		}
 	}
+	return rows.Err()
+}
+
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 func RenderMarkdown(c Certificate) string {

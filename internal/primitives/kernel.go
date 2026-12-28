@@ -54,6 +54,7 @@ type ReadObservedVirtualISORegistrar interface {
 type KernelOptions struct {
 	Log                   *slog.Logger
 	JobsDir               string
+	JobStore              JobStore
 	Events                eventlog.Store
 	Blobs                 *blobstore.Store
 	Guidance              *guidance.Store
@@ -129,6 +130,7 @@ type mountTracker struct {
 type Kernel struct {
 	log                      *slog.Logger
 	jobsDir                  string
+	jobStore                 JobStore
 	events                   eventlog.Store
 	blobs                    *blobstore.Store
 	guidance                 *guidance.Store
@@ -243,7 +245,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	}
 	attStore := opts.AttestStore
 	if attStore == nil {
-		attStore, _ = attest.NewStore("", "")
+		attStore = attest.NewStore()
 	}
 	attVer := opts.AttestVerifier
 	if attVer == nil {
@@ -251,12 +253,13 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	}
 	sanStore := opts.SanitizeStore
 	if sanStore == nil {
-		sanStore, _ = sanitize.NewStore("")
+		sanStore = sanitize.NewStore()
 	}
 
 	k := &Kernel{
 		log:                      log,
 		jobsDir:                  jobsDir,
+		jobStore:                 opts.JobStore,
 		events:                   ev,
 		blobs:                    blobs,
 		guidance:                 guid,
@@ -309,7 +312,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		httpsWaiters:             make(map[string]chan struct{}),
 		verifiers:                make(map[string]VerifierProvider),
 	}
-	if jobsDir != "" {
+	if k.jobStore != nil {
 		k.loadJobs()
 	}
 	return k, nil
@@ -552,20 +555,15 @@ func (k *Kernel) RunCleanupSweeper(ctx context.Context, interval time.Duration) 
 }
 
 func (k *Kernel) loadJobs() {
-	ents, err := os.ReadDir(k.jobsDir)
+	if k.jobStore == nil {
+		return
+	}
+	jobs, err := k.jobStore.ListJobs()
 	if err != nil {
 		return
 	}
-	for _, ent := range ents {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(k.jobsDir, ent.Name()))
-		if err != nil {
-			continue
-		}
-		var j AgentJob
-		if json.Unmarshal(raw, &j) != nil || j.ID == "" {
+	for _, j := range jobs {
+		if j.ID == "" {
 			continue
 		}
 		cp := j
@@ -2646,34 +2644,10 @@ func (k *Kernel) getActiveOrPausedJob(jobID string) (AgentJob, error) {
 
 func (k *Kernel) persistJobLocked(j *AgentJob) error {
 	k.foldMountStatsLocked(j)
-	if k.jobsDir == "" {
+	if k.jobStore == nil {
 		return nil
 	}
-	raw, err := json.MarshalIndent(j, "", "  ")
-	if err != nil {
-		return err
-	}
-	dst := filepath.Join(k.jobsDir, j.ID+".json")
-	tmp, err := os.CreateTemp(k.jobsDir, ".agjob-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Rename(tmpName, dst)
+	return k.jobStore.SaveJob(cloneJob(j))
 }
 
 func (k *Kernel) buildISOURL(relPath string) string {

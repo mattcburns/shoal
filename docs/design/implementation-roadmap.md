@@ -1,6 +1,6 @@
 # Implementation Roadmap: Shoal Next-Phase Execution Plan
 
-**Status:** Phases 1–6 and S1 Complete (Implemented); Scaling & SQLite Persistence (Phases S2–S4) Planned  
+**Status:** Phases 1–6 and S1–S2 Complete (Implemented); Scaling & SQLite Persistence (Phases S3–S4) Planned  
 **Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
 **Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6 (Implemented) and Scaling & SQLite Persistence Phases S1–S4 (Planned).
 
@@ -61,7 +61,7 @@ Phase S4: Scale Benchmarks & CI/Lab Stress Verification
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Implemented | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Implemented | 3 PRs | Phase 4 |
 | **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1–2 PRs | Phase 6 |
-| **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 2 PRs | Phase S1 |
+| **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 2 PRs | Phase S1 |
 | **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase S2 |
 | **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1 PR | Phase S3 |
 
@@ -234,7 +234,7 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-## 4. Scaling & SQLite Persistence Track (Phase S1 Implemented; Phases S2–S4 Planned)
+## 4. Scaling & SQLite Persistence Track (Phases S1–S2 Implemented; Phases S3–S4 Planned)
 
 ### Phase S1 — Runtime Hot-Path & Concurrency Fixes (Zero Added Dependencies)
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
@@ -259,14 +259,14 @@ Before marking any phase task complete or merging its PR, verify:
 - [x] Support dual-DB layout: `$SHOAL_DATA_DIR/shoal.db` (durable operational state) and `telemetry.db` (durable on `standard`, `file::memory:?cache=shared` on `SHOAL_STORAGE_PROFILE=switch`).
 
 **PR S2B — Store Adapters, Legacy Store Deletion, Online Backup & Lab Verification**
-- [ ] Extract `JobStore` interface from `primitives.Kernel`.
-- [ ] Implement SQLite adapters for `directory`, `jobs` (`JobStore`), `eventlog`, `telemetry`, `audit`, `auth`, `attest`, and `sanitize` using the hybrid indexed-columns + `data_json` pattern (keeping `blobs/`, `oci-cache/`, `*.sol.raw`, `scripts/`, `knowledge/`, `vendors/`, `bundles/`, `trust-bundles/`, and `secrets/` as files/external).
-- [ ] **Clean cutover:** delete the 8 legacy JSON/JSONL file stores outright with zero importer, zero dual-backend flag, and zero legacy file fallback.
-- [ ] Replace manual JSONL rewrite pruning with indexed `DELETE` + `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA incremental_vacuum`.
-- [ ] Expose `shoal db backup` (`VACUUM INTO`) across API/CLI/`shoal guide`/docs.
-- [ ] Ensure LIFO `Close()` ordering before `t.TempDir()` cleanup for Windows CI hygiene.
-- [ ] **Local Lab Scenario:** Verify `shoal serve` + `switch-lab.yml` (`SHOAL_STORAGE_PROFILE=switch` with zero flash writes for telemetry), live `shoal db backup`, and restart recovery (`ReconcileOrphans`) in KVM lab.
-- [ ] **Exit Gate:** `CGO_ENABLED=0` builds pass for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`; `-race` concurrency, crash-recovery, and full verification suite pass.
+- [x] Extract `JobStore` interface from `primitives.Kernel`.
+- [x] Implement SQLite adapters for `directory`, `jobs` (`JobStore`), `eventlog`, `telemetry`, `audit`, `auth`, `attest`, and `sanitize` using the hybrid indexed-columns + `data_json` pattern (keeping `blobs/`, `oci-cache/`, `*.sol.raw`, `scripts/`, `knowledge/`, `vendors/`, `bundles/`, `trust-bundles/`, and `secrets/` as files/external).
+- [x] **Clean cutover:** delete the 8 legacy JSON/JSONL file stores outright with zero importer, zero dual-backend flag, and zero legacy file fallback.
+- [x] Replace manual JSONL rewrite pruning with indexed `DELETE` + `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA incremental_vacuum`.
+- [x] Expose `shoal db backup` (`VACUUM INTO`) across API/CLI/`shoal guide`/docs.
+- [x] Ensure LIFO `Close()` ordering before `t.TempDir()` cleanup for Windows CI hygiene.
+- [x] **Local Lab Scenario:** Verify `shoal serve` + `switch-lab.yml` (`SHOAL_STORAGE_PROFILE=switch` with zero flash writes for telemetry), live `shoal db backup`, and restart recovery (`ReconcileOrphans`) in KVM lab.
+- [x] **Exit Gate:** `CGO_ENABLED=0` builds pass for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`; `-race` concurrency, crash-recovery, and full verification suite pass.
 
 ---
 

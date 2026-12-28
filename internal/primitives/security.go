@@ -323,7 +323,7 @@ func (k *Kernel) AttestTPM(ctx context.Context, jobID string, req AttestTPMReque
 	}
 	rec.Signature = sig
 	rec.Warnings = warnings
-	saved, err := k.attestStore.SaveReceipt(rec)
+	saved, err := k.attestStore.SaveReceipt(ctx, rec)
 	if err != nil {
 		return attest.Receipt{}, 0, err
 	}
@@ -449,7 +449,7 @@ func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanit
 	}
 	cert.Signature = sig
 	cert.Warnings = warnings
-	saved, err := k.sanitizeStore.Save(cert)
+	saved, err := k.sanitizeStore.Save(ctx, cert)
 	if err != nil {
 		return SanitizeResult{}, err
 	}
@@ -579,7 +579,7 @@ func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishS
 	}
 	cert.Signature = sig
 	cert.Warnings = warnings
-	saved, err := k.sanitizeStore.Save(cert)
+	saved, err := k.sanitizeStore.Save(ctx, cert)
 	if err != nil {
 		return SanitizeResult{}, err
 	}
@@ -744,7 +744,7 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 	}
 	rec.Signature = sig
 	rec.Warnings = warnings
-	saved, err := k.attestStore.SaveReceipt(rec)
+	saved, err := k.attestStore.SaveReceipt(ctx, rec)
 	if err != nil {
 		return attest.Receipt{}, 0, err
 	}
@@ -832,7 +832,7 @@ func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, re
 	}
 	comp.Signature = sig
 	comp.Warnings = warnings
-	saved, err := k.attestStore.SaveReceipt(comp)
+	saved, err := k.attestStore.SaveReceipt(ctx, comp)
 	if err != nil {
 		return VerifyConfidentialComputeResult{}, err
 	}
