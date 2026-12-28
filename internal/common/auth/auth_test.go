@@ -383,6 +383,7 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	st, err := auth.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatal(err)

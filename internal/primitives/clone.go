@@ -4,8 +4,10 @@ package primitives
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 
+	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 )
 
@@ -98,7 +100,43 @@ func cloneJSONValue(v any) any {
 		return out
 	case []string:
 		return slices.Clone(t)
+	case []agent.InbandCheckResult:
+		return slices.Clone(t)
 	default:
-		return t
+		if v == nil {
+			return nil
+		}
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Slice:
+			if rv.IsNil() {
+				return v
+			}
+			cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			for i := range rv.Len() {
+				val := cloneJSONValue(rv.Index(i).Interface())
+				if val != nil {
+					cp.Index(i).Set(reflect.ValueOf(val))
+				}
+			}
+			return cp.Interface()
+		case reflect.Map:
+			if rv.IsNil() {
+				return v
+			}
+			cp := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+			iter := rv.MapRange()
+			for iter.Next() {
+				val := cloneJSONValue(iter.Value().Interface())
+				if val != nil {
+					cp.SetMapIndex(iter.Key(), reflect.ValueOf(val))
+				} else {
+					cp.SetMapIndex(iter.Key(), reflect.Zero(rv.Type().Elem()))
+				}
+			}
+			return cp.Interface()
+		default:
+			return t
+		}
 	}
 }

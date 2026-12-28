@@ -146,6 +146,7 @@ func TestSQLiteStoreReloadAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	defer db.Close()
 	st, err := NewSQLiteStore(db, 4)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)

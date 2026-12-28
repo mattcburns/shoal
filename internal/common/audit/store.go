@@ -95,11 +95,24 @@ func (m *MemoryStore) QueryPage(_ context.Context, f QueryFilter) (QueryPage, er
 			matched = append(matched, r)
 		}
 	}
+	slices.SortFunc(matched, func(a, b Record) int {
+		if a.TS.Equal(b.TS) {
+			return strings.Compare(b.AuditID, a.AuditID)
+		}
+		if a.TS.After(b.TS) {
+			return -1
+		}
+		return 1
+	})
 	if afterTS != "" {
+		cut, err := sqlite.ParseTimestamp(afterTS)
+		if err != nil {
+			return QueryPage{}, errInvalidCursor
+		}
 		kept := matched[:0]
 		for _, r := range matched {
-			ts := r.TS.UTC().Format(time.RFC3339Nano)
-			if ts < afterTS || (ts == afterTS && r.AuditID < afterID) {
+			ts := r.TS.UTC()
+			if ts.Before(cut) || (ts.Equal(cut) && r.AuditID < afterID) {
 				kept = append(kept, r)
 			}
 		}
@@ -109,7 +122,7 @@ func (m *MemoryStore) QueryPage(_ context.Context, f QueryFilter) (QueryPage, er
 	if len(matched) > limit {
 		page.Records = matched[:limit]
 		last := page.Records[len(page.Records)-1]
-		next, err := sqlite.NextCursor(true, last.TS.UTC().Format(time.RFC3339Nano), last.AuditID)
+		next, err := sqlite.NextCursor(true, sqlite.FormatTimestamp(last.TS), last.AuditID)
 		if err != nil {
 			return QueryPage{}, err
 		}

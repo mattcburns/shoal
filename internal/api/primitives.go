@@ -272,34 +272,48 @@ func (s *Server) handleAgentJobList(w http.ResponseWriter, r *http.Request) {
 			Cursor:   cursor,
 		})
 		if err != nil {
-			writePageError(w, errInvalidCursor)
+			if strings.Contains(err.Error(), "cursor") {
+				writePageError(w, errInvalidCursor)
+				return
+			}
+			writeUpstreamError(w, s.log, "list jobs", err)
 			return
 		}
-		for _, j := range page.Jobs {
+		hasMoreOnPage := false
+		for i, j := range page.Jobs {
 			if k.AuthorizeDevice(r.Context(), j.DeviceID) != nil {
 				continue
 			}
 			out = append(out, j)
 			if len(out) >= limit {
+				for _, rem := range page.Jobs[i+1:] {
+					if k.AuthorizeDevice(r.Context(), rem.DeviceID) == nil {
+						hasMoreOnPage = true
+						break
+					}
+				}
 				break
 			}
+		}
+		if len(out) >= limit {
+			if hasMoreOnPage || page.NextCursor != "" {
+				last := out[len(out)-1]
+				tok, encErr := sqlite.EncodeCursor(sqlite.FormatTimestamp(last.CreatedAt), last.ID)
+				if encErr != nil {
+					writePrimitiveErr(w, encErr)
+					return
+				}
+				next = tok
+			} else {
+				next = ""
+			}
+			break
 		}
 		if page.NextCursor == "" {
 			next = ""
 			break
 		}
 		cursor = page.NextCursor
-		if len(out) >= limit {
-			last := out[len(out)-1]
-			tok, encErr := sqlite.EncodeCursor(last.CreatedAt.UTC().Format(time.RFC3339Nano), last.ID)
-			if encErr != nil {
-				writePrimitiveErr(w, encErr)
-				return
-			}
-			next = tok
-			break
-		}
-		next = page.NextCursor
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jobs":        out,

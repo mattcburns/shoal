@@ -69,13 +69,29 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, err
 	}
 	jobID := startRes.Job.ID
+	if startRes.Reused {
+		status := "reused"
+		if req.Async && (startRes.Job.State == primitives.JobStateActive || startRes.Job.State == primitives.JobStateAwaitingApproval) {
+			status = "accepted"
+		}
+		return RunResult{
+			JobID:    jobID,
+			ScriptID: pkg.Script.ID,
+			Version:  pkg.Script.Version,
+			Status:   status,
+		}, nil
+	}
 	if req.Async {
-		r.Kernel.BeginBackground()
+		bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		r.Kernel.BeginBackgroundJob(jobID, cancel)
 		asyncReq := req
 		asyncReq.Async = false
 		go func() {
-			defer r.Kernel.EndBackground()
-			_, _ = r.executeStarted(context.WithoutCancel(ctx), asyncReq, pkg, params, jobID)
+			defer func() {
+				cancel()
+				r.Kernel.EndBackgroundJob(jobID)
+			}()
+			_, _ = r.executeStarted(bgCtx, asyncReq, pkg, params, jobID)
 		}()
 		return RunResult{
 			JobID:    jobID,

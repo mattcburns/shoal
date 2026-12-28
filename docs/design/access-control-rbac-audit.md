@@ -58,7 +58,7 @@ Add `Labels map[string]string` to `DeviceIdentity` in `internal/common/models/mo
 - Update `POST /v1/devices`, `PATCH /v1/devices/{id}/state` (or `PATCH /v1/devices/{id}`), and `GET /v1/devices?label=k=v` to support full label management and filtering.
 - `device_list` (API, CLI, and MCP) automatically filters results to devices matching the caller's `device_selector`.
 
-### 3.2 Built-In Roles (+ Custom Roles in `$SHOAL_DATA_DIR/auth/roles.json`)
+### 3.2 Built-In Roles (+ Custom Roles in `shoal.db` `auth_roles`)
 
 | Role | Permitted Operations | Max Job Capability Ceiling |
 |---|---|---|
@@ -123,7 +123,6 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Unused after S2B; keys, roles, and OIDC mappings persist in `shoal.db` |
 | `SHOAL_AUTH_REQUIRED` | `false` | Fail closed when no API token, API keys, or OIDC issuer are configured |
 | `SHOAL_OIDC_ISSUER` | *(empty)* | OIDC issuer URL (enables JWT Bearer verification and `.well-known` discovery) |
 | `SHOAL_OIDC_AUDIENCE` | *(empty)* | Expected JWT `aud` claim |
@@ -131,8 +130,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 | `SHOAL_OIDC_ROLES_CLAIM` | `roles` | JWT claim name carrying role/group identifiers |
 | `SHOAL_OIDC_SCOPE_CLAIM` | *(empty)* | Optional JWT claim carrying device scope tags |
 | `SHOAL_OIDC_CA_FILE` | *(empty)* | Custom PEM CA bundle for OIDC issuer/JWKS TLS |
-| `SHOAL_AUDIT_DIR` | `$SHOAL_DATA_DIR/audit` | Unused after S2B; the audit log persists in `shoal.db` |
-| `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit segment retention days (`0` disables pruning) |
+| `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit log row retention days in `shoal.db` (`0` disables pruning) |
 | `SHOAL_AUDIT_WEBHOOK_URL` | *(empty)* | Optional HTTP endpoint for async SIEM audit forwarding |
 | `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token for `SHOAL_AUDIT_WEBHOOK_URL` |
 | `SHOAL_AUDIT_SYSLOG_ADDR` | *(empty)* | Optional RFC 5424 syslog address (`udp://...`, `tcp://...`, `tls://...`) |
@@ -152,17 +150,17 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 | `GET` / `PUT` / `DELETE` | `/v1/auth/roles/{id}` | Inspect, update, or delete custom role |
 | `GET` / `POST` | `/v1/auth/oidc-mappings` | List / create OIDC claim-to-role/scope mappings |
 | `GET` / `PUT` / `DELETE` | `/v1/auth/oidc-mappings/{id}` | Inspect, update, or delete OIDC mapping |
-| `GET` | `/v1/audit` | Query audit log (`?principal=`, `?device=`, `?job=`, `?action=`, `?decision=`, `?since=`, `?until=`, `?limit=`) |
+| `GET` | `/v1/audit` | Query audit log (`?principal=`, `?device=`, `?job=`, `?action=`, `?decision=`, `?since=`, `?until=`, `?limit=`, `?cursor=`) |
 
 ### CLI (`shoal auth ...`, `shoal audit ...`)
 - `shoal auth whoami [-json]`
 - `shoal auth key list | get <id> | create -name <n> -roles <r> [-selector k=v] [-expires <dur>] | update <id> | revoke <id> | delete <id> [-json]`
 - `shoal auth role list | get <id> | put -file <path> | delete <id> [-json]`
 - `shoal auth oidc-mapping list | get <id> | put -file <path> | delete <id> [-json]`
-- `shoal audit query [-principal <p>] [-device <d>] [-action <a>] [-decision allow|deny] [-since <ts>] [-limit <n>] [-json]`
+- `shoal audit query [-principal <p>] [-device <d>] [-action <a>] [-decision allow|deny] [-since <ts>] [-limit <n>] [-cursor <token>] [-json]`
 
 ### MCP & `shoal guide`
-- Add `whoami` tool to `internal/api/mcp_tools.go`.
+- Add `whoami` and `audit_query` tools to `internal/api/mcp_tools.go`.
 - Filter `device_list` and all job/device reads through the authenticated principal's `device_selector`.
 - Register all `auth.*` and `audit.*` specs in `primitives.Catalog()` and update `shoal guide`, `docs/api.md`, `docs/primitives-kernel.md`, and `README.md`.
 

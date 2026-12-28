@@ -887,15 +887,26 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		k.mu.Unlock()
 		return GuestBootLiveResult{}, fmt.Errorf("%w: guest.boot-live requires allow_disruptive", ErrPolicyBlocked)
 	}
-	if k.maxConcurrentBoots > 0 && k.activeBootCountLocked() >= k.maxConcurrentBoots && len(j.Mounts) == 0 {
+	if k.maxConcurrentBoots > 0 && len(j.Mounts) == 0 && strings.TrimSpace(j.GuestTransport) == "" && k.activeBootCountLocked() >= k.maxConcurrentBoots {
 		k.mu.Unlock()
 		return GuestBootLiveResult{}, fmt.Errorf("%w: concurrent boot limit %d reached", ErrAdmissionLimited, k.maxConcurrentBoots)
 	}
+	prevTransport := j.GuestTransport
+	prevDelivery := j.BootDelivery
 	if strings.TrimSpace(req.SerialTarget) != "" {
 		j.SerialTarget = strings.TrimSpace(req.SerialTarget)
 	}
 	j.GuestTransport = transport
 	j.BootDelivery = bootDelivery
+	rollbackTransport := func() {
+		k.mu.Lock()
+		if cur, ok := k.jobs[req.JobID]; ok && len(cur.Mounts) == 0 {
+			cur.GuestTransport = prevTransport
+			cur.BootDelivery = prevDelivery
+			_ = k.persistJobLocked(cur)
+		}
+		k.mu.Unlock()
+	}
 	roDisks := !j.AllowDestructive
 	var bootstrapToken string
 	if transport == string(agent.TransportDual) || transport == string(agent.TransportHTTPS) {
@@ -962,20 +973,25 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 			VolumeLabel: "SHOAL_GUESTD",
 		})
 		if err != nil {
+			rollbackTransport()
 			return GuestBootLiveResult{}, err
 		}
 		mount = comp.Mount
 		if _, err := k.MediaInsert(ctx, req.JobID, comp.Mount.BMCURL, true); err != nil {
+			rollbackTransport()
 			return GuestBootLiveResult{}, err
 		}
 	} else {
 		if k.liveImgDir == "" {
+			rollbackTransport()
 			return GuestBootLiveResult{}, fmt.Errorf("%w: boot_delivery=ipxe requires SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
 		if _, err := os.Stat(filepath.Join(k.liveImgDir, "vmlinuz")); err != nil {
+			rollbackTransport()
 			return GuestBootLiveResult{}, fmt.Errorf("%w: live image vmlinuz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
 		if _, err := os.Stat(filepath.Join(k.liveImgDir, "initrd.gz")); err != nil {
+			rollbackTransport()
 			return GuestBootLiveResult{}, fmt.Errorf("%w: live image initrd.gz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
 	}

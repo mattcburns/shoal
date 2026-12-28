@@ -154,7 +154,13 @@ func TestMemoryTelemetryOpen(t *testing.T) {
 		t.Fatalf("Open memory: %v", err)
 	}
 	defer db.Close()
+	db2, err := Open(t.Context(), Options{Path: MemoryTelemetryURI, Memory: true, Kind: KindTelemetry})
+	if err != nil {
+		t.Fatalf("Open second memory: %v", err)
+	}
+	defer db2.Close()
 	assertTable(t, db.Reader(), "telemetry_firmware_latest")
+	assertTable(t, db2.Reader(), "telemetry_firmware_latest")
 	_, err = db.Writer().ExecContext(t.Context(), `INSERT INTO telemetry_power(device_id, ts, data_json) VALUES ('d1', 't', '{}')`)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
@@ -165,6 +171,13 @@ func TestMemoryTelemetryOpen(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("count=%d, want 1", n)
+	}
+	var n2 int
+	if err := db2.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM telemetry_power`).Scan(&n2); err != nil {
+		t.Fatalf("select db2: %v", err)
+	}
+	if n2 != 0 {
+		t.Fatalf("memory db isolation violated: db2 count=%d, want 0", n2)
 	}
 }
 

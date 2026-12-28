@@ -5,6 +5,7 @@ package sqlite
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCursorRoundTrip(t *testing.T) {
@@ -96,5 +97,26 @@ func TestKeysetQueryOnJobs(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0] != "j2" || ids[1] != "j1" {
 		t.Fatalf("ids=%v", ids)
+	}
+}
+
+func TestFormatTimestampOrdersSubSecondProperly(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	samples := []time.Time{
+		base,
+		base.Add(100 * time.Millisecond),
+		base.Add(150 * time.Millisecond),
+		base.Add(999999999 * time.Nanosecond),
+	}
+	for i := 1; i < len(samples); i++ {
+		prev := FormatTimestamp(samples[i-1])
+		cur := FormatTimestamp(samples[i])
+		if prev >= cur {
+			t.Fatalf("expected %q < %q", prev, cur)
+		}
+		parsed, err := ParseTimestamp(cur)
+		if err != nil || !parsed.Equal(samples[i]) {
+			t.Fatalf("ParseTimestamp(%q)=%v,%v want %v", cur, parsed, err, samples[i])
+		}
 	}
 }

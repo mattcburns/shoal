@@ -184,6 +184,7 @@ type StartJobResult struct {
 	MatchedGuidance      []guidance.Entry       `json:"matched_guidance"`
 	MatchedVendorProfile *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
 	LatestSeq            uint64                 `json:"latest_seq"`
+	Reused               bool                   `json:"reused,omitempty"`
 }
 
 type RedfishRotatePasswordRequest struct {

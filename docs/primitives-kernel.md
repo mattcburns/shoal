@@ -58,7 +58,7 @@ flowchart TB
 
     subgraph Daemon["`shoal serve` Capability Kernel (`internal/primitives`)"]
         KERNEL["Kernel (`kernel.go`)<br/>• Per-device lease map + PlanLedger<br/>• Credential broker + RAM secret interpolator<br/>• Capability gates (`allow_disruptive`, `allow_destructive`, `flash_lock`)<br/>• `EnsureCleanExit` VirtualMedia/SOL finalizer"]
-        EVLOG["Causal Event Store (`internal/common/eventlog`)<br/>• `seg-XXXXXX.jsonl` + crash-tail truncation recovery<br/>• 8,192-event hot ring + active-job pin + <1ms pub/sub"]
+        EVLOG["Causal Event Store (`internal/common/eventlog`)<br/>• SQLite `events` table in `shoal.db`<br/>• 8,192-event hot ring + active-job pin + <1ms pub/sub"]
         BLOBS["Blob Store (`internal/common/blobstore`)<br/>• SHA-256 CAS + zero-copy `SHOAL_ISO_DIR` refs<br/>• Pure-Go OCI cache + ephemeral RAM `-secret` map"]
         RUNTIME["In-RAM Runtime Handles<br/>• Observed `VirtualISO` mounts (`/iso/mounts/*.iso`)<br/>• Persistent `jobSOLSession` (`console_guest.go`)<br/>• Pluggable `VerifierProvider` registry (`oob.*`)"]
         GUIDE["Guidance Store (`internal/primitives/guidance`)<br/>• Markdown + frontmatter (`knowledge/quirks` & `runbooks`)"]

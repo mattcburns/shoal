@@ -25,7 +25,7 @@ const (
 	minPassthroughBufBytes     = 64 << 10
 	maxPassthroughBufBytes     = 64 << 20
 	defaultRangeBlockBytes     = 1 << 20
-	maxRangeSlots              = 8
+	maxRangeSlots              = 64
 	rangeRequestTimeout        = 60 * time.Second
 )
 
@@ -147,9 +147,10 @@ func clampPassthroughBuffer(n int) int {
 }
 
 func rangeCacheLayout(bufSize int) (blockSize, slotCount int) {
-	blockSize = min(defaultRangeBlockBytes, bufSize)
-	if blockSize <= 0 {
-		blockSize = minPassthroughBufBytes
+	if bufSize <= defaultRangeBlockBytes {
+		blockSize = max(bufSize/4, minPassthroughBufBytes)
+	} else {
+		blockSize = defaultRangeBlockBytes
 	}
 	slotCount = bufSize / blockSize
 	slotCount = max(slotCount, 1)
@@ -217,10 +218,7 @@ func (r *RangeReader) ReadAt(p []byte, off int64) (int, error) {
 		blockIdx := cur / int64(r.blockSize)
 		data, err := r.block(blockIdx)
 		if err != nil {
-			if totalRead > 0 {
-				return totalRead, nil
-			}
-			return 0, err
+			return totalRead, err
 		}
 		rel := int(cur - blockIdx*int64(r.blockSize))
 		if rel >= len(data) {
@@ -329,11 +327,11 @@ func (r *RangeReader) fetchBlock(index int64) ([]byte, error) {
 	if !ok || crTotal != r.size {
 		return nil, fmt.Errorf("%w: Content-Range %q does not match size %d", ErrUpstreamMutated, resp.Header.Get("Content-Range"), r.size)
 	}
-	if crStart != start || crEnd < start || crEnd > end {
+	if crStart != start || crEnd != end {
 		return nil, fmt.Errorf("blobstore: unexpected Content-Range %q for request %d-%d", resp.Header.Get("Content-Range"), start, end)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxPassthroughBufBytes)+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(r.blockSize)+1))
 	if err != nil {
 		return nil, fmt.Errorf("blobstore: read pass-through range: %w", err)
 	}

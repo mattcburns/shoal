@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Architectural Choice: Zero-Dependency Single-Site Engine
+## 1. Architectural Choice: Embedded Pure-Go SQLite Single-Site Engine
 
 Shoal is designed as an **autonomous single-site capability kernel** (`shoal serve`). Any future multi-site federation or global fleet control plane sits externally as a consumer of Shoal's standard northbound contracts (`GET /v1/events/since?after_seq=...`, `/v1/*`, `/v1/agent/bundles*`, and `POST /mcp`).
 

@@ -7,7 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 func (s *Store) loadSQLite(ctx context.Context) error {
@@ -68,7 +69,7 @@ func (s *Store) persistTableLocked(ctx context.Context, table string) error {
 			}
 			var exp any
 			if rec.ExpiresAt != nil {
-				exp = rec.ExpiresAt.UTC().Format(time.RFC3339Nano)
+				exp = sqlite.FormatTimestamp(*rec.ExpiresAt)
 			}
 			disabled := 0
 			if rec.Disabled {

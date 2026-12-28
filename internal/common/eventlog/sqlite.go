@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,7 +82,7 @@ func (s *SQLiteStore) Append(ctx context.Context, e Event) (Event, error) {
 	}
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO events (seq, job_id, device_id, ts, data_json) VALUES (?, ?, ?, ?, ?)
-	`, e.Seq, nullIfEmpty(e.JobID), nullIfEmpty(e.DeviceID), e.TS.UTC().Format(time.RFC3339Nano), string(raw))
+	`, e.Seq, nullIfEmpty(e.JobID), nullIfEmpty(e.DeviceID), sqlite.FormatTimestamp(e.TS), string(raw))
 	if err != nil {
 		return Event{}, fmt.Errorf("eventlog: insert: %w", err)
 	}
@@ -89,15 +91,33 @@ func (s *SQLiteStore) Append(ctx context.Context, e Event) (Event, error) {
 }
 
 func (s *SQLiteStore) Since(ctx context.Context, f SinceFilter) (SinceResult, error) {
+	f.JobID = strings.TrimSpace(f.JobID)
+	f.DeviceID = strings.TrimSpace(f.DeviceID)
 	limit := clampLimit(f.Limit)
-	latest := s.LatestSeq()
-	rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM events WHERE seq > ? ORDER BY seq ASC`, f.AfterSeq)
+	q := `SELECT data_json FROM events WHERE seq > ?`
+	args := make([]any, 0, 4)
+	args = append(args, f.AfterSeq)
+	if f.JobID != "" {
+		q += ` AND job_id = ?`
+		args = append(args, f.JobID)
+	}
+	if f.DeviceID != "" {
+		q += ` AND device_id = ?`
+		args = append(args, f.DeviceID)
+	}
+	q += ` ORDER BY seq ASC`
+	if len(f.Types) == 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit+1)
+	}
+	rows, err := s.db.Reader().QueryContext(ctx, q, args...)
 	if err != nil {
 		return SinceResult{}, fmt.Errorf("eventlog: since: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	out := make([]Event, 0)
 	hasMore := false
+	var maxReturned uint64
 	for rows.Next() {
 		ev, err := scanEvent(rows)
 		if err != nil {
@@ -110,11 +130,15 @@ func (s *SQLiteStore) Since(ctx context.Context, f SinceFilter) (SinceResult, er
 			hasMore = true
 			break
 		}
+		if ev.Seq > maxReturned {
+			maxReturned = ev.Seq
+		}
 		out = append(out, ev)
 	}
 	if err := rows.Err(); err != nil {
 		return SinceResult{}, err
 	}
+	latest := max(s.LatestSeq(), maxReturned)
 	return SinceResult{Events: out, LatestSeq: latest, HasMore: hasMore}, nil
 }
 
@@ -123,6 +147,8 @@ func (s *SQLiteStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 }
 
 func (s *SQLiteStore) History(ctx context.Context, f HistoryFilter) ([]Event, error) {
+	f.JobID = strings.TrimSpace(f.JobID)
+	f.DeviceID = strings.TrimSpace(f.DeviceID)
 	limit := clampLimit(f.Limit)
 	q := `SELECT data_json FROM events WHERE 1=1`
 	args := make([]any, 0, 4)
@@ -136,15 +162,19 @@ func (s *SQLiteStore) History(ctx context.Context, f HistoryFilter) ([]Event, er
 	}
 	if !f.Since.IsZero() {
 		q += ` AND ts >= ?`
-		args = append(args, f.Since.UTC().Format(time.RFC3339Nano))
+		args = append(args, sqlite.FormatTimestamp(f.Since))
 	}
-	q += ` ORDER BY seq ASC`
+	q += ` ORDER BY seq DESC`
+	if len(f.Types) == 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
 	rows, err := s.db.Reader().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("eventlog: history: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var matched []Event
+	matched := make([]Event, 0, min(limit, 64))
 	for rows.Next() {
 		ev, err := scanEvent(rows)
 		if err != nil {
@@ -154,22 +184,26 @@ func (s *SQLiteStore) History(ctx context.Context, f HistoryFilter) ([]Event, er
 			continue
 		}
 		matched = append(matched, ev)
+		if len(matched) >= limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(matched) > limit {
-		matched = matched[len(matched)-limit:]
-	}
+	slices.Reverse(matched)
 	return matched, nil
 }
 
 func (s *SQLiteStore) LatestSeq() uint64 { return s.mem.LatestSeq() }
 
 func (s *SQLiteStore) PinJob(jobID string) {
+	jobID = strings.TrimSpace(jobID)
 	if jobID == "" {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.mem.mu.Lock()
 	if _, exists := s.mem.pinned[jobID]; exists {
 		s.mem.mu.Unlock()
@@ -191,6 +225,10 @@ func (s *SQLiteStore) PinJob(jobID string) {
 		}
 		existing = append(existing, ev)
 	}
+	if rows.Err() != nil {
+		s.mem.PinJob(jobID)
+		return
+	}
 	s.mem.mu.Lock()
 	if _, exists := s.mem.pinned[jobID]; !exists {
 		s.mem.pinned[jobID] = existing
@@ -203,21 +241,32 @@ func (s *SQLiteStore) UnpinJob(jobID string) { s.mem.UnpinJob(jobID) }
 func (s *SQLiteStore) PruneOlderThan(ctx context.Context, cutoff time.Time, minKeepSeq uint64) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	q := `DELETE FROM events WHERE ts < ?`
-	args := []any{cutoff.UTC().Format(time.RFC3339Nano)}
+	q := `DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE ts < ?`
+	args := []any{sqlite.FormatTimestamp(cutoff)}
 	if minKeepSeq > 0 {
 		q += ` AND seq < ?`
 		args = append(args, minKeepSeq)
 	}
-	res, err := s.db.Writer().ExecContext(ctx, q, args...)
-	if err != nil {
-		return 0, fmt.Errorf("eventlog: prune: %w", err)
+	q += ` LIMIT 5000)`
+	total := 0
+	for {
+		res, err := s.db.Writer().ExecContext(ctx, q, args...)
+		if err != nil {
+			return total, fmt.Errorf("eventlog: prune: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("eventlog: prune rows: %w", err)
+		}
+		total += int(n)
+		if n < 5000 {
+			break
+		}
 	}
-	n, _ := res.RowsAffected()
 	if err := s.db.Compact(ctx); err != nil {
-		return int(n), err
+		return total, err
 	}
-	return int(n), nil
+	return total, nil
 }
 
 func (s *SQLiteStore) Close() error { return nil }

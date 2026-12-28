@@ -3,12 +3,37 @@
 package sqlite
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
+
+const (
+	TimestampFormat   = "2006-01-02T15:04:05.000000000Z"
+	maxCursorTokenLen = 4096
+)
+
+func FormatTimestamp(t time.Time) string {
+	return t.UTC().Format(TimestampFormat)
+}
+
+func ParseTimestamp(s string) (time.Time, error) {
+	if t, err := time.Parse(TimestampFormat, s); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
 
 type Cursor struct {
 	Keys []string `json:"k"`
@@ -33,12 +58,17 @@ func DecodeCursor(token string) (Cursor, error) {
 	if token == "" {
 		return Cursor{}, fmt.Errorf("sqlite: empty cursor token")
 	}
+	if len(token) > maxCursorTokenLen {
+		return Cursor{}, fmt.Errorf("sqlite: cursor token too large")
+	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
 		return Cursor{}, fmt.Errorf("sqlite: decode cursor: %w", err)
 	}
 	var cur Cursor
-	if err := json.Unmarshal(raw, &cur); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cur); err != nil {
 		return Cursor{}, fmt.Errorf("sqlite: parse cursor: %w", err)
 	}
 	if len(cur.Keys) == 0 {

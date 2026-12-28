@@ -94,7 +94,7 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 			Message: fmt.Sprintf("system_id empty; using first of %d systems id=%s name=%s", len(systems), systems[0].ID, systems[0].Name),
 		})
 	}
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "get system: " + err.Error()})
 		return Screenshot{Debug: dbg}, err
@@ -105,7 +105,7 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 		Message: fmt.Sprintf("system id=%s name=%s manufacturer=%s model=%s", sys.ID, sys.Name, sys.Manufacturer, sys.Model),
 	})
 
-	managers, err := c.managers()
+	managers, err := c.managers(ctx)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "list managers: " + err.Error()})
 	} else {
@@ -141,7 +141,7 @@ func (c *client) CaptureScreenshot(ctx context.Context, systemID string, kind Sc
 			fmt.Errorf("redfish: screenshot unsupported for vendor %q (profile %q)\n%s", vendor, match.Profile.ID, formatDebug(dbg))
 	}
 
-	shot, err := c.captureWithProfile(sys, managers, match.Profile.ID, vendor, kind, steps, add)
+	shot, err := c.captureWithProfile(ctx, sys, managers, match.Profile.ID, vendor, kind, steps, add)
 	shot.Debug = dbg
 	if err != nil {
 		return shot, fmt.Errorf("%w\n%s", err, formatDebug(dbg))
@@ -159,6 +159,7 @@ func detectVendor(parts ...string) VendorID {
 }
 
 func (c *client) captureWithProfile(
+	ctx context.Context,
 	sys *rfComputerSystem,
 	managers []*rfManager,
 	profileID string,
@@ -218,13 +219,13 @@ func (c *client) captureWithProfile(
 				})
 				var resp *http.Response
 				if method == http.MethodGet {
-					resp, err = api.Get(targetURL)
+					resp, err = api.Get(ctx, targetURL)
 				} else {
 					payload := step.Body
 					if payload == nil {
 						payload = map[string]any{}
 					}
-					resp, err = api.Post(targetURL, payload)
+					resp, err = api.Post(ctx, targetURL, payload)
 				}
 				elapsed := time.Since(start).Milliseconds()
 				if err != nil {
@@ -279,7 +280,7 @@ func (c *client) captureWithProfile(
 					Phase: "request", Vendor: string(vendor), Method: http.MethodGet, URL: downloadURL,
 					Message: "download " + srcName,
 				})
-				dresp, derr := api.Get(downloadURL)
+				dresp, derr := api.Get(ctx, downloadURL)
 				elapsed2 := time.Since(start2).Milliseconds()
 				if derr != nil {
 					statusCode := 0
