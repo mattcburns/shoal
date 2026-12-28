@@ -1,6 +1,6 @@
 # Design: Single-Instance Scaling & Embedded SQLite Persistence
 
-**Status:** Phases S1–S3 Implemented; Phase S4 Planned  
+**Status:** Phases S1–S4 Implemented  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [storage-and-secrets.md](./storage-and-secrets.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [switch-deployment.md](./switch-deployment.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [app-observability.md](./app-observability.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Scaling a single `shoal serve` instance by 10x–50x across both pod servers (2,000–10,000+ managed servers, 60–150+ concurrent provisioning waves, 200–500+ concurrent in-band sanitizations) and ToR switches (48–100+ servers, 10–25 concurrent pass-through boots, zero flash writes for telemetry/blobs) via runtime hot-path fixes (Phase S1), clean-cutover embedded pure-Go SQLite persistence via `modernc.org/sqlite` (Phase S2), native SQL cursor pagination/hot-cold jobs/async scripts (Phase S3), and scale benchmarks/stress labs (Phase S4). No backwards-compatibility shims or legacy file migration importers—Shoal is pre-release and cuts over cleanly.
 
@@ -198,12 +198,16 @@ Built directly on top of Phase S2's SQLite schema with clean, uniform API contra
 
 ## 6. Phase S4 — Scale Benchmarks & CI/Lab Stress Verification
 
+**Status:** Implemented
+
 - **Go Benchmark & Stress Suite (`-bench`, `-race` safe):**
-  - 2,000–5,000 registered devices with multi-label filtering and cursor pagination.
-  - 100 concurrent `VirtualISO` readers streaming large images without per-chunk file reopens or `Kernel.mu` stalls.
-  - 50 concurrent `shoal_ak_*` API-key clients verifying cache hit-rate and revocation latency.
-  - 10,000 historical jobs verifying constant hot-RAM usage and fast startup recovery.
-  - Multi-client concurrent switch pass-through Range reads verifying bounded RAM and block coalescing.
+  - 2,000–5,000 registered devices with multi-label filtering and cursor pagination (`internal/common/directory/scale_s4_test.go`).
+  - 100 concurrent `VirtualISO` readers streaming large images without per-chunk file reopens or `Kernel.mu` stalls (`internal/common/seediso/scale_s4_test.go`, `internal/api/scale_s4_test.go`).
+  - 50 concurrent `shoal_ak_*` API-key clients verifying cache hit-rate and revocation latency (`internal/common/auth/scale_s4_test.go`, `internal/api/scale_s4_test.go`).
+  - 10,000 historical jobs verifying constant hot-RAM usage and fast startup recovery (`internal/primitives/scale_s4_test.go`).
+  - Multi-client concurrent switch pass-through Range reads verifying bounded RAM and block coalescing (`internal/common/blobstore/scale_s4_test.go`).
+  - Backup path confinement, `0600` DB files, retention pruning, and secret isolation (`internal/common/sqlite/scale_s4_test.go`).
 - **Local KVM Lab Stress Scenario (`lab/ansible/playbooks/scale-stress.yml`):**
-  - Concurrent mock-BMC polling wave + staggered boot/sanitize waves alongside live KVM nodes (`shoal-uefi-1` / `shoal-secboot-1`).
+  - Concurrent mock-BMC polling wave + staggered inspect/sanitize waves on dedicated `s4-stress-*` fixtures alongside live KVM nodes (`shoal-uefi-1` / `shoal-secboot-1`).
   - Live `shoal db backup` consistency check, retention pruning verification, and forced restart (`ReconcileOrphans`) recovery under load.
+  - Laptop smoke fixtures stay name-only or uniquely serialed and never claim `shoal-uefi-1`.

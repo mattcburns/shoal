@@ -55,7 +55,7 @@ Keep multi-GB OS installations and full companion services out of GitHub CI and 
 - **Fast Smoke Bring-Up:** Pass `-e lab_seed_upstream_os_images=false` to `site.yml` to skip multi-GB upstream OS image downloads when bringing up the lab solely for `smoke-test.yml`. See [`lab/LOCAL_SETUP.md`](../../lab/LOCAL_SETUP.md) for the step-by-step checklist.
 - **Remote Workflow:** Copy `lab/ansible/inventory/remote.example.yml` to `hosts.yml` (gitignored), run Ansible over SSH, and forward `shoal serve` (`:8088`) and Grafana (`:3000`) via `ssh -L` tunnels (`ufw` keeps only `:22` open).
 - **Headless Host Prep (Laptops):** Set `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf.d/` so closing the lid never suspends running VMs.
-- **Tier 3 Coverage:** `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`, UEFI Secure Boot, air-gapped `podman` hardware containers, local TLS OCI registry, SeaweedFS S3, OTel/Grafana traces, and the Switch VRF lab (`lab/ansible/playbooks/switch-lab.yml` with opt-in SONiC `sonic-vs` KVM VM).
+- **Tier 3 Coverage:** `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`, UEFI Secure Boot, air-gapped `podman` hardware containers, local TLS OCI registry, SeaweedFS S3, OTel/Grafana traces, the Switch VRF lab (`lab/ansible/playbooks/switch-lab.yml` with opt-in SONiC `sonic-vs` KVM VM), and Phase S4 scale stress (`lab/ansible/playbooks/scale-stress.yml`).
 
 ## 5. Switch VRF Test Sandbox (Tier 2 CI & Tier 3 Local Lab)
 
