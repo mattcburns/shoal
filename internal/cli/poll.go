@@ -38,7 +38,7 @@ func (d devicePoll) Poll(ctx context.Context, deviceID string, req api.DevicePol
 			VRF:                   d.cfg.BMCVRF,
 		},
 	}
-	_ = d.p.SetTarget(t)
+	_ = d.p.SetTarget(ctx, t)
 	res, err := d.p.PollOnce(ctx, t)
 	out := api.DevicePollResult{
 		DeviceID:        deviceID,

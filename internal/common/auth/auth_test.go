@@ -88,6 +88,70 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 	}
 }
 
+func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
+	st, err := auth.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := st.CreateKey(auth.CreateKeyInput{
+		Name:  "cache-key",
+		Roles: []string{auth.RoleViewer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := st.AuthenticateKey(created.Token, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.HasPermission(auth.PermJobStart) {
+		t.Fatal("viewer should not start jobs")
+	}
+	p2, err := st.AuthenticateKey(created.Token, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.ID != p1.ID {
+		t.Fatalf("cached principal mismatch: %+v vs %+v", p1, p2)
+	}
+
+	roles := []string{auth.RoleOperator}
+	if _, err := st.UpdateKey(created.Key.KeyID, auth.UpdateKeyInput{Roles: roles}); err != nil {
+		t.Fatal(err)
+	}
+	p3, err := st.AuthenticateKey(created.Token, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p3.HasPermission(auth.PermJobStart) {
+		t.Fatal("expected UpdateKey to invalidate cached viewer principal")
+	}
+
+	if _, err := st.RevokeKey(created.Key.KeyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AuthenticateKey(created.Token, time.Now().UTC()); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected revoke to invalidate cache, got %v", err)
+	}
+
+	created2, err := st.CreateKey(auth.CreateKeyInput{
+		Name:  "delete-key",
+		Roles: []string{auth.RoleViewer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AuthenticateKey(created2.Token, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteKey(created2.Key.KeyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AuthenticateKey(created2.Token, time.Now().UTC()); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected delete to invalidate cache, got %v", err)
+	}
+}
+
 func TestRoleCRUDAndScopeEvaluator(t *testing.T) {
 	st, err := auth.NewStore(t.TempDir())
 	if err != nil {

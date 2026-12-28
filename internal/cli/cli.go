@@ -457,7 +457,11 @@ func cmdServe(args []string) int {
 			poller.Watching = primKernel
 		}
 		poller.EventLog = evStore
-		seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend, vendorReg)
+		var leaseJobs leaseHoldingJobs
+		if primKernel != nil {
+			leaseJobs = primKernel
+		}
+		seedPollTargets(ctx, poller, dirStore, leaseJobs, cfg, secretBackend, vendorReg)
 		go func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
@@ -466,7 +470,7 @@ func cmdServe(args []string) int {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					seedPollTargets(ctx, poller, dirStore, jobSource, cfg, secretBackend, vendorReg)
+					seedPollTargets(ctx, poller, dirStore, leaseJobs, cfg, secretBackend, vendorReg)
 				}
 			}
 		}()
@@ -634,7 +638,11 @@ func drainAndShutdown(log *slog.Logger, primKernel *primitives.Kernel, cfg confi
 	}
 }
 
-func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs observe.JobSource, cfg config.Config, sec secrets.Backend, vendorReg *profiles.Registry) {
+type leaseHoldingJobs interface {
+	ListLeaseHoldingJobs() []primitives.AgentJob
+}
+
+func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs leaseHoldingJobs, cfg config.Config, sec secrets.Backend, vendorReg *profiles.Registry) {
 	if p == nil {
 		return
 	}
@@ -673,7 +681,7 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 					continue
 				}
 				user, pass := resolveCreds(d.CredentialRef)
-				_ = p.SetTarget(poll.Target{
+				_ = p.SetTarget(ctx, poll.Target{
 					DeviceID: id,
 					BMC: redfish.Config{
 						BaseURL:               bmcURL,
@@ -695,12 +703,12 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 	}
 
 	if jobs != nil {
-		for _, j := range jobs.ListJobs("") {
+		for _, j := range jobs.ListLeaseHoldingJobs() {
 			if j.BMCEndpoint == "" || j.DeviceID == "" {
 				continue
 			}
 			user, pass := resolveCreds(j.CredentialRef)
-			_ = p.SetTarget(poll.Target{
+			_ = p.SetTarget(ctx, poll.Target{
 				DeviceID: j.DeviceID,
 				SystemID: j.SystemID,
 				BMC: redfish.Config{

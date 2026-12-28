@@ -29,6 +29,7 @@ type client struct {
 	profiles *profiles.Registry
 	mu       sync.Mutex
 	api      *rfAPI
+	httpCli  *http.Client
 	root     rfServiceRoot
 	opened   bool
 }
@@ -87,6 +88,7 @@ func (c *client) Open(ctx context.Context) error {
 	}
 
 	c.api = api
+	c.httpCli = httpClient
 	c.root = root
 	c.opened = true
 	return nil
@@ -132,7 +134,13 @@ func (c *client) Close(_ context.Context) error {
 	if c.api != nil {
 		c.api.logout()
 	}
+	if c.httpCli != nil {
+		if tr, ok := c.httpCli.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
 	c.api = nil
+	c.httpCli = nil
 	c.opened = false
 	return nil
 }

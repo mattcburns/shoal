@@ -172,6 +172,7 @@ func cmdObservePoll(args []string) int {
 	}
 
 	p := poll.New(log, telem, redfish.NewBMC)
+	defer p.Close(ctx)
 	res, err := p.PollOnce(ctx, poll.Target{
 		DeviceID: *deviceID,
 		SystemID: *systemID,

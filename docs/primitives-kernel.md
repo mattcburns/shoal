@@ -96,6 +96,7 @@ flowchart TB
 - Every mounted `/iso/mounts/<mount_id>.iso` is wrapped in an `observedReadSeeker`:
   - The exact millisecond the target server's BMC/UEFI reads its first sector over HTTP `Range`, `shoal serve` appends **`media.first_byte_read`** to `eventlog` — giving immediate ground-truth confirmation that Virtual Media + Boot Override worked long before OS serial output appears.
   - Subsequent reads emit throttled **`media.progress`** milestones at `25%`, `50%`, `75%`, and `100%` (zero per-chunk event spam).
+  - Backing file descriptors stay open for the mount lifetime and close on `Unregister`; per-chunk mount byte counters are lock-free and fold into job snapshots on read.
 
 ### 2.4 Segmented Causal Event Store (`internal/common/eventlog`)
 ```text
@@ -112,7 +113,7 @@ $SHOAL_DATA_DIR/
     └── runbooks/*.md             # Proven end-to-end recipes gated on verification assertions
 ```
 - **Crash-Safe Monotonic `seq`:** On startup, `SegmentedFileStore` scans the latest `seg-*.jsonl`, truncating any torn trailing bytes back to the last `\n` and resuming at `last.Seq + 1` with no separate counter file to drift.
-- **Zero-Disk Hot Path:** An 8,192-event in-RAM ring buffer plus active-job event pinning serves `shoal events since` and `shoal events wait` strictly from memory, waking blocked `wait` callers in `<1ms` via channel broadcast.
+- **Zero-Disk Hot Path:** An 8,192-event in-RAM circular ring buffer plus active-job event pinning serves `shoal events since` and `shoal events wait` strictly from memory, waking blocked `wait` callers in `<1ms` via job-, device-, and globally scoped channel broadcast.
 
 ### 2.5 Full-Duplex `shoal-guestd` Over SOL (`internal/agent/guestd.go`)
 - Runs completely air-gapped over `/dev/ttyS0` / `/dev/ttyS1` (`tcp_sol`, BMC SSH SOL, or Redfish WebSocket SOL).
@@ -197,7 +198,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
 | `shoal events since [-job <id>] [-device <id>] [-after-seq <N>] [-types <csv>]` | `GET /v1/events/since` | Non-blocking catch-up from RAM hot ring / active-job pin. |
-| `shoal events wait [-job <id>] [-after-seq <N>] -until <csv> [-timeout 2m]` | `GET /v1/events/wait` | Block until any matching event arrives (`media.first_byte_read`, `guest.ready`, `sol.stalled`, etc.). |
+| `shoal events wait [-job <id>] [-after-seq <N>] -until <csv> [-timeout 2m]` | `GET /v1/events/wait` | Block until any matching event arrives (`media.first_byte_read`, `guest.ready`, `sol.stalled`, etc.). Waiters are scoped by job and device. |
 | `shoal events history -device <id> [-since 24h] [-types <csv>]` | `GET /v1/events/history` | Query cross-job historical events across sealed `seg-*.jsonl` segments. |
 
 ### 4.4 `redfish` — Brokered Authenticated Redfish Access
@@ -257,7 +258,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
 | `shoal auth whoami [-json]` | `GET /v1/auth/whoami` | Inspect active authenticated principal, roles, scopes, and capability ceilings. |
-| `shoal auth key list \| get <id> \| create \| update <id> \| revoke <id> \| delete <id>` | `/v1/auth/keys*` | Manage salted Argon2id scoped API keys (`-roles`, `-selector k=v`, `-max-caps`, `-expires`). |
+| `shoal auth key list \| get <id> \| create \| update <id> \| revoke <id> \| delete <id>` | `/v1/auth/keys*` | Manage salted Argon2id scoped API keys (`-roles`, `-selector k=v`, `-max-caps`, `-expires`). Verified secrets are cached briefly and invalidated on update, revoke, or delete. |
 | `shoal auth role list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/roles*` | Inspect built-in roles and CRUD custom RBAC roles. |
 | `shoal auth oidc-mapping list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/oidc-mappings*` | Manage OIDC claim-to-role/scope mappings for pure-Go JWT verification. |
 | `shoal audit query [-principal] [-device] [-job] [-action] [-decision] [-since] [-until] [-limit]` | `GET /v1/audit` | Query the dedicated append-only segmented JSONL security audit log. |
