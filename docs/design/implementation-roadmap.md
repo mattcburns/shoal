@@ -1,8 +1,8 @@
 # Implementation Roadmap: Shoal Next-Phase Execution Plan
 
-**Status:** Phases 1–6 and S1–S3 Complete (Implemented); Scaling & SQLite Persistence (Phase S4) Planned  
+**Status:** Phases 1–6 and S1–S4 Complete (Implemented)  
 **Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
-**Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6 (Implemented) and Scaling & SQLite Persistence Phases S1–S4 (Planned).
+**Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6 (Implemented) and Scaling & SQLite Persistence Phases S1–S4 (Implemented).
 
 ---
 
@@ -36,7 +36,7 @@ Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
       Switch VRF test lab (local + CI), multi-arch (amd64/arm64), Linux VRF split listeners,
       flash-sparing profile, pass-through-only HTTP Range VirtualISO streaming, and SONiC/Linux whitebox packaging.
    │
-   ▼  (Scaling & SQLite Persistence Track — Planned, Strict Clean Cutover)
+   ▼  (Scaling & SQLite Persistence Track — Implemented, Strict Clean Cutover)
 Phase S1: Runtime Hot-Path & Concurrency Fixes (Zero Added Deps)
    │  Concurrent poller, VirtualISO FD + lock-free stats + multi-slot RangeReader, API-key cache, O(1) eventlog ring.
    ▼
@@ -63,7 +63,7 @@ Phase S4: Scale Benchmarks & CI/Lab Stress Verification
 | **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1–2 PRs | Phase 6 |
 | **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 2 PRs | Phase S1 |
 | **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1–2 PRs | Phase S2 |
-| **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1 PR | Phase S3 |
+| **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1 PR | Phase S3 |
 
 ---
 
@@ -234,7 +234,7 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-## 4. Scaling & SQLite Persistence Track (Phases S1–S3 Implemented; Phase S4 Planned)
+## 4. Scaling & SQLite Persistence Track (Phases S1–S4 Implemented)
 
 ### Phase S1 — Runtime Hot-Path & Concurrency Fixes (Zero Added Dependencies)
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
@@ -285,9 +285,9 @@ Before marking any phase task complete or merging its PR, verify:
 ### Phase S4 — Scale Benchmarks & CI/Lab Stress Verification
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
 
-- [ ] Add Go benchmark and `-race` stress tests covering 2,000–5,000 devices, 100 concurrent `VirtualISO` readers, 50 concurrent `shoal_ak_*` API-key clients, 10,000 historical jobs, and multi-client switch pass-through Range streaming.
-- [ ] Add `lab/ansible/playbooks/scale-stress.yml` exercising concurrent mock-BMC polling, staggered boot/sanitize waves, live `shoal db backup`, retention pruning, and restart orphan recovery.
-- [ ] **Exit Gate:** Benchmarks meet target envelope without lock stalls or memory growth, `scale-stress.yml` passes, and full verification suite passes.
+- [x] Add Go benchmark and `-race` stress tests covering 2,000–5,000 devices, 100 concurrent `VirtualISO` readers, 50 concurrent `shoal_ak_*` API-key clients, 10,000 historical jobs, and multi-client switch pass-through Range streaming.
+- [x] Add `lab/ansible/playbooks/scale-stress.yml` exercising concurrent mock-BMC polling, staggered boot/sanitize waves, live `shoal db backup`, retention pruning, and restart orphan recovery.
+- [x] **Exit Gate:** Benchmarks meet target envelope without lock stalls or memory growth, `scale-stress.yml` passes, and full verification suite passes.
 
 ---
 

@@ -85,6 +85,7 @@ lab/
     │   ├── rebuild-shoal.yml              # Rebuild shoal + content-hashed live-image + symlink swap
     │   ├── smoke-test.yml                 # 9-layer unit + Redfish + live KVM E2E smoke test (Phases 1–6)
     │   ├── switch-lab.yml                 # Linux VRF switch sandbox + live KVM wiring + e2e_switch suite
+    │   ├── scale-stress.yml               # Phase S4 polling, staggered waves, backup, retention, orphan recovery
     │   └── teardown.yml                   # Stop services and undefine VMs (optional data purge)
     └── roles/
         ├── host_security/                 # UFW anti-lockout SSH rule + private bridge isolation
@@ -315,6 +316,13 @@ Runs 9 layers sequentially across unit/integration tests, live KVM provisioning 
 
 ```bash
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
+```
+
+### Run S4 Scale Stress (`scale-stress.yml`)
+Exercises concurrent mock-BMC polling, staggered inspect/sanitize waves on dedicated `s4-stress-*` devices, live `shoal db backup`, retention pruning, and restart `ReconcileOrphans` recovery. The playbook leaves `shoal-uefi-1` and `shoal-secboot-1` in place.
+
+```bash
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/scale-stress.yml
 ```
 
 ### Converge & Verify Switch VRF Lab (`switch-lab.yml`)
