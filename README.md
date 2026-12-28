@@ -2,7 +2,7 @@
 
 Shoal is a cross-platform, Go-native, BMC-centric bare-metal lifecycle capability kernel covering **self-describing agentic & scripted primitives**, **deterministic discovery**, **monitoring (`observe`)**, and an **interactive air-gapped Linux responder (`shoal-guestd`)**.
 
-It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a strictly minimal dependency footprint (`golang.org/x/crypto` + `golang.org/x/sys` only; everything else is Go standard library) and zero external infrastructure required (no Postgres, NetBox, nginx, Docker, or Linux host tools required to develop or run).
+It compiles as a single CGO-free binary for **Windows, Linux, and macOS** with a strictly minimal dependency footprint (`golang.org/x/crypto`, `golang.org/x/sys`, and Phase S2's pure-Go `modernc.org/sqlite` plus its exact transitive modules; everything else is Go standard library) and zero external infrastructure required (no Postgres, NetBox, nginx, Docker, or Linux host tools required to develop or run).
 
 ### Documentation Index
 - **[Quickstart Guide](docs/quickstart.md)** — Windows (PowerShell) & Linux/macOS (bash) hands-on walkthrough
@@ -52,7 +52,7 @@ Shoal defaults to **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC ma
 ```
 
 ### Key Design Choices
-- **Minimal dependencies**: Only `golang.org/x/crypto` (for SSH SOL and Argon2id API key hashing) and `golang.org/x/sys` (indirect). Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, JSON/JSONL persistence, HTTP API, MCP server, and ISO Range server are all pure Go stdlib.
+- **Minimal dependencies**: `golang.org/x/crypto` (for SSH SOL and Argon2id API key hashing), `golang.org/x/sys`, and Phase S2A's pure-Go `modernc.org/sqlite` (`CGO_ENABLED=0`) plus its exact transitive modules. Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, HTTP API, MCP server, and ISO Range server remain pure Go. Runtime JSON/JSONL stores stay in place until the S2B cutover.
 - **Zero-copy single-ISO provisioning**: With `SHOAL_LIVE_IMAGE_DIR` configured, Shoal composes shared live-image or vendor ISO files + OS images + cached OCI `.tar` containers + RAM-interpolated configs into a single bootable UEFI+BIOS `VirtualISO` served at `/iso/mounts/<mount-id>.iso` — **0 bytes of duplicated disk storage** and works on every single-CD BMC (HPE iLO, Supermicro, Dell iDRAC, OpenBMC, `sushy-tools`).
 - **Zero external services required**: Durable local file stores (atomic JSON + segmented JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), including the causal event ledger (`events/`), CAS blob cache (`blobs/`), Markdown guidance store (`knowledge/`), and telemetry (`telemetry/`).
 

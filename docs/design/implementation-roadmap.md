@@ -254,9 +254,9 @@ Before marking any phase task complete or merging its PR, verify:
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
 
 **PR S2A — SQLite Core, Allowlist & Schema Migrations**
-- [ ] Allowlist `modernc.org/sqlite` (pure-Go, `CGO_ENABLED=0`) and its exact transitive modules in `scripts/repoaudit/main.go`; update `docs/design/storage-and-secrets.md` and `AGENTS.md`.
-- [ ] Build `internal/common/sqlite/` with WAL pragmas (`journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, `auto_vacuum=INCREMENTAL`), split writer (`MaxOpenConns(1)`) + read-only reader pools (`?mode=ro`), portable `database/sql` SQL, cursor helpers, and `PRAGMA user_version` migrations.
-- [ ] Support dual-DB layout: `$SHOAL_DATA_DIR/shoal.db` (durable operational state) and `telemetry.db` (durable on `standard`, `file::memory:?cache=shared` on `SHOAL_STORAGE_PROFILE=switch`).
+- [x] Allowlist `modernc.org/sqlite` (pure-Go, `CGO_ENABLED=0`) and its exact transitive modules in `scripts/repoaudit/main.go`; update `docs/design/storage-and-secrets.md` and `AGENTS.md`.
+- [x] Build `internal/common/sqlite/` with WAL pragmas (`journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, `auto_vacuum=INCREMENTAL`), split writer (`MaxOpenConns(1)`) + read-only reader pools (`?mode=ro`), portable `database/sql` SQL, cursor helpers, and `PRAGMA user_version` migrations.
+- [x] Support dual-DB layout: `$SHOAL_DATA_DIR/shoal.db` (durable operational state) and `telemetry.db` (durable on `standard`, `file::memory:?cache=shared` on `SHOAL_STORAGE_PROFILE=switch`).
 
 **PR S2B — Store Adapters, Legacy Store Deletion, Online Backup & Lab Verification**
 - [ ] Extract `JobStore` interface from `primitives.Kernel`.

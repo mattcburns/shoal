@@ -37,7 +37,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 - `internal/cli/` — CLI command handlers mirroring `/v1/*`.
 - `internal/discover/` — Live Redfish BMC probing and deterministic Redfish JSON / CSV ingestion pipeline.
 - `internal/observe/` — Background Redfish poller (`poll/`), full-duplex SOL transports (`sol/`), status aggregator, and deterministic KVM screenshot capture.
-- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `telemetry`, `tlsutil` (PQC-aware TLS + handshake telemetry), `validate`.
+- `internal/common/` — Shared packages: `blobstore` (CAS + LRU), `config`, `directory`, `eventlog`, `models`, `ocipull`, `observability` (pure-Go W3C tracer + OTLP), `redfish`, `redact`, `secrets`, `seediso`, `sqlite` (pure-Go WAL engine, split reader/writer pools, `user_version` migrations, dual-DB layout), `telemetry`, `tlsutil` (PQC-aware TLS + handshake telemetry), `validate`.
 - `prompts/` — Embedded JSON schemas (`prompts/schemas/script.v1.json`, `bundle_manifest.v1.json`).
 - `scripts/repoaudit/` — Zero-dependency AST, SPDX, `go.mod`, crypto/PQC, Windows-filename, surface-parity (API/CLI/`shoal guide`/docs/`SHOAL_*`), and CRUD CI gate.
 - `live-image/` — `shoal-live` ISO build assets.
@@ -50,7 +50,7 @@ Shoal is a single-binary (`CGO_ENABLED=0`) bare-metal lifecycle capability kerne
 
 1. **Cross-Platform `CGO_ENABLED=0` Binary:**
    - Must build cleanly on Linux, macOS, and Windows with `CGO_ENABLED=0`.
-   - Keep `go.mod` strictly minimal (`golang.org/x/crypto` + `golang.org/x/sys` only)—use Go stdlib instead of adding third-party dependencies.
+   - Keep `go.mod` strictly minimal. Phases 1–6 and S1 use only `golang.org/x/crypto` + `golang.org/x/sys`. Phase S2 allowlists pure-Go `modernc.org/sqlite` (`CGO_ENABLED=0`) and its exact transitive modules in `scripts/repoaudit/main.go`. Do not add other third-party dependencies.
 2. **Windows CI Hygiene:**
    - Never use `:` or other Windows-illegal characters in test fixture filenames or directories.
    - Always close open file handles and cancel active jobs/SOL sessions **before** `httptest.Server.Close()` and `t.TempDir()` cleanup (prefer LIFO `defer` before `ts.Close()` rather than `t.Cleanup` after it).
@@ -113,7 +113,7 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory
   - `resilience-and-failure-modes.md` — Startup orphan recovery (`ReconcileOrphans`), `cleanup_pending` sweeper, `/readyz` & `/v1/admin/drain` graceful drain, `flash_lock`, `blobstore` LRU/free-space/SSRF guards, `eventlog` tail recovery, and SOL `SHOAL_NACK` retransmit.
   - `app-observability.md` — Pure-Go W3C distributed tracer + in-memory job trace ring (`GET /v1/agent/jobs/{id}/trace`) + OTLP/HTTP exporter (`internal/common/observability`) and Prometheus `/metrics` (`internal/api/metrics.go`).
   - `firmware-and-config.md` — Imperative OOB Redfish (`SimpleUpdate`, `wait-task`, `rotate-password`, `Bios/Settings`) and in-band `shoal-guestd` (`guest.exec -firmware-flash`, OCI hardware action containers, `flash_lock`) flows (optional `redfish.push-firmware` helper primitive remains a future addition).
-  - `storage-and-secrets.md` — Zero-dependency external-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, and daily event/telemetry JSONL retention pruning.
+  - `storage-and-secrets.md` — External-first `secrets.Backend` (`vault` / `exec` / AES-256-GCM `encrypted_file` + `shoal secrets rekey` + `cached`), `redfish.rotate-password`, daily event/telemetry JSONL retention pruning, and Phase S2A SQLite core (`internal/common/sqlite`, `modernc.org/sqlite` allowlist, dual-DB layout). JSON/JSONL operational stores remain until S2B.
   - `mcp-interface.md` — Pure-Go Streamable HTTP `POST /mcp` (22 curated tools including `whoami`, multimodal `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize` & `cc_manage` + 9 on-demand resources including `shoal://vendors/{id}`, `trust-bundles`, `sanitization` & `attest/receipts`) and `shoal mcp` stdio bridge.
   - `deterministic-kernel-ai-removal.md` — Clean cutover removing local AI/OCR/few-shot/reconcile packages, prompts, and `discover confirm`; upgrades screenshots to blob-backed captures with native MCP `image` blocks and strictly deterministic discovery.
   - `vendor-behavior-as-data.md` — Declarative `vendor_profile.v1.json` 3-layer overlay (`Layer 2 local $SHOAL_VENDORS_DIR > Layer 1 bundles > Layer 0 builtins`) replacing hardcoded Dell/HPE/Supermicro Go branches for boot, SOL, screenshots, Secure Boot, CC BIOS attributes, and sanitization, with full CRUD API/CLI (`shoal vendor`) and MCP resource `shoal://vendors/{id}`.

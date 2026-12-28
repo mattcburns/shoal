@@ -1,8 +1,8 @@
-# Design: External-First Secrets Architecture & Local State Hygiene (Zero New Dependencies)
+# Design: External-First Secrets Architecture & Local State Hygiene
 
-**Status:** Implemented (`internal/common/secrets` `encrypted_file`/`vault`/`exec`/`cached` + `shoal secrets rekey`, `redfish.rotate-password`, and `eventlog`/`telemetry` retention pruning)  
+**Status:** Implemented (`internal/common/secrets` `encrypted_file`/`vault`/`exec`/`cached` + `shoal secrets rekey`, `redfish.rotate-password`, and `eventlog`/`telemetry` retention pruning). Phase S2A SQLite core is implemented (`internal/common/sqlite`); S2B store adapters and JSON/JSONL deletion remain planned.  
 **Related:** [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [firmware-and-config.md](./firmware-and-config.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
-**Scope:** Keeping Shoal's `go.mod` strictly at zero added dependencies (`golang.org/x/crypto` + `golang.org/x/sys` only) by retaining the atomic JSON / segmented JSONL state stores (adding configurable TTL retention pruning) while moving BMC credentials to an **external-first, zero-passwords-on-disk** `secrets.Backend` (`vault`, `exec`, or AES-256-GCM encrypted local store) in 100% Go standard library.
+**Scope:** External-first, zero-passwords-on-disk `secrets.Backend` (`vault`, `exec`, or AES-256-GCM encrypted local store). Runtime operational state still uses the atomic JSON / segmented JSONL stores until S2B. Phase S2A allowlists pure-Go `modernc.org/sqlite` (`CGO_ENABLED=0`) and lands the dual-DB WAL engine, schema migrations, and cursor helpers.
 
 ---
 
@@ -10,11 +10,11 @@
 
 Shoal is designed as an **autonomous single-site capability kernel** (`shoal serve`). Any future multi-site federation or global fleet control plane sits externally as a consumer of Shoal's standard northbound contracts (`GET /v1/events/since?after_seq=...`, `/v1/*`, `/v1/agent/bundles*`, and `POST /mcp`).
 
-> **Note (Scaling Roadmap):** The zero-dependency JSON/JSONL stores described below are implemented and active for Phases 1–6. [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) (Phase S2, Planned) performs a clean cutover replacing the 8 operational state stores with embedded pure-Go SQLite (`modernc.org/sqlite`, still `CGO_ENABLED=0`, no migration shims) for 2,000–10,000+ device scale while keeping the external-first `secrets.Backend` (`vault` / `exec` / `encrypted_file`) unchanged.
+> **Note (Scaling Roadmap):** The JSON/JSONL stores described below remain the live runtime backing for Phases 1–6 and S1. Phase S2A landed `internal/common/sqlite` (WAL pragmas, split writer/reader pools, `PRAGMA user_version` migrations, cursor helpers, and dual-DB layout: `$SHOAL_DATA_DIR/shoal.db` plus durable `telemetry.db` on `standard` or `file::memory:?cache=shared` on `SHOAL_STORAGE_PROFILE=switch`). [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) Phase S2B performs the clean cutover that replaces the 8 operational state stores with those SQLite databases (`modernc.org/sqlite`, still `CGO_ENABLED=0`, no migration shims) while keeping the external-first `secrets.Backend` (`vault` / `exec` / `encrypted_file`) unchanged.
 
-Because a single-site `shoal serve` instance manages facility-scoped state (tens to hundreds of servers) with in-memory maps/rings backed by atomic `.tmp` + `fsync` + `os.Rename` files and segmented JSONL logs:
-- **No embedded SQL database (`modernc.org/sqlite`) is needed:** Avoiding `modernc.org/sqlite` keeps `go.mod` free of ~10 transitive C-to-Go runtime modules (`modernc.org/libc`, `modernc.org/memory`, etc.), keeps the binary ~10 MB smaller, and preserves pure-stdlib auditability.
-- **Plaintext credential files on disk are eliminated:** The existing plaintext `secrets/<ref>.json` file store is replaced by external secret backends (`vault`, `exec`) and an AES-256-GCM encrypted local store using Go stdlib `crypto/aes` + `crypto/cipher`.
+Until S2B, a single-site `shoal serve` instance still manages facility-scoped state with in-memory maps/rings backed by atomic `.tmp` + `fsync` + `os.Rename` files and segmented JSONL logs:
+- **Phase S2 allowlists `modernc.org/sqlite`:** `scripts/repoaudit/main.go` permits `modernc.org/sqlite` and its exact pure-Go transitive modules (`modernc.org/libc`, `modernc.org/memory`, `modernc.org/mathutil`, `github.com/dustin/go-humanize`, `github.com/google/uuid`, `github.com/mattn/go-isatty`, `github.com/ncruces/go-strftime`, `github.com/remyoudompheng/bigfft`) alongside `golang.org/x/crypto` and `golang.org/x/sys`. Builds stay `CGO_ENABLED=0`.
+- **Plaintext credential files on disk are eliminated:** The existing plaintext `secrets/<ref>.json` file store is replaced by external secret backends (`vault`, `exec`) and an AES-256-GCM encrypted local store using Go stdlib `crypto/aes` + `crypto/cipher`. Secrets stay outside `shoal.db` / `telemetry.db`.
 
 | Data | Storage Location | Properties |
 |---|---|---|
@@ -76,7 +76,9 @@ To ensure long-running standalone `shoal serve` instances never grow `$SHOAL_DAT
 
 ---
 
-## 4. Implementation Summary (Completed — Zero New `go.mod` Dependencies)
+## 4. Implementation Summary (Completed)
+
+Phase S2A added the SQLite engine without switching live stores. S2B will delete the JSON/JSONL operational stores.
 
 1. **Zero-Dep `secrets.Backend` Upgrade (`internal/common/secrets`):**
    - Replaced plaintext `secrets.File` with `secrets.NewEncryptedFile` (AES-256-GCM with `AAD = ref` and `os.OpenRoot`, plus `EncryptedFile.Rekey` and `shoal secrets rekey`), `secrets.NewVault` (stdlib HTTP KV v2 client with token/`token_file`/AppRole), `secrets.NewExec` (`os/exec` stdin/stdout JSON contract with exit `78` → `ErrReadOnly`), and `secrets.NewCached` (TTL RAM cache wrapper).
@@ -85,3 +87,5 @@ To ensure long-running standalone `shoal serve` instances never grow `$SHOAL_DAT
    - Implemented `Kernel.RedfishRotatePassword` (`POST /v1/agent/jobs/{id}/redfish/rotate-password` and `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`, gated by `-allow-credential-mutation`) updating the BMC account password via Redfish `AccountService` and persisting the new credential to `secrets.Backend` with redacted events.
 3. **Event & Telemetry Retention Pruning (`internal/common/eventlog`, `internal/common/telemetry`):**
    - Implemented `PruneOlderThan` on `eventlog.SegmentedFileStore` (respecting active-job `StartSeq`) and `telemetry.FileStore` (atomic `os.OpenRoot` JSONL rewrites), invoked daily from `shoal serve` via `runRetentionPruner`.
+4. **Phase S2A SQLite Core (`internal/common/sqlite`):**
+   - Allowlisted `modernc.org/sqlite` v1.64.0 and its exact transitive modules. Open applies `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, and `auto_vacuum=INCREMENTAL`; writers use `MaxOpenConns(1)` and readers use `mode=ro`. Schema v1 creates the S2 hybrid tables. Dual-DB layout resolves `$SHOAL_DATA_DIR/shoal.db` and `telemetry.db` (`file::memory:?cache=shared` under `SHOAL_STORAGE_PROFILE=switch`). Live `shoal serve` stores remain JSON/JSONL until S2B.
