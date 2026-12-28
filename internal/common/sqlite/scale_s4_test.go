@@ -32,7 +32,7 @@ func TestS4BackupRetentionAndSecretIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := "s4-bmc-password-must-not-land-in-sqlite"
-	if err := sec.Put(t.Context(), "cred:s4", secrets.Credential{Username: "admin", Password: secret}); err != nil {
+	if err := sec.Put(t.Context(), "cred-s4", secrets.Credential{Username: "admin", Password: secret}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,7 +45,7 @@ func TestS4BackupRetentionAndSecretIsolation(t *testing.T) {
 		Name:          "s4-dev",
 		Serial:        "SN-S4-BACKUP",
 		BMCIP:         "192.0.2.40",
-		CredentialRef: "cred:s4",
+		CredentialRef: "cred-s4",
 	}); err != nil {
 		t.Fatal(err)
 	}

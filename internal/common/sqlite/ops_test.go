@@ -3,6 +3,7 @@
 package sqlite
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -152,5 +153,27 @@ func TestBackupAllowsDoubleDotInFilename(t *testing.T) {
 	}
 	if _, err := os.Stat(got.ShoalPath); err != nil {
 		t.Fatalf("backup missing: %v", err)
+	}
+}
+
+func TestBackupCleansUpPartialBackupOnTelemetryFailure(t *testing.T) {
+	dir := t.TempDir()
+	pair, err := OpenLayout(t.Context(), Layout{DataDir: dir, StorageProfile: "standard"})
+	if err != nil {
+		t.Fatalf("OpenLayout: %v", err)
+	}
+	defer pair.Close()
+	partialDir := filepath.Join(pair.BackupDir, "partial")
+	if err := os.MkdirAll(partialDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialDir, telemetryDBFile), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pair.Backup(t.Context(), "partial"); !errors.Is(err, ErrBackupValidation) {
+		t.Fatalf("expected ErrBackupValidation, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(partialDir, shoalDBFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected partial shoal.db to be removed, err=%v", err)
 	}
 }
