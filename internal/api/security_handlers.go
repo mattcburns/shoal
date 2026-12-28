@@ -170,11 +170,27 @@ func (s *Server) handleAttestReceiptsList(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, map[string]any{"receipts": []attest.Receipt{}})
 		return
 	}
-	list := s.primitives.AttestStore().ListReceipts(r.URL.Query().Get("device_id"), r.URL.Query().Get("job_id"))
-	if list == nil {
-		list = []attest.Receipt{}
+	limit, err := parsePageLimit(r)
+	if err != nil {
+		writePageError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"receipts": list})
+	cursor, err := parseCursor(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	page, err := s.primitives.AttestStore().ListReceiptsPage(r.Context(), attest.ReceiptListQuery{
+		DeviceID: r.URL.Query().Get("device_id"),
+		JobID:    r.URL.Query().Get("job_id"),
+		Limit:    limit,
+		Cursor:   cursor,
+	})
+	if err != nil {
+		writePageError(w, errInvalidCursor)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipts": page.Receipts, "next_cursor": page.NextCursor})
 }
 
 func (s *Server) handleAttestReceiptGet(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +198,7 @@ func (s *Server) handleAttestReceiptGet(w http.ResponseWriter, r *http.Request) 
 		writeAttestError(w, attest.ErrNotFound)
 		return
 	}
-	rec, err := s.primitives.AttestStore().GetReceipt(r.PathValue("id"))
+	rec, err := s.primitives.AttestStore().GetReceipt(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeAttestError(w, err)
 		return
@@ -235,11 +251,27 @@ func (s *Server) handleSanitizeCertsList(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"certificates": []sanitize.Certificate{}})
 		return
 	}
-	list := s.primitives.SanitizeStore().List(r.URL.Query().Get("device_id"), r.URL.Query().Get("job_id"))
-	if list == nil {
-		list = []sanitize.Certificate{}
+	limit, err := parsePageLimit(r)
+	if err != nil {
+		writePageError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"certificates": list})
+	cursor, err := parseCursor(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	page, err := s.primitives.SanitizeStore().ListPage(r.Context(), sanitize.CertListQuery{
+		DeviceID: r.URL.Query().Get("device_id"),
+		JobID:    r.URL.Query().Get("job_id"),
+		Limit:    limit,
+		Cursor:   cursor,
+	})
+	if err != nil {
+		writePageError(w, errInvalidCursor)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"certificates": page.Certificates, "next_cursor": page.NextCursor})
 }
 
 func (s *Server) handleSanitizeCertGet(w http.ResponseWriter, r *http.Request) {
@@ -247,7 +279,7 @@ func (s *Server) handleSanitizeCertGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "certificate not found", "code": "not_found"})
 		return
 	}
-	cert, err := s.primitives.SanitizeStore().Get(r.PathValue("id"))
+	cert, err := s.primitives.SanitizeStore().Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
 		return

@@ -1,6 +1,6 @@
 # Design: Single-Instance Scaling & Embedded SQLite Persistence
 
-**Status:** Phases S1–S2 Implemented; Phases S3–S4 Planned  
+**Status:** Phases S1–S3 Implemented; Phase S4 Planned  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [storage-and-secrets.md](./storage-and-secrets.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [switch-deployment.md](./switch-deployment.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [app-observability.md](./app-observability.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Scaling a single `shoal serve` instance by 10x–50x across both pod servers (2,000–10,000+ managed servers, 60–150+ concurrent provisioning waves, 200–500+ concurrent in-band sanitizations) and ToR switches (48–100+ servers, 10–25 concurrent pass-through boots, zero flash writes for telemetry/blobs) via runtime hot-path fixes (Phase S1), clean-cutover embedded pure-Go SQLite persistence via `modernc.org/sqlite` (Phase S2), native SQL cursor pagination/hot-cold jobs/async scripts (Phase S3), and scale benchmarks/stress labs (Phase S4). No backwards-compatibility shims or legacy file migration importers—Shoal is pre-release and cuts over cleanly.
 

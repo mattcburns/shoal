@@ -41,6 +41,18 @@ func NewSQLiteStore(db *sqlite.DB) (*Store, error) {
 	return st, nil
 }
 
+type CertListQuery struct {
+	DeviceID string
+	JobID    string
+	Limit    int
+	Cursor   string
+}
+
+type CertPage struct {
+	Certificates []Certificate
+	NextCursor   string
+}
+
 func (s *Store) Save(ctx context.Context, c Certificate) (Certificate, error) {
 	if strings.TrimSpace(c.CertID) == "" {
 		var buf [8]byte
@@ -62,27 +74,55 @@ func (s *Store) Save(ctx context.Context, c Certificate) (Certificate, error) {
 	return c, nil
 }
 
-func (s *Store) List(deviceID, jobID string) []Certificate {
+func (s *Store) List(ctx context.Context, deviceID, jobID string) []Certificate {
+	page, err := s.ListPage(ctx, CertListQuery{DeviceID: deviceID, JobID: jobID, Limit: sqlite.MaxPageLimit})
+	if err != nil {
+		return nil
+	}
+	out := page.Certificates
+	for page.NextCursor != "" {
+		page, err = s.ListPage(ctx, CertListQuery{DeviceID: deviceID, JobID: jobID, Limit: sqlite.MaxPageLimit, Cursor: page.NextCursor})
+		if err != nil {
+			break
+		}
+		out = append(out, page.Certificates...)
+	}
+	return out
+}
+
+func (s *Store) ListPage(ctx context.Context, q CertListQuery) (CertPage, error) {
+	if s.db != nil {
+		return s.listPageSQL(ctx, q)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []Certificate
 	for _, c := range s.certs {
-		if deviceID != "" && c.Device.DeviceID != deviceID {
+		if q.DeviceID != "" && c.Device.DeviceID != q.DeviceID {
 			continue
 		}
-		if jobID != "" && c.JobID != jobID {
+		if q.JobID != "" && c.JobID != q.JobID {
 			continue
 		}
 		out = append(out, c)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CompletedAt.After(out[j].CompletedAt) })
-	return out
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CompletedAt.Equal(out[j].CompletedAt) {
+			return out[i].CertID > out[j].CertID
+		}
+		return out[i].CompletedAt.After(out[j].CompletedAt)
+	})
+	return pageCerts(out, q)
 }
 
-func (s *Store) Get(id string) (Certificate, error) {
+func (s *Store) Get(ctx context.Context, id string) (Certificate, error) {
+	id = strings.TrimSpace(id)
+	if s.db != nil {
+		return s.getSQL(ctx, id)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	c, ok := s.certs[strings.TrimSpace(id)]
+	c, ok := s.certs[id]
 	if !ok {
 		return Certificate{}, fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
@@ -104,23 +144,8 @@ func (s *Store) persist(ctx context.Context, c Certificate) error {
 	return err
 }
 
-func (s *Store) loadSQLite(ctx context.Context) error {
-	rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM sanitization_certs`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return err
-		}
-		var c Certificate
-		if json.Unmarshal([]byte(raw), &c) == nil && c.CertID != "" {
-			s.certs[c.CertID] = c
-		}
-	}
-	return rows.Err()
+func (s *Store) loadSQLite(context.Context) error {
+	return nil
 }
 
 func nullIfEmpty(s string) any {

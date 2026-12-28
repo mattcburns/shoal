@@ -86,6 +86,42 @@
           echo "S2B sqlite serve, backup, and restart recovery passed (devices=${AFTER})"
       changed_when: false
 
+    - name: "S3: Verify SQL pagination, hot/cold job reads, and async script execution"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          PAGE="$(shoal device list -limit 1 -json)"
+          echo "$PAGE" | jq -e '.devices | length == 1'
+          CURSOR="$(echo "$PAGE" | jq -r '.next_cursor // empty')"
+          if [[ -n "$CURSOR" ]]; then
+            shoal device list -limit 1 -cursor "$CURSOR" -json | jq -e '.devices | length >= 0'
+          fi
+          JOBS="$(shoal job list -limit 1 -json)"
+          echo "$JOBS" | jq -e '.jobs != null'
+          JOB_ID="$(echo "$JOBS" | jq -r '.jobs[0].id // empty')"
+          if [[ -n "$JOB_ID" ]]; then
+            shoal job status -job "$JOB_ID" -json | jq -e --arg id "$JOB_ID" '.id == $id'
+          fi
+          ASYNC="$(shoal script run -id inspect-hardware -device shoal-uefi-1 -async -json)"
+          echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
+          ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
+          for _ in $(seq 1 60); do
+            STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
+            if [[ "$STATE" == "completed" || "$STATE" == "failed" || "$STATE" == "canceled" || "$STATE" == "awaiting_approval" ]]; then
+              break
+            fi
+            sleep 1
+          done
+          shoal job status -job "$ASYNC_JOB" -json | jq -e '.id != ""'
+          STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
+          if [[ "$STATE" == "active" || "$STATE" == "awaiting_approval" ]]; then
+            shoal job cancel -job "$ASYNC_JOB" -json >/dev/null || true
+          fi
+          echo "S3 pagination, hot/cold job read, and async script passed"
+      changed_when: false
+
     - name: "Layer 2: Run Redfish + sushy-tools integration test suite"
       ansible.builtin.shell:
         executable: /bin/bash

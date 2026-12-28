@@ -32,6 +32,14 @@ func (m *Memory) ListDevices(_ context.Context) ([]models.DeviceIdentity, error)
 	return out, nil
 }
 
+func (m *Memory) ListDevicesPage(ctx context.Context, q ListPageQuery) (DevicePage, error) {
+	all, err := m.ListDevices(ctx)
+	if err != nil {
+		return DevicePage{}, err
+	}
+	return pageDevices(all, q)
+}
+
 func (m *Memory) GetDevice(_ context.Context, id string) (models.DeviceIdentity, error) {
 	id = strings.TrimSpace(id)
 	m.mu.RLock()

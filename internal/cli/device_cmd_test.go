@@ -56,6 +56,9 @@ func TestCLIDeviceAndGuidanceCRUD(t *testing.T) {
 	if code, out, errOut = runCLI(t, "device", "list", "-api", ts.URL); code != 0 || !strings.Contains(out, dev.ID) {
 		t.Fatalf("device list failed code=%d err=%s out=%s", code, errOut, out)
 	}
+	if code, out, errOut = runCLI(t, "device", "list", "-api", ts.URL, "-limit", "1"); code != 0 || !strings.Contains(out, `"devices"`) {
+		t.Fatalf("device list -limit failed code=%d err=%s out=%s", code, errOut, out)
+	}
 	if code, out, errOut = runCLI(t, "device", "get", "-api", ts.URL, "-id", dev.ID); code != 0 || !strings.Contains(out, "r750-cli") {
 		t.Fatalf("device get failed code=%d err=%s out=%s", code, errOut, out)
 	}

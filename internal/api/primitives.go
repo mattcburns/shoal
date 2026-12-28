@@ -17,6 +17,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
@@ -104,6 +105,8 @@ func writePrimitiveErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "policy_blocked"})
 	case errors.Is(err, primitives.ErrLeaseConflict):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "lease_conflict"})
+	case errors.Is(err, primitives.ErrAdmissionLimited):
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error(), "code": "admission_limited"})
 	case errors.Is(err, primitives.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
 	case errors.Is(err, primitives.ErrTimeout):
@@ -250,17 +253,58 @@ func (s *Server) handleAgentJobList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devID := strings.TrimSpace(r.URL.Query().Get("device_id"))
-	all := k.ListJobs(devID)
-	out := make([]primitives.AgentJob, 0, len(all))
-	for _, j := range all {
-		if k.AuthorizeDevice(r.Context(), j.DeviceID) != nil {
-			continue
+	limit, err := parsePageLimit(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	cursor, err := parseCursor(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	out := make([]primitives.AgentJob, 0, limit)
+	next := ""
+	for len(out) < limit {
+		page, err := k.ListJobsPage(primitives.JobListQuery{
+			DeviceID: devID,
+			Limit:    limit,
+			Cursor:   cursor,
+		})
+		if err != nil {
+			writePageError(w, errInvalidCursor)
+			return
 		}
-		out = append(out, j)
+		for _, j := range page.Jobs {
+			if k.AuthorizeDevice(r.Context(), j.DeviceID) != nil {
+				continue
+			}
+			out = append(out, j)
+			if len(out) >= limit {
+				break
+			}
+		}
+		if page.NextCursor == "" {
+			next = ""
+			break
+		}
+		cursor = page.NextCursor
+		if len(out) >= limit {
+			last := out[len(out)-1]
+			tok, encErr := sqlite.EncodeCursor(last.CreatedAt.UTC().Format(time.RFC3339Nano), last.ID)
+			if encErr != nil {
+				writePrimitiveErr(w, encErr)
+				return
+			}
+			next = tok
+			break
+		}
+		next = page.NextCursor
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"jobs":       out,
-		"latest_seq": k.Events().LatestSeq(),
+		"jobs":        out,
+		"next_cursor": next,
+		"latest_seq":  k.Events().LatestSeq(),
 	})
 }
 

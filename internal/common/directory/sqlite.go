@@ -45,6 +45,67 @@ func (s *SQLiteStore) ListDevices(ctx context.Context) ([]models.DeviceIdentity,
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) ListDevicesPage(ctx context.Context, q ListPageQuery) (DevicePage, error) {
+	limit := sqlite.ClampPageLimit(q.Limit, sqlite.DefaultPageLimit)
+	after := ""
+	if strings.TrimSpace(q.Cursor) != "" {
+		cur, err := sqlite.DecodeCursor(q.Cursor)
+		if err != nil {
+			return DevicePage{}, fmt.Errorf("directory: invalid cursor: %w", err)
+		}
+		if len(cur.Keys) != 1 {
+			return DevicePage{}, fmt.Errorf("directory: invalid cursor")
+		}
+		after = cur.Keys[0]
+	}
+	var b strings.Builder
+	b.WriteString(`SELECT d.id, d.data_json FROM devices d WHERE 1=1`)
+	args := make([]any, 0, 4+len(q.Labels)*2)
+	if after != "" {
+		b.WriteString(` AND d.id > ?`)
+		args = append(args, after)
+	}
+	for k, v := range q.Labels {
+		b.WriteString(` AND EXISTS (SELECT 1 FROM device_labels l WHERE l.device_id = d.id AND l.key = ? AND l.value = ?)`)
+		args = append(args, k, v)
+	}
+	b.WriteString(` ORDER BY d.id ASC LIMIT ?`)
+	query := b.String()
+	args = append(args, limit+1)
+	rows, err := s.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return DevicePage{}, fmt.Errorf("directory: list page: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]models.DeviceIdentity, 0, limit)
+	ids := make([]string, 0, limit+1)
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return DevicePage{}, err
+		}
+		var d models.DeviceIdentity
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			return DevicePage{}, fmt.Errorf("directory: decode: %w", err)
+		}
+		ids = append(ids, id)
+		out = append(out, cloneDevice(d))
+	}
+	if err := rows.Err(); err != nil {
+		return DevicePage{}, err
+	}
+	page := DevicePage{Devices: out}
+	if len(out) > limit {
+		page.Devices = out[:limit]
+		next, err := sqlite.NextCursor(true, ids[limit-1])
+		if err != nil {
+			return DevicePage{}, err
+		}
+		page.NextCursor = next
+	}
+	return page, nil
+}
+
 func (s *SQLiteStore) GetDevice(ctx context.Context, id string) (models.DeviceIdentity, error) {
 	id = strings.TrimSpace(id)
 	row := s.db.Reader().QueryRowContext(ctx, `SELECT data_json FROM devices WHERE id = ?`, id)

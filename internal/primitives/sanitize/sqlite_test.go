@@ -44,7 +44,7 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := st2.Get(saved.CertID)
+	got, err := st2.Get(t.Context(), saved.CertID)
 	if err != nil || got.JobID != "agjob_reload" {
 		t.Fatalf("cert reload: %v %+v", err, got)
 	}

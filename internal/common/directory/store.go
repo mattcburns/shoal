@@ -16,8 +16,21 @@ import (
 
 var ErrNotFound = errors.New("directory: device not found")
 
+type ListPageQuery struct {
+	Limit  int
+	Cursor string
+	Labels map[string]string
+}
+
+type DevicePage struct {
+	Devices    []models.DeviceIdentity
+	NextCursor string
+}
+
 type Store interface {
 	ListDevices(ctx context.Context) ([]models.DeviceIdentity, error)
+
+	ListDevicesPage(ctx context.Context, q ListPageQuery) (DevicePage, error)
 
 	GetDevice(ctx context.Context, id string) (models.DeviceIdentity, error)
 

@@ -6,12 +6,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
+
+var errInvalidCursor = errors.New("audit: invalid cursor")
 
 var secretValueRe = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|authorization|psid)\s*[:=]\s*\S+|shoal_ak_[A-Za-z0-9_-]+|gtok_[A-Za-z0-9_-]+|gsess_[A-Za-z0-9_-]+`)
 
@@ -61,20 +66,59 @@ func (m *MemoryStore) Append(_ context.Context, rec Record) (Record, error) {
 	return rec, nil
 }
 
-func (m *MemoryStore) Query(_ context.Context, f QueryFilter) ([]Record, error) {
+func (m *MemoryStore) Query(ctx context.Context, f QueryFilter) ([]Record, error) {
+	page, err := m.QueryPage(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	return page.Records, nil
+}
+
+func (m *MemoryStore) QueryPage(_ context.Context, f QueryFilter) (QueryPage, error) {
 	limit := clampLimit(f.Limit)
+	afterTS, afterID := "", ""
+	if strings.TrimSpace(f.Cursor) != "" {
+		cur, err := sqlite.DecodeCursor(f.Cursor)
+		if err != nil {
+			return QueryPage{}, err
+		}
+		if len(cur.Keys) != 2 {
+			return QueryPage{}, errInvalidCursor
+		}
+		afterTS, afterID = cur.Keys[0], cur.Keys[1]
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var out []Record
+	matched := make([]Record, 0)
 	for _, r := range slices.Backward(m.records) {
 		if matchesFilter(r, f) {
-			out = append(out, r)
-			if len(out) >= limit {
-				break
-			}
+			matched = append(matched, r)
 		}
 	}
-	return out, nil
+	if afterTS != "" {
+		kept := matched[:0]
+		for _, r := range matched {
+			ts := r.TS.UTC().Format(time.RFC3339Nano)
+			if ts < afterTS || (ts == afterTS && r.AuditID < afterID) {
+				kept = append(kept, r)
+			}
+		}
+		matched = kept
+	}
+	page := QueryPage{Records: matched}
+	if len(matched) > limit {
+		page.Records = matched[:limit]
+		last := page.Records[len(page.Records)-1]
+		next, err := sqlite.NextCursor(true, last.TS.UTC().Format(time.RFC3339Nano), last.AuditID)
+		if err != nil {
+			return QueryPage{}, err
+		}
+		page.NextCursor = next
+	}
+	if page.Records == nil {
+		page.Records = []Record{}
+	}
+	return page, nil
 }
 
 func (m *MemoryStore) PruneOlderThan(_ context.Context, cutoff time.Time) (int, error) {

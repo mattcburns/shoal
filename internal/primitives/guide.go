@@ -186,6 +186,8 @@ func defaultGuideSafetyRules() []string {
 		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion after the last media or boot mutation (unless -hold-rescue is requested).",
 		"Switch pass-through invariant: under SHOAL_STORAGE_PROFILE=switch, local OS/ISO disk caching is disabled; large images and VirtualISO assets must stream over HTTP Range pass-through with zero flash writes.",
 		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, and sanitization persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir> into SHOAL_BACKUP_DIR.",
+		"SQL cursor pagination: list devices, jobs, audit records, attestation receipts, and sanitization certificates with ?limit=&cursor= and follow next_cursor. Kernel.jobs keeps lease-holding jobs plus a bounded LRU of recent terminal jobs; older completed jobs load on demand from SQLite.",
+		"Async scripts and admission: POST /v1/agent/scripts/{id}/run with async=true returns 202 Accepted and job_id; background script goroutines stay counted during /readyz drain. Optional SHOAL_MAX_CONCURRENT_JOBS and SHOAL_MAX_CONCURRENT_BOOTS reject excess waves with HTTP 429.",
 		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, API request fields, and script params over hardcoded paths or assumptions.",
 	}
 }
@@ -206,6 +208,9 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_TELEMETRY_STORE", Default: "sqlite", Purpose: "Telemetry backend: sqlite (telemetry.db, or in-memory SQLite under switch profile) or memory (bounded RAM ring)"},
 		{Name: "SHOAL_PASSTHROUGH_BUFFER_MB", Default: "4", Purpose: "Per-stream bounded RAM multi-slot block cache (1-64 MiB) for HTTP Range pass-through VirtualISOs"},
 		{Name: "SHOAL_MAX_CONCURRENT_POLLS", Default: "32", Purpose: "Max concurrent background BMC polls (defaults to 8 under switch profile); unreachable BMCs back off up to 15 minutes"},
+		{Name: "SHOAL_MAX_CONCURRENT_JOBS", Default: "0", Purpose: "Optional admission limit for concurrent lease-holding jobs (0 disables the limit)"},
+		{Name: "SHOAL_MAX_CONCURRENT_BOOTS", Default: "0", Purpose: "Optional admission limit for concurrent guest.boot-live / VirtualISO boot waves (0 disables the limit)"},
+		{Name: "SHOAL_HOT_JOB_CACHE", Default: "500", Purpose: "Max recent terminal jobs kept hot in Kernel.jobs; older completed jobs load on demand from SQLite"},
 		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for shoal.db, telemetry.db, jobs/*.sol.raw, blobs, scripts, bundles, vendors, knowledge, and secrets"},
 		{Name: "SHOAL_BACKUP_DIR", Default: "$SHOAL_DATA_DIR/backups", Purpose: "Root directory that online VACUUM INTO backups must stay inside"},
 		{Name: "SHOAL_VENDORS_DIR", Default: "$SHOAL_DATA_DIR/vendors", Purpose: "Directory for Layer 2 local vendor_profile.v1.json overrides"},

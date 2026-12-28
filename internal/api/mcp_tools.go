@@ -3,23 +3,23 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/audit"
 	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
@@ -44,6 +44,8 @@ func mcpToolCatalog() []mcpToolSpec {
 			Description: "List known bare-metal servers (id, vendor, model, lifecycle_state, maintenance_mode, cleanup_pending) without exposing credentials.",
 			InputSchema: objSchema(map[string]any{
 				"device_id": strProp("Optional device ID, serial, or name filter"),
+				"limit":     intProp("Optional page size"),
+				"cursor":    strProp("Optional opaque pagination cursor"),
 			}, nil),
 		},
 		{
@@ -55,6 +57,19 @@ func mcpToolCatalog() []mcpToolSpec {
 				"maintenance_mode":   boolProp("Optional maintenance_mode flag"),
 				"maintenance_reason": strProp("Optional maintenance reason"),
 			}, []string{"device_id"}),
+		},
+		{
+			Name:        "audit_query",
+			Description: "Query the append-only security audit log with filters and keyset cursor pagination.",
+			InputSchema: objSchema(map[string]any{
+				"principal": strProp("Optional principal_id filter"),
+				"device":    strProp("Optional device_id filter"),
+				"job":       strProp("Optional job_id filter"),
+				"action":    strProp("Optional action substring filter"),
+				"decision":  strProp("Optional allow or deny filter"),
+				"limit":     intProp("Optional page size"),
+				"cursor":    strProp("Optional opaque pagination cursor"),
+			}, nil),
 		},
 		{
 			Name:        "script_list",
@@ -78,7 +93,17 @@ func mcpToolCatalog() []mcpToolSpec {
 				"maintenance_override": boolProp("Bypass active-host maintenance_mode gate"),
 				"idempotency_key":      strProp("Optional idempotency key"),
 				"dry_run":              boolProp("Validate script and params without acquiring a lease"),
+				"async":                boolProp("Return immediately with job_id while the script continues in the background"),
 			}, []string{"script_id", "device_id"}),
+		},
+		{
+			Name:        "job_list",
+			Description: "List agent jobs with optional device filter and keyset cursor pagination.",
+			InputSchema: objSchema(map[string]any{
+				"device_id": strProp("Optional device ID filter"),
+				"limit":     intProp("Optional page size"),
+				"cursor":    strProp("Optional opaque pagination cursor"),
+			}, nil),
 		},
 		{
 			Name:        "job_start",
@@ -265,6 +290,8 @@ func mcpToolCatalog() []mcpToolSpec {
 				"trust_bundle_id":     strProp("Optional HW trust bundle ID"),
 				"pcr_bank":            strProp("sha256 | sha384"),
 				"device_id":           strProp("Optional device filter for list_receipts"),
+				"limit":               intProp("Optional page size for list_receipts"),
+				"cursor":              strProp("Optional pagination cursor for list_receipts"),
 				"require_secure_boot": boolProp("Require Secure Boot for verify_cc"),
 				"policy":              objProp("Policy JSON object for put_policy"),
 			}, []string{"action"}),
@@ -277,6 +304,8 @@ func mcpToolCatalog() []mcpToolSpec {
 				"job_id":           strProp("Active job ID (for guest / redfish)"),
 				"cert_id":          strProp("Certificate ID (for get_cert)"),
 				"device_id":        strProp("Optional device filter for list_certs"),
+				"limit":            intProp("Optional page size for list_certs"),
+				"cursor":           strProp("Optional pagination cursor for list_certs"),
 				"level":            strProp("clear | purge"),
 				"method":           strProp("Optional explicit purge method"),
 				"include_platform": boolProp("Also clear TPM 2.0 and platform state"),
@@ -333,6 +362,10 @@ func strArrayProp(desc string) map[string]any {
 	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
 }
 
+func intProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
 func arrayObjProp(desc string) map[string]any {
 	return map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": desc}
 }
@@ -371,7 +404,7 @@ func mcpToolPermission(name string) string {
 		return auth.PermScriptRun
 	case "job_start":
 		return auth.PermJobStart
-	case "job_status", "redfish_map":
+	case "job_list", "job_status", "redfish_map":
 		return auth.PermJobRead
 	case "events_wait":
 		return auth.PermEventRead
@@ -383,6 +416,8 @@ func mcpToolPermission(name string) string {
 		return auth.PermSecurityAttest
 	case "db_backup":
 		return auth.PermAdminDrain
+	case "audit_query":
+		return auth.PermAuditRead
 	default:
 		return auth.PermJobManage
 	}
@@ -411,6 +446,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpScriptRun(ctx, rawArgs)
 	case "job_start":
 		res, err = s.mcpJobStart(ctx, rawArgs)
+	case "job_list":
+		res, err = s.mcpJobList(ctx, rawArgs)
 	case "job_status":
 		res, err = s.mcpJobStatus(rawArgs)
 	case "job_complete":
@@ -445,6 +482,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpCCManage(ctx, rawArgs)
 	case "db_backup":
 		res, err = s.mcpDBBackup(ctx, rawArgs)
+	case "audit_query":
+		res, err = s.mcpAuditQuery(ctx, rawArgs)
 	default:
 		return nil, false, nil
 	}
@@ -457,6 +496,8 @@ func (s *Server) mcpDeviceList(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	var args struct {
 		DeviceID string `json:"device_id"`
+		Limit    int    `json:"limit"`
+		Cursor   string `json:"cursor"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
@@ -475,22 +516,94 @@ func (s *Server) mcpDeviceList(ctx context.Context, raw json.RawMessage) (any, e
 		}
 		return map[string]any{"devices": []primitives.GuideDeviceSummary{toGuideDeviceSummary(d)}}, nil
 	}
-	all, err := s.directory.ListDevices(ctx)
-	if err != nil {
+	limit := sqlite.ClampPageLimit(args.Limit, sqlite.DefaultPageLimit)
+	p, hasPrincipal := auth.PrincipalFromContext(ctx)
+	out := make([]primitives.GuideDeviceSummary, 0, limit)
+	cursor := strings.TrimSpace(args.Cursor)
+	next := ""
+	for len(out) < limit {
+		page, err := s.directory.ListDevicesPage(ctx, directory.ListPageQuery{Limit: limit, Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range page.Devices {
+			if hasPrincipal && !p.MatchesDevice(d.Labels) {
+				continue
+			}
+			out = append(out, toGuideDeviceSummary(d))
+			if len(out) >= limit {
+				break
+			}
+		}
+		if page.NextCursor == "" {
+			next = ""
+			break
+		}
+		cursor = page.NextCursor
+		if len(out) >= limit {
+			tok, encErr := sqlite.EncodeCursor(out[len(out)-1].ID)
+			if encErr != nil {
+				return nil, encErr
+			}
+			next = tok
+			break
+		}
+		next = page.NextCursor
+	}
+	return map[string]any{"devices": out, "next_cursor": next}, nil
+}
+
+func (s *Server) mcpJobList(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("%w: primitives kernel is not configured", primitives.ErrDraining)
+	}
+	var args struct {
+		DeviceID string `json:"device_id"`
+		Limit    int    `json:"limit"`
+		Cursor   string `json:"cursor"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	p, hasPrincipal := auth.PrincipalFromContext(ctx)
-	slices.SortFunc(all, func(a, b models.DeviceIdentity) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
-	out := make([]primitives.GuideDeviceSummary, 0, len(all))
-	for _, d := range all {
-		if hasPrincipal && !p.MatchesDevice(d.Labels) {
-			continue
+	limit := sqlite.ClampPageLimit(args.Limit, sqlite.DefaultPageLimit)
+	out := make([]primitives.AgentJob, 0, limit)
+	cursor := strings.TrimSpace(args.Cursor)
+	next := ""
+	for len(out) < limit {
+		page, err := s.primitives.ListJobsPage(primitives.JobListQuery{
+			DeviceID: strings.TrimSpace(args.DeviceID),
+			Limit:    limit,
+			Cursor:   cursor,
+		})
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, toGuideDeviceSummary(d))
+		for _, j := range page.Jobs {
+			if s.primitives.AuthorizeDevice(ctx, j.DeviceID) != nil {
+				continue
+			}
+			out = append(out, j)
+			if len(out) >= limit {
+				break
+			}
+		}
+		if page.NextCursor == "" {
+			next = ""
+			break
+		}
+		cursor = page.NextCursor
+		if len(out) >= limit {
+			last := out[len(out)-1]
+			tok, encErr := sqlite.EncodeCursor(last.CreatedAt.UTC().Format(time.RFC3339Nano), last.ID)
+			if encErr != nil {
+				return nil, encErr
+			}
+			next = tok
+			break
+		}
+		next = page.NextCursor
 	}
-	return map[string]any{"devices": out}, nil
+	return map[string]any{"jobs": out, "next_cursor": next, "latest_seq": s.primitives.Events().LatestSeq()}, nil
 }
 
 func (s *Server) mcpDeviceSetState(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1028,6 +1141,8 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		TrustBundleID     string          `json:"trust_bundle_id"`
 		PCRBank           string          `json:"pcr_bank"`
 		DeviceID          string          `json:"device_id"`
+		Limit             int             `json:"limit"`
+		Cursor            string          `json:"cursor"`
 		RequireSecureBoot bool            `json:"require_secure_boot"`
 		Policy            json.RawMessage `json:"policy"`
 	}
@@ -1096,9 +1211,18 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		}
 		return map[string]any{"deleted": args.PolicyID}, nil
 	case "list_receipts":
-		return map[string]any{"receipts": s.primitives.AttestStore().ListReceipts(args.DeviceID, args.JobID)}, nil
+		page, err := s.primitives.AttestStore().ListReceiptsPage(ctx, attest.ReceiptListQuery{
+			DeviceID: args.DeviceID,
+			JobID:    args.JobID,
+			Limit:    args.Limit,
+			Cursor:   args.Cursor,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"receipts": page.Receipts, "next_cursor": page.NextCursor}, nil
 	case "get_receipt":
-		return s.primitives.AttestStore().GetReceipt(args.ReceiptID)
+		return s.primitives.AttestStore().GetReceipt(ctx, args.ReceiptID)
 	default:
 		return nil, fmt.Errorf("%w: unknown attest_verify action %q", primitives.ErrValidation, args.Action)
 	}
@@ -1110,6 +1234,8 @@ func (s *Server) mcpSanitize(ctx context.Context, raw json.RawMessage) (any, err
 		JobID           string `json:"job_id"`
 		CertID          string `json:"cert_id"`
 		DeviceID        string `json:"device_id"`
+		Limit           int    `json:"limit"`
+		Cursor          string `json:"cursor"`
 		Level           string `json:"level"`
 		Method          string `json:"method"`
 		IncludePlatform bool   `json:"include_platform"`
@@ -1131,9 +1257,18 @@ func (s *Server) mcpSanitize(ctx context.Context, raw json.RawMessage) (any, err
 			IncludePlatform: args.IncludePlatform,
 		})
 	case "list_certs":
-		return map[string]any{"certificates": s.primitives.SanitizeStore().List(args.DeviceID, args.JobID)}, nil
+		page, err := s.primitives.SanitizeStore().ListPage(ctx, sanitize.CertListQuery{
+			DeviceID: args.DeviceID,
+			JobID:    args.JobID,
+			Limit:    args.Limit,
+			Cursor:   args.Cursor,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"certificates": page.Certificates, "next_cursor": page.NextCursor}, nil
 	case "get_cert":
-		cert, err := s.primitives.SanitizeStore().Get(args.CertID)
+		cert, err := s.primitives.SanitizeStore().Get(ctx, args.CertID)
 		if err != nil {
 			return nil, err
 		}
@@ -1188,4 +1323,35 @@ func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, err
 	default:
 		return nil, fmt.Errorf("%w: unknown cc_manage action %q", primitives.ErrValidation, args.Action)
 	}
+}
+
+func (s *Server) mcpAuditQuery(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.auditStore == nil {
+		return nil, fmt.Errorf("%w: audit store is not enabled on this server", primitives.ErrDraining)
+	}
+	var args struct {
+		Principal string `json:"principal"`
+		Device    string `json:"device"`
+		Job       string `json:"job"`
+		Action    string `json:"action"`
+		Decision  string `json:"decision"`
+		Limit     int    `json:"limit"`
+		Cursor    string `json:"cursor"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	page, err := s.auditStore.QueryPage(ctx, audit.QueryFilter{
+		Principal: strings.TrimSpace(args.Principal),
+		DeviceID:  strings.TrimSpace(args.Device),
+		JobID:     strings.TrimSpace(args.Job),
+		Action:    strings.TrimSpace(args.Action),
+		Decision:  strings.TrimSpace(args.Decision),
+		Limit:     args.Limit,
+		Cursor:    strings.TrimSpace(args.Cursor),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"events": page.Records, "next_cursor": page.NextCursor}, nil
 }

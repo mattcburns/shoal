@@ -4,7 +4,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -47,23 +46,31 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if v := strings.TrimSpace(q.Get("limit")); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit must be > 0", "code": "validation_error"})
+	limit, err := parsePageLimit(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	cursor, err := parseCursor(r)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	f.Limit = limit
+	f.Cursor = cursor
+	page, err := s.auditStore.QueryPage(r.Context(), f)
+	if err != nil {
+		if strings.Contains(err.Error(), "cursor") {
+			writePageError(w, errInvalidCursor)
 			return
 		}
-		f.Limit = n
-	}
-	records, err := s.auditStore.Query(r.Context(), f)
-	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
 		return
 	}
-	if records == nil {
-		records = []audit.Record{}
+	if page.Records == nil {
+		page.Records = []audit.Record{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": records})
+	writeJSON(w, http.StatusOK, map[string]any{"events": page.Records, "next_cursor": page.NextCursor})
 }
 
 func parseAuditTime(raw string) (time.Time, error) {

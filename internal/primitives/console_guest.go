@@ -887,6 +887,10 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		k.mu.Unlock()
 		return GuestBootLiveResult{}, fmt.Errorf("%w: guest.boot-live requires allow_disruptive", ErrPolicyBlocked)
 	}
+	if k.maxConcurrentBoots > 0 && k.activeBootCountLocked() >= k.maxConcurrentBoots && len(j.Mounts) == 0 {
+		k.mu.Unlock()
+		return GuestBootLiveResult{}, fmt.Errorf("%w: concurrent boot limit %d reached", ErrAdmissionLimited, k.maxConcurrentBoots)
+	}
 	if strings.TrimSpace(req.SerialTarget) != "" {
 		j.SerialTarget = strings.TrimSpace(req.SerialTarget)
 	}

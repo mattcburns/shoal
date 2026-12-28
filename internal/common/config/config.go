@@ -25,6 +25,9 @@ type Config struct {
 	TelemetryStore            string
 	PassthroughBufferMB       int
 	MaxConcurrentPolls        int
+	MaxConcurrentJobs         int
+	MaxConcurrentBoots        int
+	HotJobCache               int
 	LogLevel                  string
 	LogFormat                 string
 	DataDir                   string
@@ -139,6 +142,7 @@ func Load() (Config, error) {
 		TelemetryStore:           strings.ToLower(envOr("SHOAL_TELEMETRY_STORE", "sqlite")),
 		PassthroughBufferMB:      4,
 		MaxConcurrentPolls:       32,
+		HotJobCache:              500,
 		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:                  dataDir,
@@ -252,6 +256,27 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_MAX_CONCURRENT_POLLS must be > 0")
 		}
 		c.MaxConcurrentPolls = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_MAX_CONCURRENT_JOBS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_MAX_CONCURRENT_JOBS must be >= 0")
+		}
+		c.MaxConcurrentJobs = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_MAX_CONCURRENT_BOOTS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_MAX_CONCURRENT_BOOTS must be >= 0")
+		}
+		c.MaxConcurrentBoots = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_HOT_JOB_CACHE")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_HOT_JOB_CACHE must be > 0")
+		}
+		c.HotJobCache = n
 	}
 	if v := strings.TrimSpace(os.Getenv("SHOAL_TRACE_RING_SIZE")); v != "" {
 		n, err := strconv.Atoi(v)
@@ -406,6 +431,15 @@ func (c Config) validateBasics() error {
 	}
 	if c.MaxConcurrentPolls <= 0 {
 		return fmt.Errorf("config: SHOAL_MAX_CONCURRENT_POLLS must be > 0")
+	}
+	if c.MaxConcurrentJobs < 0 {
+		return fmt.Errorf("config: SHOAL_MAX_CONCURRENT_JOBS must be >= 0")
+	}
+	if c.MaxConcurrentBoots < 0 {
+		return fmt.Errorf("config: SHOAL_MAX_CONCURRENT_BOOTS must be >= 0")
+	}
+	if c.HotJobCache <= 0 {
+		return fmt.Errorf("config: SHOAL_HOT_JOB_CACHE must be > 0")
 	}
 	for _, item := range []struct {
 		key string

@@ -13,6 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 var labelKeyRe = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,63}$`)
@@ -49,15 +50,6 @@ func parseLabelFilters(values []string) (map[string]string, error) {
 	return out, nil
 }
 
-func matchesAllLabels(devLabels, filter map[string]string) bool {
-	for k, want := range filter {
-		if devLabels[k] != want {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) WithDirectory(store directory.Store) *Server {
 	s.directory = store
 	return s
@@ -75,27 +67,59 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	list, err := s.directory.ListDevices(r.Context())
+	limit, err := parsePageLimit(r)
 	if err != nil {
-		writeUpstreamError(w, s.log, "list devices", err)
+		writePageError(w, err)
+		return
+	}
+	cursor, err := parseCursor(r)
+	if err != nil {
+		writePageError(w, err)
 		return
 	}
 	p, hasPrincipal := auth.PrincipalFromContext(r.Context())
-	filtered := make([]models.DeviceIdentity, 0, len(list))
-	for _, d := range list {
-		if hasPrincipal && !p.MatchesDevice(d.Labels) {
-			continue
+	filtered := make([]models.DeviceIdentity, 0, limit)
+	next := ""
+	for len(filtered) < limit {
+		page, err := s.directory.ListDevicesPage(r.Context(), directory.ListPageQuery{
+			Limit:  limit,
+			Cursor: cursor,
+			Labels: labelFilters,
+		})
+		if err != nil {
+			if strings.Contains(err.Error(), "invalid cursor") {
+				writePageError(w, errInvalidCursor)
+				return
+			}
+			writeUpstreamError(w, s.log, "list devices", err)
+			return
 		}
-		if len(labelFilters) > 0 && !matchesAllLabels(d.Labels, labelFilters) {
-			continue
+		for _, d := range page.Devices {
+			if hasPrincipal && !p.MatchesDevice(d.Labels) {
+				continue
+			}
+			filtered = append(filtered, d)
+			if len(filtered) >= limit {
+				break
+			}
 		}
-		filtered = append(filtered, d)
+		if page.NextCursor == "" {
+			next = ""
+			break
+		}
+		cursor = page.NextCursor
+		if len(filtered) >= limit {
+			tok, encErr := sqlite.EncodeCursor(filtered[len(filtered)-1].ID)
+			if encErr != nil {
+				writeUpstreamError(w, s.log, "list devices", encErr)
+				return
+			}
+			next = tok
+			break
+		}
+		next = page.NextCursor
 	}
-	limit := parseLimit(r, maxListLimit)
-	if len(filtered) > limit {
-		filtered = filtered[:limit]
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": filtered})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": filtered, "next_cursor": next})
 }
 
 type createDeviceRequest struct {
