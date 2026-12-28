@@ -1,6 +1,6 @@
 # Design: Single-Instance Scaling & Embedded SQLite Persistence
 
-**Status:** Planned (Phases S1–S4)  
+**Status:** Phase S1 Implemented; Phases S2–S4 Planned  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [storage-and-secrets.md](./storage-and-secrets.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [switch-deployment.md](./switch-deployment.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [app-observability.md](./app-observability.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Scaling a single `shoal serve` instance by 10x–50x across both pod servers (2,000–10,000+ managed servers, 60–150+ concurrent provisioning waves, 200–500+ concurrent in-band sanitizations) and ToR switches (48–100+ servers, 10–25 concurrent pass-through boots, zero flash writes for telemetry/blobs) via runtime hot-path fixes (Phase S1), clean-cutover embedded pure-Go SQLite persistence via `modernc.org/sqlite` (Phase S2), native SQL cursor pagination/hot-cold jobs/async scripts (Phase S3), and scale benchmarks/stress labs (Phase S4). No backwards-compatibility shims or legacy file migration importers—Shoal is pre-release and cuts over cleanly.
 
@@ -71,6 +71,8 @@ SQLite alone will not remove Shoal's immediate scaling walls. Before changing pe
 
 ## 3. Phase S1 — Runtime Hot-Path & Concurrency Fixes (Zero Added Dependencies)
 
+**Status:** Implemented
+
 Phase S1 unlocks an immediate ~10x–20x throughput improvement with zero new `go.mod` dependencies and no storage-format breaking changes.
 
 ### 3.1 Concurrent Poller (`internal/observe/poll/poller.go`, `internal/common/redfish/`)
@@ -87,7 +89,7 @@ Phase S1 unlocks an immediate ~10x–20x throughput improvement with zero new `g
 - **Pass-through eviction (`internal/common/blobstore/store.go`):** Evict unpinned `passthroughRefs` during `ReleaseJob` so expired remote ISO handles do not leak across jobs.
 
 ### 3.3 API-Key Verification Cache (`internal/common/auth/store.go`)
-- Add a bounded in-memory LRU cache keyed by `(keyID, sha256(secret))` storing a short TTL (e.g., 60 seconds) of verified API-key principals.
+- Add a bounded in-memory LRU cache keyed by `(keyID, HMAC-SHA256(secret))` with a process-local MAC key, storing a short TTL (e.g., 60 seconds) of verified API-key principals. Argon2id remains the password verifier; the MAC is only a cache lookup digest.
 - Invalidate entries immediately on `UpdateKey`, `RevokeKey`, and `DeleteKey` (and keep negative lookups uncached or strictly rate-limited).
 - Eliminates repeated 19 MiB Argon2id allocations on steady-state authenticated polling and MCP traffic.
 

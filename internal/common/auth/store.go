@@ -3,7 +3,9 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -25,7 +27,142 @@ const (
 	rolesFileName        = "roles.json"
 	oidcMappingsFileName = "oidc_mappings.json"
 	apiKeyPrefix         = "shoal_ak_"
+	verifiedCacheTTL     = 60 * time.Second
+	verifiedCacheCap     = 256
 )
+
+type verifiedCacheEntry struct {
+	keyID     string
+	principal Principal
+	expires   time.Time
+	prev      *verifiedCacheEntry
+	next      *verifiedCacheEntry
+}
+
+type verifiedCache struct {
+	items  map[string]*verifiedCacheEntry
+	head   *verifiedCacheEntry
+	tail   *verifiedCacheEntry
+	macKey []byte
+}
+
+func newVerifiedCache() (*verifiedCache, error) {
+	macKey := make([]byte, 32)
+	if _, err := rand.Read(macKey); err != nil {
+		return nil, fmt.Errorf("auth store: verified cache key: %w", err)
+	}
+	return &verifiedCache{items: make(map[string]*verifiedCacheEntry), macKey: macKey}, nil
+}
+
+func (c *verifiedCache) cacheKey(keyID, secret string) string {
+	mac := hmac.New(sha256.New, c.macKey)
+	_, _ = mac.Write([]byte(secret))
+	return keyID + ":" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func clonePrincipal(p Principal) Principal {
+	p.Roles = slices.Clone(p.Roles)
+	p.Scopes = cloneScopes(p.Scopes)
+	p.Permissions = slices.Clone(p.Permissions)
+	p.Capabilities = slices.Clone(p.Capabilities)
+	return p
+}
+
+func (c *verifiedCache) get(key string, now time.Time) (Principal, bool) {
+	if c == nil {
+		return Principal{}, false
+	}
+	ent, ok := c.items[key]
+	if !ok {
+		return Principal{}, false
+	}
+	if !now.Before(ent.expires) {
+		c.remove(ent)
+		return Principal{}, false
+	}
+	c.moveFront(ent)
+	return clonePrincipal(ent.principal), true
+}
+
+func (c *verifiedCache) put(key, keyID string, p Principal, now time.Time) {
+	if c == nil {
+		return
+	}
+	if ent, ok := c.items[key]; ok {
+		ent.principal = clonePrincipal(p)
+		ent.expires = now.Add(verifiedCacheTTL)
+		ent.keyID = keyID
+		c.moveFront(ent)
+		return
+	}
+	ent := &verifiedCacheEntry{
+		keyID:     keyID,
+		principal: clonePrincipal(p),
+		expires:   now.Add(verifiedCacheTTL),
+	}
+	c.items[key] = ent
+	c.pushFront(ent)
+	for len(c.items) > verifiedCacheCap && c.tail != nil {
+		c.remove(c.tail)
+	}
+}
+
+func (c *verifiedCache) invalidateKey(keyID string) {
+	if c == nil || keyID == "" {
+		return
+	}
+	for key, ent := range c.items {
+		if ent.keyID == keyID {
+			c.remove(ent)
+			delete(c.items, key)
+		}
+	}
+}
+
+func (c *verifiedCache) pushFront(ent *verifiedCacheEntry) {
+	ent.prev = nil
+	ent.next = c.head
+	if c.head != nil {
+		c.head.prev = ent
+	}
+	c.head = ent
+	if c.tail == nil {
+		c.tail = ent
+	}
+}
+
+func (c *verifiedCache) moveFront(ent *verifiedCacheEntry) {
+	if c.head == ent {
+		return
+	}
+	c.unlink(ent)
+	c.pushFront(ent)
+}
+
+func (c *verifiedCache) unlink(ent *verifiedCacheEntry) {
+	if ent.prev != nil {
+		ent.prev.next = ent.next
+	} else if c.head == ent {
+		c.head = ent.next
+	}
+	if ent.next != nil {
+		ent.next.prev = ent.prev
+	} else if c.tail == ent {
+		c.tail = ent.prev
+	}
+	ent.prev = nil
+	ent.next = nil
+}
+
+func (c *verifiedCache) remove(ent *verifiedCacheEntry) {
+	c.unlink(ent)
+	for key, cur := range c.items {
+		if cur == ent {
+			delete(c.items, key)
+			break
+		}
+	}
+}
 
 type Store struct {
 	dir string
@@ -35,6 +172,7 @@ type Store struct {
 	keys         map[string]APIKeyRecord
 	roles        map[string]Role
 	oidcMappings map[string]OIDCMapping
+	verified     *verifiedCache
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -44,12 +182,17 @@ func NewStore(dir string) (*Store, error) {
 			return nil, fmt.Errorf("auth store: mkdir %s: %w", dir, err)
 		}
 	}
+	verified, err := newVerifiedCache()
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{
 		dir:          dir,
 		builtins:     builtinRoles(),
 		keys:         make(map[string]APIKeyRecord),
 		roles:        make(map[string]Role),
 		oidcMappings: make(map[string]OIDCMapping),
+		verified:     verified,
 	}
 	if dir != "" {
 		if err := s.loadAll(); err != nil {
@@ -281,6 +424,7 @@ func (s *Store) UpdateKey(id string, in UpdateKeyInput) (APIKeyView, error) {
 		s.keys[id] = prev
 		return APIKeyView{}, err
 	}
+	s.verified.invalidateKey(id)
 	return toKeyView(rec), nil
 }
 
@@ -302,6 +446,7 @@ func (s *Store) DeleteKey(id string) error {
 		s.keys[id] = prev
 		return err
 	}
+	s.verified.invalidateKey(id)
 	return nil
 }
 
@@ -310,23 +455,38 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 	if !ok {
 		return Principal{}, ErrUnauthorized
 	}
-	s.mu.RLock()
+	cacheKey := s.verified.cacheKey(keyID, secret)
+
+	s.mu.Lock()
+	if p, hit := s.verified.get(cacheKey, now); hit {
+		rec, exists := s.keys[keyID]
+		if !exists || rec.Disabled || (rec.ExpiresAt != nil && now.After(*rec.ExpiresAt)) {
+			s.verified.invalidateKey(keyID)
+			s.mu.Unlock()
+			return Principal{}, ErrUnauthorized
+		}
+		t := now.UTC()
+		rec.LastUsedAt = &t
+		s.keys[keyID] = rec
+		s.mu.Unlock()
+		return p, nil
+	}
 	rec, exists := s.keys[keyID]
 	if !exists || rec.Disabled || (rec.ExpiresAt != nil && now.After(*rec.ExpiresAt)) {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return Principal{}, ErrUnauthorized
 	}
 	salt, err := hex.DecodeString(rec.SaltHex)
 	if err != nil {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return Principal{}, ErrUnauthorized
 	}
 	wantHash, err := hex.DecodeString(rec.SecretHashHex)
 	if err != nil {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return Principal{}, ErrUnauthorized
 	}
-	s.mu.RUnlock()
+	s.mu.Unlock()
 
 	gotHash := hashKeySecret(salt, secret)
 	if subtle.ConstantTimeCompare(gotHash, wantHash) != 1 {
@@ -344,6 +504,7 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 	s.keys[keyID] = rec
 	roles := s.resolveRolesLocked(rec.Roles)
 	p := buildPrincipal("key:"+rec.KeyID, "api_key", rec.Name, "api_key", roles, rec.Scopes)
+	s.verified.put(cacheKey, keyID, p, now)
 	s.mu.Unlock()
 	return p, nil
 }

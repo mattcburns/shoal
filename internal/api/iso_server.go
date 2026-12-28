@@ -53,15 +53,23 @@ func (r *VirtualISORegistry) Register(name string, iso *seediso.VirtualISO) {
 func (r *VirtualISORegistry) RegisterObserved(name string, iso *seediso.VirtualISO, onRead func(offset int64, n int)) {
 	key := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, "\\", "/")), "/")
 	r.mu.Lock()
+	prev := r.isos[key]
 	r.isos[key] = registeredISO{iso: iso, onRead: onRead}
 	r.mu.Unlock()
+	if prev.iso != nil && prev.iso != iso {
+		_ = prev.iso.Close()
+	}
 }
 
 func (r *VirtualISORegistry) Unregister(name string) {
 	key := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, "\\", "/")), "/")
 	r.mu.Lock()
+	prev := r.isos[key]
 	delete(r.isos, key)
 	r.mu.Unlock()
+	if prev.iso != nil {
+		_ = prev.iso.Close()
+	}
 }
 
 func (r *VirtualISORegistry) Get(name string) (*seediso.VirtualISO, bool) {

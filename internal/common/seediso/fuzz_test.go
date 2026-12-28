@@ -17,6 +17,7 @@ func FuzzIndexReaderAt(f *testing.F) {
 		if raw, rerr := io.ReadAll(viso.NewReader()); rerr == nil {
 			f.Add(raw)
 		}
+		_ = viso.Close()
 	}
 	f.Add(make([]byte, 17*sectorSize))
 	f.Add([]byte("CD001"))

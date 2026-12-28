@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,6 +36,10 @@ type VirtualISO struct {
 	modTime   time.Time
 	extents   []isoExtent
 	layout    string
+
+	mu     sync.Mutex
+	files  map[string]*os.File
+	closed bool
 }
 
 func (v *VirtualISO) Size() int64 { return v.totalSize }
@@ -45,6 +50,50 @@ func (v *VirtualISO) LayoutSummary() string { return v.layout }
 
 func (v *VirtualISO) NewReader() io.ReadSeekCloser {
 	return &virtualISOReader{iso: v}
+}
+
+func (v *VirtualISO) Close() error {
+	if v == nil {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return nil
+	}
+	v.closed = true
+	var first error
+	for path, f := range v.files {
+		if f == nil {
+			continue
+		}
+		if err := f.Close(); err != nil && first == nil {
+			first = err
+		}
+		delete(v.files, path)
+	}
+	v.files = nil
+	return first
+}
+
+func (v *VirtualISO) backingFile(path string) (*os.File, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return nil, fmt.Errorf("seediso: virtual iso closed")
+	}
+	if v.files == nil {
+		v.files = make(map[string]*os.File)
+	}
+	if f, ok := v.files[path]; ok && f != nil {
+		return f, nil
+	}
+	f, err := openRootFile(path)
+	if err != nil {
+		return nil, err
+	}
+	v.files[path] = f
+	return f, nil
 }
 
 func (v *VirtualISO) WriteToFile(dstPath string) error {
@@ -103,6 +152,12 @@ func (r *virtualISOReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (r *virtualISOReader) Read(p []byte) (int, error) {
+	r.iso.mu.Lock()
+	closed := r.iso.closed
+	r.iso.mu.Unlock()
+	if closed {
+		return 0, fmt.Errorf("seediso: virtual iso closed")
+	}
 	if r.pos >= r.iso.totalSize {
 		return 0, io.EOF
 	}
@@ -143,12 +198,11 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	if ext.path != "" {
-		f, err := openRootFile(ext.path)
+		f, err := r.iso.backingFile(ext.path)
 		if err != nil {
 			return 0, fmt.Errorf("seediso: open backing file %s: %w", ext.path, err)
 		}
 		n, rerr := f.ReadAt(p[:want], ext.fileOffset+rel)
-		_ = f.Close()
 		r.pos += int64(n)
 		if rerr != nil && rerr != io.EOF {
 			return n, rerr

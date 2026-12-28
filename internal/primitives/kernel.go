@@ -174,6 +174,7 @@ type Kernel struct {
 	mu              sync.Mutex
 	draining        bool
 	jobs            map[string]*AgentJob
+	mountTrackers   map[string]*mountTracker
 	deviceLeases    map[string]string
 	solSessions     map[string]*jobSOLSession
 	guestTokens     map[string]*guestBootstrapToken
@@ -298,6 +299,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		sanitizeStore:            sanStore,
 		auditStore:               opts.AuditStore,
 		jobs:                     make(map[string]*AgentJob),
+		mountTrackers:            make(map[string]*mountTracker),
 		deviceLeases:             make(map[string]string),
 		solSessions:              make(map[string]*jobSOLSession),
 		guestTokens:              make(map[string]*guestBootstrapToken),
@@ -845,6 +847,7 @@ func (k *Kernel) GetJob(jobID string) (AgentJob, error) {
 		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
 	}
 	j.LatestSeq = k.events.LatestSeq()
+	k.foldMountStatsLocked(j)
 	snap := cloneJob(j)
 	snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
 	return snap, nil
@@ -858,12 +861,44 @@ func (k *Kernel) ListJobs(deviceID string) []AgentJob {
 		if deviceID != "" && j.DeviceID != deviceID {
 			continue
 		}
+		k.foldMountStatsLocked(j)
 		snap := cloneJob(j)
 		snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
 		out = append(out, snap)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
+}
+
+func (k *Kernel) ListLeaseHoldingJobs() []AgentJob {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make([]AgentJob, 0)
+	for _, j := range k.jobs {
+		if !isLeaseHoldingState(j.State) {
+			continue
+		}
+		k.foldMountStatsLocked(j)
+		snap := cloneJob(j)
+		snap.ActiveTransports = k.activeGuestTransportsLocked(j.ID)
+		out = append(out, snap)
+	}
+	return out
+}
+
+func (k *Kernel) foldMountStatsLocked(j *AgentJob) {
+	if j == nil {
+		return
+	}
+	for i := range j.Mounts {
+		tr := k.mountTrackers[j.Mounts[i].MountID]
+		if tr == nil {
+			continue
+		}
+		j.Mounts[i].FirstByteRead = tr.firstSeen.Load()
+		j.Mounts[i].BytesServed = tr.served.Load()
+		j.Mounts[i].LastMilestonePct = int(tr.lastBucket.Load())
+	}
 }
 
 func (k *Kernel) SetPlan(ctx context.Context, jobID string, tasks []PlanTask, rationale string) (AgentJob, error) {
@@ -1842,6 +1877,10 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 	})
 
 	k.mu.Lock()
+	if k.mountTrackers == nil {
+		k.mountTrackers = make(map[string]*mountTracker)
+	}
+	k.mountTrackers[mountID] = tracker
 	if live, ok := k.jobs[req.JobID]; ok {
 		live.Mounts = append(live.Mounts, mount)
 		live.LatestSeq = ev.Seq
@@ -1886,21 +1925,14 @@ func (k *Kernel) onMountBytesRead(ctx context.Context, tr *mountTracker, offset 
 					Summary:  fmt.Sprintf("VirtualISO %s streamed %d%% (%d bytes)", tr.mountID, bucket, totalServed),
 					Data:     map[string]any{"mount_id": tr.mountID, "milestone_pct": bucket, "bytes_served": totalServed},
 				})
+				k.mu.Lock()
+				if j, ok := k.jobs[tr.jobID]; ok {
+					_ = k.persistJobLocked(j)
+				}
+				k.mu.Unlock()
 			}
 		}
 	}
-	k.mu.Lock()
-	if j, ok := k.jobs[tr.jobID]; ok {
-		for i := range j.Mounts {
-			if j.Mounts[i].MountID == tr.mountID {
-				j.Mounts[i].FirstByteRead = true
-				j.Mounts[i].BytesServed = totalServed
-				j.Mounts[i].LastMilestonePct = int(tr.lastBucket.Load())
-				break
-			}
-		}
-	}
-	k.mu.Unlock()
 }
 
 func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOnce bool) (_ uint64, retErr error) {
@@ -2443,6 +2475,11 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 			k.virtualISOs.Unregister(m.RelPath)
 		}
 	}
+	k.mu.Lock()
+	for _, m := range mounts {
+		delete(k.mountTrackers, m.MountID)
+	}
+	k.mu.Unlock()
 	k.blobs.ReleaseJob(jobID)
 }
 
@@ -2603,10 +2640,12 @@ func (k *Kernel) getActiveOrPausedJob(jobID string) (AgentJob, error) {
 	if !isLeaseHoldingState(j.State) {
 		return AgentJob{}, fmt.Errorf("%w: job %q is already terminal (%s)", ErrPolicyBlocked, jobID, j.State)
 	}
+	k.foldMountStatsLocked(j)
 	return cloneJob(j), nil
 }
 
 func (k *Kernel) persistJobLocked(j *AgentJob) error {
+	k.foldMountStatsLocked(j)
 	if k.jobsDir == "" {
 		return nil
 	}
@@ -2652,13 +2691,6 @@ func (k *Kernel) buildISOURL(relPath string) string {
 		addr = "localhost" + addr
 	}
 	return "http://" + addr + "/iso/" + relPath
-}
-
-func cloneJob(j *AgentJob) AgentJob {
-	b, _ := json.Marshal(j)
-	var out AgentJob
-	_ = json.Unmarshal(b, &out)
-	return out
 }
 
 func validTaskStatus(s string) bool {

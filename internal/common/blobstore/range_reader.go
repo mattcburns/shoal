@@ -24,6 +24,8 @@ const (
 	defaultPassthroughBufBytes = 4 << 20
 	minPassthroughBufBytes     = 64 << 10
 	maxPassthroughBufBytes     = 64 << 20
+	defaultRangeBlockBytes     = 1 << 20
+	maxRangeSlots              = 8
 	rangeRequestTimeout        = 60 * time.Second
 )
 
@@ -36,6 +38,18 @@ type RangeReaderOptions struct {
 	BufferBytes int
 }
 
+type rangeSlot struct {
+	index    int64
+	data     []byte
+	lastUsed uint64
+}
+
+type rangeFetch struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
 type RangeReader struct {
 	client       *http.Client
 	rawURL       string
@@ -43,14 +57,17 @@ type RangeReader struct {
 	authPass     string
 	bearerToken  string
 	bufSize      int
+	blockSize    int
+	slotCount    int
 	size         int64
 	etag         string
 	lastModified string
 	modTime      time.Time
 
-	mu         sync.Mutex
-	cacheStart int64
-	cache      []byte
+	mu       sync.Mutex
+	slots    []rangeSlot
+	inflight map[int64]*rangeFetch
+	clock    uint64
 }
 
 func NewRangeReader(ctx context.Context, opts RangeReaderOptions) (*RangeReader, error) {
@@ -62,6 +79,7 @@ func NewRangeReader(ctx context.Context, opts RangeReaderOptions) (*RangeReader,
 		hc = &http.Client{Timeout: rangeRequestTimeout}
 	}
 	bufSize := clampPassthroughBuffer(opts.BufferBytes)
+	blockSize, slotCount := rangeCacheLayout(bufSize)
 	rr := &RangeReader{
 		client:      hc,
 		rawURL:      strings.TrimSpace(opts.URL),
@@ -69,6 +87,13 @@ func NewRangeReader(ctx context.Context, opts RangeReaderOptions) (*RangeReader,
 		authPass:    opts.Password,
 		bearerToken: opts.BearerToken,
 		bufSize:     bufSize,
+		blockSize:   blockSize,
+		slotCount:   slotCount,
+		slots:       make([]rangeSlot, slotCount),
+		inflight:    make(map[int64]*rangeFetch),
+	}
+	for i := range rr.slots {
+		rr.slots[i].index = -1
 	}
 
 	req, err := rr.newRequest(ctx, http.MethodHead)
@@ -119,6 +144,17 @@ func clampPassthroughBuffer(n int) int {
 		return maxPassthroughBufBytes
 	}
 	return n
+}
+
+func rangeCacheLayout(bufSize int) (blockSize, slotCount int) {
+	blockSize = min(defaultRangeBlockBytes, bufSize)
+	if blockSize <= 0 {
+		blockSize = minPassthroughBufBytes
+	}
+	slotCount = bufSize / blockSize
+	slotCount = max(slotCount, 1)
+	slotCount = min(slotCount, maxRangeSlots)
+	return blockSize, slotCount
 }
 
 func (r *RangeReader) Size() int64        { return r.size }
@@ -172,38 +208,94 @@ func (r *RangeReader) ReadAt(p []byte, off int64) (int, error) {
 		return 0, nil
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	totalRead := 0
 	for totalRead < len(p) {
 		cur := off + int64(totalRead)
 		if cur >= r.size {
 			return totalRead, io.EOF
 		}
-		if cur >= r.cacheStart && cur < r.cacheStart+int64(len(r.cache)) {
-			rel := int(cur - r.cacheStart)
-			n := copy(p[totalRead:], r.cache[rel:])
-			totalRead += n
-			continue
-		}
-		chunk, err := r.fetchChunkLocked(cur)
+		blockIdx := cur / int64(r.blockSize)
+		data, err := r.block(blockIdx)
 		if err != nil {
 			if totalRead > 0 {
 				return totalRead, nil
 			}
 			return 0, err
 		}
-		r.cacheStart = cur
-		r.cache = chunk
-		n := copy(p[totalRead:], chunk)
+		rel := int(cur - blockIdx*int64(r.blockSize))
+		if rel >= len(data) {
+			if totalRead > 0 {
+				return totalRead, io.EOF
+			}
+			return 0, io.EOF
+		}
+		n := copy(p[totalRead:], data[rel:])
 		totalRead += n
 	}
 	return totalRead, nil
 }
 
-func (r *RangeReader) fetchChunkLocked(start int64) ([]byte, error) {
-	wantLen := min(int64(r.bufSize), r.size-start)
+func (r *RangeReader) block(index int64) ([]byte, error) {
+	r.mu.Lock()
+	if data, ok := r.lookupLocked(index); ok {
+		r.mu.Unlock()
+		return data, nil
+	}
+	if fetch, ok := r.inflight[index]; ok {
+		r.mu.Unlock()
+		<-fetch.done
+		return fetch.data, fetch.err
+	}
+	fetch := &rangeFetch{done: make(chan struct{})}
+	r.inflight[index] = fetch
+	r.mu.Unlock()
+
+	data, err := r.fetchBlock(index)
+
+	r.mu.Lock()
+	fetch.data = data
+	fetch.err = err
+	delete(r.inflight, index)
+	if err == nil {
+		r.storeLocked(index, data)
+	}
+	close(fetch.done)
+	r.mu.Unlock()
+	return data, err
+}
+
+func (r *RangeReader) lookupLocked(index int64) ([]byte, bool) {
+	for i := range r.slots {
+		if r.slots[i].index == index && len(r.slots[i].data) > 0 {
+			r.clock++
+			r.slots[i].lastUsed = r.clock
+			return r.slots[i].data, true
+		}
+	}
+	return nil, false
+}
+
+func (r *RangeReader) storeLocked(index int64, data []byte) {
+	r.clock++
+	victim := 0
+	for i := range r.slots {
+		if r.slots[i].index == index || r.slots[i].index < 0 {
+			victim = i
+			break
+		}
+		if r.slots[i].lastUsed < r.slots[victim].lastUsed {
+			victim = i
+		}
+	}
+	r.slots[victim] = rangeSlot{index: index, data: data, lastUsed: r.clock}
+}
+
+func (r *RangeReader) fetchBlock(index int64) ([]byte, error) {
+	start := index * int64(r.blockSize)
+	if start >= r.size {
+		return nil, io.EOF
+	}
+	wantLen := min(int64(r.blockSize), r.size-start)
 	end := start + wantLen - 1
 
 	ctx, cancel := context.WithTimeout(context.Background(), rangeRequestTimeout)
@@ -246,7 +338,7 @@ func (r *RangeReader) fetchChunkLocked(start int64) ([]byte, error) {
 		return nil, fmt.Errorf("blobstore: read pass-through range: %w", err)
 	}
 	expected := crEnd - crStart + 1
-	if int64(len(data)) != expected || int64(len(data)) > int64(r.bufSize) {
+	if int64(len(data)) != expected || int64(len(data)) > int64(r.blockSize) {
 		return nil, fmt.Errorf("%w: range body length %d != expected %d", ErrUpstreamMutated, len(data), expected)
 	}
 	return data, nil

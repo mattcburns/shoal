@@ -27,7 +27,7 @@
 Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_LIVE_IMAGE_DIR` is configured:
 
 - **`GET /iso/`** → JSON list of static files in `SHOAL_ISO_DIR` and active zero-copy VirtualISOs (`{"files":[{"name":"...","size":...,"mod_time":"...","virtual":true}]}`).
-- **`GET /iso/<path>`** / **`HEAD /iso/<path>`** → Streams static files, composed VirtualISOs (`/iso/mounts/<mount-id>.iso`, instrumented to emit `media.first_byte_read` and `media.progress` events at 25%/50%/75%/100%), or capability-scoped blobs (`/iso/blobs/<token>/<filename>`) with `Content-Type: application/octet-stream`, `Accept-Ranges: bytes`, and full `206 Partial Content` HTTP Range support.
+- **`GET /iso/<path>`** / **`HEAD /iso/<path>`** → Streams static files, composed VirtualISOs (`/iso/mounts/<mount-id>.iso`, instrumented to emit `media.first_byte_read` and `media.progress` events at 25%/50%/75%/100%; backing files stay open for the mount lifetime), or capability-scoped blobs (`/iso/blobs/<token>/<filename>`) with `Content-Type: application/octet-stream`, `Accept-Ranges: bytes`, and full `206 Partial Content` HTTP Range support.
 
 ---
 
@@ -42,7 +42,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 ### Unified Causal Event Ledger (`/v1/events/*`)
 - **`GET /v1/events/since?job_id=<id>&device_id=<id>&after_seq=<N>&types=<csv>&limit=200`** — Incremental non-blocking catch-up from the in-RAM hot ring / active-job pin.
-- **`GET /v1/events/wait?job_id=<id>&after_seq=<N>&until=<csv>&timeout=2m`** — Reactive blocking wait; returns immediately (<1 ms wakeup) when any matching event type arrives (e.g. `media.first_byte_read,guest.ready`).
+- **`GET /v1/events/wait?job_id=<id>&after_seq=<N>&until=<csv>&timeout=2m`** — Reactive blocking wait; returns immediately (<1 ms wakeup) when any matching event type arrives (e.g. `media.first_byte_read,guest.ready`). Waiters are scoped by `job_id` and `device_id` so unrelated jobs do not wake each other.
 - **`GET /v1/events/history?device_id=<id>&since=24h&types=<csv>&limit=100`** — Cross-job historical query across sealed `seg-*.jsonl` segments.
 
 ### Safety Lease, Jobs & Dynamic Plan Ledger (`/v1/agent/jobs*`)
@@ -129,7 +129,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 ## Access Control, Scoped RBAC & Auditing (`/v1/auth/*`, `/v1/audit`)
 
 - **`GET /v1/auth/whoami`** — Return the authenticated principal identity, roles, device-label scopes, permissions, and capability ceilings.
-- **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation).
+- **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation). Successful verifications are cached briefly by `(key_id, HMAC-SHA256(secret))` with a process-local MAC key and invalidated immediately on update, revoke, or delete.
 - **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins).
 - **`GET /v1/auth/oidc-mappings`**, **`POST /v1/auth/oidc-mappings`**, **`GET /v1/auth/oidc-mappings/{id}`**, **`PUT /v1/auth/oidc-mappings/{id}`**, **`DELETE /v1/auth/oidc-mappings/{id}`** — Manage declarative OIDC claim-to-role/scope mappings for pure-Go JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`).
 - **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=]`** — Query the dedicated append-only segmented JSONL audit log (`$SHOAL_AUDIT_DIR`, separate from operational `eventlog`).

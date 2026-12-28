@@ -36,6 +36,7 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComposeVirtualISO: %v", err)
 	}
+	defer func() { _ = baseVirt.Close() }()
 	baseISOPath := filepath.Join(dir, "vendor.iso")
 	if err := baseVirt.WriteToFile(baseISOPath); err != nil {
 		t.Fatalf("WriteToFile: %v", err)
@@ -71,6 +72,7 @@ func TestIndexAndOverlayVirtualISO_DualAndUEFIOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComposeVirtualISO: %v", err)
 	}
+	defer func() { _ = overlaid.Close() }()
 
 	ovIdx, err := IndexReaderAt(overlaid, overlaid.Size(), "")
 	if err != nil {
@@ -121,6 +123,7 @@ func TestComposeVirtualISO_Level3MultiExtentOver4GiB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComposeVirtualISO >4GiB: %v", err)
 	}
+	defer func() { _ = viso.Close() }()
 	idx, err := IndexReaderAt(viso, viso.Size(), "")
 	if err != nil {
 		t.Fatalf("IndexReaderAt >4GiB: %v", err)
@@ -160,6 +163,7 @@ func TestComposeVirtualISO_ReaderAtOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComposeVirtualISO base: %v", err)
 	}
+	defer func() { _ = baseVirt.Close() }()
 
 	idx, err := IndexReaderAt(baseVirt, baseVirt.Size(), "")
 	if err != nil {
@@ -179,6 +183,7 @@ func TestComposeVirtualISO_ReaderAtOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComposeVirtualISO ReaderAt-only: %v", err)
 	}
+	defer func() { _ = composed.Close() }()
 	outIdx, err := IndexReaderAt(composed, composed.Size(), "")
 	if err != nil {
 		t.Fatalf("IndexReaderAt composed: %v", err)
@@ -222,6 +227,7 @@ func TestComposeVirtualISO_UEFIOnlyLiveImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComposeVirtualISO UEFI-only: %v", err)
 	}
+	defer func() { _ = viso.Close() }()
 	idx, err := IndexReaderAt(viso, viso.Size(), "")
 	if err != nil {
 		t.Fatalf("IndexReaderAt UEFI-only: %v", err)

@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,7 +82,7 @@ func TestRangeReaderCoalescingAndDrift(t *testing.T) {
 	}
 
 	etag.Store(`"v2"`)
-	if _, err := rr.ReadAt(make([]byte, 32), 200000); !errors.Is(err, ErrUpstreamMutated) {
+	if _, err := rr.ReadAt(make([]byte, 32), 0); !errors.Is(err, ErrUpstreamMutated) {
 		t.Fatalf("expected ErrUpstreamMutated on ETag change, got %v", err)
 	}
 
@@ -91,6 +93,79 @@ func TestRangeReaderCoalescingAndDrift(t *testing.T) {
 	})
 	if err != nil || rrProbe.Size() != int64(len(payload)) {
 		t.Fatalf("probe fallback failed: err=%v", err)
+	}
+}
+
+func TestRangeReaderMultiOffsetCoalescing(t *testing.T) {
+	payload := bytes.Repeat([]byte("abcdefghij"), 500000)
+	var getCalls atomic.Int32
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"multi"`)
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", itoa64(int64(len(payload))))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method == http.MethodGet {
+			getCalls.Add(1)
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+			http.ServeContent(w, r, "artifact.raw", time.Unix(1700000000, 0).UTC(), bytes.NewReader(payload))
+			inFlight.Add(-1)
+		}
+	}))
+	defer ts.Close()
+
+	rr, err := NewRangeReader(context.Background(), RangeReaderOptions{
+		Client:      ts.Client(),
+		URL:         ts.URL + "/artifact.raw",
+		BufferBytes: 4 << 20,
+	})
+	if err != nil {
+		t.Fatalf("NewRangeReader: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	readAt := func(off int64) {
+		defer wg.Done()
+		buf := make([]byte, 128)
+		n, rerr := rr.ReadAt(buf, off)
+		if rerr != nil || n != 128 || !bytes.Equal(buf, payload[off:off+128]) {
+			errCh <- fmt.Errorf("range mismatch off=%d n=%d: %w", off, n, rerr)
+		}
+	}
+	wg.Add(2)
+	go readAt(0)
+	go readAt(3 << 20)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("expected concurrent block fetches, max_in_flight=%d gets=%d", maxInFlight.Load(), getCalls.Load())
+	}
+
+	before := getCalls.Load()
+	buf := make([]byte, 64)
+	if _, err := rr.ReadAt(buf, 32); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rr.ReadAt(buf, (3<<20)+16); err != nil {
+		t.Fatal(err)
+	}
+	if getCalls.Load() != before {
+		t.Fatalf("expected cached multi-slot hits, gets before=%d after=%d", before, getCalls.Load())
 	}
 }
 
@@ -169,8 +244,8 @@ func TestSwitchProfileRefusesLocalCachingZeroDiskWrites(t *testing.T) {
 		t.Fatalf("expected ErrBlobPinned, got %v", err)
 	}
 	st.ReleaseJob("j1")
-	if err := st.Evict(meta.ID); err != nil {
-		t.Fatalf("Evict unpinned passthrough: %v", err)
+	if _, err := st.Resolve(meta.ID); err == nil {
+		t.Fatal("expected ReleaseJob to evict unpinned passthrough ref")
 	}
 
 	entries, err := os.ReadDir(dir)

@@ -1045,6 +1045,11 @@ func (s *Store) ReleaseJob(jobID string) {
 			delete(s.pins, blobID)
 		}
 	}
+	for id := range s.passthroughRefs {
+		if len(s.pins[id]) == 0 {
+			delete(s.passthroughRefs, id)
+		}
+	}
 }
 
 func (s *Store) casFilePath(hexSum string) string {

@@ -26,7 +26,7 @@ When `SHOAL_STORAGE_PROFILE=switch`:
 1. **Local OS/ISO disk caching is disabled:** `blobstore` refuses to persist large artifacts or downloaded OS ISOs to local flash. Only small metadata, in-RAM `-secret` blobs, and tiny seed configs (cloud-init, Kickstart, `guestd.json`) are accepted locally/in RAM.
 2. **HTTP Range Pass-Through `io.ReaderAt` (`internal/common/seediso/` & `internal/common/blobstore/`):**
    - `VirtualISO` entries and `/iso/*` assets are backed directly by an upstream HTTP/HTTPS/S3 artifact server (e.g., Nexus, SeaweedFS, MinIO, central artifact mirror) via `Range: bytes=start-end` requests.
-   - Each active stream uses a tiny bounded **in-RAM** sliding read-ahead buffer (default `4 MiB`, configurable via `SHOAL_PASSTHROUGH_BUFFER_MB`) and validates `ETag` / `Content-Length` consistency so mid-stream upstream mutations fail loudly.
+   - Each active stream uses a tiny bounded **in-RAM** multi-slot block cache (default `4 MiB`, configurable via `SHOAL_PASSTHROUGH_BUFFER_MB`) with per-block singleflight coalescing and validates `ETag` / `Content-Length` consistency so mid-stream upstream mutations fail loudly.
    - Result: A ToR switch with <1 GiB free flash mounts and streams a 6 GiB OS ISO or `shoal-live` squashfs directly into a BMC's Virtual Media with **0 bytes written to switch flash**.
    - Upstream auth and TLS reuse existing `SHOAL_ARTIFACT_USER`, `SHOAL_ARTIFACT_PASS`, `SHOAL_ARTIFACT_BEARER_TOKEN`, `SHOAL_ARTIFACT_CA_FILE`, and `SHOAL_ARTIFACT_ALLOWED_HOSTS` (SSRF guard).
 
@@ -117,7 +117,7 @@ Before enabling Shoal's Phase 6 switch features, a reproducible Switch Test Lab 
 | `SHOAL_STORAGE_PROFILE` | `standard` | `standard` (server/VM) or `switch` (flash-sparing, RAM telemetry, pass-through-only ISOs) |
 | `SHOAL_EPHEMERAL_DIR` | *(empty)* | Optional `tmpfs` directory (e.g., `/run/shoal`) for ephemeral scratch files |
 | `SHOAL_TELEMETRY_STORE` | `file` | `file` (JSONL) or `memory` (in-RAM ring only; default under `switch` profile) |
-| `SHOAL_PASSTHROUGH_BUFFER_MB` | `4` | Per-stream bounded RAM read-ahead buffer for HTTP Range pass-through `VirtualISO` |
+| `SHOAL_PASSTHROUGH_BUFFER_MB` | `4` | Per-stream bounded RAM multi-slot block cache for HTTP Range pass-through `VirtualISO` |
 | `SHOAL_MAX_CONCURRENT_POLLS` | `32` (`8` in `switch`) | Max simultaneous background BMC polls |
 | `SHOAL_HTTP_VRF` | *(empty)* | Linux VRF interface binding for `/v1/*` and `/mcp` listener |
 | `SHOAL_ISO_HTTP_ADDR` | *(empty)* | Dedicated listen address for BMC-facing `/iso/*` listener |

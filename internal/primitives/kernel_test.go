@@ -40,9 +40,13 @@ func (r *testVisoReg) RegisterObserved(name string, iso *seediso.VirtualISO, onR
 
 func (r *testVisoReg) Unregister(name string) {
 	r.mu.Lock()
+	iso := r.isos[name]
 	delete(r.isos, name)
 	delete(r.hooks, name)
 	r.mu.Unlock()
+	if iso != nil {
+		_ = iso.Close()
+	}
 }
 
 func (r *testVisoReg) simulateBMCRead(t *testing.T, name string) {
@@ -201,6 +205,13 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 	})
 	if err != nil || !waitRes.Matched {
 		t.Fatalf("expected media.first_byte_read event, got %+v err=%v", waitRes, err)
+	}
+	snap, err := kern.GetJob(jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Mounts) == 0 || !snap.Mounts[0].FirstByteRead || snap.Mounts[0].BytesServed <= 0 {
+		t.Fatalf("expected folded mount stats after read, got %+v", snap.Mounts)
 	}
 
 	if _, err := kern.CompleteJob(ctx, jobID, "premature finish", false); !errors.Is(err, ErrPolicyBlocked) {

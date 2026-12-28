@@ -139,6 +139,16 @@ type fakeJobLister struct {
 
 func (f fakeJobLister) ListJobs(_ string) []primitives.AgentJob { return f.jobs }
 
+func (f fakeJobLister) ListLeaseHoldingJobs() []primitives.AgentJob {
+	var out []primitives.AgentJob
+	for _, j := range f.jobs {
+		if j.State == primitives.JobStateActive || j.State == primitives.JobStateAwaitingApproval {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
 func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 	ctx := context.Background()
 	sec := secrets.NewMemory()
@@ -177,5 +187,30 @@ func TestSeedPollTargetsUsesJobCredentialRef(t *testing.T) {
 	}
 	if lab.BMC.Username != "admin" || lab.BMC.Password != "password" {
 		t.Fatalf("no-CredentialRef device should fall back to global default: %+v", lab.BMC)
+	}
+}
+
+func TestSeedPollTargetsIgnoresCompletedJobs(t *testing.T) {
+	jobs := fakeJobLister{jobs: []primitives.AgentJob{
+		{
+			ID: "agjob_done", DeviceID: "done-dev", State: primitives.JobStateCompleted,
+			BMCEndpoint: "https://192.0.2.9",
+		},
+		{
+			ID: "agjob_live", DeviceID: "live-dev", State: primitives.JobStateActive,
+			BMCEndpoint: "https://192.0.2.10",
+		},
+	}}
+	p := poll.New(nil, nil, nil)
+	seedPollTargets(context.Background(), p, nil, jobs, config.Config{}, nil, nil)
+	got := map[string]bool{}
+	for _, tgt := range p.Targets() {
+		got[tgt.DeviceID] = true
+	}
+	if got["done-dev"] {
+		t.Fatal("completed job should not seed poll targets")
+	}
+	if !got["live-dev"] {
+		t.Fatal("active lease-holding job should seed poll targets")
 	}
 }

@@ -84,6 +84,59 @@ func TestMemoryStoreSinceWaitAndRedaction(t *testing.T) {
 	}
 }
 
+func TestMemoryStoreCircularRingAndScopedWait(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemoryStore(4)
+	for i := range 6 {
+		if _, err := st.Append(ctx, Event{
+			DeviceID: "node-a",
+			JobID:    "job-a",
+			Type:     "job.tick",
+			Summary:  "tick",
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	since, err := st.Since(ctx, SinceFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(since.Events) != 4 || since.Events[0].Seq != 3 || since.Events[3].Seq != 6 {
+		t.Fatalf("unexpected ring window: %+v", since.Events)
+	}
+
+	done := make(chan WaitResult, 1)
+	go func() {
+		wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		res, werr := st.Wait(wctx, WaitFilter{
+			JobID:    "job-wait",
+			AfterSeq: st.LatestSeq(),
+			Until:    []string{"guest.ready"},
+		})
+		if werr != nil {
+			t.Errorf("wait: %v", werr)
+		}
+		done <- res
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if _, err := st.Append(ctx, Event{DeviceID: "node-b", JobID: "job-other", Type: "guest.ready", Summary: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-done:
+		t.Fatalf("scoped wait woke on unrelated job: %+v", res)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if _, err := st.Append(ctx, Event{DeviceID: "node-a", JobID: "job-wait", Type: "guest.ready", Summary: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+	if !res.Matched || res.Trigger == nil || res.Trigger.JobID != "job-wait" {
+		t.Fatalf("expected scoped match, got %+v", res)
+	}
+}
+
 func TestSegmentedFileStoreRotationCrashTailAndHistory(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

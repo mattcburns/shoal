@@ -1,6 +1,6 @@
 # Implementation Roadmap: Shoal Next-Phase Execution Plan
 
-**Status:** Phases 1–6 Complete (Implemented); Scaling & SQLite Persistence (Phases S1–S4) Planned  
+**Status:** Phases 1–6 and S1 Complete (Implemented); Scaling & SQLite Persistence (Phases S2–S4) Planned  
 **Related:** [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [inband-http-transport.md](./inband-http-transport.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [switch-deployment.md](./switch-deployment.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
 **Scope:** Single source of truth for execution order, cross-phase dependencies, PR breakdown, task checklists, and exit criteria across Phases 1–6 (Implemented) and Scaling & SQLite Persistence Phases S1–S4 (Planned).
 
@@ -60,7 +60,7 @@ Phase S4: Scale Benchmarks & CI/Lab Stress Verification
 | **4** | [inband-http-transport.md](./inband-http-transport.md) | Implemented | 2 PRs | Phase 3 |
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Implemented | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Implemented | 3 PRs | Phase 4 |
-| **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase 6 |
+| **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Implemented | 1–2 PRs | Phase 6 |
 | **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 2 PRs | Phase S1 |
 | **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase S2 |
 | **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1 PR | Phase S3 |
@@ -234,19 +234,19 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-## 4. Scaling & SQLite Persistence Track (Phases S1–S4 — Planned)
+## 4. Scaling & SQLite Persistence Track (Phase S1 Implemented; Phases S2–S4 Planned)
 
 ### Phase S1 — Runtime Hot-Path & Concurrency Fixes (Zero Added Dependencies)
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
 
-- [ ] Fan out due targets in `Poller.Run` / `pollAll()` across bounded worker goroutines using `p.sem` (`SHOAL_MAX_CONCURRENT_POLLS`) with `inFlight` tracking, exponential backoff for unreachable BMCs, clean transport reuse/close, and bounded `seenSEL` cleaned on `RemoveTarget`.
-- [ ] Keep persistent read-only backing file descriptors in `seediso.VirtualISO` (closed on `Unregister`) instead of `os.OpenRoot` + `Open` + `Close` per 32 KB `Read()`.
-- [ ] Remove `Kernel.mu` from `onMountBytesRead`; maintain lock-free atomic counters on `mountTracker` folded into job snapshots on read or milestone persist.
-- [ ] Upgrade `blobstore.RangeReader` to a multi-slot block cache with per-block singleflight coalescing bounded by `SHOAL_PASSTHROUGH_BUFFER_MB`, and evict unpinned `passthroughRefs` in `ReleaseJob`.
-- [ ] Add short-TTL bounded LRU verified-digest cache in `auth.Store` (`(keyID, sha256(secret))`), invalidated immediately on `UpdateKey`/`RevokeKey`/`DeleteKey`.
-- [ ] Convert `eventlog.MemoryStore` to an O(1) circular buffer `(head, count)` and partition `Wait()` notification channels by `jobID`, `deviceID`, and global scope.
-- [ ] Replace `cloneJob` JSON round-trip with direct Go struct deep-copy and stop `seedPollTargets` from scanning all historical jobs via `jobs.ListJobs("")`.
-- [ ] **Exit Gate:** `-race` tests covering concurrent polling, backoff, concurrent `VirtualISO` reads, `RangeReader` multi-offset coalescing, API-key cache invalidation, and scoped `events.wait`; zero new `go.mod` deps; full verification suite passes.
+- [x] Fan out due targets in `Poller.Run` / `pollAll()` across bounded worker goroutines using `p.sem` (`SHOAL_MAX_CONCURRENT_POLLS`) with `inFlight` tracking, exponential backoff for unreachable BMCs, clean transport reuse/close, and bounded `seenSEL` cleaned on `RemoveTarget`.
+- [x] Keep persistent read-only backing file descriptors in `seediso.VirtualISO` (closed on `Unregister`) instead of `os.OpenRoot` + `Open` + `Close` per 32 KB `Read()`.
+- [x] Remove `Kernel.mu` from `onMountBytesRead`; maintain lock-free atomic counters on `mountTracker` folded into job snapshots on read or milestone persist.
+- [x] Upgrade `blobstore.RangeReader` to a multi-slot block cache with per-block singleflight coalescing bounded by `SHOAL_PASSTHROUGH_BUFFER_MB`, and evict unpinned `passthroughRefs` in `ReleaseJob`.
+- [x] Add short-TTL bounded LRU verified-digest cache in `auth.Store` (`(keyID, HMAC-SHA256(secret))` with a process-local MAC key), invalidated immediately on `UpdateKey`/`RevokeKey`/`DeleteKey`.
+- [x] Convert `eventlog.MemoryStore` to an O(1) circular buffer `(head, count)` and partition `Wait()` notification channels by `jobID`, `deviceID`, and global scope.
+- [x] Replace `cloneJob` JSON round-trip with direct Go struct deep-copy and stop `seedPollTargets` from scanning all historical jobs via `jobs.ListJobs("")`.
+- [x] **Exit Gate:** `-race` tests covering concurrent polling, backoff, concurrent `VirtualISO` reads, `RangeReader` multi-offset coalescing, API-key cache invalidation, and scoped `events.wait`; zero new `go.mod` deps; full verification suite passes.
 
 ---
 

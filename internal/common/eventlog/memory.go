@@ -9,12 +9,16 @@ import (
 )
 
 type MemoryStore struct {
-	mu      sync.Mutex
-	ringCap int
-	ring    []Event
-	pinned  map[string][]Event
-	nextSeq uint64
-	notify  chan struct{}
+	mu        sync.Mutex
+	ringCap   int
+	ring      []Event
+	head      int
+	count     int
+	pinned    map[string][]Event
+	nextSeq   uint64
+	notify    chan struct{}
+	jobNotify map[string]chan struct{}
+	devNotify map[string]chan struct{}
 }
 
 func NewMemoryStore(ringCap int) *MemoryStore {
@@ -22,19 +26,18 @@ func NewMemoryStore(ringCap int) *MemoryStore {
 		ringCap = DefaultRingCapacity
 	}
 	return &MemoryStore{
-		ringCap: ringCap,
-		ring:    make([]Event, 0, minInt(ringCap, 256)),
-		pinned:  make(map[string][]Event),
-		nextSeq: 1,
-		notify:  make(chan struct{}),
+		ringCap:   ringCap,
+		ring:      make([]Event, ringCap),
+		pinned:    make(map[string][]Event),
+		nextSeq:   1,
+		notify:    make(chan struct{}),
+		jobNotify: make(map[string]chan struct{}),
+		devNotify: make(map[string]chan struct{}),
 	}
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+func (m *MemoryStore) ringAtLocked(i int) Event {
+	return m.ring[(m.head+i)%m.ringCap]
 }
 
 func (m *MemoryStore) loadInitial(events []Event, nextSeq uint64) {
@@ -43,10 +46,15 @@ func (m *MemoryStore) loadInitial(events []Event, nextSeq uint64) {
 	if len(events) > m.ringCap {
 		events = events[len(events)-m.ringCap:]
 	}
-	m.ring = append(m.ring[:0], events...)
+	m.head = 0
+	m.count = 0
+	for _, ev := range events {
+		m.ring[m.count] = ev
+		m.count++
+	}
 	if nextSeq == 0 {
-		if len(m.ring) > 0 {
-			nextSeq = m.ring[len(m.ring)-1].Seq + 1
+		if m.count > 0 {
+			nextSeq = m.ringAtLocked(m.count-1).Seq + 1
 		} else {
 			nextSeq = 1
 		}
@@ -73,7 +81,8 @@ func (m *MemoryStore) PinJob(jobID string) {
 		return
 	}
 	var existing []Event
-	for _, ev := range m.ring {
+	for i := range m.count {
+		ev := m.ringAtLocked(i)
 		if ev.JobID == jobID {
 			existing = append(existing, ev)
 		}
@@ -96,10 +105,11 @@ func (m *MemoryStore) Append(_ context.Context, e Event) (Event, error) {
 	e.Seq = m.nextSeq
 	m.nextSeq++
 	m.pushLocked(e)
-	ch := m.notify
-	m.notify = make(chan struct{})
+	chs := m.broadcastLocked(e)
 	m.mu.Unlock()
-	close(ch)
+	for _, ch := range chs {
+		close(ch)
+	}
 	return e, nil
 }
 
@@ -109,18 +119,20 @@ func (m *MemoryStore) commitPrepared(e Event) {
 		m.nextSeq = e.Seq + 1
 	}
 	m.pushLocked(e)
-	ch := m.notify
-	m.notify = make(chan struct{})
+	chs := m.broadcastLocked(e)
 	m.mu.Unlock()
-	close(ch)
+	for _, ch := range chs {
+		close(ch)
+	}
 }
 
 func (m *MemoryStore) pushLocked(e Event) {
-	if len(m.ring) >= m.ringCap {
-		copy(m.ring, m.ring[1:])
-		m.ring[len(m.ring)-1] = e
+	if m.count < m.ringCap {
+		m.ring[(m.head+m.count)%m.ringCap] = e
+		m.count++
 	} else {
-		m.ring = append(m.ring, e)
+		m.ring[m.head] = e
+		m.head = (m.head + 1) % m.ringCap
 	}
 	if e.JobID != "" {
 		if slice, ok := m.pinned[e.JobID]; ok {
@@ -129,13 +141,61 @@ func (m *MemoryStore) pushLocked(e Event) {
 	}
 }
 
-func (m *MemoryStore) candidateSliceLocked(jobID string) []Event {
+func (m *MemoryStore) waiterChanLocked(jobID, deviceID string) <-chan struct{} {
 	if jobID != "" {
-		if pinned, ok := m.pinned[jobID]; ok {
-			return pinned
+		ch := m.jobNotify[jobID]
+		if ch == nil {
+			ch = make(chan struct{})
+			m.jobNotify[jobID] = ch
+		}
+		return ch
+	}
+	if deviceID != "" {
+		ch := m.devNotify[deviceID]
+		if ch == nil {
+			ch = make(chan struct{})
+			m.devNotify[deviceID] = ch
+		}
+		return ch
+	}
+	return m.notify
+}
+
+func (m *MemoryStore) broadcastLocked(e Event) []chan struct{} {
+	out := make([]chan struct{}, 0, 3)
+	out = append(out, m.notify)
+	m.notify = make(chan struct{})
+	if e.JobID != "" {
+		if ch, ok := m.jobNotify[e.JobID]; ok {
+			out = append(out, ch)
+			delete(m.jobNotify, e.JobID)
 		}
 	}
-	return m.ring
+	if e.DeviceID != "" {
+		if ch, ok := m.devNotify[e.DeviceID]; ok {
+			out = append(out, ch)
+			delete(m.devNotify, e.DeviceID)
+		}
+	}
+	return out
+}
+
+func (m *MemoryStore) forEachCandidateLocked(jobID string, fn func(Event) bool) {
+	if jobID != "" {
+		if pinned, ok := m.pinned[jobID]; ok {
+			for _, ev := range pinned {
+				if !fn(ev) {
+					return
+				}
+			}
+			return
+		}
+	}
+	for i := range m.count {
+		if !fn(m.ringAtLocked(i)) {
+			return
+		}
+	}
 }
 
 func (m *MemoryStore) Since(_ context.Context, f SinceFilter) (SinceResult, error) {
@@ -147,25 +207,25 @@ func (m *MemoryStore) Since(_ context.Context, f SinceFilter) (SinceResult, erro
 	if m.nextSeq > 1 {
 		latest = m.nextSeq - 1
 	}
-	src := m.candidateSliceLocked(f.JobID)
 	out := make([]Event, 0)
 	hasMore := false
-	for _, ev := range src {
+	m.forEachCandidateLocked(f.JobID, func(ev Event) bool {
 		if ev.Seq <= f.AfterSeq {
-			continue
+			return true
 		}
 		if !matchesScope(ev, f.JobID, f.DeviceID) {
-			continue
+			return true
 		}
 		if !matchesPatterns(ev, f.Types) {
-			continue
+			return true
 		}
 		if len(out) >= limit {
 			hasMore = true
-			break
+			return false
 		}
 		out = append(out, ev)
-	}
+		return true
+	})
 	return SinceResult{
 		Events:    out,
 		LatestSeq: latest,
@@ -186,16 +246,14 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 		if m.nextSeq > 1 {
 			latest = m.nextSeq - 1
 		}
-		src := m.candidateSliceLocked(f.JobID)
 		var collected []Event
 		var trigger *Event
-		for i := range src {
-			ev := src[i]
+		m.forEachCandidateLocked(f.JobID, func(ev Event) bool {
 			if ev.Seq <= f.AfterSeq {
-				continue
+				return true
 			}
 			if !matchesScope(ev, f.JobID, f.DeviceID) {
-				continue
+				return true
 			}
 			if matchesPatterns(ev, f.Types) && len(collected) < limit {
 				collected = append(collected, ev)
@@ -204,7 +262,8 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 				cp := ev
 				trigger = &cp
 			}
-		}
+			return true
+		})
 		if trigger != nil {
 			m.mu.Unlock()
 			return WaitResult{
@@ -214,7 +273,7 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 				LatestSeq: latest,
 			}, nil
 		}
-		ch := m.notify
+		ch := m.waiterChanLocked(f.JobID, f.DeviceID)
 		m.mu.Unlock()
 
 		select {
@@ -246,20 +305,20 @@ func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	src := m.candidateSliceLocked(f.JobID)
 	var matched []Event
-	for _, ev := range src {
+	m.forEachCandidateLocked(f.JobID, func(ev Event) bool {
 		if !f.Since.IsZero() && ev.TS.Before(f.Since) {
-			continue
+			return true
 		}
 		if !matchesScope(ev, f.JobID, f.DeviceID) {
-			continue
+			return true
 		}
 		if !matchesPatterns(ev, f.Types) {
-			continue
+			return true
 		}
 		matched = append(matched, ev)
-	}
+		return true
+	})
 	if len(matched) > limit {
 		matched = matched[len(matched)-limit:]
 	}
@@ -269,10 +328,10 @@ func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, erro
 func (m *MemoryStore) oldestRingSeqTS() (uint64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.ring) == 0 {
+	if m.count == 0 {
 		return 0, false
 	}
-	return m.ring[0].Seq, true
+	return m.ringAtLocked(0).Seq, true
 }
 
 func (m *MemoryStore) Close() error { return nil }
