@@ -128,3 +128,29 @@ func ensureParentDir(path string) error {
 	}
 	return nil
 }
+
+func ensureDBFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("sqlite: create %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("sqlite: close %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("sqlite: chmod %s: %w", path, err)
+	}
+	return nil
+}
+
+func restrictDBFiles(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("sqlite: chmod %s: %w", p, err)
+		}
+	}
+	return nil
+}

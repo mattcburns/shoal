@@ -8,13 +8,14 @@ var shoalMigrations = []migration{
 		stmts: []string{
 			`CREATE TABLE devices (
 				id TEXT PRIMARY KEY,
-				serial TEXT NOT NULL UNIQUE,
+				serial TEXT,
 				lifecycle_state TEXT NOT NULL,
 				maintenance_mode INTEGER NOT NULL DEFAULT 0,
 				cleanup_pending INTEGER NOT NULL DEFAULT 0,
 				updated_at TEXT NOT NULL,
 				data_json TEXT NOT NULL
 			)`,
+			`CREATE UNIQUE INDEX devices_serial ON devices(serial) WHERE serial IS NOT NULL AND serial != ''`,
 			`CREATE TABLE device_labels (
 				device_id TEXT NOT NULL,
 				key TEXT NOT NULL,

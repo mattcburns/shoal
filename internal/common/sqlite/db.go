@@ -69,6 +69,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		if err := ensureParentDir(path); err != nil {
 			return nil, err
 		}
+		if err := ensureDBFile(path); err != nil {
+			return nil, err
+		}
 	}
 
 	writer, err := sql.Open(driverName, buildWriterDSN(path, opts.Memory))
@@ -89,6 +92,12 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		_ = writer.Close()
 		return nil, err
 	}
+	if !opts.Memory {
+		if err := restrictDBFiles(path); err != nil {
+			_ = writer.Close()
+			return nil, err
+		}
+	}
 
 	reader, err := sql.Open(driverName, buildReaderDSN(path, opts.Memory))
 	if err != nil {
@@ -102,6 +111,13 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		_ = reader.Close()
 		_ = writer.Close()
 		return nil, fmt.Errorf("sqlite: ping reader: %w", err)
+	}
+	if !opts.Memory {
+		if err := restrictDBFiles(path); err != nil {
+			_ = reader.Close()
+			_ = writer.Close()
+			return nil, err
+		}
 	}
 
 	return &DB{

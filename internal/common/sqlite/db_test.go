@@ -168,6 +168,39 @@ func TestMemoryTelemetryOpen(t *testing.T) {
 	}
 }
 
+func TestTwoNameOnlyDevicesPersist(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(t.Context(), Options{Path: filepath.Join(dir, "shoal.db"), Kind: KindShoal})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	insert := `INSERT INTO devices(id, serial, lifecycle_state, updated_at, data_json) VALUES (?, ?, 'discovered', 't', ?)`
+	if _, err := db.Writer().ExecContext(t.Context(), insert, "d1", "", `{"id":"d1","name":"node-a"}`); err != nil {
+		t.Fatalf("insert first name-only device: %v", err)
+	}
+	if _, err := db.Writer().ExecContext(t.Context(), insert, "d2", "", `{"id":"d2","name":"node-b"}`); err != nil {
+		t.Fatalf("insert second name-only device: %v", err)
+	}
+	if _, err := db.Writer().ExecContext(t.Context(), insert, "d3", nil, `{"id":"d3","name":"node-c"}`); err != nil {
+		t.Fatalf("insert null-serial device: %v", err)
+	}
+	var n int
+	if err := db.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM devices WHERE serial IS NULL OR serial = ''`).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("name-only devices=%d, want 3", n)
+	}
+	if _, err := db.Writer().ExecContext(t.Context(), insert, "d4", "SN-DUP", `{"id":"d4"}`); err != nil {
+		t.Fatalf("insert serial device: %v", err)
+	}
+	if _, err := db.Writer().ExecContext(t.Context(), insert, "d5", "SN-DUP", `{"id":"d5"}`); err == nil {
+		t.Fatal("expected unique serial constraint")
+	}
+}
+
 func TestForeignKeysEnforced(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(t.Context(), Options{Path: filepath.Join(dir, "shoal.db"), Kind: KindShoal})

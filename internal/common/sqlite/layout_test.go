@@ -5,6 +5,7 @@ package sqlite
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -84,6 +85,29 @@ func TestOpenLayoutStandardCreatesBothFiles(t *testing.T) {
 	}
 	if pair.Telemetry.Path() != filepath.Join(dir, "telemetry.db") {
 		t.Fatalf("Telemetry.Path=%q", pair.Telemetry.Path())
+	}
+}
+
+func TestOpenLayoutRestrictsDBFileModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows does not expose unix 0600 permission bits")
+	}
+	dir := t.TempDir()
+	pair, err := OpenLayout(t.Context(), Layout{DataDir: dir, StorageProfile: "standard"})
+	if err != nil {
+		t.Fatalf("OpenLayout: %v", err)
+	}
+	defer pair.Close()
+
+	for _, name := range []string{"shoal.db", "shoal.db-wal", "shoal.db-shm", "telemetry.db", "telemetry.db-wal", "telemetry.db-shm"} {
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("%s mode %o, want 0600", name, perm)
+		}
 	}
 }
 
