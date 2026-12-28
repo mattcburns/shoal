@@ -36,15 +36,15 @@ Phase 6: Switch-as-a-Service Deployment (SONiC & Open-Source Linux Whitebox)
       Switch VRF test lab (local + CI), multi-arch (amd64/arm64), Linux VRF split listeners,
       flash-sparing profile, pass-through-only HTTP Range VirtualISO streaming, and SONiC/Linux whitebox packaging.
    │
-   ▼  (Scaling & SQLite Persistence Track — Planned)
+   ▼  (Scaling & SQLite Persistence Track — Planned, Strict Clean Cutover)
 Phase S1: Runtime Hot-Path & Concurrency Fixes (Zero Added Deps)
    │  Concurrent poller, VirtualISO FD + lock-free stats + multi-slot RangeReader, API-key cache, O(1) eventlog ring.
    ▼
-Phase S2: Cursor Pagination, Bounded Memory & Async Execution (Zero Added Deps)
-   │  Cursor pagination, per-device telemetry rings, JobStore interface + hot/cold jobs, async scripts & admission limits.
+Phase S2: Clean-Cutover Embedded SQLite Persistence (modernc.org/sqlite, Pure-Go CGO_ENABLED=0)
+   │  Dual-DB WAL (shoal.db + telemetry.db / :memory: on switch), JobStore interface, delete legacy JSON/JSONL stores.
    ▼
-Phase S3: Embedded SQLite Persistence (modernc.org/sqlite, Pure-Go CGO_ENABLED=0)
-   │  Dual-DB WAL (shoal.db + telemetry.db / :memory: on switch), hybrid indexed+JSON schema, online backup.
+Phase S3: Native SQL Cursor Pagination, Hot/Cold Job Cache & Async Execution
+   │  Keyset cursor pagination in SQL, bounded hot/cold Kernel.jobs LRU, async scripts & admission limits.
    ▼
 Phase S4: Scale Benchmarks & CI/Lab Stress Verification
       2,000–5,000 device benchmarks, 100 concurrent VirtualISO readers, switch pass-through stress & backup/recovery tests.
@@ -61,8 +61,8 @@ Phase S4: Scale Benchmarks & CI/Lab Stress Verification
 | **5** | [confidential-computing-and-security.md](./confidential-computing-and-security.md) | Implemented | 4–5 PRs | Phases 2, 3, 4 |
 | **6** | [switch-deployment.md](./switch-deployment.md) | Implemented | 3 PRs | Phase 4 |
 | **S1** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase 6 |
-| **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase S1 |
-| **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 2 PRs | Phase S2 |
+| **S2** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 2 PRs | Phase S1 |
+| **S3** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1–2 PRs | Phase S2 |
 | **S4** | [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) | Planned | 1 PR | Phase S3 |
 
 ---
@@ -71,7 +71,7 @@ Phase S4: Scale Benchmarks & CI/Lab Stress Verification
 
 Before marking any phase task complete or merging its PR, verify:
 
-1. **Minimal `go.mod` dependencies:** Phases 1–6 and S1–S2 keep zero added dependencies (`golang.org/x/crypto` and `golang.org/x/sys` only; everything else uses Go stdlib). Phase S3 deliberately allowlists pure-Go `modernc.org/sqlite` (preserving `CGO_ENABLED=0`) and its exact transitive tree in `scripts/repoaudit/main.go`.
+1. **Minimal `go.mod` dependencies:** Phases 1–6 and S1 keep zero added dependencies (`golang.org/x/crypto` and `golang.org/x/sys` only; everything else uses Go stdlib). Phase S2 deliberately allowlists pure-Go `modernc.org/sqlite` (preserving `CGO_ENABLED=0`) and its exact transitive tree in `scripts/repoaudit/main.go`.
 2. **Full-surface parity:** Every new or changed capability ships simultaneously across:
    - HTTP JSON API (`/v1/*` in `internal/api/`)
    - CLI (`internal/cli/`, `printUsage`, `-json`, deterministic exit codes)
@@ -250,34 +250,35 @@ Before marking any phase task complete or merging its PR, verify:
 
 ---
 
-### Phase S2 — Cursor Pagination, Bounded Memory & Async Execution (Zero Added Dependencies)
+### Phase S2 — Clean-Cutover Embedded SQLite Persistence (`modernc.org/sqlite`)
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
 
-- [ ] Add opaque cursor pagination (`?limit=&cursor=` returning `next_cursor`) to `GET /v1/devices`, `GET /v1/agent/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
-- [ ] Refactor `telemetry.Memory` to keep per-device latest sensor/firmware/power snapshots plus bounded per-device history rings (and buffered per-poll batch writes in `telemetry.FileStore`).
-- [ ] Extract `JobStore` interface from `primitives.Kernel` and keep only lease-holding + bounded recent LRU terminal jobs hot in `Kernel.jobs`.
-- [ ] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/agent/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
-- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `AGENTS.md`.
-- [ ] **Local Lab Scenario:** Verify paginated device/job listing, per-device telemetry stability, and async script execution against live KVM lab via `rebuild-shoal.yml` + `smoke-test.yml`.
-- [ ] **Exit Gate:** Unit/API/CLI/MCP tests for cursor pagination, per-device telemetry eviction isolation, hot/cold job loading, async script drain, and full verification suite.
-
----
-
-### Phase S3 — Embedded SQLite Persistence (`modernc.org/sqlite`)
-**Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
-
-**PR S3A — SQLite Core, Allowlist & Schema Migrations**
+**PR S2A — SQLite Core, Allowlist & Schema Migrations**
 - [ ] Allowlist `modernc.org/sqlite` (pure-Go, `CGO_ENABLED=0`) and its exact transitive modules in `scripts/repoaudit/main.go`; update `docs/design/storage-and-secrets.md` and `AGENTS.md`.
 - [ ] Build `internal/common/sqlite/` with WAL pragmas (`journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, `auto_vacuum=INCREMENTAL`), split writer (`MaxOpenConns(1)`) + read-only reader pools (`?mode=ro`), portable `database/sql` SQL, cursor helpers, and `PRAGMA user_version` migrations.
 - [ ] Support dual-DB layout: `$SHOAL_DATA_DIR/shoal.db` (durable operational state) and `telemetry.db` (durable on `standard`, `file::memory:?cache=shared` on `SHOAL_STORAGE_PROFILE=switch`).
 
-**PR S3B — Store Adapters, Online Backup, Cutover & Lab Verification**
+**PR S2B — Store Adapters, Legacy Store Deletion, Online Backup & Lab Verification**
+- [ ] Extract `JobStore` interface from `primitives.Kernel`.
 - [ ] Implement SQLite adapters for `directory`, `jobs` (`JobStore`), `eventlog`, `telemetry`, `audit`, `auth`, `attest`, and `sanitize` using the hybrid indexed-columns + `data_json` pattern (keeping `blobs/`, `oci-cache/`, `*.sol.raw`, `scripts/`, `knowledge/`, `vendors/`, `bundles/`, `trust-bundles/`, and `secrets/` as files/external).
+- [ ] **Clean cutover:** delete the 8 legacy JSON/JSONL file stores outright with zero importer, zero dual-backend flag, and zero legacy file fallback.
 - [ ] Replace manual JSONL rewrite pruning with indexed `DELETE` + `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA incremental_vacuum`.
-- [ ] Expose `shoal db backup` (`VACUUM INTO`) across API/CLI/`shoal guide`/docs (plus optional one-time migration helper if needed).
+- [ ] Expose `shoal db backup` (`VACUUM INTO`) across API/CLI/`shoal guide`/docs.
 - [ ] Ensure LIFO `Close()` ordering before `t.TempDir()` cleanup for Windows CI hygiene.
 - [ ] **Local Lab Scenario:** Verify `shoal serve` + `switch-lab.yml` (`SHOAL_STORAGE_PROFILE=switch` with zero flash writes for telemetry), live `shoal db backup`, and restart recovery (`ReconcileOrphans`) in KVM lab.
 - [ ] **Exit Gate:** `CGO_ENABLED=0` builds pass for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`; `-race` concurrency, crash-recovery, and full verification suite pass.
+
+---
+
+### Phase S3 — Native SQL Cursor Pagination, Hot/Cold Job Cache & Async Execution
+**Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
+
+- [ ] Add uniform keyset cursor pagination (`?limit=&cursor=` returning `next_cursor`) directly in SQL across `GET /v1/devices`, `GET /v1/agent/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` (breaking old flat 200-item unpaginated caps cleanly) with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
+- [ ] Keep only lease-holding + bounded recent LRU terminal jobs hot in `Kernel.jobs`, loading older completed jobs on demand from SQLite `JobStore`.
+- [ ] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/agent/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
+- [ ] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `AGENTS.md`.
+- [ ] **Local Lab Scenario:** Verify SQL paginated device/job listing, hot/cold job reads, and async script execution against live KVM lab via `rebuild-shoal.yml` + `smoke-test.yml`.
+- [ ] **Exit Gate:** Unit/API/CLI/MCP tests for cursor pagination, hot/cold job loading, async script drain, and full verification suite.
 
 ---
 
