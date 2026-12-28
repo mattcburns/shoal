@@ -71,18 +71,21 @@ func (c *client) Open(ctx context.Context) error {
 	httpClient.Timeout = c.cfg.RequestTimeout
 
 	basicAuth := strings.EqualFold(c.cfg.AuthMode, "basic")
-	api, err := newRFAPI(ctx, httpClient, c.cfg.BaseURL, c.cfg.Username, c.cfg.Password, basicAuth, c.cfg.MaxConcurrent)
+	api, err := newRFAPI(httpClient, c.cfg.BaseURL, c.cfg.Username, c.cfg.Password, basicAuth, c.cfg.MaxConcurrent)
 	if err != nil {
+		closeIdle(httpClient)
 		return err
 	}
 
 	var root rfServiceRoot
-	if err := api.getJSON("/redfish/v1/", &root); err != nil {
+	if err := api.getJSON(ctx, "/redfish/v1/", &root); err != nil {
+		closeIdle(httpClient)
 		return fmt.Errorf("redfish: connect: %w", err)
 	}
 
 	if !basicAuth && c.cfg.Username != "" {
-		if err := api.createSession(root.Links.Sessions.ODataID, c.cfg.Username, c.cfg.Password); err != nil {
+		if err := api.createSession(ctx, root.Links.Sessions.ODataID, c.cfg.Username, c.cfg.Password); err != nil {
+			closeIdle(httpClient)
 			return fmt.Errorf("redfish: connect: %w", err)
 		}
 	}
@@ -92,6 +95,15 @@ func (c *client) Open(ctx context.Context) error {
 	c.root = root
 	c.opened = true
 	return nil
+}
+
+func closeIdle(hc *http.Client) {
+	if hc == nil {
+		return
+	}
+	if tr, ok := hc.Transport.(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
 }
 
 func (c *client) httpClient() (*http.Client, error) {
@@ -128,20 +140,20 @@ func (c *client) httpClient() (*http.Client, error) {
 	return &http.Client{Transport: transport}, nil
 }
 
-func (c *client) Close(_ context.Context) error {
+func (c *client) Close(ctx context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.api != nil {
-		c.api.logout()
-	}
-	if c.httpCli != nil {
-		if tr, ok := c.httpCli.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
-		}
-	}
+	api := c.api
+	hc := c.httpCli
 	c.api = nil
 	c.httpCli = nil
 	c.opened = false
+	c.mu.Unlock()
+	if api != nil {
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		api.logout(lctx)
+		cancel()
+	}
+	closeIdle(hc)
 	return nil
 }
 
@@ -154,28 +166,28 @@ func (c *client) apiClient() (*rfAPI, error) {
 	return c.api, nil
 }
 
-func (c *client) managers() ([]*rfManager, error) {
+func (c *client) managers(ctx context.Context) ([]*rfManager, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	return fetchCollection[rfManager](api, c.root.Managers.ODataID)
+	return fetchCollection[rfManager](ctx, api, c.root.Managers.ODataID)
 }
 
-func (c *client) chassisList() ([]*rfChassis, error) {
+func (c *client) chassisList(ctx context.Context) ([]*rfChassis, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	return fetchCollection[rfChassis](api, c.root.Chassis.ODataID)
+	return fetchCollection[rfChassis](ctx, api, c.root.Chassis.ODataID)
 }
 
-func (c *client) managerNetworkProtocol(m *rfManager) (*rfNetworkProtocolSettings, error) {
+func (c *client) managerNetworkProtocol(ctx context.Context, m *rfManager) (*rfNetworkProtocolSettings, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	return fetchOne[rfNetworkProtocolSettings](api, m.NetworkProtocol.ODataID)
+	return fetchOne[rfNetworkProtocolSettings](ctx, api, m.NetworkProtocol.ODataID)
 }
 
 func (c *client) ServiceRoot(_ context.Context) (ServiceRoot, error) {
@@ -191,12 +203,12 @@ func (c *client) ServiceRoot(_ context.Context) (ServiceRoot, error) {
 	}, nil
 }
 
-func (c *client) ListSystems(_ context.Context) ([]SystemInfo, error) {
+func (c *client) ListSystems(ctx context.Context) ([]SystemInfo, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	systems, err := fetchCollection[rfComputerSystem](api, c.root.Systems.ODataID)
+	systems, err := fetchCollection[rfComputerSystem](ctx, api, c.root.Systems.ODataID)
 	if err != nil {
 		return nil, fmt.Errorf("redfish: systems: %w", err)
 	}
@@ -242,12 +254,12 @@ func mapSystem(s *rfComputerSystem) SystemInfo {
 	}
 }
 
-func (c *client) computerSystem(systemID string) (*rfComputerSystem, error) {
+func (c *client) computerSystem(ctx context.Context, systemID string) (*rfComputerSystem, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	systems, err := fetchCollection[rfComputerSystem](api, c.root.Systems.ODataID)
+	systems, err := fetchCollection[rfComputerSystem](ctx, api, c.root.Systems.ODataID)
 	if err != nil {
 		return nil, fmt.Errorf("redfish: systems: %w", err)
 	}
@@ -268,8 +280,8 @@ func (c *client) computerSystem(systemID string) (*rfComputerSystem, error) {
 	return nil, fmt.Errorf("redfish: system %q not found", systemID)
 }
 
-func (c *client) GetBoot(_ context.Context, systemID string) (BootInfo, error) {
-	sys, err := c.computerSystem(systemID)
+func (c *client) GetBoot(ctx context.Context, systemID string) (BootInfo, error) {
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		return BootInfo{}, err
 	}
@@ -280,7 +292,7 @@ func (c *client) GetBoot(_ context.Context, systemID string) (BootInfo, error) {
 	}, nil
 }
 
-func (c *client) setBoot(sys *rfComputerSystem, enabled, target string) error {
+func (c *client) setBoot(ctx context.Context, sys *rfComputerSystem, enabled, target string) error {
 	api, err := c.apiClient()
 	if err != nil {
 		return err
@@ -289,7 +301,7 @@ func (c *client) setBoot(sys *rfComputerSystem, enabled, target string) error {
 		"BootSourceOverrideEnabled": enabled,
 		"BootSourceOverrideTarget":  target,
 	}
-	resp, err := api.Patch(sys.ODataID, map[string]any{"Boot": boot})
+	resp, err := api.Patch(ctx, sys.ODataID, map[string]any{"Boot": boot})
 	if err != nil {
 		return err
 	}
@@ -362,7 +374,7 @@ func vendorIDForProfile(p profiles.Profile) VendorID {
 }
 
 func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) error {
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		return err
 	}
@@ -370,7 +382,7 @@ func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) err
 	if err != nil {
 		return err
 	}
-	managers, _ := c.managers()
+	managers, _ := c.managers(ctx)
 	match, _ := c.matchProfile(sys, managers)
 	actions := match.Profile.Boot.OneTimeCD
 	if len(actions) == 0 {
@@ -380,11 +392,11 @@ func (c *client) SetBootOverrideOnceCD(ctx context.Context, systemID string) err
 			Targets: []string{"Cd"},
 		}}
 	}
-	return c.executeBootActions(sys, managers, actions, cur)
+	return c.executeBootActions(ctx, sys, managers, actions, cur)
 }
 
 func (c *client) SetBootOverrideOncePXE(ctx context.Context, systemID string) error {
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		return err
 	}
@@ -392,7 +404,7 @@ func (c *client) SetBootOverrideOncePXE(ctx context.Context, systemID string) er
 	if err != nil {
 		return err
 	}
-	managers, _ := c.managers()
+	managers, _ := c.managers(ctx)
 	match, _ := c.matchProfile(sys, managers)
 	actions := match.Profile.Boot.OneTimePXE
 	if len(actions) == 0 {
@@ -402,11 +414,11 @@ func (c *client) SetBootOverrideOncePXE(ctx context.Context, systemID string) er
 			Targets: []string{"Pxe"},
 		}}
 	}
-	return c.executeBootActions(sys, managers, actions, cur)
+	return c.executeBootActions(ctx, sys, managers, actions, cur)
 }
 
 func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		return err
 	}
@@ -418,7 +430,7 @@ func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
 		(cur.OverrideTarget == bootTargetHdd || cur.OverrideTarget == "") {
 		return nil
 	}
-	managers, _ := c.managers()
+	managers, _ := c.managers(ctx)
 	match, _ := c.matchProfile(sys, managers)
 	actions := match.Profile.Boot.Clear
 	if len(actions) == 0 {
@@ -427,13 +439,13 @@ func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
 			{Kind: "system_boot_override", Enabled: bootOverrideContinuous, Targets: []string{bootTargetHdd}},
 		}
 	}
-	if err := c.executeBootActions(sys, managers, actions, cur); err != nil {
+	if err := c.executeBootActions(ctx, sys, managers, actions, cur); err != nil {
 		return fmt.Errorf("redfish: clear boot override: %w", err)
 	}
 	return nil
 }
 
-func (c *client) executeBootActions(sys *rfComputerSystem, managers []*rfManager, actions []profiles.BootAction, cur BootInfo) error {
+func (c *client) executeBootActions(ctx context.Context, sys *rfComputerSystem, managers []*rfManager, actions []profiles.BootAction, cur BootInfo) error {
 	api, err := c.apiClient()
 	if err != nil {
 		return err
@@ -457,7 +469,7 @@ func (c *client) executeBootActions(sys *rfComputerSystem, managers []*rfManager
 					if !ok {
 						continue
 					}
-					resp, perr := api.Patch(target, action.Body)
+					resp, perr := api.Patch(ctx, target, action.Body)
 					if perr != nil {
 						lastErr = perr
 						continue
@@ -475,7 +487,7 @@ func (c *client) executeBootActions(sys *rfComputerSystem, managers []*rfManager
 				return nil
 			}
 			for _, target := range action.Targets {
-				err := c.setBoot(sys, action.Enabled, target)
+				err := c.setBoot(ctx, sys, action.Enabled, target)
 				if err == nil {
 					return nil
 				}
@@ -489,16 +501,16 @@ func (c *client) executeBootActions(sys *rfComputerSystem, managers []*rfManager
 	return fmt.Errorf("redfish: set boot override: %w", lastErr)
 }
 
-func (c *client) ListVirtualMedia(_ context.Context, systemID string) ([]VirtualMedia, error) {
+func (c *client) ListVirtualMedia(ctx context.Context, systemID string) ([]VirtualMedia, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
 	var out []VirtualMedia
 
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err == nil {
-		vms, vmErr := fetchCollection[rfVirtualMedia](api, sys.VirtualMedia.ODataID)
+		vms, vmErr := fetchCollection[rfVirtualMedia](ctx, api, sys.VirtualMedia.ODataID)
 		if vmErr == nil {
 			for _, vm := range vms {
 				out = append(out, mapVM(vm))
@@ -509,13 +521,13 @@ func (c *client) ListVirtualMedia(_ context.Context, systemID string) ([]Virtual
 		}
 	}
 
-	managers, err := c.managers()
+	managers, err := c.managers(ctx)
 	if err == nil {
 		for _, m := range managers {
 			if systemID != "" && m.ID != systemID && m.UUID != systemID {
 				continue
 			}
-			vms, vmErr := fetchCollection[rfVirtualMedia](api, m.VirtualMedia.ODataID)
+			vms, vmErr := fetchCollection[rfVirtualMedia](ctx, api, m.VirtualMedia.ODataID)
 			if vmErr != nil {
 				continue
 			}
@@ -537,11 +549,11 @@ func (c *client) ListVirtualMedia(_ context.Context, systemID string) ([]Virtual
 
 	if len(out) == 0 && (systemID == "" || len(managers) == 1) {
 		if len(managers) == 0 {
-			managers, err = c.managers()
+			managers, err = c.managers(ctx)
 		}
 		if err == nil {
 			for _, m := range managers {
-				vms, vmErr := fetchCollection[rfVirtualMedia](api, m.VirtualMedia.ODataID)
+				vms, vmErr := fetchCollection[rfVirtualMedia](ctx, api, m.VirtualMedia.ODataID)
 				if vmErr != nil {
 					continue
 				}
@@ -575,15 +587,15 @@ func mapVM(vm *rfVirtualMedia) VirtualMedia {
 	return m
 }
 
-func (c *client) virtualMediaByURI(mediaURI string) (*rfVirtualMedia, error) {
+func (c *client) virtualMediaByURI(ctx context.Context, mediaURI string) (*rfVirtualMedia, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	systems, err := fetchCollection[rfComputerSystem](api, c.root.Systems.ODataID)
+	systems, err := fetchCollection[rfComputerSystem](ctx, api, c.root.Systems.ODataID)
 	if err == nil {
 		for _, s := range systems {
-			vms, vmErr := fetchCollection[rfVirtualMedia](api, s.VirtualMedia.ODataID)
+			vms, vmErr := fetchCollection[rfVirtualMedia](ctx, api, s.VirtualMedia.ODataID)
 			if vmErr != nil {
 				continue
 			}
@@ -594,10 +606,10 @@ func (c *client) virtualMediaByURI(mediaURI string) (*rfVirtualMedia, error) {
 			}
 		}
 	}
-	managers, err := c.managers()
+	managers, err := c.managers(ctx)
 	if err == nil {
 		for _, m := range managers {
-			vms, vmErr := fetchCollection[rfVirtualMedia](api, m.VirtualMedia.ODataID)
+			vms, vmErr := fetchCollection[rfVirtualMedia](ctx, api, m.VirtualMedia.ODataID)
 			if vmErr != nil {
 				continue
 			}
@@ -611,7 +623,7 @@ func (c *client) virtualMediaByURI(mediaURI string) (*rfVirtualMedia, error) {
 	return nil, fmt.Errorf("redfish: virtual media %q not found", mediaURI)
 }
 
-func (c *client) insertMedia(vm *rfVirtualMedia, imageURL string) error {
+func (c *client) insertMedia(ctx context.Context, vm *rfVirtualMedia, imageURL string) error {
 	api, err := c.apiClient()
 	if err != nil {
 		return err
@@ -625,7 +637,7 @@ func (c *client) insertMedia(vm *rfVirtualMedia, imageURL string) error {
 		"Inserted":       true,
 		"WriteProtected": true,
 	}
-	resp, err := api.Post(target, payload)
+	resp, err := api.Post(ctx, target, payload)
 	if err != nil {
 		return err
 	}
@@ -633,7 +645,7 @@ func (c *client) insertMedia(vm *rfVirtualMedia, imageURL string) error {
 	return nil
 }
 
-func (c *client) ejectMedia(vm *rfVirtualMedia) error {
+func (c *client) ejectMedia(ctx context.Context, vm *rfVirtualMedia) error {
 	api, err := c.apiClient()
 	if err != nil {
 		return err
@@ -642,7 +654,7 @@ func (c *client) ejectMedia(vm *rfVirtualMedia) error {
 	if target == "" {
 		return fmt.Errorf("redfish: virtual media %q does not support EjectMedia", vm.ODataID)
 	}
-	resp, err := api.Post(target, struct{}{})
+	resp, err := api.Post(ctx, target, struct{}{})
 	if err != nil {
 		return err
 	}
@@ -650,31 +662,31 @@ func (c *client) ejectMedia(vm *rfVirtualMedia) error {
 	return nil
 }
 
-func (c *client) InsertVirtualMedia(_ context.Context, mediaURI, imageURL string) error {
-	vm, err := c.virtualMediaByURI(mediaURI)
+func (c *client) InsertVirtualMedia(ctx context.Context, mediaURI, imageURL string) error {
+	vm, err := c.virtualMediaByURI(ctx, mediaURI)
 	if err != nil {
 		return err
 	}
 	if vm.Inserted {
-		if err := c.ejectMedia(vm); err != nil {
+		if err := c.ejectMedia(ctx, vm); err != nil {
 			return fmt.Errorf("redfish: eject before insert: %w", err)
 		}
 	}
-	if err := c.insertMedia(vm, imageURL); err != nil {
+	if err := c.insertMedia(ctx, vm, imageURL); err != nil {
 		return fmt.Errorf("redfish: insert media: %w", err)
 	}
 	return nil
 }
 
-func (c *client) EjectVirtualMedia(_ context.Context, mediaURI string) error {
-	vm, err := c.virtualMediaByURI(mediaURI)
+func (c *client) EjectVirtualMedia(ctx context.Context, mediaURI string) error {
+	vm, err := c.virtualMediaByURI(ctx, mediaURI)
 	if err != nil {
 		return err
 	}
 	if !vm.Inserted {
 		return nil
 	}
-	if err := c.ejectMedia(vm); err != nil {
+	if err := c.ejectMedia(ctx, vm); err != nil {
 		return fmt.Errorf("redfish: eject media: %w", err)
 	}
 	return nil
@@ -692,8 +704,7 @@ func (c *client) Power(ctx context.Context, systemID, resetType string) error {
 }
 
 func (c *client) Reset(ctx context.Context, systemID, resetType string) error {
-	_ = ctx
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		return err
 	}
@@ -707,7 +718,7 @@ func (c *client) Reset(ctx context.Context, systemID, resetType string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := api.Post(sys.Actions.Reset.Target, map[string]string{"ResetType": resetType})
+	resp, err := api.Post(ctx, sys.Actions.Reset.Target, map[string]string{"ResetType": resetType})
 	if err != nil {
 		return fmt.Errorf("redfish: power %s: %w", resetType, err)
 	}

@@ -187,7 +187,11 @@ func (s *Server) handleAttestReceiptsList(w http.ResponseWriter, r *http.Request
 		Cursor:   cursor,
 	})
 	if err != nil {
-		writePageError(w, errInvalidCursor)
+		if strings.Contains(err.Error(), "cursor") {
+			writePageError(w, errInvalidCursor)
+			return
+		}
+		writeUpstreamError(w, s.log, "list attest receipts", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"receipts": page.Receipts, "next_cursor": page.NextCursor})
@@ -268,7 +272,11 @@ func (s *Server) handleSanitizeCertsList(w http.ResponseWriter, r *http.Request)
 		Cursor:   cursor,
 	})
 	if err != nil {
-		writePageError(w, errInvalidCursor)
+		if strings.Contains(err.Error(), "cursor") {
+			writePageError(w, errInvalidCursor)
+			return
+		}
+		writeUpstreamError(w, s.log, "list sanitize certificates", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"certificates": page.Certificates, "next_cursor": page.NextCursor})

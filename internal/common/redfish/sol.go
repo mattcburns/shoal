@@ -37,7 +37,7 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 		dbg = append(dbg, step)
 	}
 
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "get system: " + err.Error()})
 		return SOLStream{}, err
@@ -47,7 +47,7 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 		Message: fmt.Sprintf("system id=%s name=%s manufacturer=%s model=%s", sys.ID, sys.Name, sys.Manufacturer, sys.Model),
 	})
 
-	managers, mErr := c.managers()
+	managers, mErr := c.managers(ctx)
 	if mErr != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "list managers: " + mErr.Error()})
 	} else {
@@ -80,7 +80,7 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 				return stream, nil
 			}
 		case string(SOLConnectSSH):
-			hint := c.sshEligible(sys, managers, match.Profile, vendor, add)
+			hint := c.sshEligible(ctx, sys, managers, match.Profile, vendor, add)
 			if !hint.eligible {
 				continue
 			}

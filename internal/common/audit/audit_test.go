@@ -24,6 +24,7 @@ func TestSQLiteStoreRecoveryQueryAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	st, err := audit.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatal(err)

@@ -432,6 +432,9 @@ type composeDirNode struct {
 }
 
 func (v *VirtualISO) ReadAt(p []byte, off int64) (int, error) {
+	if v.isClosed() {
+		return 0, fmt.Errorf("seediso: virtual iso closed")
+	}
 	rd := v.NewReader()
 	defer func() { _ = rd.Close() }()
 	if _, err := rd.Seek(off, io.SeekStart); err != nil {

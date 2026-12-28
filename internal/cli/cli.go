@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/api"
@@ -290,6 +291,10 @@ func cmdServe(args []string) int {
 	srvAPI.WithDeviceCredentials(credsSvc)
 	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC, vendorProfiles: vendorReg})
 	srvAPI.WithDirectory(dirStore)
+	var bgWG sync.WaitGroup
+	virtISOs := api.NewVirtualISORegistry()
+	defer virtISOs.Close()
+	defer bgWG.Wait()
 	ctx, stop := notifyContext(context.Background())
 	defer stop()
 
@@ -297,7 +302,6 @@ func cmdServe(args []string) int {
 	srvAPI.WithDiscover(disc)
 	log.Info("discover API enabled")
 
-	virtISOs := api.NewVirtualISORegistry()
 	imgPuller := openImagePuller(cfg)
 
 	evStore := stores.events
@@ -399,7 +403,9 @@ func cmdServe(args []string) int {
 		if reconciled > 0 {
 			log.Info("reconciled orphaned agent leases on startup", "count", reconciled)
 		}
-		go primKernel.RunCleanupSweeper(ctx, 60*time.Second)
+		bgWG.Go(func() {
+			primKernel.RunCleanupSweeper(ctx, 60*time.Second)
+		})
 		srvAPI.WithPrimitives(primKernel)
 		srvAPI.WithDrainHook(func() {
 			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
@@ -455,7 +461,7 @@ func cmdServe(args []string) int {
 			leaseJobs = primKernel
 		}
 		seedPollTargets(ctx, poller, dirStore, leaseJobs, cfg, secretBackend, vendorReg)
-		go func() {
+		bgWG.Go(func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -466,8 +472,10 @@ func cmdServe(args []string) int {
 					seedPollTargets(ctx, poller, dirStore, leaseJobs, cfg, secretBackend, vendorReg)
 				}
 			}
-		}()
-		go poller.Run(ctx)
+		})
+		bgWG.Go(func() {
+			poller.Run(ctx)
+		})
 		srvAPI.WithDevicePoll(devicePoll{p: poller, cfg: cfg})
 		log.Info("observe SEL/sensor poller started",
 			"idle", poller.IdleInterval.String(),
@@ -545,7 +553,9 @@ func cmdServe(args []string) int {
 		log.Info("dedicated ISO HTTP listener enabled", "addr", cfg.ISOHTTPAddr, "vrf", cfg.ISOHTTPVRF, "storage_profile", cfg.StorageProfile)
 		errCh := make(chan error, 2)
 		if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
-			go runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
+			bgWG.Go(func() {
+				runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
+			})
 		}
 		go func() {
 			if httpSrv.TLSConfig != nil {
@@ -575,7 +585,9 @@ func cmdServe(args []string) int {
 	}
 
 	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
-		go runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
+		bgWG.Go(func() {
+			runRetentionPruner(ctx, log, evStore, telemStore, auditStore, primKernel, cfg)
+		})
 	}
 
 	errCh := make(chan error, 1)
@@ -729,11 +741,9 @@ func runRetentionPruner(ctx context.Context, log *slog.Logger, evStore eventlog.
 		if evSQL, ok := evStore.(*eventlog.SQLiteStore); ok && cfg.EventRetentionDays > 0 {
 			var minKeep uint64
 			if kern != nil {
-				for _, j := range kern.ListJobs("") {
-					if j.State == "active" || j.State == "paused" {
-						if j.StartSeq > 0 && (minKeep == 0 || j.StartSeq < minKeep) {
-							minKeep = j.StartSeq
-						}
+				for _, j := range kern.ListLeaseHoldingJobs() {
+					if j.StartSeq > 0 && (minKeep == 0 || j.StartSeq < minKeep) {
+						minKeep = j.StartSeq
 					}
 				}
 			}

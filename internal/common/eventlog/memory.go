@@ -5,20 +5,24 @@ package eventlog
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 )
 
 type MemoryStore struct {
-	mu        sync.Mutex
-	ringCap   int
-	ring      []Event
-	head      int
-	count     int
-	pinned    map[string][]Event
-	nextSeq   uint64
-	notify    chan struct{}
-	jobNotify map[string]chan struct{}
-	devNotify map[string]chan struct{}
+	mu            sync.Mutex
+	ringCap       int
+	ring          []Event
+	head          int
+	count         int
+	pinned        map[string][]Event
+	nextSeq       uint64
+	notify        chan struct{}
+	globalWaiters int
+	jobNotify     map[string]chan struct{}
+	jobWaiters    map[string]int
+	devNotify     map[string]chan struct{}
+	devWaiters    map[string]int
 }
 
 func NewMemoryStore(ringCap int) *MemoryStore {
@@ -26,13 +30,14 @@ func NewMemoryStore(ringCap int) *MemoryStore {
 		ringCap = DefaultRingCapacity
 	}
 	return &MemoryStore{
-		ringCap:   ringCap,
-		ring:      make([]Event, ringCap),
-		pinned:    make(map[string][]Event),
-		nextSeq:   1,
-		notify:    make(chan struct{}),
-		jobNotify: make(map[string]chan struct{}),
-		devNotify: make(map[string]chan struct{}),
+		ringCap:    ringCap,
+		ring:       make([]Event, ringCap),
+		pinned:     make(map[string][]Event),
+		nextSeq:    1,
+		jobNotify:  make(map[string]chan struct{}),
+		jobWaiters: make(map[string]int),
+		devNotify:  make(map[string]chan struct{}),
+		devWaiters: make(map[string]int),
 	}
 }
 
@@ -141,30 +146,72 @@ func (m *MemoryStore) pushLocked(e Event) {
 	}
 }
 
-func (m *MemoryStore) waiterChanLocked(jobID, deviceID string) <-chan struct{} {
+func (m *MemoryStore) registerWaiterLocked(jobID, deviceID string) (ch chan struct{}, release func()) {
 	if jobID != "" {
-		ch := m.jobNotify[jobID]
+		ch = m.jobNotify[jobID]
 		if ch == nil {
 			ch = make(chan struct{})
 			m.jobNotify[jobID] = ch
 		}
-		return ch
+		m.jobWaiters[jobID]++
+		return ch, func() {
+			m.mu.Lock()
+			if m.jobWaiters[jobID] > 0 {
+				m.jobWaiters[jobID]--
+			}
+			if m.jobWaiters[jobID] == 0 {
+				delete(m.jobWaiters, jobID)
+				if m.jobNotify[jobID] == ch {
+					delete(m.jobNotify, jobID)
+				}
+			}
+			m.mu.Unlock()
+		}
 	}
 	if deviceID != "" {
-		ch := m.devNotify[deviceID]
+		ch = m.devNotify[deviceID]
 		if ch == nil {
 			ch = make(chan struct{})
 			m.devNotify[deviceID] = ch
 		}
-		return ch
+		m.devWaiters[deviceID]++
+		return ch, func() {
+			m.mu.Lock()
+			if m.devWaiters[deviceID] > 0 {
+				m.devWaiters[deviceID]--
+			}
+			if m.devWaiters[deviceID] == 0 {
+				delete(m.devWaiters, deviceID)
+				if m.devNotify[deviceID] == ch {
+					delete(m.devNotify, deviceID)
+				}
+			}
+			m.mu.Unlock()
+		}
 	}
-	return m.notify
+	if m.notify == nil {
+		m.notify = make(chan struct{})
+	}
+	ch = m.notify
+	m.globalWaiters++
+	return ch, func() {
+		m.mu.Lock()
+		if m.globalWaiters > 0 {
+			m.globalWaiters--
+		}
+		if m.globalWaiters == 0 && m.notify == ch {
+			m.notify = nil
+		}
+		m.mu.Unlock()
+	}
 }
 
 func (m *MemoryStore) broadcastLocked(e Event) []chan struct{} {
 	out := make([]chan struct{}, 0, 3)
-	out = append(out, m.notify)
-	m.notify = make(chan struct{})
+	if m.notify != nil {
+		out = append(out, m.notify)
+		m.notify = nil
+	}
 	if e.JobID != "" {
 		if ch, ok := m.jobNotify[e.JobID]; ok {
 			out = append(out, ch)
@@ -199,6 +246,8 @@ func (m *MemoryStore) forEachCandidateLocked(jobID string, fn func(Event) bool) 
 }
 
 func (m *MemoryStore) Since(_ context.Context, f SinceFilter) (SinceResult, error) {
+	f.JobID = strings.TrimSpace(f.JobID)
+	f.DeviceID = strings.TrimSpace(f.DeviceID)
 	limit := clampLimit(f.Limit)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -234,6 +283,8 @@ func (m *MemoryStore) Since(_ context.Context, f SinceFilter) (SinceResult, erro
 }
 
 func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error) {
+	f.JobID = strings.TrimSpace(f.JobID)
+	f.DeviceID = strings.TrimSpace(f.DeviceID)
 	limit := clampLimit(f.Limit)
 	until := f.Until
 	if len(until) == 0 {
@@ -273,11 +324,12 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 				LatestSeq: latest,
 			}, nil
 		}
-		ch := m.waiterChanLocked(f.JobID, f.DeviceID)
+		ch, release := m.registerWaiterLocked(f.JobID, f.DeviceID)
 		m.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
+			release()
 			err := ctx.Err()
 			if errors.Is(err, context.DeadlineExceeded) {
 				snap, _ := m.Since(context.WithoutCancel(ctx), SinceFilter{
@@ -296,11 +348,14 @@ func (m *MemoryStore) Wait(ctx context.Context, f WaitFilter) (WaitResult, error
 			}
 			return WaitResult{}, err
 		case <-ch:
+			release()
 		}
 	}
 }
 
 func (m *MemoryStore) History(_ context.Context, f HistoryFilter) ([]Event, error) {
+	f.JobID = strings.TrimSpace(f.JobID)
+	f.DeviceID = strings.TrimSpace(f.DeviceID)
 	limit := clampLimit(f.Limit)
 	m.mu.Lock()
 	defer m.mu.Unlock()

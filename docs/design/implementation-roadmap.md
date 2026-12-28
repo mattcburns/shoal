@@ -266,7 +266,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [x] Expose `shoal db backup` (`VACUUM INTO`) across API/CLI/`shoal guide`/docs.
 - [x] Ensure LIFO `Close()` ordering before `t.TempDir()` cleanup for Windows CI hygiene.
 - [x] **Local Lab Scenario:** Verify `shoal serve` + `switch-lab.yml` (`SHOAL_STORAGE_PROFILE=switch` with zero flash writes for telemetry), live `shoal db backup`, and restart recovery (`ReconcileOrphans`) in KVM lab.
-- [x] **Exit Gate:** `CGO_ENABLED=0` builds pass for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`; `-race` concurrency, crash-recovery, and full verification suite pass.
+- [x] **Exit Gate:** `CGO_ENABLED=0` builds pass for `linux/amd64`, `linux/arm64`, `darwin/arm64`, `windows/amd64`; `-race` concurrency, crash-recovery, and full verification suite pass.
 
 ---
 

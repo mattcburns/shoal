@@ -182,7 +182,7 @@ type Kernel struct {
 	hotTerminalJobs    int
 	maxConcurrentJobs  int
 	maxConcurrentBoots int
-	backgroundScripts  int
+	bgCancels          map[string]context.CancelFunc
 	hotSeq             uint64
 	hotAccess          map[string]uint64
 	jobs               map[string]*AgentJob
@@ -314,6 +314,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		hotTerminalJobs:          opts.HotTerminalJobs,
 		maxConcurrentJobs:        opts.MaxConcurrentJobs,
 		maxConcurrentBoots:       opts.MaxConcurrentBoots,
+		bgCancels:                make(map[string]context.CancelFunc),
 		hotAccess:                make(map[string]uint64),
 		jobs:                     make(map[string]*AgentJob),
 		mountTrackers:            make(map[string]*mountTracker),
@@ -330,7 +331,9 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		k.hotTerminalJobs = defaultHotTerminalJobs
 	}
 	if k.jobStore != nil {
-		k.loadJobs()
+		if err := k.loadJobs(); err != nil {
+			return nil, fmt.Errorf("primitives: load jobs: %w", err)
+		}
 	}
 	return k, nil
 }
@@ -416,20 +419,28 @@ func (k *Kernel) IsDraining() bool {
 func (k *Kernel) ActiveJobCount() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return len(k.deviceLeases) + k.backgroundScripts
+	active := make(map[string]struct{}, len(k.deviceLeases)+len(k.bgCancels))
+	for _, jobID := range k.deviceLeases {
+		active[jobID] = struct{}{}
+	}
+	for jobID := range k.bgCancels {
+		active[jobID] = struct{}{}
+	}
+	return len(active)
 }
 
-func (k *Kernel) BeginBackground() {
+func (k *Kernel) BeginBackgroundJob(jobID string, cancel context.CancelFunc) {
 	k.mu.Lock()
-	k.backgroundScripts++
+	if k.bgCancels == nil {
+		k.bgCancels = make(map[string]context.CancelFunc)
+	}
+	k.bgCancels[jobID] = cancel
 	k.mu.Unlock()
 }
 
-func (k *Kernel) EndBackground() {
+func (k *Kernel) EndBackgroundJob(jobID string) {
 	k.mu.Lock()
-	if k.backgroundScripts > 0 {
-		k.backgroundScripts--
-	}
+	delete(k.bgCancels, jobID)
 	k.mu.Unlock()
 }
 
@@ -585,13 +596,13 @@ func (k *Kernel) RunCleanupSweeper(ctx context.Context, interval time.Duration) 
 	}
 }
 
-func (k *Kernel) loadJobs() {
+func (k *Kernel) loadJobs() error {
 	if k.jobStore == nil {
-		return
+		return nil
 	}
 	jobs, err := k.jobStore.ListHotJobs(k.hotTerminalJobs)
 	if err != nil {
-		return
+		return err
 	}
 	for _, j := range jobs {
 		if j.ID == "" {
@@ -605,6 +616,7 @@ func (k *Kernel) loadJobs() {
 			k.events.PinJob(cp.ID)
 		}
 	}
+	return nil
 }
 
 func isLeaseHoldingState(st string) bool {
@@ -759,10 +771,29 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 				MatchedGuidance:      matched,
 				MatchedVendorProfile: snap.MatchedVendorProfile,
 				LatestSeq:            k.events.LatestSeq(),
+				Reused:               true,
 			}, nil
 		}
 	}
 	k.mu.Lock()
+	if idemKey != "" {
+		for _, existing := range k.jobs {
+			if existing.IdempotencyKey != idemKey || existing.DeviceID != devID {
+				continue
+			}
+			k.foldMountStatsLocked(existing)
+			snap := cloneJob(existing)
+			k.mu.Unlock()
+			matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
+			return StartJobResult{
+				Job:                  snap,
+				MatchedGuidance:      matched,
+				MatchedVendorProfile: snap.MatchedVendorProfile,
+				LatestSeq:            k.events.LatestSeq(),
+				Reused:               true,
+			}, nil
+		}
+	}
 	if k.draining {
 		k.mu.Unlock()
 		return StartJobResult{}, fmt.Errorf("%w: shoal serve is draining; retry after restart", ErrDraining)
@@ -1804,6 +1835,10 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 		k.mu.Unlock()
 		return ComposeISOResult{}, err
 	}
+	if k.maxConcurrentBoots > 0 && len(j.Mounts) == 0 && strings.TrimSpace(j.GuestTransport) == "" && k.activeBootCountLocked() >= k.maxConcurrentBoots {
+		k.mu.Unlock()
+		return ComposeISOResult{}, fmt.Errorf("%w: concurrent boot limit %d reached", ErrAdmissionLimited, k.maxConcurrentBoots)
+	}
 	devID := j.DeviceID
 	k.mu.Unlock()
 
@@ -1935,16 +1970,23 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 	})
 
 	k.mu.Lock()
+	live, ok := k.jobs[req.JobID]
+	if !ok || !isLeaseHoldingState(live.State) {
+		k.mu.Unlock()
+		k.virtualISOs.Unregister(relPath)
+		if !ok {
+			return ComposeISOResult{}, fmt.Errorf("%w: job %q not found", ErrNotFound, req.JobID)
+		}
+		return ComposeISOResult{}, fmt.Errorf("%w: job %q is no longer active", ErrPolicyBlocked, req.JobID)
+	}
 	if k.mountTrackers == nil {
 		k.mountTrackers = make(map[string]*mountTracker)
 	}
 	k.mountTrackers[mountID] = tracker
-	if live, ok := k.jobs[req.JobID]; ok {
-		live.Mounts = append(live.Mounts, mount)
-		live.LatestSeq = ev.Seq
-		live.UpdatedAt = time.Now().UTC()
-		_ = k.persistJobLocked(live)
-	}
+	live.Mounts = append(live.Mounts, mount)
+	live.LatestSeq = ev.Seq
+	live.UpdatedAt = time.Now().UTC()
+	_ = k.persistJobLocked(live)
 	k.mu.Unlock()
 
 	return ComposeISOResult{
@@ -1973,21 +2015,27 @@ func (k *Kernel) onMountBytesRead(ctx context.Context, tr *mountTracker, offset 
 		pct := min(int((totalServed*100)/tr.totalBytes), 100)
 		bucket := int32(((pct / 25) * 25) & 0x7fffffff)
 		if bucket >= 25 {
-			prev := tr.lastBucket.Load()
-			if bucket > prev && tr.lastBucket.CompareAndSwap(prev, bucket) {
-				_, _ = k.events.Append(ctx, eventlog.Event{
-					DeviceID: tr.deviceID,
-					JobID:    tr.jobID,
-					Source:   "media",
-					Type:     "media.progress",
-					Summary:  fmt.Sprintf("VirtualISO %s streamed %d%% (%d bytes)", tr.mountID, bucket, totalServed),
-					Data:     map[string]any{"mount_id": tr.mountID, "milestone_pct": bucket, "bytes_served": totalServed},
-				})
-				k.mu.Lock()
-				if j, ok := k.jobs[tr.jobID]; ok {
-					_ = k.persistJobLocked(j)
+			for {
+				prev := tr.lastBucket.Load()
+				if bucket <= prev {
+					break
 				}
-				k.mu.Unlock()
+				if tr.lastBucket.CompareAndSwap(prev, bucket) {
+					_, _ = k.events.Append(ctx, eventlog.Event{
+						DeviceID: tr.deviceID,
+						JobID:    tr.jobID,
+						Source:   "media",
+						Type:     "media.progress",
+						Summary:  fmt.Sprintf("VirtualISO %s streamed %d%% (%d bytes)", tr.mountID, bucket, totalServed),
+						Data:     map[string]any{"mount_id": tr.mountID, "milestone_pct": bucket, "bytes_served": totalServed},
+					})
+					k.mu.Lock()
+					if j, ok := k.jobs[tr.jobID]; ok {
+						_ = k.persistJobLocked(j)
+					}
+					k.mu.Unlock()
+					break
+				}
 			}
 		}
 	}
@@ -2438,8 +2486,13 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	j.CompletedAt = &now
 	j.UpdatedAt = now
 	delete(k.deviceLeases, j.DeviceID)
+	bgCancel := k.bgCancels[j.ID]
+	delete(k.bgCancels, j.ID)
 	_ = k.persistJobLocked(j)
 	k.mu.Unlock()
+	if bgCancel != nil {
+		bgCancel()
+	}
 
 	if !flashLocked {
 		if cerr := k.cleanupJobBMC(ctx, jobCopy); cerr != nil {

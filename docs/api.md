@@ -198,5 +198,5 @@ Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FIL
 | `POST` | `/v1/agent/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
 
 ### Phase 5 MCP Additions (`POST /mcp`)
-- **Tools (22 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage`.
+- **Tools (25 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage` (plus `db_backup`, `job_list`, and `audit_query` from S2B/S3).
 - **Resource Templates (9 total):** adds `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, and `shoal://attest/receipts/{id}`.

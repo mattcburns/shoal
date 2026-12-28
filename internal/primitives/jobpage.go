@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
@@ -45,12 +44,9 @@ func pageJobs(all []AgentJob, q JobListQuery) (JobPage, error) {
 		return filtered[i].CreatedAt.After(filtered[j].CreatedAt)
 	})
 	if createdAt != "" {
-		cut, err := time.Parse(time.RFC3339Nano, createdAt)
+		cut, err := sqlite.ParseTimestamp(createdAt)
 		if err != nil {
-			cut, err = time.Parse(time.RFC3339, createdAt)
-			if err != nil {
-				return JobPage{}, fmt.Errorf("primitives: invalid cursor")
-			}
+			return JobPage{}, fmt.Errorf("primitives: invalid cursor")
 		}
 		kept := filtered[:0]
 		for _, j := range filtered {
@@ -65,7 +61,7 @@ func pageJobs(all []AgentJob, q JobListQuery) (JobPage, error) {
 	if len(filtered) > limit {
 		page.Jobs = filtered[:limit]
 		last := page.Jobs[len(page.Jobs)-1]
-		next, err := sqlite.NextCursor(true, last.CreatedAt.UTC().Format(time.RFC3339Nano), last.ID)
+		next, err := sqlite.NextCursor(true, sqlite.FormatTimestamp(last.CreatedAt), last.ID)
 		if err != nil {
 			return JobPage{}, err
 		}

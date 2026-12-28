@@ -128,7 +128,11 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 		Cursor:   cursor,
 	})
 	if err != nil {
-		writePageError(w, errInvalidCursor)
+		if strings.Contains(err.Error(), "cursor") {
+			writePageError(w, errInvalidCursor)
+			return
+		}
+		writeUpstreamError(w, s.log, "list device jobs", err, "device_id", id)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

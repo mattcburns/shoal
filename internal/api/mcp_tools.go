@@ -526,29 +526,39 @@ func (s *Server) mcpDeviceList(ctx context.Context, raw json.RawMessage) (any, e
 		if err != nil {
 			return nil, err
 		}
-		for _, d := range page.Devices {
+		hasMoreOnPage := false
+		for i, d := range page.Devices {
 			if hasPrincipal && !p.MatchesDevice(d.Labels) {
 				continue
 			}
 			out = append(out, toGuideDeviceSummary(d))
 			if len(out) >= limit {
+				for _, rem := range page.Devices[i+1:] {
+					if !hasPrincipal || p.MatchesDevice(rem.Labels) {
+						hasMoreOnPage = true
+						break
+					}
+				}
 				break
 			}
+		}
+		if len(out) >= limit {
+			if hasMoreOnPage || page.NextCursor != "" {
+				tok, encErr := sqlite.EncodeCursor(out[len(out)-1].ID)
+				if encErr != nil {
+					return nil, encErr
+				}
+				next = tok
+			} else {
+				next = ""
+			}
+			break
 		}
 		if page.NextCursor == "" {
 			next = ""
 			break
 		}
 		cursor = page.NextCursor
-		if len(out) >= limit {
-			tok, encErr := sqlite.EncodeCursor(out[len(out)-1].ID)
-			if encErr != nil {
-				return nil, encErr
-			}
-			next = tok
-			break
-		}
-		next = page.NextCursor
 	}
 	return map[string]any{"devices": out, "next_cursor": next}, nil
 }
@@ -578,30 +588,40 @@ func (s *Server) mcpJobList(ctx context.Context, raw json.RawMessage) (any, erro
 		if err != nil {
 			return nil, err
 		}
-		for _, j := range page.Jobs {
+		hasMoreOnPage := false
+		for i, j := range page.Jobs {
 			if s.primitives.AuthorizeDevice(ctx, j.DeviceID) != nil {
 				continue
 			}
 			out = append(out, j)
 			if len(out) >= limit {
+				for _, rem := range page.Jobs[i+1:] {
+					if s.primitives.AuthorizeDevice(ctx, rem.DeviceID) == nil {
+						hasMoreOnPage = true
+						break
+					}
+				}
 				break
 			}
+		}
+		if len(out) >= limit {
+			if hasMoreOnPage || page.NextCursor != "" {
+				last := out[len(out)-1]
+				tok, encErr := sqlite.EncodeCursor(sqlite.FormatTimestamp(last.CreatedAt), last.ID)
+				if encErr != nil {
+					return nil, encErr
+				}
+				next = tok
+			} else {
+				next = ""
+			}
+			break
 		}
 		if page.NextCursor == "" {
 			next = ""
 			break
 		}
 		cursor = page.NextCursor
-		if len(out) >= limit {
-			last := out[len(out)-1]
-			tok, encErr := sqlite.EncodeCursor(last.CreatedAt.UTC().Format(time.RFC3339Nano), last.ID)
-			if encErr != nil {
-				return nil, encErr
-			}
-			next = tok
-			break
-		}
-		next = page.NextCursor
 	}
 	return map[string]any{"jobs": out, "next_cursor": next, "latest_seq": s.primitives.Events().LatestSeq()}, nil
 }

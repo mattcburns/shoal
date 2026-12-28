@@ -45,6 +45,7 @@ func (k *Kernel) findIdempotentJob(deviceID, key string) (AgentJob, bool) {
 	k.mu.Lock()
 	for _, existing := range k.jobs {
 		if existing.IdempotencyKey == key && existing.DeviceID == deviceID {
+			k.foldMountStatsLocked(existing)
 			snap := cloneJob(existing)
 			k.mu.Unlock()
 			return snap, true

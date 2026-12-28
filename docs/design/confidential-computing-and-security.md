@@ -146,8 +146,6 @@ trust-bundle-<id>@<ver>.tar.gz
 |---|---|---|
 | `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty — warns)* | Optional Ed25519 private key file for signing Attestation Receipts & Sanitization Certificates |
 | `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives |
-| `SHOAL_ATTEST_POLICIES_DIR` | `$SHOAL_DATA_DIR/attest-policies` | Directory for declarative TPM/CC attestation policy JSON files |
-| `SHOAL_SANITIZATION_DIR` | `$SHOAL_DATA_DIR/sanitization` | Directory for durable NIST SP 800-88 Certificates of Sanitization |
 | `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier endpoint (Keylime / Trustee / Intel Trust Authority) |
 | `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external verifier exec helper |
 

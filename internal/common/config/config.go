@@ -76,17 +76,13 @@ type Config struct {
 	VaultNamespace            string
 	VaultCAFile               string
 	JobsDir                   string
-	TelemetryDir              string
 	SerialTransport           string
 	GuestTransport            string
 	GuestBaseURL              string
 	GuestRPCMaxBytes          int64
-	DeviceStoreDir            string
-	EventsDir                 string
 	BlobsDir                  string
 	KnowledgeDir              string
 	VendorsDir                string
-	AuthDir                   string
 	AuthRequired              bool
 	MetricsPublic             bool
 	OIDCIssuer                string
@@ -95,15 +91,12 @@ type Config struct {
 	OIDCRolesClaim            string
 	OIDCScopeClaim            string
 	OIDCCAFile                string
-	AuditDir                  string
 	AuditRetentionDays        int
 	AuditWebhookURL           string
 	AuditWebhookToken         string
 	AuditSyslogAddr           string
 	ReceiptSigningKeyFile     string
 	TrustBundlesDir           string
-	AttestPoliciesDir         string
-	SanitizationDir           string
 	AttestVerifierURL         string
 	AttestVerifierCmd         string
 	APIToken                  string
@@ -185,32 +178,25 @@ func Load() (Config, error) {
 		VaultNamespace:           strings.TrimSpace(os.Getenv("SHOAL_VAULT_NAMESPACE")),
 		VaultCAFile:              strings.TrimSpace(os.Getenv("SHOAL_VAULT_CA_FILE")),
 		JobsDir:                  sub("SHOAL_JOBS_DIR", "jobs"),
-		TelemetryDir:             sub("SHOAL_TELEMETRY_DIR", "telemetry"),
 		SerialTransport:          strings.ToLower(envOr("SHOAL_SERIAL_TRANSPORT", "redfish_sol")),
 		GuestTransport:           strings.ToLower(envOr("SHOAL_GUEST_TRANSPORT", "sol")),
 		GuestBaseURL:             strings.TrimSpace(os.Getenv("SHOAL_GUEST_BASE_URL")),
 		GuestRPCMaxBytes:         16 << 20,
-		DeviceStoreDir:           sub("SHOAL_DEVICE_STORE_DIR", "devices"),
-		EventsDir:                sub("SHOAL_EVENTS_DIR", "events"),
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
 		KnowledgeDir:             sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
 		VendorsDir:               sub("SHOAL_VENDORS_DIR", "vendors"),
-		AuthDir:                  sub("SHOAL_AUTH_DIR", "auth"),
 		OIDCIssuer:               strings.TrimSpace(os.Getenv("SHOAL_OIDC_ISSUER")),
 		OIDCAudience:             strings.TrimSpace(os.Getenv("SHOAL_OIDC_AUDIENCE")),
 		OIDCJWKSURL:              strings.TrimSpace(os.Getenv("SHOAL_OIDC_JWKS_URL")),
 		OIDCRolesClaim:           strings.TrimSpace(envOr("SHOAL_OIDC_ROLES_CLAIM", "roles")),
 		OIDCScopeClaim:           strings.TrimSpace(os.Getenv("SHOAL_OIDC_SCOPE_CLAIM")),
 		OIDCCAFile:               strings.TrimSpace(os.Getenv("SHOAL_OIDC_CA_FILE")),
-		AuditDir:                 sub("SHOAL_AUDIT_DIR", "audit"),
 		AuditRetentionDays:       365,
 		AuditWebhookURL:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_WEBHOOK_URL")),
 		AuditWebhookToken:        strings.TrimSpace(os.Getenv("SHOAL_AUDIT_WEBHOOK_TOKEN")),
 		AuditSyslogAddr:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_SYSLOG_ADDR")),
 		ReceiptSigningKeyFile:    strings.TrimSpace(os.Getenv("SHOAL_RECEIPT_SIGNING_KEY_FILE")),
 		TrustBundlesDir:          sub("SHOAL_TRUST_BUNDLES_DIR", "trust-bundles"),
-		AttestPoliciesDir:        sub("SHOAL_ATTEST_POLICIES_DIR", "attest-policies"),
-		SanitizationDir:          sub("SHOAL_SANITIZATION_DIR", "sanitization"),
 		AttestVerifierURL:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_URL")),
 		AttestVerifierCmd:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_CMD")),
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),

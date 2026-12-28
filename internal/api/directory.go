@@ -94,30 +94,40 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			writeUpstreamError(w, s.log, "list devices", err)
 			return
 		}
-		for _, d := range page.Devices {
+		hasMoreOnPage := false
+		for i, d := range page.Devices {
 			if hasPrincipal && !p.MatchesDevice(d.Labels) {
 				continue
 			}
 			filtered = append(filtered, d)
 			if len(filtered) >= limit {
+				for _, rem := range page.Devices[i+1:] {
+					if !hasPrincipal || p.MatchesDevice(rem.Labels) {
+						hasMoreOnPage = true
+						break
+					}
+				}
 				break
 			}
+		}
+		if len(filtered) >= limit {
+			if hasMoreOnPage || page.NextCursor != "" {
+				tok, encErr := sqlite.EncodeCursor(filtered[len(filtered)-1].ID)
+				if encErr != nil {
+					writeUpstreamError(w, s.log, "list devices", encErr)
+					return
+				}
+				next = tok
+			} else {
+				next = ""
+			}
+			break
 		}
 		if page.NextCursor == "" {
 			next = ""
 			break
 		}
 		cursor = page.NextCursor
-		if len(filtered) >= limit {
-			tok, encErr := sqlite.EncodeCursor(filtered[len(filtered)-1].ID)
-			if encErr != nil {
-				writeUpstreamError(w, s.log, "list devices", encErr)
-				return
-			}
-			next = tok
-			break
-		}
-		next = page.NextCursor
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": filtered, "next_cursor": next})
 }

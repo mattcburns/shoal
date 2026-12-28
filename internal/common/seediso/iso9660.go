@@ -37,9 +37,10 @@ type VirtualISO struct {
 	extents   []isoExtent
 	layout    string
 
-	mu     sync.Mutex
-	files  map[string]*os.File
-	closed bool
+	mu            sync.RWMutex
+	files         map[string]*os.File
+	activeReaders int
+	closed        bool
 }
 
 func (v *VirtualISO) Size() int64 { return v.totalSize }
@@ -48,20 +49,28 @@ func (v *VirtualISO) ModTime() time.Time { return v.modTime }
 
 func (v *VirtualISO) LayoutSummary() string { return v.layout }
 
+func (v *VirtualISO) isClosed() bool {
+	if v == nil {
+		return true
+	}
+	v.mu.RLock()
+	c := v.closed
+	v.mu.RUnlock()
+	return c
+}
+
 func (v *VirtualISO) NewReader() io.ReadSeekCloser {
+	v.mu.Lock()
+	if v.closed {
+		v.mu.Unlock()
+		return &virtualISOReader{iso: v, closed: true}
+	}
+	v.activeReaders++
+	v.mu.Unlock()
 	return &virtualISOReader{iso: v}
 }
 
-func (v *VirtualISO) Close() error {
-	if v == nil {
-		return nil
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.closed {
-		return nil
-	}
-	v.closed = true
+func (v *VirtualISO) closeFilesLocked() error {
 	var first error
 	for path, f := range v.files {
 		if f == nil {
@@ -76,10 +85,37 @@ func (v *VirtualISO) Close() error {
 	return first
 }
 
-func (v *VirtualISO) backingFile(path string) (*os.File, error) {
+func (v *VirtualISO) Close() error {
+	if v == nil {
+		return nil
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.closed {
+		return nil
+	}
+	v.closed = true
+	if v.activeReaders > 0 {
+		return nil
+	}
+	return v.closeFilesLocked()
+}
+
+func (v *VirtualISO) backingFile(path string) (*os.File, error) {
+	v.mu.RLock()
+	if v.closed && v.activeReaders == 0 {
+		v.mu.RUnlock()
+		return nil, fmt.Errorf("seediso: virtual iso closed")
+	}
+	if f, ok := v.files[path]; ok && f != nil {
+		v.mu.RUnlock()
+		return f, nil
+	}
+	v.mu.RUnlock()
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed && v.activeReaders == 0 {
 		return nil, fmt.Errorf("seediso: virtual iso closed")
 	}
 	if v.files == nil {
@@ -126,11 +162,29 @@ func (v *VirtualISO) WriteToFile(dstPath string) error {
 }
 
 type virtualISOReader struct {
-	iso *VirtualISO
-	pos int64
+	iso    *VirtualISO
+	pos    int64
+	closed bool
 }
 
-func (r *virtualISOReader) Close() error { return nil }
+func (r *virtualISOReader) Close() error {
+	if r == nil || r.iso == nil {
+		return nil
+	}
+	r.iso.mu.Lock()
+	defer r.iso.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	if r.iso.activeReaders > 0 {
+		r.iso.activeReaders--
+	}
+	if r.iso.closed && r.iso.activeReaders == 0 {
+		return r.iso.closeFilesLocked()
+	}
+	return nil
+}
 
 func (r *virtualISOReader) Seek(offset int64, whence int) (int64, error) {
 	var next int64
@@ -152,11 +206,8 @@ func (r *virtualISOReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (r *virtualISOReader) Read(p []byte) (int, error) {
-	r.iso.mu.Lock()
-	closed := r.iso.closed
-	r.iso.mu.Unlock()
-	if closed {
-		return 0, fmt.Errorf("seediso: virtual iso closed")
+	if r.closed {
+		return 0, fmt.Errorf("seediso: virtual iso reader closed")
 	}
 	if r.pos >= r.iso.totalSize {
 		return 0, io.EOF
@@ -195,6 +246,9 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 		if rerr != nil && rerr != io.EOF {
 			return n, rerr
 		}
+		if n == 0 && rerr == io.EOF {
+			return 0, io.ErrUnexpectedEOF
+		}
 		return n, nil
 	}
 	if ext.path != "" {
@@ -206,6 +260,9 @@ func (r *virtualISOReader) Read(p []byte) (int, error) {
 		r.pos += int64(n)
 		if rerr != nil && rerr != io.EOF {
 			return n, rerr
+		}
+		if n == 0 && rerr == io.EOF {
+			return 0, io.ErrUnexpectedEOF
 		}
 		return n, nil
 	}

@@ -35,7 +35,7 @@ Shoal defaults to **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC ma
 │         │                    │                          │                │
 │         └────────────────────┴──────────┬───────────────┘                │
 │                                         ▼                                │
-│  Local File Stores (~/.shoal/)   Hand-written Redfish / WS / SSH / IPMI  │
+│  SQLite + File Stores (~/.shoal/) Hand-written Redfish / WS / SSH / IPMI  │
 │  devices · jobs · events         Pure-Go OCI v2 puller (`ocipull`)       │
 │  blobs · knowledge · secrets     Pure-Go Streamable HTTP MCP (`/mcp`)    │
 └─────────────────────────────────────────┬────────────────────────────────┘
@@ -134,17 +134,15 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `shoal.db`, `telemetry.db`, `jobs/*.sol.raw`, `blobs`, `vendors`, `knowledge`, `scripts`, `bundles`, `secrets`, and `oci-cache`. Override individually with `SHOAL_JOBS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, `SHOAL_KNOWLEDGE_DIR`, or `SHOAL_SECRETS_DIR`. `SHOAL_DEVICE_STORE_DIR`, `SHOAL_EVENTS_DIR`, and `SHOAL_TELEMETRY_DIR` are unused after S2B. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `shoal.db`, `telemetry.db`, `jobs/*.sol.raw`, `blobs`, `vendors`, `knowledge`, `scripts`, `bundles`, `secrets`, and `oci-cache`. Override individually with `SHOAL_JOBS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, `SHOAL_KNOWLEDGE_DIR`, or `SHOAL_SECRETS_DIR`. |
 | `SHOAL_BACKUP_DIR` | `$SHOAL_DATA_DIR/backups` | Root directory that `shoal db backup -out` destinations must resolve inside. |
 | `SHOAL_VENDORS_DIR` | `$SHOAL_DATA_DIR/vendors` | Directory for Layer 2 local `vendor_profile.v1.json` overrides (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`). |
-| `SHOAL_DEVICE_STORE_DIR` / `SHOAL_EVENTS_DIR` / `SHOAL_TELEMETRY_DIR` | `$SHOAL_DATA_DIR/devices` / `events` / `telemetry` | Unused after S2B; devices and events persist in `shoal.db`, telemetry in `telemetry.db`. |
-| `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Unused after S2B; scoped API keys, custom roles, and OIDC claim mappings persist in `shoal.db` (Argon2id hashes only; plaintext tokens are never stored). |
 | `SHOAL_AUTH_REQUIRED` | `false` | Fail closed with `401` on `/v1/*` and `/mcp` when no API token, API keys, or OIDC issuer are configured. |
 | `SHOAL_METRICS_PUBLIC` | `false` | Allow unauthenticated Prometheus scrapes on `/metrics` when auth is enabled. |
 | `SHOAL_OIDC_ISSUER` / `SHOAL_OIDC_AUDIENCE` | *(empty)* | Enable pure-Go OIDC/JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`) and expected `aud` claim. |
 | `SHOAL_OIDC_JWKS_URL` / `SHOAL_OIDC_CA_FILE` | *(auto)* / *(empty)* | Override JWKS endpoint URL or supply a custom PEM CA bundle for OIDC TLS. |
 | `SHOAL_OIDC_ROLES_CLAIM` / `SHOAL_OIDC_SCOPE_CLAIM` | `roles` / *(empty)* | JWT claim names carrying role IDs and optional `k=v` device scope tags. |
-| `SHOAL_AUDIT_DIR` / `SHOAL_AUDIT_RETENTION_DAYS` | `$SHOAL_DATA_DIR/audit` / `365` | `SHOAL_AUDIT_DIR` is unused after S2B; the append-only audit log persists in `shoal.db`. Retention days prune expired rows (`0` disables pruning). |
+| `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit log row retention days in `shoal.db` (`0` disables pruning). |
 | `SHOAL_AUDIT_WEBHOOK_URL` / `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional HTTP endpoint and Bearer token for async batched SIEM audit forwarding. |
 | `SHOAL_AUDIT_SYSLOG_ADDR` | *(empty)* | Optional RFC 5424 syslog forwarder address (`udp://...`, `tcp://...`, `tls://...`). |
 | `SHOAL_HTTP_ADDR` | `:8088` | HTTP listen address for `shoal serve`. |
@@ -202,8 +200,6 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_DRAIN_TIMEOUT` | `30m` | Maximum wait time for active jobs and VirtualISO streams during graceful drain. |
 | `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty)* | Optional Ed25519 private key file for signing attestation receipts and sanitization certificates (logs warning & attaches `receipt_signing_disabled` when unset). |
 | `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives. |
-| `SHOAL_ATTEST_POLICIES_DIR` | `$SHOAL_DATA_DIR/attest-policies` | Directory for declarative TPM 2.0 / CC attestation policy JSON files. |
-| `SHOAL_SANITIZATION_DIR` | `$SHOAL_DATA_DIR/sanitization` | Directory for durable NIST SP 800-88 Certificates of Sanitization. |
 | `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier HTTP endpoint (Keylime / Trustee / Intel Trust Authority). |
 | `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external attestation verifier exec helper. |
 
@@ -220,7 +216,7 @@ CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o shoal ./cmd/shoal
 # In-guest responder (shoal-agent)
 CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o shoal-agent ./cmd/shoal-agent
 
-# Optional: vendor the golang.org/x/* modules for 100% offline / Nexus-free builds
+# Optional: vendor golang.org/x/* and modernc.org/sqlite for 100% offline / Nexus-free builds
 go mod vendor
 go build -mod=vendor ./cmd/shoal
 ```

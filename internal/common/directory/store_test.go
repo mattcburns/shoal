@@ -35,6 +35,7 @@ func TestSQLiteStorePersistsAcrossReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	defer db1.Close()
 	st1, err := NewSQLiteStore(db1)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)

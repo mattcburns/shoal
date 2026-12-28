@@ -72,16 +72,34 @@ func (r *VirtualISORegistry) Unregister(name string) {
 	}
 }
 
+func (r *VirtualISORegistry) Close() {
+	r.mu.Lock()
+	isos := r.isos
+	r.isos = map[string]registeredISO{}
+	r.mu.Unlock()
+	for _, ent := range isos {
+		if ent.iso != nil {
+			_ = ent.iso.Close()
+		}
+	}
+}
+
+func normalizeISORegKey(name string) string {
+	return strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, "\\", "/")), "/")
+}
+
 func (r *VirtualISORegistry) Get(name string) (*seediso.VirtualISO, bool) {
+	key := normalizeISORegKey(name)
 	r.mu.RLock()
-	ent, ok := r.isos[name]
+	ent, ok := r.isos[key]
 	r.mu.RUnlock()
 	return ent.iso, ok
 }
 
 func (r *VirtualISORegistry) getEntry(name string) (registeredISO, bool) {
+	key := normalizeISORegKey(name)
 	r.mu.RLock()
-	ent, ok := r.isos[name]
+	ent, ok := r.isos[key]
 	r.mu.RUnlock()
 	return ent, ok
 }

@@ -10,24 +10,24 @@ import (
 
 const maxFirmwareEntries = 200
 
-func (c *client) ListFirmware(_ context.Context) ([]FirmwareComponent, error) {
+func (c *client) ListFirmware(ctx context.Context) ([]FirmwareComponent, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return nil, err
 	}
-	us, err := fetchOne[rfUpdateService](api, c.root.UpdateService.ODataID)
+	us, err := fetchOne[rfUpdateService](ctx, api, c.root.UpdateService.ODataID)
 	if err != nil {
 		return nil, fmt.Errorf("redfish: update service: %w", err)
 	}
 	if us == nil {
 		return nil, nil
 	}
-	items, err := fetchCollection[rfSoftwareInventory](api, us.FirmwareInventory.ODataID)
+	items, err := fetchCollection[rfSoftwareInventory](ctx, api, us.FirmwareInventory.ODataID)
 	if err != nil {
 		return nil, fmt.Errorf("redfish: firmware inventory: %w", err)
 	}
 	if len(items) == 0 {
-		sw, swErr := fetchCollection[rfSoftwareInventory](api, us.SoftwareInventory.ODataID)
+		sw, swErr := fetchCollection[rfSoftwareInventory](ctx, api, us.SoftwareInventory.ODataID)
 		if swErr == nil {
 			items = sw
 		}

@@ -621,6 +621,7 @@ func (s *Store) fetchHTTPPassthrough(ctx context.Context, rawURL, wantSHA, filen
 	}
 	sum := sha256.Sum256([]byte(rawURL + "|" + rr.ETag()))
 	id := "pt:" + hex.EncodeToString(sum[:8])
+	trimmedJob := strings.TrimSpace(jobID)
 	meta := Meta{
 		ID:          id,
 		Filename:    name,
@@ -630,10 +631,22 @@ func (s *Store) fetchHTTPPassthrough(ctx context.Context, rawURL, wantSHA, filen
 		Source:      "http_passthrough",
 		CreatedAt:   rr.ModTime(),
 		LastUsedAt:  time.Now().UTC(),
-		JobID:       strings.TrimSpace(jobID),
+		JobID:       trimmedJob,
 	}
 	s.mu.Lock()
-	s.passthroughRefs[id] = passthroughRef{meta: meta, reader: rr}
+	if existing, ok := s.passthroughRefs[id]; ok && existing.reader != nil && existing.reader.URL() == rawURL && existing.reader.ETag() == rr.ETag() {
+		existing.meta.LastUsedAt = meta.LastUsedAt
+		s.passthroughRefs[id] = existing
+		meta = existing.meta
+	} else {
+		s.passthroughRefs[id] = passthroughRef{meta: meta, reader: rr}
+	}
+	if trimmedJob != "" {
+		if s.pins[id] == nil {
+			s.pins[id] = make(map[string]struct{})
+		}
+		s.pins[id][trimmedJob] = struct{}{}
+	}
 	s.mu.Unlock()
 	return meta, nil
 }
@@ -1039,16 +1052,19 @@ func (s *Store) ReleaseJob(jobID string) {
 			delete(s.exposures, tok)
 		}
 	}
+	var unpinned []string
 	for blobID, jobs := range s.pins {
+		if _, had := jobs[jobID]; !had {
+			continue
+		}
 		delete(jobs, jobID)
 		if len(jobs) == 0 {
 			delete(s.pins, blobID)
+			unpinned = append(unpinned, blobID)
 		}
 	}
-	for id := range s.passthroughRefs {
-		if len(s.pins[id]) == 0 {
-			delete(s.passthroughRefs, id)
-		}
+	for _, id := range unpinned {
+		delete(s.passthroughRefs, id)
 	}
 }
 

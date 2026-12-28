@@ -72,6 +72,7 @@
           rm -rf "$BACKUP_DIR"
           shoal db backup -out "$BACKUP_DIR" | jq -e '.shoal_path != ""'
           test -f "${BACKUP_DIR}/shoal.db"
+          rm -rf "$BACKUP_DIR"
           BEFORE="$(shoal device list | jq -r '.devices | length')"
           sudo systemctl restart shoal-lab.service
           for _ in $(seq 1 50); do
@@ -110,7 +111,11 @@
               shoal device delete -id "$id" >/dev/null
             fi
           }
+          ASYNC_JOB=""
           cleanup_s3_devices() {
+            if [[ -n "$ASYNC_JOB" && "$ASYNC_JOB" != "null" ]]; then
+              shoal job cancel -job "$ASYNC_JOB" -reason "s3 smoke cleanup" >/dev/null 2>&1 || true
+            fi
             delete_if_present SN-S3-PAGE-A
             delete_if_present SN-S3-PAGE-B
             delete_if_present s3-page-a
@@ -157,7 +162,7 @@
           test "$STATE" = "completed"
           JOBS="$(shoal job list -limit 1 -json)"
           echo "$JOBS" | jq -e '.jobs | length == 1'
-          echo "$JOBS" | jq -e --arg id "$ASYNC_JOB" '.jobs[0].job_id != ""'
+          echo "$JOBS" | jq -e --arg id "$ASYNC_JOB" '.jobs[0].job_id == $id'
           JOB_CURSOR="$(echo "$JOBS" | jq -r '.next_cursor // empty')"
           if [[ -n "$JOB_CURSOR" ]]; then
             shoal job list -limit 1 -cursor "$JOB_CURSOR" -json | jq -e '.jobs | length == 1'
