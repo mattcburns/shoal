@@ -2,7 +2,7 @@
 
 **Status:** Planned (Phases S1–S4)  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [storage-and-secrets.md](./storage-and-secrets.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [switch-deployment.md](./switch-deployment.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [app-observability.md](./app-observability.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
-**Scope:** Scaling a single `shoal serve` instance by 10x–50x across both pod servers (2,000–10,000+ managed servers, 60–150+ concurrent provisioning waves, 200–500+ concurrent in-band sanitizations) and ToR switches (48–100+ servers, 10–25 concurrent pass-through boots, zero flash writes for telemetry/blobs) via runtime hot-path fixes (Phase S1), pagination/bounded memory/async scripts (Phase S2), embedded pure-Go SQLite persistence via `modernc.org/sqlite` (Phase S3), and scale benchmarks/stress labs (Phase S4).
+**Scope:** Scaling a single `shoal serve` instance by 10x–50x across both pod servers (2,000–10,000+ managed servers, 60–150+ concurrent provisioning waves, 200–500+ concurrent in-band sanitizations) and ToR switches (48–100+ servers, 10–25 concurrent pass-through boots, zero flash writes for telemetry/blobs) via runtime hot-path fixes (Phase S1), clean-cutover embedded pure-Go SQLite persistence via `modernc.org/sqlite` (Phase S2), native SQL cursor pagination/hot-cold jobs/async scripts (Phase S3), and scale benchmarks/stress labs (Phase S4). No backwards-compatibility shims or legacy file migration importers—Shoal is pre-release and cuts over cleanly.
 
 ---
 
@@ -101,45 +101,21 @@ Phase S1 unlocks an immediate ~10x–20x throughput improvement with zero new `g
 
 ---
 
-## 4. Phase S2 — Cursor Pagination, Bounded Memory & Async Execution
+## 4. Phase S2 — Clean-Cutover Embedded SQLite Persistence (`modernc.org/sqlite`)
 
-Phase S2 removes API enumeration limits, bounds long-uptime RAM growth, and prevents multi-hour operations from tying up synchronous HTTP connections.
+Phase S2 lands **before** pagination and hot/cold caching so we build SQL queries, indexes, and cursor pagination once directly on SQLite instead of twice.
 
-### 4.1 Opaque Cursor Pagination (Full-Surface Parity)
-- Add optional `?limit=<n>&cursor=<opaque>` query parameters returning `next_cursor` (preserving backward-compatible default limits when omitted) across:
-  - `GET /v1/devices`
-  - `GET /v1/agent/jobs` and `GET /v1/devices/{id}/jobs`
-  - `GET /v1/audit`
-  - `GET /v1/attest/receipts`
-  - `GET /v1/sanitization/certificates`
-- Expose `-limit` / `-cursor` consistently in CLI commands, MCP tools/resources, `shoal guide`, `primitives.Catalog()`, and `docs/api.md`.
+> **Hard Clean-Cutover Rule (Pre-Release):** Shoal is not in the wild yet. Phase S2 performs a **strict clean cutover**: delete the 8 legacy JSON/JSONL file stores outright (`directory.FileStore`, direct `jobs/*.json` persistence, `eventlog.SegmentedFileStore`, `telemetry.FileStore`, `audit.SegmentedFileStore`, file-backed `auth.Store`, `attest.Store`, and `sanitize.Store`). Zero JSON/JSONL migration importers, zero dual-backend flags, and zero legacy file compatibility shims. Keep only in-memory stores where needed for fast unit tests (and `file::memory:?cache=shared` for `telemetry.db` under `SHOAL_STORAGE_PROFILE=switch`).
 
-### 4.2 Per-Device Telemetry Bounds (`internal/common/telemetry/`)
-- Store latest sensor, firmware, and power snapshots keyed per `device_id` so 100+ servers never evict each other's latest health readings.
-- Bound historical sensor/SEL slices per device rather than using a single global cap.
-- Keep an open buffered append handle (flushed per poll batch) in `telemetry.FileStore` while file storage remains active prior to Phase S3.
-
-### 4.3 Hot/Cold Job Memory Partition & `JobStore` Interface (`internal/primitives/`)
-- Extract a clean `JobStore` interface out of `primitives.Kernel` so job persistence is decoupled from direct `jobs/*.json` filesystem calls (also preparing directly for Phase S3).
-- Keep only lease-holding (`active` / `awaiting_approval`) jobs plus a bounded LRU of recent terminal jobs (e.g., 500) hot in `Kernel.jobs`; read older completed jobs on demand from `JobStore`.
-
-### 4.4 Async Script Execution & Admission Controls
-- Add optional `"async": true` on `POST /v1/agent/scripts/{id}/run`, returning `202 Accepted` with `job_id` and tracking background script goroutines inside graceful drain (`/readyz`, `/v1/admin/drain`).
-- Add optional admission-control limits (`SHOAL_MAX_CONCURRENT_JOBS`, `SHOAL_MAX_CONCURRENT_BOOTS`) to protect BMC networks and ToR switch management uplinks from thundering-herd waves.
-
----
-
-## 5. Phase S3 — Embedded SQLite Persistence (`modernc.org/sqlite`)
-
-### 5.1 Storage Boundary: What Moves to SQLite vs. What Stays on Disk
+### 4.1 Storage Boundary: What Moves to SQLite vs. What Stays on Disk
 
 | Category | Stores | Target Backing | Rationale |
 |---|---|---|---|
-| **Structured operational & queryable state** | `directory` (`devices.json`), `jobs` (`agjob_*.json`), `events` (`seg-*.jsonl`), `audit` (`audit-*.jsonl`), `telemetry` (`*.jsonl`, `power.json`), `auth` (`keys/roles/oidc_mappings.json`), `attest` (`policies`, `receipts`), `sanitize` (`certs`) | **SQLite (`modernc.org/sqlite`)** | Eliminates full-file rewrites, startup RAM scans, O(N) filtering, inode bloat, and manual JSONL rewrite pruning; delivers ACID multi-table writes, secondary indexes, cursor pagination, and single-file online backups. |
+| **Structured operational & queryable state** | `directory`, `jobs` (`JobStore` interface), `events`, `audit`, `telemetry`, `auth`, `attest`, `sanitize` | **SQLite (`modernc.org/sqlite`)** | Legacy JSON/JSONL stores deleted cleanly. Eliminates full-file rewrites, startup RAM scans, O(N) filtering, inode bloat, and manual JSONL rewrite pruning; delivers ACID multi-table writes, secondary indexes, cursor pagination, and single-file online backups. |
 | **Human-editable / Git-friendly / immutable overlays** | `scripts/`, `knowledge/`, `vendors/`, `bundles/*.tar.gz`, `trust-bundles/*.tar.gz` | **Keep as files** | Low cardinality (tens of files), human-editable Layer 2 overrides, Git-manageable, and atomic 1-file `.tar.gz` rollback. |
 | **Large binary blobs, raw console streams & secrets** | `blobs/sha256/*`, `oci-cache/*`, `jobs/*.sol.raw`, `secrets/` (`vault` / `exec` / `encrypted_file`) | **Keep as files / external** | `VirtualISO` relies on OS page cache and `io.ReaderAt` for multi-GiB ISOs; secrets stay pluggable and isolated from DB backups. |
 
-### 5.2 Engine Selection & Dependency Trade-Off
+### 4.2 Engine Selection & Dependency Trade-Off
 
 Shoal's cross-platform `CGO_ENABLED=0` requirement across `linux/{amd64,arm64}`, `darwin/{amd64,arm64}`, and `windows/amd64` drives the engine evaluation:
 
@@ -151,13 +127,14 @@ Shoal's cross-platform `CGO_ENABLED=0` requirement across `linux/{amd64,arm64}`,
 | **PostgreSQL (External)** | No (breaks switch/edge zero-infra UX) | Best (JSONB/GIN, multi-writer) | Hardest (HA cluster, TLS, creds, backups) | Only warranted as an optional future `SHOAL_DB_BACKEND=postgres` for stateless K8s failover. |
 | **Sharded Flat Files** | Yes (0 new deps) | Weak (manual scans, cross-file atomicity gaps) | Harder past ~500–1,000 nodes (torn live backups, inode sprawl) | Acceptable only for strictly small single-pod deployments. |
 
-**Deliberate Policy Adjustment:** Phase S3 relaxes the strict two-module `go.mod` limit (`golang.org/x/crypto` + `golang.org/x/sys`) documented in [storage-and-secrets.md](./storage-and-secrets.md) by explicitly allowlisting `modernc.org/sqlite` and its exact pure-Go transitive modules in `scripts/repoaudit/main.go`. Queries will use standard, portable `database/sql` SQL so an optional future `SHOAL_DB_BACKEND=postgres` remains a clean adapter addition rather than a rewrite.
+**Deliberate Policy Adjustment:** Phase S2 relaxes the strict two-module `go.mod` limit (`golang.org/x/crypto` + `golang.org/x/sys`) documented in [storage-and-secrets.md](./storage-and-secrets.md) by explicitly allowlisting `modernc.org/sqlite` and its exact pure-Go transitive modules in `scripts/repoaudit/main.go`. Queries will use standard, portable `database/sql` SQL so an optional future `SHOAL_DB_BACKEND=postgres` remains a clean adapter addition rather than a rewrite.
 
-### 5.3 Dual-DB WAL & Split-Pool Architecture (`internal/common/sqlite/`)
+### 4.3 Dual-DB WAL, `JobStore` Extraction & Split-Pool Architecture (`internal/common/sqlite/`)
 - **Connection Pragmas:** `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`, `PRAGMA auto_vacuum=INCREMENTAL`.
 - **Split Read/Write Pools:**
   - 1 dedicated writer `*sql.DB` (`SetMaxOpenConns(1)`) eliminating `SQLITE_BUSY` write-lock contention.
   - 1 read-only reader pool (`?mode=ro`, `SetMaxOpenConns(max(4, runtime.NumCPU()))`) for concurrent reads.
+- **`JobStore` Interface Extraction:** Extract a clean `JobStore` interface out of `primitives.Kernel` so job persistence is cleanly separated from direct `jobs/*.json` filesystem calls.
 - **Two Separate Databases (Critical for `SHOAL_STORAGE_PROFILE=switch`):**
   - `$SHOAL_DATA_DIR/shoal.db` — durable low-write operational state (`devices`, `device_labels`, `jobs`, `events`, `audit_log`, `auth_*`, `attest_*`, `sanitization_certs`). WAL mode reduces switch flash write amplification compared to full `devices.json` rewrites and per-request audit `fsync()`.
   - `telemetry.db` — high-write disposable hardware telemetry (`telemetry_*`). Stored in `$SHOAL_DATA_DIR/telemetry.db` (or `SHOAL_EPHEMERAL_DIR`) on `standard` hosts, and `file::memory:?cache=shared` under `SHOAL_STORAGE_PROFILE=switch` (zero flash writes).
@@ -184,13 +161,36 @@ Shoal's cross-platform `CGO_ENABLED=0` requirement across `linux/{amd64,arm64}`,
 | `telemetry_firmware_latest` | `telemetry.db` | `(device_id, component_id) PK`, `ts` | Latest firmware inventory per device |
 | `telemetry_sel` | `telemetry.db` | `(device_id, entry_key) UNIQUE`, `(device_id, ts DESC)` | Bounded SEL history + durable dedup |
 
-### 5.4 Operational Hygiene & Migration Notes
+### 4.4 Operational Hygiene & Cutover Strategy
 - **Long-Term Telemetry:** Do not treat `telemetry.db` as a multi-year time-series warehouse; Prometheus (`/metrics`) and OTLP (`SHOAL_OTLP_ENDPOINT`) remain the long-term observability backends.
 - **Online Backups:** Expose `shoal db backup` (using SQLite `VACUUM INTO`) for atomic single-file hot backups while `shoal serve` is running (compatible with Litestream/S3 replication if desired).
 - **Retention & Compaction:** Replace manual JSONL file rewrites with indexed `DELETE FROM ... WHERE ts < ?` batches followed by `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA incremental_vacuum`.
 - **Filesystem Rule:** Never store `shoal.db` or `telemetry.db` on NFS/SMB; require local NVMe/block volumes (or `tmpfs` / `:memory:` for switch telemetry).
 - **Windows CI Hygiene:** Always close both reader and writer `*sql.DB` pools in LIFO `defer` before `t.TempDir()` cleanup so Windows releases `.db` / `.db-wal` / `.db-shm` file handles cleanly.
-- **Cutover Strategy:** Prefer clean cutover to SQLite matching Shoal's repository convention (with an optional standalone one-time import subcommand or startup flag if migrating an existing `$SHOAL_DATA_DIR`).
+- **Cutover Strategy:** **Strict clean cutover** — delete the 8 legacy JSON/JSONL file stores directly with no importer, no dual-store flag, and no file-format fallback.
+
+---
+
+## 5. Phase S3 — Native SQL Cursor Pagination, Hot/Cold Job Cache & Async Execution
+
+Built directly on top of Phase S2's SQLite schema with clean, uniform API contracts (breaking old flat 200-item unpaginated limits wherever clearer).
+
+### 5.1 Native SQL Keyset Cursor Pagination (Full-Surface Parity)
+- Implement uniform keyset cursor pagination (`?limit=<n>&cursor=<opaque>` returning `next_cursor`) directly in SQL across:
+  - `GET /v1/devices`
+  - `GET /v1/agent/jobs` and `GET /v1/devices/{id}/jobs`
+  - `GET /v1/audit`
+  - `GET /v1/attest/receipts`
+  - `GET /v1/sanitization/certificates`
+- Expose `-limit` / `-cursor` consistently in CLI commands, MCP tools/resources, `shoal guide`, `primitives.Catalog()`, and `docs/api.md`.
+
+### 5.2 Hot/Cold Job Memory Partition (`internal/primitives/`)
+- Keep only lease-holding (`active` / `awaiting_approval`) jobs plus a bounded LRU of recent terminal jobs (e.g., 500) hot in `Kernel.jobs`.
+- Serve older completed jobs directly on demand from the SQLite `JobStore`.
+
+### 5.3 Async Script Execution & Admission Controls
+- Add optional `"async": true` on `POST /v1/agent/scripts/{id}/run`, returning `202 Accepted` with `job_id` and tracking background script goroutines inside graceful drain (`/readyz`, `/v1/admin/drain`).
+- Add optional admission-control limits (`SHOAL_MAX_CONCURRENT_JOBS`, `SHOAL_MAX_CONCURRENT_BOOTS`) to protect BMC networks and ToR switch management uplinks from thundering-herd waves.
 
 ---
 
