@@ -114,6 +114,13 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 	if p2.ID != p1.ID {
 		t.Fatalf("cached principal mismatch: %+v vs %+v", p1, p2)
 	}
+	wrong := created.Token[:len(created.Token)-1] + "x"
+	if wrong == created.Token {
+		wrong = created.Token + "x"
+	}
+	if _, err := st.AuthenticateKey(wrong, time.Now().UTC()); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected wrong secret to miss verified cache, got %v", err)
+	}
 
 	roles := []string{auth.RoleOperator}
 	if _, err := st.UpdateKey(created.Key.KeyID, auth.UpdateKeyInput{Roles: roles}); err != nil {

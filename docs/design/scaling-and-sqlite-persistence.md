@@ -89,7 +89,7 @@ Phase S1 unlocks an immediate ~10x–20x throughput improvement with zero new `g
 - **Pass-through eviction (`internal/common/blobstore/store.go`):** Evict unpinned `passthroughRefs` during `ReleaseJob` so expired remote ISO handles do not leak across jobs.
 
 ### 3.3 API-Key Verification Cache (`internal/common/auth/store.go`)
-- Add a bounded in-memory LRU cache keyed by `(keyID, sha256(secret))` storing a short TTL (e.g., 60 seconds) of verified API-key principals.
+- Add a bounded in-memory LRU cache keyed by `(keyID, HMAC-SHA256(secret))` with a process-local MAC key, storing a short TTL (e.g., 60 seconds) of verified API-key principals. Argon2id remains the password verifier; the MAC is only a cache lookup digest.
 - Invalidate entries immediately on `UpdateKey`, `RevokeKey`, and `DeleteKey` (and keep negative lookups uncached or strictly rate-limited).
 - Eliminates repeated 19 MiB Argon2id allocations on steady-state authenticated polling and MCP traffic.
 

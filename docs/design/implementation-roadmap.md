@@ -243,7 +243,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [x] Keep persistent read-only backing file descriptors in `seediso.VirtualISO` (closed on `Unregister`) instead of `os.OpenRoot` + `Open` + `Close` per 32 KB `Read()`.
 - [x] Remove `Kernel.mu` from `onMountBytesRead`; maintain lock-free atomic counters on `mountTracker` folded into job snapshots on read or milestone persist.
 - [x] Upgrade `blobstore.RangeReader` to a multi-slot block cache with per-block singleflight coalescing bounded by `SHOAL_PASSTHROUGH_BUFFER_MB`, and evict unpinned `passthroughRefs` in `ReleaseJob`.
-- [x] Add short-TTL bounded LRU verified-digest cache in `auth.Store` (`(keyID, sha256(secret))`), invalidated immediately on `UpdateKey`/`RevokeKey`/`DeleteKey`.
+- [x] Add short-TTL bounded LRU verified-digest cache in `auth.Store` (`(keyID, HMAC-SHA256(secret))` with a process-local MAC key), invalidated immediately on `UpdateKey`/`RevokeKey`/`DeleteKey`.
 - [x] Convert `eventlog.MemoryStore` to an O(1) circular buffer `(head, count)` and partition `Wait()` notification channels by `jobID`, `deviceID`, and global scope.
 - [x] Replace `cloneJob` JSON round-trip with direct Go struct deep-copy and stop `seedPollTargets` from scanning all historical jobs via `jobs.ListJobs("")`.
 - [x] **Exit Gate:** `-race` tests covering concurrent polling, backoff, concurrent `VirtualISO` reads, `RangeReader` multi-offset coalescing, API-key cache invalidation, and scoped `events.wait`; zero new `go.mod` deps; full verification suite passes.

@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -39,18 +40,24 @@ type verifiedCacheEntry struct {
 }
 
 type verifiedCache struct {
-	items map[string]*verifiedCacheEntry
-	head  *verifiedCacheEntry
-	tail  *verifiedCacheEntry
+	items  map[string]*verifiedCacheEntry
+	head   *verifiedCacheEntry
+	tail   *verifiedCacheEntry
+	macKey []byte
 }
 
-func newVerifiedCache() *verifiedCache {
-	return &verifiedCache{items: make(map[string]*verifiedCacheEntry)}
+func newVerifiedCache() (*verifiedCache, error) {
+	macKey := make([]byte, 32)
+	if _, err := rand.Read(macKey); err != nil {
+		return nil, fmt.Errorf("auth store: verified cache key: %w", err)
+	}
+	return &verifiedCache{items: make(map[string]*verifiedCacheEntry), macKey: macKey}, nil
 }
 
-func verifiedCacheKey(keyID, secret string) string {
-	sum := sha256.Sum256([]byte(secret))
-	return keyID + ":" + hex.EncodeToString(sum[:])
+func (c *verifiedCache) cacheKey(keyID, secret string) string {
+	mac := hmac.New(sha256.New, c.macKey)
+	_, _ = mac.Write([]byte(secret))
+	return keyID + ":" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func clonePrincipal(p Principal) Principal {
@@ -175,13 +182,17 @@ func NewStore(dir string) (*Store, error) {
 			return nil, fmt.Errorf("auth store: mkdir %s: %w", dir, err)
 		}
 	}
+	verified, err := newVerifiedCache()
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{
 		dir:          dir,
 		builtins:     builtinRoles(),
 		keys:         make(map[string]APIKeyRecord),
 		roles:        make(map[string]Role),
 		oidcMappings: make(map[string]OIDCMapping),
-		verified:     newVerifiedCache(),
+		verified:     verified,
 	}
 	if dir != "" {
 		if err := s.loadAll(); err != nil {
@@ -444,7 +455,7 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 	if !ok {
 		return Principal{}, ErrUnauthorized
 	}
-	cacheKey := verifiedCacheKey(keyID, secret)
+	cacheKey := s.verified.cacheKey(keyID, secret)
 
 	s.mu.Lock()
 	if p, hit := s.verified.get(cacheKey, now); hit {
