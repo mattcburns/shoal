@@ -60,7 +60,7 @@
 
           cancel_if_active() {
             local job="$1"
-            if [[ -z "$job" ]]; then
+            if [[ -z "$job" || "$job" == "null" ]]; then
               return 0
             fi
             local state
@@ -72,8 +72,22 @@
             esac
           }
 
+          cancel_s4_jobs() {
+            local dev jobs job
+            for dev in s4-stress-1 s4-stress-2 s4-stress-3 s4-stress-4 SN-S4-STRESS-1 SN-S4-STRESS-2 SN-S4-STRESS-3 SN-S4-STRESS-4; do
+              jobs="$(shoal job list -device "$dev" -limit 50 -json 2>/dev/null || true)"
+              if [[ -z "$jobs" ]]; then
+                continue
+              fi
+              while IFS= read -r job; do
+                cancel_if_active "$job"
+              done < <(echo "$jobs" | jq -r '.jobs[]? | select(.state == "active" or .state == "awaiting_approval" or .state == "paused") | .job_id')
+            done
+          }
+
           cleanup_s4() {
             local i
+            cancel_s4_jobs
             for i in 1 2 3 4; do
               delete_if_present "s4-stress-${i}"
               delete_if_present "SN-S4-STRESS-${i}"
@@ -126,21 +140,23 @@
 
           poll_one() {
             local id="$1"
+            local system="$2"
             curl -fsS --max-time 30 -X POST "${API}/v1/devices/${id}/poll" \
               -H 'Content-Type: application/json' \
-              -d "{\"bmc_endpoint\":\"${BMC}\"}" | jq -e '.device_id != ""'
+              -d "{\"bmc_endpoint\":\"${BMC}\",\"system_id\":\"${system}\"}" | jq -e '.device_id != ""'
           }
-          poll_one s4-stress-1 &
-          poll_one s4-stress-2 &
-          poll_one s4-stress-3 &
-          poll_one s4-stress-4 &
+          poll_one s4-stress-1 shoal-uefi-2 &
+          poll_one s4-stress-2 shoal-hw-1 &
+          poll_one s4-stress-3 shoal-bios-1 &
+          poll_one s4-stress-4 shoal-uefi-2 &
           wait
 
           JOBS=()
           wave_inspect() {
             local dev="$1"
+            local system="$2"
             local out job state
-            out="$(shoal script run -id inspect-hardware -device "$dev" -bmc "$BMC" -async -json)"
+            out="$(shoal script run -id inspect-hardware -device "$dev" -bmc "$BMC" -system "$system" -async -json)"
             echo "$out" | jq -e '.status == "accepted" and .job_id != ""'
             job="$(echo "$out" | jq -r '.job_id')"
             JOBS+=("$job")
@@ -153,13 +169,14 @@
             done
             test "$state" = "completed"
           }
-          wave_inspect s4-stress-1
-          wave_inspect s4-stress-2
+          wave_inspect s4-stress-1 shoal-uefi-2
+          wave_inspect s4-stress-2 shoal-hw-1
           sleep 1
-          wave_inspect s4-stress-3
+          wave_inspect s4-stress-3 shoal-bios-1
 
-          SAN_JOB="$(shoal job start -device s4-stress-4 -intent "s4 sanitize wave" -bmc-url "$BMC" -allow-sanitize -allow-destructive -json | jq -r '.job.id')"
+          SAN_JOB="$(shoal job start -device s4-stress-4 -system-id shoal-uefi-2 -intent "s4 sanitize wave" -bmc-url "$BMC" -allow-sanitize -allow-destructive -json | jq -r '.job.job_id')"
           test -n "$SAN_JOB"
+          test "$SAN_JOB" != "null"
           shoal sanitize redfish -job "$SAN_JOB" -level clear -json >/dev/null || true
           shoal job cancel -job "$SAN_JOB" -reason "s4 sanitize wave complete" >/dev/null
 
@@ -240,8 +257,9 @@
               pass
           PY
 
-          ORPHAN="$(shoal job start -device s4-stress-1 -intent "s4 orphan recovery" -bmc-url "$BMC" -json | jq -r '.job.id')"
+          ORPHAN="$(shoal job start -device s4-stress-1 -system-id shoal-uefi-2 -intent "s4 orphan recovery" -bmc-url "$BMC" -json | jq -r '.job.job_id')"
           test -n "$ORPHAN"
+          test "$ORPHAN" != "null"
           sudo systemctl restart shoal-lab.service
           wait_healthz
           ORPHAN_STATE="$(shoal job status -job "$ORPHAN" -json | jq -r '.state')"
