@@ -104,6 +104,11 @@ func TestAuditGoMod(t *testing.T) {
 		t.Fatalf("expected 0 violations, got %v", vs)
 	}
 
+	sqliteOK := "module example.com/test\n\ngo 1.26\n\nrequire (\n\tgolang.org/x/crypto v0.62.0\n\tmodernc.org/sqlite v1.64.0\n)\n\nrequire (\n\tgithub.com/dustin/go-humanize v1.1.0 // indirect\n\tgithub.com/google/uuid v1.6.0 // indirect\n\tgithub.com/mattn/go-isatty v0.0.24 // indirect\n\tgithub.com/ncruces/go-strftime v1.1.0 // indirect\n\tgithub.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect\n\tgolang.org/x/sys v0.51.0 // indirect\n\tmodernc.org/libc v1.80.1 // indirect\n\tmodernc.org/mathutil v1.7.1 // indirect\n\tmodernc.org/memory v1.12.1 // indirect\n)\n"
+	if vs := auditGoMod([]byte(sqliteOK)); len(vs) != 0 {
+		t.Fatalf("expected sqlite allowlist to pass, got %v", vs)
+	}
+
 	invalidSingle := "module example.com/test\n\ngo 1.24\n\nrequire github.com/pkg/errors v0.9.1\n"
 	vs := auditGoMod([]byte(invalidSingle))
 	if len(vs) != 1 || !strings.Contains(vs[0].reason, "github.com/pkg/errors") {

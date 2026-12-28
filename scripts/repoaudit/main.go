@@ -21,8 +21,17 @@ import (
 const spdxHeader = "// SPDX-License-Identifier: AGPL-3.0-or-later"
 
 var allowedModules = map[string]bool{
-	"golang.org/x/crypto": true,
-	"golang.org/x/sys":    true,
+	"github.com/dustin/go-humanize":    true,
+	"github.com/google/uuid":           true,
+	"github.com/mattn/go-isatty":       true,
+	"github.com/ncruces/go-strftime":   true,
+	"github.com/remyoudompheng/bigfft": true,
+	"golang.org/x/crypto":              true,
+	"golang.org/x/sys":                 true,
+	"modernc.org/libc":                 true,
+	"modernc.org/mathutil":             true,
+	"modernc.org/memory":               true,
+	"modernc.org/sqlite":               true,
 }
 
 var allowedDirectivePrefixes = []string{

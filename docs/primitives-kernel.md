@@ -20,7 +20,7 @@ This architecture separates **deterministic safety & transport mechanics** (enfo
 - **Agentic Onboarding + Guidance Store (`shoal guidance`):** Enables CLI-capable AI agents (e.g. Gemini CLI) to onboard unfamiliar servers, BMCs, storage topologies, and OS installers dynamically, recording proven Markdown `quirks/` and `runbooks/` in `~/.shoal/knowledge/` for future runs.
 
 ### Core Shoal Invariants Preserved
-- **Single CGO-free Go binary (`cmd/shoal`)** for Windows, Linux, and macOS (`golang.org/x/crypto` + `golang.org/x/sys` only).
+- **Single CGO-free Go binary (`cmd/shoal`)** for Windows, Linux, and macOS (`golang.org/x/crypto`, `golang.org/x/sys`, and Phase S2's pure-Go `modernc.org/sqlite` plus its exact transitive modules).
 - **100% BMC Management Network (Virtual Media + SOL):** Zero PXE, zero TFTP, zero DHCP, and zero guest-to-Shoal HTTP callbacks required.
 - **Zero-copy `VirtualISO` synthesis in RAM** (`internal/common/seediso` — 0 bytes of duplicated ISO disk storage).
 - **Zero external databases required:** Crash-safe local stores under `$SHOAL_DATA_DIR` (`~/.shoal/`).

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package sqlite
+
+var shoalMigrations = []migration{
+	{
+		version: 1,
+		stmts: []string{
+			`CREATE TABLE devices (
+				id TEXT PRIMARY KEY,
+				serial TEXT,
+				lifecycle_state TEXT NOT NULL,
+				maintenance_mode INTEGER NOT NULL DEFAULT 0,
+				cleanup_pending INTEGER NOT NULL DEFAULT 0,
+				updated_at TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX devices_serial ON devices(serial) WHERE serial IS NOT NULL AND serial != ''`,
+			`CREATE TABLE device_labels (
+				device_id TEXT NOT NULL,
+				key TEXT NOT NULL,
+				value TEXT NOT NULL,
+				PRIMARY KEY (device_id, key),
+				FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX device_labels_kv ON device_labels(key, value)`,
+			`CREATE TABLE jobs (
+				id TEXT PRIMARY KEY,
+				device_id TEXT NOT NULL,
+				state TEXT NOT NULL,
+				created_at TEXT NOT NULL,
+				idempotency_key TEXT,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX jobs_device_state ON jobs(device_id, state)`,
+			`CREATE INDEX jobs_created_at ON jobs(created_at DESC)`,
+			`CREATE UNIQUE INDEX jobs_idempotency_key ON jobs(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != ''`,
+			`CREATE TABLE events (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				job_id TEXT,
+				device_id TEXT,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX events_job_seq ON events(job_id, seq)`,
+			`CREATE INDEX events_device_seq ON events(device_id, seq)`,
+			`CREATE INDEX events_ts ON events(ts)`,
+			`CREATE TABLE audit_log (
+				id TEXT PRIMARY KEY,
+				ts TEXT NOT NULL,
+				device_id TEXT,
+				principal_id TEXT,
+				action TEXT,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX audit_log_ts ON audit_log(ts)`,
+			`CREATE INDEX audit_log_device_ts ON audit_log(device_id, ts)`,
+			`CREATE INDEX audit_log_principal_ts ON audit_log(principal_id, ts)`,
+			`CREATE INDEX audit_log_action_ts ON audit_log(action, ts)`,
+			`CREATE TABLE auth_keys (
+				key_id TEXT PRIMARY KEY,
+				disabled INTEGER NOT NULL DEFAULT 0,
+				expires_at TEXT,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE TABLE auth_roles (
+				id TEXT PRIMARY KEY,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE TABLE auth_oidc_mappings (
+				id TEXT PRIMARY KEY,
+				claim TEXT,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE TABLE attest_policies (
+				id TEXT PRIMARY KEY,
+				updated_at TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE TABLE attest_receipts (
+				receipt_id TEXT PRIMARY KEY,
+				device_id TEXT,
+				job_id TEXT,
+				issued_at TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX attest_receipts_device_issued ON attest_receipts(device_id, issued_at DESC)`,
+			`CREATE INDEX attest_receipts_job_issued ON attest_receipts(job_id, issued_at DESC)`,
+			`CREATE TABLE sanitization_certs (
+				cert_id TEXT PRIMARY KEY,
+				device_id TEXT,
+				job_id TEXT,
+				completed_at TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX sanitization_certs_device_completed ON sanitization_certs(device_id, completed_at DESC)`,
+			`CREATE INDEX sanitization_certs_job_completed ON sanitization_certs(job_id, completed_at DESC)`,
+		},
+	},
+}
+
+var telemetryMigrations = []migration{
+	{
+		version: 1,
+		stmts: []string{
+			`CREATE TABLE telemetry_power (
+				device_id TEXT PRIMARY KEY,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX telemetry_power_ts ON telemetry_power(ts)`,
+			`CREATE TABLE telemetry_sensors_latest (
+				device_id TEXT NOT NULL,
+				sensor TEXT NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				PRIMARY KEY (device_id, sensor)
+			)`,
+			`CREATE TABLE telemetry_sensors_history (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				device_id TEXT NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX telemetry_sensors_history_device_ts ON telemetry_sensors_history(device_id, ts DESC)`,
+			`CREATE INDEX telemetry_sensors_history_ts ON telemetry_sensors_history(ts)`,
+			`CREATE TABLE telemetry_firmware_latest (
+				device_id TEXT NOT NULL,
+				component_id TEXT NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				PRIMARY KEY (device_id, component_id)
+			)`,
+			`CREATE TABLE telemetry_sel (
+				device_id TEXT NOT NULL,
+				entry_key TEXT NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				UNIQUE (device_id, entry_key)
+			)`,
+			`CREATE INDEX telemetry_sel_device_ts ON telemetry_sel(device_id, ts DESC)`,
+		},
+	},
+}
