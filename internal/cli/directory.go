@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/audit"
 	"github.com/mattcburns/shoal/internal/common/auth"
@@ -57,10 +58,15 @@ func dataDir(cfg config.Config) string {
 }
 
 func openRuntimeStores(cfg config.Config, log *slog.Logger) (*runtimeStores, error) {
+	backupDir := strings.TrimSpace(cfg.BackupDir)
+	if backupDir == "" {
+		backupDir = filepath.Join(dataDir(cfg), "backups")
+	}
 	pair, err := sqlite.OpenLayout(context.Background(), sqlite.Layout{
 		DataDir:        dataDir(cfg),
 		StorageProfile: cfg.StorageProfile,
 		EphemeralDir:   cfg.EphemeralDir,
+		BackupDir:      backupDir,
 	})
 	if err != nil {
 		return nil, err

@@ -24,7 +24,7 @@ func TestDBBackupHTTP(t *testing.T) {
 	defer pair.Close()
 
 	srv := New(config.Config{}, nil).WithDBBackup(pair)
-	dest := filepath.Join(dir, "backup")
+	dest := filepath.Join(dir, "backups", "backup")
 	body, _ := json.Marshal(map[string]string{"dest_dir": dest})
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/admin/db/backup", bytes.NewReader(body))
@@ -48,6 +48,14 @@ func TestDBBackupHTTP(t *testing.T) {
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("missing dest_dir status %d", rr.Code)
+	}
+
+	escape, _ := json.Marshal(map[string]string{"dest_dir": filepath.Join(dir, "outside")})
+	rr = httptest.NewRecorder()
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/admin/db/backup", bytes.NewReader(escape))
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("escaped dest_dir status %d body=%s", rr.Code, rr.Body.String())
 	}
 
 	srv2 := New(config.Config{}, nil)

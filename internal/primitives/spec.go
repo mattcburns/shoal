@@ -766,13 +766,13 @@ func Catalog() []PrimitiveSpec {
 			CLI:          "shoal db backup -out <dir> [-json]",
 			HTTPMethod:   "POST",
 			HTTPPath:     "/v1/admin/db/backup",
-			Summary:      "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db while shoal serve is running.",
+			Summary:      "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db while shoal serve is running. dest_dir must resolve inside SHOAL_BACKUP_DIR.",
 			Capabilities: []string{"admin:drain"},
 			Flags: []FlagSpec{
-				{Name: "-out", Type: "string", Required: true, Description: "Destination directory for shoal.db and telemetry.db backup files"},
+				{Name: "-out", Type: "string", Required: true, Description: "Destination directory for shoal.db and telemetry.db backup files; must resolve inside SHOAL_BACKUP_DIR"},
 			},
 			Examples: []string{
-				`shoal db backup -out /var/backups/shoal`,
+				`shoal db backup -out "$SHOAL_DATA_DIR/backups/manual"`,
 			},
 		},
 		{

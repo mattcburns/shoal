@@ -24,7 +24,7 @@ func TestBackupAndCompact(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	dest := filepath.Join(dir, "backup")
+	dest := filepath.Join(dir, "backups", "backup")
 	got, err := pair.Backup(t.Context(), dest)
 	if err != nil {
 		t.Fatalf("Backup: %v", err)
@@ -69,10 +69,32 @@ func TestBackupRejectsExistingDestination(t *testing.T) {
 	}
 	defer db.Close()
 	dest := filepath.Join(dir, "copy.db")
-	if err := db.Backup(t.Context(), dest); err != nil {
+	if err := db.Backup(t.Context(), dest, dir); err != nil {
 		t.Fatalf("first backup: %v", err)
 	}
-	if err := db.Backup(t.Context(), dest); err == nil {
+	if err := db.Backup(t.Context(), dest, dir); err == nil {
 		t.Fatal("expected error backing up onto existing file")
+	}
+}
+
+func TestBackupRejectsPathEscape(t *testing.T) {
+	dir := t.TempDir()
+	pair, err := OpenLayout(t.Context(), Layout{DataDir: dir, StorageProfile: "standard"})
+	if err != nil {
+		t.Fatalf("OpenLayout: %v", err)
+	}
+	defer pair.Close()
+	if _, err := pair.Backup(t.Context(), filepath.Join(dir, "outside")); err == nil {
+		t.Fatal("expected escape outside backup dir to fail")
+	}
+	if _, err := pair.Backup(t.Context(), filepath.Join(pair.BackupDir, "..", "escape")); err == nil {
+		t.Fatal("expected parent traversal to fail")
+	}
+	got, err := pair.Backup(t.Context(), "manual")
+	if err != nil {
+		t.Fatalf("relative dest inside backup dir: %v", err)
+	}
+	if _, err := os.Stat(got.ShoalPath); err != nil {
+		t.Fatalf("relative backup missing: %v", err)
 	}
 }

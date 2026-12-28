@@ -28,6 +28,7 @@ type Config struct {
 	LogLevel                  string
 	LogFormat                 string
 	DataDir                   string
+	BackupDir                 string
 	RedfishAuthMode           string
 	RedfishTLSMode            string
 	RedfishCAFile             string
@@ -141,6 +142,7 @@ func Load() (Config, error) {
 		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:                  dataDir,
+		BackupDir:                sub("SHOAL_BACKUP_DIR", "backups"),
 		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
 		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),

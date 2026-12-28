@@ -54,7 +54,7 @@ Shoal defaults to **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC ma
 ### Key Design Choices
 - **Minimal dependencies**: `golang.org/x/crypto` (for SSH SOL and Argon2id API key hashing), `golang.org/x/sys`, and Phase S2A's pure-Go `modernc.org/sqlite` (`CGO_ENABLED=0`) plus its exact transitive modules. Redfish, WebSocket SOL, IPMI 2.0 RMCP+ SOL, `tcp_sol`, OCI Registry v2 puller, El Torito `VirtualISO` (`io.ReadSeeker`), console screenshot capture, HTTP API, MCP server, and ISO Range server remain pure Go. S2B stores operational state in `$SHOAL_DATA_DIR/shoal.db` and `telemetry.db`.
 - **Zero-copy single-ISO provisioning**: With `SHOAL_LIVE_IMAGE_DIR` configured, Shoal composes shared live-image or vendor ISO files + OS images + cached OCI `.tar` containers + RAM-interpolated configs into a single bootable UEFI+BIOS `VirtualISO` served at `/iso/mounts/<mount-id>.iso` — **0 bytes of duplicated disk storage** and works on every single-CD BMC (HPE iLO, Supermicro, Dell iDRAC, OpenBMC, `sushy-tools`).
-- **Zero external services required**: Durable local file stores (atomic JSON + segmented JSONL) default to `~/.shoal/` (or `SHOAL_DATA_DIR`), including the causal event ledger (`events/`), CAS blob cache (`blobs/`), Markdown guidance store (`knowledge/`), and telemetry (`telemetry/`).
+- **Zero external services required**: Operational state defaults to `~/.shoal/` (or `SHOAL_DATA_DIR`) in SQLite (`shoal.db` and `telemetry.db`). Remaining files stay on disk: CAS blob cache (`blobs/`), Markdown guidance store (`knowledge/`), scripts, vendors, bundles, trust bundles, `jobs/*.sol.raw`, and `secrets/`. Secrets never enter SQLite.
 
 ---
 
@@ -62,7 +62,7 @@ Shoal defaults to **100% Virtual Media + Serial-over-LAN (SOL)** over the BMC ma
 
 | Domain | CLI / Surface | What It Does |
 |---|---|---|
-| **Primitives Kernel** | `shoal guide \| primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| vendor \| guidance \| script \| bundle \| device \| secrets \| auth \| audit`<br>`/v1/guide`, `/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`, `/v1/devices*`, `/v1/auth/*`, `/v1/audit` | Single-command agent context loader (`shoal guide` / `GET /v1/guide`), self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), declarative vendor behavior profiles, segmented causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, device inventory CRUD with label filtering, encrypted secret rekeying, scoped API keys/OIDC RBAC, and append-only audit logging. |
+| **Primitives Kernel** | `shoal guide \| primitives \| job \| plan \| events \| redfish \| blob \| media \| guest \| console \| verify \| vendor \| guidance \| script \| bundle \| device \| secrets \| auth \| audit \| db`<br>`/v1/guide`, `/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`, `/v1/devices*`, `/v1/auth/*`, `/v1/audit`, `/v1/admin/db/backup` | Single-command agent context loader (`shoal guide` / `GET /v1/guide`), self-describing CLI & HTTP capability kernel: leased Redfish `map`/`request`/`wait-task`/`rotate-password`, CAS + RAM `-secret` blobs, zero-copy `VirtualISO` overlays (`media.first_byte_read` hooks), interactive `shoal-guestd` SOL JSON-RPC (`exec`, `stream-image`, `put-file`, `get-file`), OOB verification receipts (`bmc-hygiene`, `redfish`, `inband`, `boot-evidence`), declarative vendor behavior profiles, SQLite causal event log, Markdown `~/.shoal/knowledge/` guidance store, portable scripts, `.tar.gz` bundles, device inventory CRUD with label filtering, encrypted secret rekeying, scoped API keys/OIDC RBAC, append-only audit logging, and online `shoal db backup -out <dir>` (`POST /v1/admin/db/backup`). Backup destinations must resolve inside `SHOAL_BACKUP_DIR`. |
 | **Discover** | `shoal discover probe \| ingest`<br>`POST /v1/discover/ingest` | Live Redfish BMC probing and deterministic Redfish JSON & CSV ingestion (returns HTTP `422` with `missing_fields` when incomplete so calling agents can supply normalized fields). |
 | **Observe** | `shoal observe status \| poll \| screenshot \| power`<br>`GET /v1/devices/{id}/status\|events\|jobs\|sensors\|firmware`<br>`POST /v1/devices/{id}/poll\|power` | Background & on-demand Redfish polling (SEL, sensors, firmware, power), native `redfish_sol` (WS → Dell/HPE SSH → IPMI 2.0) + `tcp_sol` (QEMU/KVM lab), host power control, and raw Redfish screenshot capture for operator/agent inspection. |
 | **MCP Interface** | `shoal mcp`<br>`POST /mcp` | Pure-Go Streamable HTTP MCP endpoint exposing 23 curated tools (including `whoami`, `console_screenshot` returning native MCP `image` blocks, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, and `db_backup`) and 9 on-demand resources (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), plus a local stdio-to-HTTP bridge. |
@@ -119,7 +119,10 @@ go test ./...
 go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 go run ./cmd/shoal guide
 go run ./cmd/shoal primitives list
+go run ./cmd/shoal db backup -out "$SHOAL_DATA_DIR/backups/manual"
 ```
+
+`shoal db backup` asks the running `shoal serve` process to write `VACUUM INTO` copies of `shoal.db` and durable `telemetry.db`. `-out` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). The same operation is `POST /v1/admin/db/backup` and MCP `db_backup`.
 
 See **[docs/quickstart.md](docs/quickstart.md)** for the full Windows & Linux walkthrough.
 
@@ -132,6 +135,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | Variable | Default | Description |
 |---|---|---|
 | `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `shoal.db`, `telemetry.db`, `jobs/*.sol.raw`, `blobs`, `vendors`, `knowledge`, `scripts`, `bundles`, `secrets`, and `oci-cache`. Override individually with `SHOAL_JOBS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, `SHOAL_KNOWLEDGE_DIR`, or `SHOAL_SECRETS_DIR`. `SHOAL_DEVICE_STORE_DIR`, `SHOAL_EVENTS_DIR`, and `SHOAL_TELEMETRY_DIR` are unused after S2B. |
+| `SHOAL_BACKUP_DIR` | `$SHOAL_DATA_DIR/backups` | Root directory that `shoal db backup -out` destinations must resolve inside. |
 | `SHOAL_VENDORS_DIR` | `$SHOAL_DATA_DIR/vendors` | Directory for Layer 2 local `vendor_profile.v1.json` overrides (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`). |
 | `SHOAL_DEVICE_STORE_DIR` / `SHOAL_EVENTS_DIR` / `SHOAL_TELEMETRY_DIR` | `$SHOAL_DATA_DIR/devices` / `events` / `telemetry` | Unused after S2B; devices and events persist in `shoal.db`, telemetry in `telemetry.db`. |
 | `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Unused after S2B; scoped API keys, custom roles, and OIDC claim mappings persist in `shoal.db` (Argon2id hashes only; plaintext tokens are never stored). |
@@ -184,7 +188,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_TLS_CERT_FILE` / `SHOAL_TLS_KEY_FILE` / `SHOAL_TLS_CLIENT_CA_FILE` | *(empty)* | Native TLS 1.3 listener (and optional mTLS client CA) for `shoal serve`. |
 | `SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT` / `SHOAL_BMC_SSH_STRICT_HOST_KEY` | *(empty)* / `false` | Pin BMC SSH SOL host key (`SHA256:...`); strict mode fails closed when unpinned. |
 | `SHOAL_BMC_SSH_REQUIRE_PQ_KEX` | `false` | Restrict BMC SSH SOL key exchange exclusively to `mlkem768x25519-sha256`. |
-| `SHOAL_EVENT_RETENTION_DAYS` / `SHOAL_TELEMETRY_RETENTION_DAYS` | `30` / `14` | Daily retention pruning for closed `events/` segments and `telemetry/` JSONL files (`0` disables). |
+| `SHOAL_EVENT_RETENTION_DAYS` / `SHOAL_TELEMETRY_RETENTION_DAYS` | `30` / `14` | Daily indexed SQLite retention pruning for expired events and telemetry rows, followed by WAL checkpoint and incremental vacuum (`0` disables). |
 | `SHOAL_BMC_USERNAME` / `SHOAL_BMC_PASSWORD` | *(empty)* | Optional default BMC credentials when not stored per-device. |
 | `SHOAL_POLL_IDLE_INTERVAL` | `5m` | Background SEL/sensor/firmware/power poll interval. |
 | `SHOAL_POLL_WATCH_INTERVAL` | `30s` | Elevated poll interval while an active job lease is open on a device. |
@@ -230,11 +234,11 @@ internal/
   agent/                  # shoal-guestd SOL JSON-RPC server, SHOAL|1|... marker emitter, PodmanRunner
   api/                    # Stdlib net/http JSON API + /v1/agent/* primitives + /iso/* Range & VirtualISO server
   cli/                    # Flag-based CLI subcommands & self-describing Primitives Kernel clients
-  common/                 # audit, auth, blobstore, config, directory, eventlog (segmented JSONL + reactive wait),
+  common/                 # audit, auth, blobstore, config, directory, eventlog (SQLite + in-RAM ring + reactive wait),
                           # models, netvrf (Linux SO_BINDTODEVICE), observability (pure-Go W3C tracer + OTLP),
                           # ocipull, redact, redfish (+ profiles/, ipmi & raw client), secrets (encrypted_file/vault/
-                          # exec/cached), seediso (ISO9660 + VirtualISO overlays), telemetry, tlsutil (PQC-aware TLS),
-                          # validate
+                          # exec/cached), seediso (ISO9660 + VirtualISO overlays), sqlite (WAL shoal.db + telemetry.db),
+                          # telemetry, tlsutil (PQC-aware TLS), validate
   discover/               # Deterministic discovery pipeline, live Redfish probe, adapters, gate, merge
   observe/                # Status aggregator, screenshot capture, poll (SEL/sensors/fw), sol (full-duplex redfish_sol + tcp_sol)
   primitives/             # Safety & Lease Kernel, VirtualISO composer, SOL/HTTPS guest RPC, attest/, sanitize, guidance/

@@ -73,6 +73,9 @@ func TestLoadCustom(t *testing.T) {
 	if c.JobsDir != filepath.Join(dataDir, "jobs") || c.TelemetryDir != filepath.Join(dataDir, "telemetry") {
 		t.Fatalf("derived dirs: jobs=%q telemetry=%q", c.JobsDir, c.TelemetryDir)
 	}
+	if c.BackupDir != filepath.Join(dataDir, "backups") {
+		t.Fatalf("BackupDir=%q", c.BackupDir)
+	}
 	if c.PollIdleInterval != 2*time.Minute || c.PollWatchInterval != 10*time.Second {
 		t.Fatalf("poll intervals idle=%s watch=%s", c.PollIdleInterval, c.PollWatchInterval)
 	}

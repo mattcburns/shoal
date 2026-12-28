@@ -66,8 +66,8 @@
           test -f "${DATA_DIR}/shoal.db"
           test ! -e "${DATA_DIR}/devices/devices.json"
           test ! -e "${DATA_DIR}/auth/keys.json"
-          BACKUP_DIR="$(mktemp -d)"
-          trap 'rm -rf "$BACKUP_DIR"' EXIT
+          BACKUP_DIR="${DATA_DIR}/backups/smoke"
+          rm -rf "$BACKUP_DIR"
           shoal db backup -out "$BACKUP_DIR" | jq -e '.shoal_path != ""'
           test -f "${BACKUP_DIR}/shoal.db"
           BEFORE="$(shoal device list | jq -r '.devices | length')"

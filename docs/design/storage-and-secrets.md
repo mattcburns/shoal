@@ -74,7 +74,7 @@ To ensure long-running standalone `shoal serve` instances never grow `shoal.db` 
    - Followed by `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA incremental_vacuum`.
 2. **Telemetry Retention (`SHOAL_TELEMETRY_RETENTION_DAYS`, default `14`):**
    - Indexed deletes of expired SEL and sensor history rows, then the same checkpoint and vacuum.
-3. **Online backup:** `shoal db backup -out <dir>` (`POST /v1/admin/db/backup`) runs `VACUUM INTO` while `shoal serve` is running.
+3. **Online backup:** `shoal db backup -out <dir>` (`POST /v1/admin/db/backup`) runs `VACUUM INTO` while `shoal serve` is running. `<dir>` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`).
 
 ---
 

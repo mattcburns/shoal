@@ -18,7 +18,7 @@
 - **`GET /readyz`** → `200 {"status":"ok","store":"local"}` (returns `503 {"status":"draining","active_jobs":N}` while draining)
 - **`GET /metrics`** → Plain-text Prometheus-style metrics (`shoal_http_requests_total`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_draining`, `shoal_agent_jobs_active`, `shoal_blob_cache_bytes`, `go_goroutines`)
 - **`POST /v1/admin/drain`** → Enter graceful drain mode (reject new job leases with `503` + `Retry-After: 30` while allowing active jobs and `/iso/mounts/*` streams to finish)
-- **`POST /v1/admin/db/backup`** → Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` (`{"dest_dir":"<dir>"}`; CLI `shoal db backup -out <dir>`; MCP `db_backup`). Requires `admin:drain`.
+- **`POST /v1/admin/db/backup`** → Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` (`{"dest_dir":"<dir>"}`; CLI `shoal db backup -out <dir>`; MCP `db_backup`). `dest_dir` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Requires `admin:drain`.
 - **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`, protected by `SHOAL_API_TOKEN`)
 
 ---

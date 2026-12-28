@@ -112,7 +112,7 @@ $SHOAL_DATA_DIR/
 ```
 - **Crash-Safe Monotonic `seq`:** SQLite `events.seq` is `INTEGER PRIMARY KEY AUTOINCREMENT`; startup reloads the latest sequence from `shoal.db`.
 - **Zero-Disk Hot Path:** An 8,192-event in-RAM circular ring buffer plus active-job event pinning serves `shoal events since` and `shoal events wait` strictly from memory, waking blocked `wait` callers in `<1ms` via job-, device-, and globally scoped channel broadcast.
-- **Online backup:** `shoal db backup -out <dir>` (`POST /v1/admin/db/backup`, MCP `db_backup`) runs SQLite `VACUUM INTO` while `shoal serve` is running. Secrets stay in `secrets/` and are not copied into the database files.
+- **Online backup:** `shoal db backup -out <dir>` (`POST /v1/admin/db/backup`, MCP `db_backup`) runs SQLite `VACUUM INTO` while `shoal serve` is running. `<dir>` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Secrets stay in `secrets/` and are not copied into the database files.
 
 ### 2.5 Full-Duplex `shoal-guestd` Over SOL (`internal/agent/guestd.go`)
 - Runs completely air-gapped over `/dev/ttyS0` / `/dev/ttyS1` (`tcp_sol`, BMC SSH SOL, or Redfish WebSocket SOL).
@@ -261,7 +261,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal auth role list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/roles*` | Inspect built-in roles and CRUD custom RBAC roles. |
 | `shoal auth oidc-mapping list \| get <id> \| put -file <p> \| delete <id>` | `/v1/auth/oidc-mappings*` | Manage OIDC claim-to-role/scope mappings for pure-Go JWT verification. |
 | `shoal audit query [-principal] [-device] [-job] [-action] [-decision] [-since] [-until] [-limit]` | `GET /v1/audit` | Query the dedicated append-only security audit log in `shoal.db`. |
-| `shoal db backup -out <dir> [-json]` | `POST /v1/admin/db/backup` | Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db`. |
+| `shoal db backup -out <dir> [-json]` | `POST /v1/admin/db/backup` | Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db`. `<dir>` must resolve inside `SHOAL_BACKUP_DIR`. |
 
 > [!NOTE]
 > **Extension Seam for Future Non-BMC Transports & Network Verifiers**  

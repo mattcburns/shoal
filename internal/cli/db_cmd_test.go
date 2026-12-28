@@ -25,7 +25,7 @@ func TestCmdDBBackup(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	dest := filepath.Join(dir, "out")
+	dest := filepath.Join(dir, "backups", "out")
 	if rc := cmdDB([]string{"backup", "-api", ts.URL, "-out", dest}); rc != 0 {
 		t.Fatalf("db backup rc=%d", rc)
 	}
@@ -53,7 +53,7 @@ func TestCmdDBBackupJSON(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	dest := filepath.Join(dir, "json-out")
+	dest := filepath.Join(dir, "backups", "json-out")
 	if rc := cmdDB([]string{"backup", "-api", ts.URL, "-out", dest, "-json"}); rc != 0 {
 		t.Fatalf("db backup -json rc=%d", rc)
 	}

@@ -298,9 +298,9 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "db_backup",
-			Description: "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db into dest_dir.",
+			Description: "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db into dest_dir. dest_dir must resolve inside SHOAL_BACKUP_DIR.",
 			InputSchema: objSchema(map[string]any{
-				"dest_dir": strProp("Destination directory for the backup files"),
+				"dest_dir": strProp("Destination directory for the backup files; must resolve inside SHOAL_BACKUP_DIR"),
 			}, []string{"dest_dir"}),
 		},
 	}

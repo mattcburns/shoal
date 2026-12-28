@@ -185,7 +185,7 @@ func defaultGuideSafetyRules() []string {
 		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/agent/* or /mcp) and revoked on job end.",
 		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion after the last media or boot mutation (unless -hold-rescue is requested).",
 		"Switch pass-through invariant: under SHOAL_STORAGE_PROFILE=switch, local OS/ISO disk caching is disabled; large images and VirtualISO assets must stream over HTTP Range pass-through with zero flash writes.",
-		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, and sanitization persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir>.",
+		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, and sanitization persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir> into SHOAL_BACKUP_DIR.",
 		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, API request fields, and script params over hardcoded paths or assumptions.",
 	}
 }
@@ -207,6 +207,7 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_PASSTHROUGH_BUFFER_MB", Default: "4", Purpose: "Per-stream bounded RAM multi-slot block cache (1-64 MiB) for HTTP Range pass-through VirtualISOs"},
 		{Name: "SHOAL_MAX_CONCURRENT_POLLS", Default: "32", Purpose: "Max concurrent background BMC polls (defaults to 8 under switch profile); unreachable BMCs back off up to 15 minutes"},
 		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for shoal.db, telemetry.db, jobs/*.sol.raw, blobs, scripts, bundles, vendors, knowledge, and secrets"},
+		{Name: "SHOAL_BACKUP_DIR", Default: "$SHOAL_DATA_DIR/backups", Purpose: "Root directory that online VACUUM INTO backups must stay inside"},
 		{Name: "SHOAL_VENDORS_DIR", Default: "$SHOAL_DATA_DIR/vendors", Purpose: "Directory for Layer 2 local vendor_profile.v1.json overrides"},
 		{Name: "SHOAL_AUTH_DIR", Default: "$SHOAL_DATA_DIR/auth", Purpose: "Unused after S2B; scoped API keys, custom roles, and OIDC claim mappings persist in shoal.db"},
 		{Name: "SHOAL_AUTH_REQUIRED", Default: "false", Purpose: "Fail closed when no API token, API keys, or OIDC issuer are configured"},

@@ -29,7 +29,7 @@ func cmdDBBackup(args []string) int {
 	fs := flag.NewFlagSet("db backup", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	apiURL, tok := addCommonPrimFlags(fs)
-	dest := fs.String("out", "", "destination directory for VACUUM INTO backups (required)")
+	dest := fs.String("out", "", "destination directory for VACUUM INTO backups inside SHOAL_BACKUP_DIR (required)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
