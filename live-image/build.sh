@@ -425,24 +425,59 @@ for cand in /usr/lib/shim/mmx64.efi /usr/lib/shim/mmaa64.efi; do
   [[ -f "$cand" ]] && MM_BIN="$cand" && break
 done
 
-dd if=/dev/zero of="$WORK/efiboot.img" bs=1M count=16 status=none
+EFI_IMG_MB=16
+if [[ -n "${SHOAL_LIVE_SIGN_KEY:-}" && -n "${SHOAL_LIVE_SIGN_CERT:-}" && -f "${SHOAL_LIVE_SIGN_KEY}" && -f "${SHOAL_LIVE_SIGN_CERT}" ]] && command -v sbsign >/dev/null 2>&1; then
+  KERN_BYTES="$(stat -c%s "$KERNEL" 2>/dev/null || echo 16777216)"
+  INITRD_BYTES="$(stat -c%s "$WORK/initrd.gz" 2>/dev/null || echo 67108864)"
+  EFI_IMG_MB=$(( (KERN_BYTES + INITRD_BYTES) / 1048576 + 24 ))
+fi
+
+dd if=/dev/zero of="$WORK/efiboot.img" bs=1M count="$EFI_IMG_MB" status=none
 mkfs.vfat "$WORK/efiboot.img" >/dev/null
 mmd -i "$WORK/efiboot.img" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/.disk ::/boot ::/boot/grub
 mcopy -i "$WORK/efiboot.img" "$ISO_ROOT/.disk/info" ::/.disk/info
 mcopy -i "$WORK/efiboot.img" "$WORK/grub.cfg" ::/boot/grub/grub.cfg
 
 if [[ -n "${SHOAL_LIVE_SIGN_KEY:-}" && -n "${SHOAL_LIVE_SIGN_CERT:-}" && -f "${SHOAL_LIVE_SIGN_KEY}" && -f "${SHOAL_LIVE_SIGN_CERT}" ]] && command -v sbsign >/dev/null 2>&1; then
-  grub-mkstandalone \
-    --format="$GRUB_FMT" \
-    --output="$WORK/unsigned-boot.efi" \
-    --locales="" \
-    --fonts="" \
-    "boot/grub/grub.cfg=$WORK/grub.cfg"
-  sbsign --key "$SHOAL_LIVE_SIGN_KEY" --cert "$SHOAL_LIVE_SIGN_CERT" \
-    --output "$WORK/boot.efi" "$WORK/unsigned-boot.efi"
+  EFI_STUB=""
+  for cand in /usr/lib/systemd/boot/efi/linuxx64.efi.stub /usr/lib/systemd/boot/efi/linuxaa64.efi.stub; do
+    [[ -f "$cand" ]] && EFI_STUB="$cand" && break
+  done
+  if command -v ukify >/dev/null 2>&1; then
+    ukify build \
+      --linux="$KERNEL" \
+      --initrd="$WORK/initrd.gz" \
+      --cmdline="$CMDLINE" \
+      --os-release="$ISO_ROOT/.disk/info" \
+      --signtool=sbsign \
+      --secureboot-private-key="$SHOAL_LIVE_SIGN_KEY" \
+      --secureboot-certificate="$SHOAL_LIVE_SIGN_CERT" \
+      --output="$WORK/boot.efi"
+    echo "Signed customer-PK UKI built via ukify: $OUT_DIR/shoal-live.efi"
+  elif command -v objcopy >/dev/null 2>&1 && [[ -n "$EFI_STUB" ]]; then
+    printf '%s\n' "$CMDLINE" > "$WORK/uki.cmdline"
+    objcopy \
+      --add-section .osrel="$ISO_ROOT/.disk/info" --change-section-vma .osrel=0x20000 \
+      --add-section .cmdline="$WORK/uki.cmdline" --change-section-vma .cmdline=0x30000 \
+      --add-section .linux="$KERNEL" --change-section-vma .linux=0x2000000 \
+      --add-section .initrd="$WORK/initrd.gz" --change-section-vma .initrd=0x3000000 \
+      "$EFI_STUB" "$WORK/unsigned-uki.efi"
+    sbsign --key "$SHOAL_LIVE_SIGN_KEY" --cert "$SHOAL_LIVE_SIGN_CERT" \
+      --output "$WORK/boot.efi" "$WORK/unsigned-uki.efi"
+    echo "Signed customer-PK UKI built via objcopy+sbsign: $OUT_DIR/shoal-live.efi"
+  else
+    grub-mkstandalone \
+      --format="$GRUB_FMT" \
+      --output="$WORK/unsigned-boot.efi" \
+      --locales="" \
+      --fonts="" \
+      "boot/grub/grub.cfg=$WORK/grub.cfg"
+    sbsign --key "$SHOAL_LIVE_SIGN_KEY" --cert "$SHOAL_LIVE_SIGN_CERT" \
+      --output "$WORK/boot.efi" "$WORK/unsigned-boot.efi"
+    echo "Signed customer-PK GRUB EFI emitted (install ukify or systemd-boot stub for full UKI): $OUT_DIR/shoal-live.efi"
+  fi
   mcopy -i "$WORK/efiboot.img" "$WORK/boot.efi" "::/EFI/BOOT/${EFI_BOOT_NAME}"
   cp "$WORK/boot.efi" "$OUT_DIR/shoal-live.efi"
-  echo "Signed customer-PK UEFI image emitted: $OUT_DIR/shoal-live.efi"
 elif [[ -n "$SHIM_BIN" && -n "$GRUB_SIGNED" ]]; then
   mcopy -i "$WORK/efiboot.img" "$SHIM_BIN" "::/EFI/BOOT/${EFI_BOOT_NAME}"
   mcopy -i "$WORK/efiboot.img" "$GRUB_SIGNED" "::/EFI/BOOT/${GRUB_EFI_NAME}"

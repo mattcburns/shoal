@@ -522,7 +522,39 @@ func (d *GuestDaemon) dispatchForTransport(ctx context.Context, req GuestRPCRequ
 		raw, _ := json.Marshal(rep)
 		resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
 	case "cc_attest":
-		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "cc_attest evidence collection must be supplied via hardware TEE tool container or offline evidence bundle"}
+		var attReq cc.AttestRequest
+		if len(req.Payload) > 0 {
+			if err := json.Unmarshal(req.Payload, &attReq); err != nil {
+				resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "invalid cc_attest payload: " + err.Error()}
+				break
+			}
+		}
+		if strings.TrimSpace(attReq.ContainerTar) != "" {
+			cResp := d.execCmd(rctx, GuestRPCRequest{
+				ID:           req.ID,
+				ContainerTar: attReq.ContainerTar,
+				Env:          map[string]string{"SHOAL_CC_NONCE": attReq.NonceHex},
+			}, captureMax)
+			if !cResp.OK {
+				resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: cResp.ExitCode, Stderr: cResp.Stderr, Error: "cc_attest container failed: " + cResp.Error}
+				break
+			}
+			var ev cc.AttestEvidence
+			if err := json.Unmarshal([]byte(strings.TrimSpace(cResp.Stdout)), &ev); err != nil || !ev.HasAny() {
+				resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 1, Stdout: cResp.Stdout, Error: "cc_attest container did not emit valid evidence JSON"}
+				break
+			}
+			raw, _ := json.Marshal(ev)
+			resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
+			break
+		}
+		ev, err := cc.CollectEvidence(rctx, attReq)
+		if err != nil {
+			resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 1, Error: err.Error()}
+			break
+		}
+		raw, _ := json.Marshal(ev)
+		resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
 	default:
 		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "unknown method " + req.Method}
 	}

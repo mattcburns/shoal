@@ -1373,13 +1373,14 @@ func (s *Server) mcpSanitize(ctx context.Context, raw json.RawMessage) (any, err
 
 func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Action        string             `json:"action"`
-		JobID         string             `json:"job_id"`
-		Technology    string             `json:"technology"`
-		Attributes    map[string]any     `json:"attributes"`
-		Reboot        bool               `json:"reboot"`
-		TrustBundleID string             `json:"trust_bundle_id"`
-		Evidence      *cc.EvidenceBundle `json:"evidence"`
+		Action         string             `json:"action"`
+		JobID          string             `json:"job_id"`
+		Technology     string             `json:"technology"`
+		Attributes     map[string]any     `json:"attributes"`
+		Reboot         bool               `json:"reboot"`
+		WaitForConfirm bool               `json:"wait_for_confirm"`
+		TrustBundleID  string             `json:"trust_bundle_id"`
+		Evidence       *cc.EvidenceBundle `json:"evidence"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
@@ -1387,9 +1388,10 @@ func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, err
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "configure":
 		return s.primitives.CCConfigure(ctx, args.JobID, primitives.CCConfigureRequest{
-			Technology: args.Technology,
-			Attributes: args.Attributes,
-			Reboot:     args.Reboot,
+			Technology:     args.Technology,
+			Attributes:     args.Attributes,
+			Reboot:         args.Reboot,
+			WaitForConfirm: args.WaitForConfirm,
 		})
 	case "probe":
 		rep, seq, err := s.primitives.CCProbe(ctx, args.JobID, "")

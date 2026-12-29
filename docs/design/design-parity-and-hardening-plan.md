@@ -1,6 +1,6 @@
 # Implementation Plan: Design Parity, Security Hardening & Gap Closure (Phases H1–H5)
 
-**Status:** Phases H1–H3 Implemented; Phases H4–H5 Planned  
+**Status:** Phases H1–H4 Implemented; Phase H5 Planned  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [mcp-interface.md](./mcp-interface.md), [app-observability.md](./app-observability.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [firmware-and-config.md](./firmware-and-config.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [inband-http-transport.md](./inband-http-transport.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Single source of truth for closing all concrete security/RBAC gaps (Priority 1), code & seed script bugs (Priority 2), and stubbed or incomplete sub-features (Priority 3) identified during the full 15-design-doc codebase audit at `master` (`2f4658f`), while keeping explicitly deferred/optional items tracked in Section 4 until decided.
 
@@ -43,7 +43,7 @@ Phase H5: Resilience, Firmware, Switch & Kernel Polish (Priority 3C)
 | **H1** | P1 (Security & RBAC) | Implemented | 2 PRs (`H1A`, `H1B`) | Kernel `AuthorizeJob`, `viewer`/`auditor` split, MCP & REST scope checks, trace URL redaction, audit context |
 | **H2** | P2 (Bugs) | Implemented | 1–2 PRs | `RedfishWaitTask` `JobState`, `flash_lock` typo, 2nd-SIGTERM exit, `401` cache invalidation, Layer 0 seeds |
 | **H3** | P3A (Observability) | Implemented | 1–2 PRs | Full Prometheus metrics + labels, `slog` trace enrichment, `traceparent`, missing spans, E2E trace artifacts |
-| **H4** | P3B (CC & Sanitize) | Planned | 2 PRs | In-band `cc.attest`, `cc.probe`/`VerifyTDX` depth, `cc.configure` verify, `sanitize` TaskService/platform purge, UKI |
+| **H4** | P3B (CC & Sanitize) | Implemented | 2 PRs | In-band `cc.attest`, `cc.probe`/`VerifyTDX` depth, `cc.configure` verify, `sanitize` TaskService/platform purge, UKI |
 | **H5** | P3C (Polish) | Planned | 2–3 PRs | `FlashTaskURI` re-attach, cold `PowerCycle`, script validator/pinning, switch `/v1/boot/*`, SOL reconnect, quirks, doc sync |
 
 ---
@@ -136,15 +136,15 @@ Before merging any PR in Phases H1–H5:
 
 ### Phase H4 — Confidential Computing, Sanitization & Secure Boot Depth (Priority 3B)
 
-- [ ] Implement in-band `cc_attest` evidence collection in `internal/agent/guestd.go:524-525` (`/dev/sev-guest`, `/dev/tdx_guest`, PCIe DOE/CMA-SPDM, and optional cached air-gapped `nvtrust` OCI container invocation), and update `Kernel.CCAttest` (`internal/primitives/security.go:689-691`) & `VerifyConfidentialCompute` (`security.go:753-813`) to collect in-band when caller-supplied evidence is omitted.
-- [ ] Expand `internal/agent/cc/probe_linux.go` to collect `/dev/sev` ioctl platform status (API version, TCB, ASID, RMP), TDX module version / TME-MK / SEAMRR, and NVIDIA PPCIE / GPU IDE link state.
-- [ ] Expand `VerifyTDX` (`internal/primitives/cc/verifier.go:137-194`) to verify Intel PCK CRLs and QE Identity JSON from the active HW Trust Bundle.
-- [ ] Update `cc.configure` (`internal/primitives/security.go:629-636`) to optionally wait for reboot and re-read active `/Bios` attributes to confirm settings took effect.
-- [ ] Complete `redfish.sanitize` (`internal/primitives/security.go:529-560`): poll `202 Accepted` `TaskURI` to completion before recording media verification, and execute Redfish `ClearTPM` / UEFI Secure Boot reset when `include_platform=true`.
-- [ ] Complete `guest.sanitize` UEFI NVRAM reset coordination (`internal/agent/sanitize_linux.go:349-364`) and add an optional `redfish.sanitize` fallback/supplementary step in `internal/primitives/script/seeds/deprovision-sanitize-nist800-88/script.json`.
-- [ ] Upgrade optional customer-PK build path in `live-image/build.sh:421-432` to assemble a true signed Unified Kernel Image (UKI) via `ukify`/`objcopy` + `sbsign` when `SHOAL_LIVE_SIGN_KEY` and `SHOAL_LIVE_SIGN_CERT` are set.
-- [ ] **Tests & Lab:** Fixture tests for SEV-SNP/TDX/TDISP/PCK CRL/QE Identity, `redfish.sanitize` `202` task polling & platform purge contract tests, `cc.configure` reboot-confirm tests, and live `smoke-test.yml` Layer 8 + `os-provision-test.yml` Secure Boot / measured-boot verification.
-- [ ] **Exit Gate:** Full verification suite passes with `-race`, `CGO_ENABLED=0` cross-builds pass, and live lab Layer 8 + `ubuntu_secboot_*` pass.
+- [x] Implement in-band `cc_attest` evidence collection in `internal/agent/guestd.go:524-525` (`/dev/sev-guest`, `/dev/tdx_guest`, PCIe DOE/CMA-SPDM, and optional cached air-gapped `nvtrust` OCI container invocation), and update `Kernel.CCAttest` (`internal/primitives/security.go:689-691`) & `VerifyConfidentialCompute` (`security.go:753-813`) to collect in-band when caller-supplied evidence is omitted.
+- [x] Expand `internal/agent/cc/probe_linux.go` to collect `/dev/sev` ioctl platform status (API version, TCB, ASID, RMP), TDX module version / TME-MK / SEAMRR, and NVIDIA PPCIE / GPU IDE link state.
+- [x] Expand `VerifyTDX` (`internal/primitives/cc/verifier.go:137-194`) to verify Intel PCK CRLs and QE Identity JSON from the active HW Trust Bundle.
+- [x] Update `cc.configure` (`internal/primitives/security.go:629-636`) to optionally wait for reboot and re-read active `/Bios` attributes to confirm settings took effect.
+- [x] Complete `redfish.sanitize` (`internal/primitives/security.go:529-560`): poll `202 Accepted` `TaskURI` to completion before recording media verification, and execute Redfish `ClearTPM` / UEFI Secure Boot reset when `include_platform=true`.
+- [x] Complete `guest.sanitize` UEFI NVRAM reset coordination (`internal/agent/sanitize_linux.go:349-364`) and add an optional `redfish.sanitize` fallback/supplementary step in `internal/primitives/script/seeds/deprovision-sanitize-nist800-88/script.json`.
+- [x] Upgrade optional customer-PK build path in `live-image/build.sh:421-432` to assemble a true signed Unified Kernel Image (UKI) via `ukify`/`objcopy` + `sbsign` when `SHOAL_LIVE_SIGN_KEY` and `SHOAL_LIVE_SIGN_CERT` are set.
+- [x] **Tests & Lab:** Fixture tests for SEV-SNP/TDX/TDISP/PCK CRL/QE Identity, `redfish.sanitize` `202` task polling & platform purge contract tests, `cc.configure` reboot-confirm tests, and live `smoke-test.yml` Layer 8 + `os-provision-test.yml` Secure Boot / measured-boot verification.
+- [x] **Exit Gate:** Full verification suite passes with `-race`, `CGO_ENABLED=0` cross-builds pass, and live lab Layer 8 + `ubuntu_secboot_*` pass.
 
 ---
 

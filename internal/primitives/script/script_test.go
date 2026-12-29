@@ -192,7 +192,7 @@ func TestBuiltinOSProvisionSeedsValidateAndInterpolateNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	for _, id := range []string{"inspect-hardware", "deprovision-wipe", "deploy-ubuntu-cloud", "deploy-flatcar", "deploy-esx", "deploy-windows-cloudbase"} {
+	for _, id := range []string{"inspect-hardware", "deprovision-wipe", "deprovision-sanitize-nist800-88", "deploy-ubuntu-cloud", "deploy-flatcar", "deploy-esx", "deploy-windows-cloudbase"} {
 		pkg, err := st.Get(id)
 		if err != nil {
 			t.Fatalf("Get(%q): %v", id, err)
@@ -252,6 +252,19 @@ func TestBuiltinOSProvisionSeedsValidateAndInterpolateNetwork(t *testing.T) {
 	}
 	if !hasPowerOffWhen {
 		t.Fatal("deprovision-wipe power-off step missing when guard for param.power_off")
+	}
+	sanPkg, _ := st.Get("deprovision-sanitize-nist800-88")
+	if _, ok := sanPkg.Script.Params["redfish_fallback"]; !ok {
+		t.Fatal("deprovision-sanitize-nist800-88 missing redfish_fallback param")
+	}
+	hasRedfishFallback := false
+	for _, step := range sanPkg.Script.Steps {
+		if step.ID == "sanitize-oob-redfish" && step.Primitive == "redfish.sanitize" {
+			hasRedfishFallback = strings.Contains(step.When, "param.redfish_fallback")
+		}
+	}
+	if !hasRedfishFallback {
+		t.Fatal("deprovision-sanitize-nist800-88 missing guarded sanitize-oob-redfish step")
 	}
 
 	for _, id := range []string{"deploy-ubuntu-cloud", "deploy-flatcar", "deploy-windows-cloudbase"} {

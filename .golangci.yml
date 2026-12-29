@@ -115,6 +115,10 @@ linters:
         linters:
           - gosec
         text: "G204"
+      - path: internal/agent/cc/(probe|attest)_linux\.go
+        linters:
+          - gosec
+        text: "G103"
       - path: internal/primitives/attest/external\.go
         linters:
           - gosec

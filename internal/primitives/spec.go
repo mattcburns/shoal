@@ -1250,7 +1250,7 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:         "cc.configure",
 			Group:        "cc",
-			CLI:          "shoal cc configure -job <id> -technology amd-sev-snp|intel-tdx|pcie-tdisp|nvidia-cc [-reboot] [-json]",
+			CLI:          "shoal cc configure -job <id> -technology amd-sev-snp|intel-tdx|pcie-tdisp|nvidia-cc [-reboot] [-wait-for-confirm] [-json]",
 			HTTPMethod:   "POST",
 			HTTPPath:     "/v1/agent/jobs/{id}/cc/configure",
 			Summary:      "Apply Vendor Profile BIOS attributes for SEV-SNP, TDX, PCIe TDISP, or NVIDIA CC.",
