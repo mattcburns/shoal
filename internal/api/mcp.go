@@ -262,6 +262,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					Description: "TPM 2.0 or Confidential Computing Attestation Receipt JSON",
 					MimeType:    "application/json",
 				},
+				{
+					URITemplate: "shoal://devices/{id}/inventory/{kind}",
+					Name:        "Cached Device Inventory",
+					Description: "Latest polled read-only Redfish inventory snapshot (firmware|bios|storage|network|bmc)",
+					MimeType:    "application/json",
+				},
 			},
 		}, nil)
 
@@ -545,6 +551,43 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			}
 		}
 		raw, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
+
+	case strings.HasPrefix(uri, "shoal://devices/") && strings.Contains(uri, "/inventory/"):
+		if err := requireMCPPermission(ctx, auth.PermObserveRead); err != nil {
+			return mcpResourceContent{}, err
+		}
+		rest := strings.TrimPrefix(uri, "shoal://devices/")
+		id, kind, ok := strings.Cut(rest, "/inventory/")
+		if !ok || id == "" || kind == "" {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		if s.observe == nil {
+			return mcpResourceContent{}, fmt.Errorf("observe not configured")
+		}
+		if s.primitives != nil {
+			if err := s.primitives.AuthorizeDevice(ctx, id); err != nil {
+				return mcpResourceContent{}, err
+			}
+		}
+		var payload any
+		if kind == "firmware" {
+			comps, err := s.observe.ListFirmware(ctx, id, maxListLimit)
+			if err != nil {
+				return mcpResourceContent{}, err
+			}
+			payload = map[string]any{"device_id": id, "kind": kind, "firmware": comps}
+		} else {
+			snap, err := s.observe.GetInventory(ctx, id, kind)
+			if err != nil {
+				return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+			}
+			payload = map[string]any{"device_id": id, "kind": kind, "ts": snap.TS, kind: snap.Data}
+		}
+		raw, err := json.MarshalIndent(payload, "", "  ")
 		if err != nil {
 			return mcpResourceContent{}, err
 		}

@@ -4,8 +4,8 @@
   "id": "deploy-windows-cloudbase",
   "version": "1.0.0",
   "title": "Provision Windows Server via Zero-Copy Image Stream + Cloudbase-Init",
-  "description": "Streams a sysprepped Windows Server raw.gz image to local disk from zero-copy VirtualMedia, seeds unattend/Cloudbase-Init metadata on a FAT32 config drive, verifies disk state, ejects media, and reboots.",
-  "tags": ["os:windows", "transport:oob_bmc"],
+  "description": "Streams a sysprepped Cloudbase/OpenStack Windows Server image (.raw, .gz, .bz2, .zst, .xz, .qcow2, .vhdx, .vhd, .vmdk) to local disk via SOL, dual, or HTTPS, seeds Cloudbase-Init config-2 metadata on GPT or MBR disks, verifies disk state, ejects media, and reboots.",
+  "tags": ["os:windows", "transport:oob_bmc", "transport:inband_https"],
   "capabilities": {
     "allow_disruptive": true,
     "allow_destructive": true
@@ -19,7 +19,7 @@
     "image_src": {
       "type": "string",
       "required": true,
-      "description": "Local ISO dir filename or HTTP(S) URL of sysprepped Windows .raw.gz image."
+      "description": "Local ISO dir filename or HTTP(S) URL of sysprepped Cloudbase Windows image (.raw/.gz/.bz2/.zst/.xz/.qcow2/.vhdx/.vhd/.vmdk)."
     },
     "admin_password": {
       "type": "string",
@@ -30,6 +30,53 @@
       "type": "string",
       "default": "00000000-0000-4000-8000-000000000001",
       "description": "OpenStack config-drive instance UUID for meta_data.json."
+    },
+    "ssh_pubkey": {
+      "type": "string",
+      "default": "",
+      "description": "Optional SSH authorized public key written to meta_data.json public_keys.shoal."
+    },
+    "network_data_json": {
+      "type": "string",
+      "default": "{\"links\":[],\"networks\":[],\"services\":[]}",
+      "description": "OpenStack Cloudbase-Init network_data.json payload."
+    },
+    "user_data_ps1": {
+      "type": "string",
+      "default": "",
+      "description": "Optional PowerShell snippet appended to #ps1_sysnative user_data."
+    },
+    "transport": {
+      "type": "string",
+      "default": "sol",
+      "pattern": "^(sol|dual|https)$",
+      "description": "Guest RPC/streaming transport (sol, dual, or https)."
+    },
+    "net_mode": {
+      "type": "string",
+      "default": "",
+      "pattern": "^(|dhcp|static)$",
+      "description": "Optional guest transit network mode for dual/https transport."
+    },
+    "net_interface": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest transit interface name for dual/https transport."
+    },
+    "net_addr": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest static CIDR address for dual/https transport."
+    },
+    "net_gw": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest static gateway for dual/https transport."
+    },
+    "boot_timeout": {
+      "type": "string",
+      "default": "3m",
+      "description": "Timeout waiting for shoal-guestd to become ready."
     },
     "secure_boot": {
       "type": "boolean",
@@ -63,20 +110,42 @@
     },
     {
       "id": "fetch-os",
-      "title": "Resolve Windows Server raw.gz image",
+      "title": "Resolve Windows Server Cloudbase image",
       "primitive": "blob.fetch",
       "with": { "source": "{{param.image_src}}" },
       "register": { "os_blob": "$.blob.blob_id" }
     },
     {
-      "id": "boot-live",
-      "title": "Boot target into shoal-guestd with Windows image overlay",
+      "id": "boot-live-sol",
+      "title": "Boot target into shoal-guestd with zero-copy Windows image overlay (SOL)",
+      "when": "{{param.transport}} == sol",
       "primitive": "guest.boot-live",
       "with": {
+        "transport": "sol",
         "overlays": [
-          { "iso_path": "images/windows.raw.gz", "blob_id": "{{var.os_blob}}" }
+          { "iso_path": "images/windows.img", "blob_id": "{{var.os_blob}}" },
+          { "iso_path": "shoal/seed_config2.sh", "file": "files/seed-config2.sh" }
         ],
-        "timeout": "3m"
+        "timeout": "{{param.boot_timeout}}"
+      }
+    },
+    {
+      "id": "boot-live-inband",
+      "title": "Boot target into shoal-guestd for in-band HTTPS streaming",
+      "when": "{{param.transport}} != sol",
+      "primitive": "guest.boot-live",
+      "with": {
+        "transport": "{{param.transport}}",
+        "network": {
+          "mode": "{{param.net_mode}}",
+          "interface": "{{param.net_interface}}",
+          "address": "{{param.net_addr}}",
+          "gateway": "{{param.net_gw}}"
+        },
+        "overlays": [
+          { "iso_path": "shoal/seed_config2.sh", "file": "files/seed-config2.sh" }
+        ],
+        "timeout": "{{param.boot_timeout}}"
       }
     },
     {
@@ -102,34 +171,47 @@
       "register": { "target_disk": "$.response.stdout_trimmed" }
     },
     {
-      "id": "stream-os",
-      "title": "Stream Windows Server image to target disk",
+      "id": "stream-os-sol",
+      "title": "Stream Windows Server image from VirtualISO to target disk",
+      "when": "{{param.transport}} == sol",
       "primitive": "guest.stream-image",
-      "with": { "source": "/cdrom/images/windows.raw.gz", "target": "{{var.target_disk}}" }
+      "with": { "source": "/cdrom/images/windows.img", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "stream-os-inband",
+      "title": "Stream Windows Server image over HTTPS blob stream to target disk",
+      "when": "{{param.transport}} != sol",
+      "primitive": "guest.stream-image",
+      "with": { "source": "blob:{{var.os_blob}}", "target": "{{var.target_disk}}" }
     },
     {
       "id": "seed-config",
-      "title": "Create 32 MiB CONFIG2 partition and mount",
+      "title": "Create 32 MiB config-2 FAT32 partition (GPT or MBR) and mount",
       "primitive": "guest.exec",
       "with": {
         "command": "sh",
-        "args": [
-          "-ceu",
-          "sgdisk -e '{{var.target_disk}}'; N=$(sgdisk -p '{{var.target_disk}}' | awk '/^ *[0-9]+ /{n=$1} END{print n+1}'); sgdisk -n \"${N}:-32M:0\" -t \"${N}:0700\" -c \"${N}:config-2\" '{{var.target_disk}}'; partprobe '{{var.target_disk}}' || true; sleep 1; P='{{var.target_disk}}'${N}; case '{{var.target_disk}}' in *nvme*|*mmcblk*) P='{{var.target_disk}}'p${N};; esac; mkfs.vfat -F 32 -n config-2 \"$P\"; mkdir -p /mnt/cfg; mount \"$P\" /mnt/cfg; mkdir -p /mnt/cfg/openstack/latest"
-        ]
+        "args": ["/cdrom/shoal/seed_config2.sh", "{{var.target_disk}}"]
       }
     },
     {
       "id": "write-meta-data",
       "title": "Write Cloudbase-Init meta_data.json onto config drive",
+      "when": "{{param.ssh_pubkey}} == ''",
       "primitive": "guest.put-file",
       "with": { "path": "/mnt/cfg/openstack/latest/meta_data.json", "file": "files/meta_data.json.tmpl" }
+    },
+    {
+      "id": "write-meta-data-ssh",
+      "title": "Write Cloudbase-Init meta_data.json with SSH public key onto config drive",
+      "when": "{{param.ssh_pubkey}} != ''",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cfg/openstack/latest/meta_data.json", "file": "files/meta_data_ssh.json.tmpl" }
     },
     {
       "id": "write-network-data",
       "title": "Write Cloudbase-Init network_data.json onto config drive",
       "primitive": "guest.put-file",
-      "with": { "path": "/mnt/cfg/openstack/latest/network_data.json", "file": "files/network_data.json.tmpl" }
+      "with": { "path": "/mnt/cfg/openstack/latest/network_data.json", "content": "{{param.network_data_json}}" }
     },
     {
       "id": "write-user-data",
@@ -139,12 +221,11 @@
     },
     {
       "id": "verify-disk",
-      "title": "Verify GPT, config-2 partition, and Cloudbase-Init metadata before reboot",
+      "title": "Verify partition table and Cloudbase-Init metadata before reboot",
       "primitive": "verify.inband",
       "with": {
         "checks": [
           { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
-          { "kind": "partlabel_exists", "path": "config-2" },
           { "kind": "json_valid", "path": "/mnt/cfg/openstack/latest/meta_data.json" },
           { "kind": "json_valid", "path": "/mnt/cfg/openstack/latest/network_data.json" },
           { "kind": "file_exists", "path": "/mnt/cfg/openstack/latest/user_data" }

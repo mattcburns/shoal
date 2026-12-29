@@ -70,22 +70,23 @@ func buildAllowedPrimitives() map[string]bool {
 var allowedPrimitives = buildAllowedPrimitives()
 
 var requiredWithFields = map[string][]string{
-	"redfish.request":    {"path"},
-	"redfish.wait-task":  {"task_uri"},
-	"blob.fetch":         {"source"},
-	"blob.put":           {"filename"},
-	"blob.pull-oci":      {"image_ref"},
-	"blob.expose":        {"blob_id"},
-	"media.insert":       {"url"},
-	"console.expect":     {"patterns"},
-	"console.send":       {"text"},
-	"guest.exec":         {"command"},
-	"guest.stream-image": {"source", "target"},
-	"guest.put-file":     {"path"},
-	"guest.get-file":     {"path"},
-	"verify.redfish":     {"path", "expect"},
-	"verify.inband":      {"checks"},
-	"cc.configure":       {"technology"},
+	"redfish.request":       {"path"},
+	"redfish.wait-task":     {"task_uri"},
+	"redfish.push-firmware": {"blob_id"},
+	"blob.fetch":            {"source"},
+	"blob.put":              {"filename"},
+	"blob.pull-oci":         {"image_ref"},
+	"blob.expose":           {"blob_id"},
+	"media.insert":          {"url"},
+	"console.expect":        {"patterns"},
+	"console.send":          {"text"},
+	"guest.exec":            {"command"},
+	"guest.stream-image":    {"source", "target"},
+	"guest.put-file":        {"path"},
+	"guest.get-file":        {"path"},
+	"verify.redfish":        {"path", "expect"},
+	"verify.inband":         {"checks"},
+	"cc.configure":          {"technology"},
 }
 
 var credentialMutationPrimitives = map[string]bool{
@@ -93,17 +94,18 @@ var credentialMutationPrimitives = map[string]bool{
 }
 
 var disruptivePrimitives = map[string]bool{
-	"redfish.power":       true,
-	"redfish.secure-boot": true,
-	"redfish.sanitize":    true,
-	"media.insert":        true,
-	"console.send":        true,
-	"guest.boot-live":     true,
-	"guest.exec":          true,
-	"guest.stream-image":  true,
-	"guest.put-file":      true,
-	"guest.sanitize":      true,
-	"cc.configure":        true,
+	"redfish.power":         true,
+	"redfish.push-firmware": true,
+	"redfish.secure-boot":   true,
+	"redfish.sanitize":      true,
+	"media.insert":          true,
+	"console.send":          true,
+	"guest.boot-live":       true,
+	"guest.exec":            true,
+	"guest.stream-image":    true,
+	"guest.put-file":        true,
+	"guest.sanitize":        true,
+	"cc.configure":          true,
 }
 
 var destructivePrimitives = map[string]bool{

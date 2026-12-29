@@ -1,6 +1,6 @@
 # Design: Imperative Firmware Updates, BIOS/RAID Configuration & BMC Hygiene
 
-**Status:** Implemented (`redfish.*` including `redfish.rotate-password`, `blob.expose`, `blob.pull-oci` `org.shoal.action.*` labels, `guest.exec -firmware-flash`, `flash_lock`); Optional Helper Primitive `redfish.push-firmware` Noted Below  
+**Status:** Implemented (`redfish.*` including `redfish.rotate-password` and `redfish.push-firmware`, cached `/v1/devices/{id}/{firmware,bios,storage,network,bmc}`, `blob.expose`, `blob.pull-oci` `org.shoal.action.*` labels, `guest.exec -firmware-flash`, `flash_lock`)  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
 **Scope:** Defining how out-of-band (Redfish) and in-band (`shoal-guestd` + air-gapped OCI containers + zero-copy `/cdrom/payloads/*`) firmware updates, BIOS tuning, RAID configuration, and BMC credential/service hygiene work cleanly on top of the **Primitives Kernel**, **Guidance Store (`quirks/`)**, and **Script Store (`scripts/`)**.
 
@@ -26,8 +26,8 @@
    - `shoal blob fetch -job $JOB -source <firmware_file_or_url>` → `shoal blob expose -job $JOB -blob $BLOB -name fw.fwpkg` returns an unguessable HTTP `Range`-capable URL (`/iso/blobs/<token>/fw.fwpkg`).
    - `shoal redfish request -job $JOB -method POST -path /redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate -body '{"ImageURI":"..."}'` triggers the flash (automatically engaging the Kernel's **`flash_lock`**!).
    - `shoal redfish wait-task -job $JOB -task-uri <task> [-bmc-reboot-expected] -timeout 15m` polls the Redfish `Task` (or Dell `JID_*` job) to completion, tolerating 2–5 minute BMC self-reboots when flashing iLO/iDRAC firmware.
-2. **Push Mode (`HttpPushUri` / `MultipartHttpPushUri` — Planned Helper Primitive `redfish.push-firmware`):**
-   - For BMCs where `SimpleUpdate` HTTP pull is disabled or unsupported, `shoal redfish push-firmware -job $JOB -blob $BLOB [-targets ...]` streams the cached blob directly from `shoal serve` disk (`os.Open` multipart stream, constant ~1 MiB RAM) to the BMC's `MultipartHttpPushUri` / `HttpPushUri`, engages `flash_lock`, and returns the resulting `Task` URI.
+2. **Push Mode (`HttpPushUri` / `MultipartHttpPushUri` — Implemented: `redfish.push-firmware`):**
+   - For BMCs where `SimpleUpdate` HTTP pull is disabled or unsupported, `shoal redfish push-firmware -job $JOB -blob $BLOB [-target ...] [-apply-time ...] [-raw]` streams the cached blob directly from `shoal serve` disk/RAM (constant ~1 MiB RAM via `io.Pipe` + `multipart.Writer`) to the BMC's `MultipartHttpPushUri` / `HttpPushUri`, engages `flash_lock`, persists `FlashTaskURI`, and returns the resulting `Task` URI.
 3. **Non-Disruptive BMC-Only Updates on `active` Hosts:**
    - BMC-only updates (`Managers/*` / BMC firmware with immediate apply) do **not** reboot the host OS and only require `-allow-disruptive` when host reset/BIOS apply is needed.
 
@@ -42,8 +42,8 @@
 - **Atomic BMC Account Password Rotation (Implemented: `redfish.rotate-password`):**
   - Because agents and scripts **never** see plaintext BMC passwords (`secrets.Backend` zero-trust rule), rotating a BMC password requires `-allow-credential-mutation` and runs through a dedicated brokered Kernel call (`shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`) that updates `AccountService/Accounts/{id}` on the BMC **and** atomically persists the new credential into `secrets.Backend` so `shoal serve` never loses access.
 
-### 2.4 Optional Read-Only Redfish Inventory Cache (`/v1/devices/{id}/*`)
-Alongside live `shoal redfish request` queries during a job, `observe/poll` can cache read-only snapshots (`/v1/devices/{id}/{firmware,bios,storage,network,bmc}`) so external dashboards and CLI callers can browse fleet firmware/BIOS versions without opening a device lease.
+### 2.4 Cached Read-Only Redfish Inventory (`/v1/devices/{id}/*` — Implemented)
+Alongside live `shoal redfish request` queries during a job, `observe/poll` caches read-only snapshots (`/v1/devices/{id}/{firmware,bios,storage,network,bmc}` in `telemetry_inventory_latest` and exposed via `shoal device <firmware|bios|storage|network|bmc>` + MCP resource `shoal://devices/{id}/inventory/{kind}`) so external dashboards, agents, and CLI callers can browse fleet inventory without opening a device lease.
 
 ---
 

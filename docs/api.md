@@ -61,6 +61,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`POST /v1/agent/jobs/{id}/redfish/request`** — Brokered `GET`/`POST`/`PATCH`/`DELETE` pinned to the leased BMC (auto `If-Match` `ETag` retry, secret redaction, `allow_disruptive` & `flash_lock` enforcement).
 - **`POST /v1/agent/jobs/{id}/redfish/wait-task`** — Poll a Redfish `Task` URI to terminal state (with optional `bmc_reboot_expected: true` tolerance).
 - **`POST /v1/agent/jobs/{id}/redfish/rotate-password`** — Rotate a BMC `AccountService` account password (`generate` or `from_secret_blob`) and atomically persist the updated credential to the configured secrets backend (requires `allow_credential_mutation`).
+- **`POST /v1/agent/jobs/{id}/redfish/push-firmware`** — Stream a cached firmware blob (`blob_id`) directly from daemon disk/RAM to the BMC's `UpdateService` `MultipartHttpPushUri` (or raw `HttpPushUri` with `force_raw=true`), engaging `flash_lock` and returning `task_uri`. Requires `allow_disruptive` unless all `targets` are under `/redfish/v1/Managers/`.
 - **`GET /v1/agent/blobs`**, **`POST /v1/agent/blobs/put`** (`secret: true` for RAM-only secrets + `{{secret:name}}` interpolation), **`POST /v1/agent/blobs/fetch`** (`passthrough: true` registers an HTTP Range `io.ReaderAt` with zero disk writes; mandatory for HTTP(S) sources under `SHOAL_STORAGE_PROFILE=switch`), **`POST /v1/agent/blobs/pull-oci`** (surfaces `org.shoal.action.*` OCI labels in `labels`), **`GET /v1/agent/blobs/{id}/inspect-iso[?read_path=...]`**, **`DELETE /v1/agent/blobs/{id}`** (evict unpinned CAS or pass-through blob), **`POST /v1/agent/blobs/expose`**.
 - **`POST /v1/agent/jobs/{id}/media/compose-iso`** (`base: "shoal-live" | "empty" | "<blob_id>"` + `overlays[]`), **`POST /v1/agent/jobs/{id}/media/insert`**, **`POST /v1/agent/jobs/{id}/media/eject`**.
 - **`GET /v1/agent/jobs/{id}/console/read`**, **`POST /v1/agent/jobs/{id}/console/expect`**, **`POST /v1/agent/jobs/{id}/console/send`**, **`POST /v1/agent/jobs/{id}/console/screenshot`** (`inline: true` or `?inline=true` returns `image_base64`).
@@ -116,6 +117,10 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/devices/{id}/jobs?limit=50[&state=active][&cursor=]`** — Primitives Kernel job history for the device (newest first) with `next_cursor` pagination.
 - **`GET /v1/devices/{id}/sensors?limit=100`** — Latest thermal/power sensor poll snapshot (or time-series when `since=<RFC3339>` is set).
 - **`GET /v1/devices/{id}/firmware?limit=200`** — Latest Redfish `UpdateService/FirmwareInventory` snapshot.
+- **`GET /v1/devices/{id}/bios`** — Latest polled Redfish BIOS attributes snapshot (cached in `telemetry.db` without acquiring a lease).
+- **`GET /v1/devices/{id}/storage`** — Latest polled Redfish storage controllers, drives, and volumes snapshot.
+- **`GET /v1/devices/{id}/network`** — Latest polled Redfish system `EthernetInterfaces` snapshot.
+- **`GET /v1/devices/{id}/bmc`** — Latest polled Redfish Manager (BMC) identity, `NetworkProtocol`, and interface snapshot (secret fields redacted).
 - **`POST /v1/devices/{id}/poll`** — Trigger an immediate Redfish poll (SEL, sensors, firmware, power).
   ```json
   { "bmc_endpoint": "https://192.168.1.100", "system_id": "" }

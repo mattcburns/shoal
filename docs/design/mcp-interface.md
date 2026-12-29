@@ -53,6 +53,7 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 ### Out-of-Band BMC, Media & Interactive Guest
 11. `redfish_map` — Fast Redfish topology discovery (`Systems`, `Managers`, `VirtualMedia`, `AllowableValues`).
 12. `redfish_request` — Brokered `GET`/`POST`/`PATCH`/`DELETE` on the leased BMC (auto-`ETag`, `flash_lock`, secret redaction).
+13. `redfish_push_firmware` — Stream a cached firmware blob directly to `UpdateService` `MultipartHttpPushUri`/`HttpPushUri`, engaging `flash_lock` and returning the Task URI.
 13. `blob_stage` — Fetch a local/remote artifact (`blob.fetch`), pull an OCI container (`blob.pull-oci`), or expose a blob (`blob.expose`).
 14. `media_manage` — Compose a zero-copy VirtualISO (`compose-iso`), insert VirtualMedia (`insert`), or eject (`eject`).
 15. `console_screenshot` — Capture a BMC virtual KVM/POST screenshot into `blobstore` and return structured JSON metadata **plus** a native MCP `image` content block (`type: "image"`, base64 `data`, `mimeType`).
@@ -100,4 +101,4 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - **`internal/cli/mcp_cmd.go`:**
   - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
 - **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
-  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (25 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (26 curated tools including `whoami`, `redfish_push_firmware`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`, `devices/{id}/inventory/{kind}`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.

@@ -229,7 +229,8 @@ func requiredPermission(method, path string) string {
 		case strings.HasSuffix(path, "/state"):
 			return auth.PermDeviceWrite
 		case strings.HasSuffix(path, "/status"), strings.HasSuffix(path, "/events"),
-			strings.HasSuffix(path, "/jobs"), strings.HasSuffix(path, "/sensors"), strings.HasSuffix(path, "/firmware"):
+			strings.HasSuffix(path, "/jobs"), strings.HasSuffix(path, "/sensors"), strings.HasSuffix(path, "/firmware"),
+			strings.HasSuffix(path, "/bios"), strings.HasSuffix(path, "/storage"), strings.HasSuffix(path, "/network"), strings.HasSuffix(path, "/bmc"):
 			return auth.PermObserveRead
 		case method == http.MethodDelete:
 			return auth.PermDeviceDelete

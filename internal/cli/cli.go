@@ -138,7 +138,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | rotate-password | secure-boot | sanitize
+  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password | secure-boot | sanitize
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
@@ -148,7 +148,7 @@ Primitives Kernel (CLI -> shoal serve):
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
-  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put
+  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | firmware | bios | storage | network | bmc
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
   security   Security signing metadata: signing-key

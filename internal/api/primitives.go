@@ -51,6 +51,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
 
 	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
 	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
@@ -619,6 +620,35 @@ func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http
 		return
 	}
 	res, err := k.RedfishRotatePassword(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishPushFirmware(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var body struct {
+		primitives.RedfishPushFirmwareRequest
+		Timeout string `json:"timeout"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	timeout := 15 * time.Minute
+	if body.Timeout != "" {
+		if d, err := time.ParseDuration(body.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	res, err := k.RedfishPushFirmware(ctx, r.PathValue("id"), body.RedfishPushFirmwareRequest)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

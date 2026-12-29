@@ -182,6 +182,19 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, []string{"job_id"}),
 		},
 		{
+			Name:        "redfish_push_firmware",
+			Description: "Stream a cached firmware blob directly to the BMC UpdateService MultipartHttpPushUri or HttpPushUri, engaging flash_lock and returning the Task URI.",
+			InputSchema: objSchema(map[string]any{
+				"job_id":     strProp("Job ID"),
+				"blob_id":    strProp("Cached firmware blob ID"),
+				"push_uri":   strProp("Optional explicit Redfish push URI"),
+				"targets":    strArrayProp("Optional Redfish target URIs"),
+				"apply_time": strProp("Optional @Redfish.OperationApplyTime (Immediate | OnReset)"),
+				"force_raw":  boolProp("Force raw application/octet-stream HttpPushUri upload"),
+				"timeout":    strProp("Optional upload timeout duration (default 15m)"),
+			}, []string{"job_id", "blob_id"}),
+		},
+		{
 			Name:        "blob_stage",
 			Description: "Manage CAS/RAM blobs: fetch, put, pull_oci, expose, list, inspect_iso, or evict.",
 			InputSchema: objSchema(map[string]any{
@@ -463,6 +476,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpRedfishMap(ctx, rawArgs)
 	case "redfish_request":
 		res, err = s.mcpRedfishRequest(ctx, rawArgs)
+	case "redfish_push_firmware":
+		res, err = s.mcpRedfishPushFirmware(ctx, rawArgs)
 	case "blob_stage":
 		res, err = s.mcpBlobStage(ctx, rawArgs)
 	case "media_manage":
@@ -895,6 +910,30 @@ func (s *Server) mcpRedfishRequest(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 	return map[string]any{"response": resp, "latest_seq": seq}, nil
+}
+
+func (s *Server) mcpRedfishPushFirmware(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		JobID     string   `json:"job_id"`
+		BlobID    string   `json:"blob_id"`
+		PushURI   string   `json:"push_uri"`
+		Targets   []string `json:"targets"`
+		ApplyTime string   `json:"apply_time"`
+		ForceRaw  bool     `json:"force_raw"`
+		Timeout   string   `json:"timeout"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	pushCtx, cancel := context.WithTimeout(ctx, parseToolDuration(args.Timeout, 15*time.Minute))
+	defer cancel()
+	return s.primitives.RedfishPushFirmware(pushCtx, args.JobID, primitives.RedfishPushFirmwareRequest{
+		BlobID:    args.BlobID,
+		PushURI:   args.PushURI,
+		Targets:   args.Targets,
+		ApplyTime: args.ApplyTime,
+		ForceRaw:  args.ForceRaw,
+	})
 }
 
 func (s *Server) mcpBlobStage(ctx context.Context, raw json.RawMessage) (any, error) {

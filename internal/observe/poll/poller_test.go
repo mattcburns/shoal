@@ -207,3 +207,25 @@ func TestH5SensorThresholdAlertEdgeDedup(t *testing.T) {
 		t.Fatalf("expected alert to re-fire after recovery, got %d", len(evs.Events))
 	}
 }
+
+func TestD2PollOnceWritesInventorySnapshots(t *testing.T) {
+	store := telemetry.NewMemory()
+	fake := redfish.NewFake()
+	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) { return fake, nil })
+	res, err := p.PollOnce(context.Background(), poll.Target{
+		DeviceID: "inv-dev",
+		BMC:      redfish.Config{BaseURL: "http://fake"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.InventoryWritten != 4 {
+		t.Fatalf("InventoryWritten=%d, want 4", res.InventoryWritten)
+	}
+	for _, kind := range []string{"bios", "storage", "network", "bmc"} {
+		snap, gerr := store.GetInventory(context.Background(), "inv-dev", kind)
+		if gerr != nil || len(snap.Data) == 0 {
+			t.Fatalf("expected cached %s inventory, got %+v err=%v", kind, snap, gerr)
+		}
+	}
+}

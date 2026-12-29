@@ -1581,6 +1581,169 @@ func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (
 	return rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
 }
 
+type RedfishPushFirmwareRequest struct {
+	BlobID    string   `json:"blob_id"`
+	PushURI   string   `json:"push_uri,omitempty"`
+	Targets   []string `json:"targets,omitempty"`
+	ApplyTime string   `json:"apply_time,omitempty"`
+	ForceRaw  bool     `json:"force_raw,omitempty"`
+}
+
+type RedfishPushFirmwareResult struct {
+	PushURI    string `json:"push_uri,omitempty"`
+	Multipart  bool   `json:"multipart"`
+	StatusCode int    `json:"status_code"`
+	TaskURI    string `json:"task_uri,omitempty"`
+	BodyJSON   any    `json:"body_json,omitempty"`
+	BodyText   string `json:"body_text,omitempty"`
+	FlashLock  bool   `json:"flash_lock"`
+	LatestSeq  uint64 `json:"latest_seq"`
+}
+
+func isBMCOnlyTargets(targets []string) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	for _, tgt := range targets {
+		lt := strings.ToLower(strings.TrimSpace(tgt))
+		if !strings.HasPrefix(lt, "/redfish/v1/managers/") {
+			return false
+		}
+	}
+	return true
+}
+
+func (k *Kernel) RedfishPushFirmware(ctx context.Context, jobID string, req RedfishPushFirmwareRequest) (_ RedfishPushFirmwareResult, retErr error) {
+	started := time.Now()
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
+	if err != nil {
+		return RedfishPushFirmwareResult{}, err
+	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.push_firmware", "CLIENT", map[string]string{"shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("push_firmware", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
+
+	blobID := strings.TrimSpace(req.BlobID)
+	if blobID == "" {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: blob_id is required", ErrValidation)
+	}
+	if !isBMCOnlyTargets(req.Targets) && !j.AllowDisruptive {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: firmware push requires allow_disruptive unless all targets are under /redfish/v1/Managers/", ErrPolicyBlocked)
+	}
+	if k.blobs == nil {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: blob store not configured", ErrValidation)
+	}
+	resolved, err := k.blobs.Resolve(blobID)
+	if err != nil {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: blob %q: %w", ErrNotFound, blobID, err)
+	}
+	var (
+		dataReader io.Reader
+		contentLen = resolved.Meta.SizeBytes
+	)
+	switch {
+	case resolved.DiskPath != "":
+		root, oerr := os.OpenRoot(filepath.Dir(resolved.DiskPath))
+		if oerr != nil {
+			return RedfishPushFirmwareResult{}, fmt.Errorf("%w: open blob dir: %w", ErrValidation, oerr)
+		}
+		f, oerr := root.Open(filepath.Base(resolved.DiskPath))
+		if oerr != nil {
+			_ = root.Close()
+			return RedfishPushFirmwareResult{}, fmt.Errorf("%w: open blob file: %w", ErrValidation, oerr)
+		}
+		defer func() {
+			_ = f.Close()
+			_ = root.Close()
+		}()
+		dataReader = f
+	case resolved.ReaderAt != nil:
+		dataReader = io.NewSectionReader(resolved.ReaderAt, 0, resolved.Meta.SizeBytes)
+	default:
+		dataReader = bytes.NewReader(resolved.RAMData)
+		contentLen = int64(len(resolved.RAMData))
+	}
+
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
+
+	pc, ok := bmc.(redfish.PushFirmwareClient)
+	if !ok {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: BMC client lacks PushFirmwareClient", ErrHardware)
+	}
+
+	filename := resolved.Meta.Filename
+	if strings.TrimSpace(filename) == "" {
+		filename = "firmware.bin"
+	}
+	resp, err := pc.PushFirmware(ctx, redfish.PushFirmwareRequest{
+		PushURI:       strings.TrimSpace(req.PushURI),
+		ForceRaw:      req.ForceRaw,
+		Filename:      filename,
+		Data:          dataReader,
+		ContentLength: contentLen,
+		Targets:       req.Targets,
+		ApplyTime:     strings.TrimSpace(req.ApplyTime),
+	})
+	if err != nil {
+		return RedfishPushFirmwareResult{}, fmt.Errorf("%w: push firmware: %w", ErrHardware, err)
+	}
+
+	flashLocked := false
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		flashLocked = true
+		k.mu.Lock()
+		if cur, ok := k.jobs[jobID]; ok {
+			cur.FlashLock = true
+			if resp.TaskURI != "" {
+				cur.FlashTaskURI = resp.TaskURI
+			}
+			cur.UpdatedAt = time.Now().UTC()
+			_ = k.persistJobLocked(cur)
+		}
+		k.mu.Unlock()
+	}
+
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: j.DeviceID,
+		JobID:    jobID,
+		Source:   "redfish",
+		Type:     "redfish.firmware_pushed",
+		Severity: eventlog.SeverityInfo,
+		Summary:  fmt.Sprintf("redfish.push-firmware %s (HTTP %d)", filename, resp.StatusCode),
+		Data: map[string]any{
+			"blob_id":     blobID,
+			"filename":    filename,
+			"push_uri":    req.PushURI,
+			"multipart":   !req.ForceRaw,
+			"status_code": resp.StatusCode,
+			"task_uri":    resp.TaskURI,
+			"flash_lock":  flashLocked,
+			"targets":     req.Targets,
+		},
+	})
+	return RedfishPushFirmwareResult{
+		PushURI:    strings.TrimSpace(req.PushURI),
+		Multipart:  !req.ForceRaw,
+		StatusCode: resp.StatusCode,
+		TaskURI:    resp.TaskURI,
+		BodyJSON:   resp.BodyJSON,
+		BodyText:   resp.BodyText,
+		FlashLock:  flashLocked,
+		LatestSeq:  ev.Seq,
+	}, nil
+}
+
 func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req RedfishRotatePasswordRequest) (_ RedfishRotatePasswordResult, retErr error) {
 	started := time.Now()
 	j, err := k.getActiveOrPausedJob(ctx, jobID)

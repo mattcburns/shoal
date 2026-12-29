@@ -482,6 +482,33 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		return toMap(map[string]any{"task": res}), nil
 
+	case "redfish.push-firmware":
+		blobID, err := strField("blob_id")
+		if err != nil {
+			return nil, err
+		}
+		pushURI, _ := strField("push_uri")
+		applyTime, _ := strField("apply_time")
+		var targets []string
+		if rawTargets, ok := st.With["targets"].([]any); ok {
+			for _, rt := range rawTargets {
+				if s, ok := rt.(string); ok && strings.TrimSpace(s) != "" {
+					targets = append(targets, strings.TrimSpace(s))
+				}
+			}
+		}
+		res, err := r.Kernel.RedfishPushFirmware(ctx, jobID, primitives.RedfishPushFirmwareRequest{
+			BlobID:    blobID,
+			PushURI:   pushURI,
+			Targets:   targets,
+			ApplyTime: applyTime,
+			ForceRaw:  boolField("force_raw", false),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
 	case "redfish.rotate-password":
 		acctURI, _ := strField("account_uri")
 		user, _ := strField("username")

@@ -212,9 +212,14 @@ func TestBuiltinOSProvisionSeedsValidateAndInterpolateNetwork(t *testing.T) {
 		t.Fatal("deploy-esx missing boot_cfg_text guarded compose step")
 	}
 	winPkg, _ := st.Get("deploy-windows-cloudbase")
-	for _, want := range []string{"files/meta_data.json.tmpl", "files/network_data.json.tmpl", "files/user_data.ps1.tmpl"} {
+	for _, want := range []string{"files/meta_data.json.tmpl", "files/meta_data_ssh.json.tmpl", "files/network_data.json.tmpl", "files/user_data.ps1.tmpl", "files/seed-config2.sh"} {
 		if _, ok := winPkg.Files[want]; !ok {
 			t.Fatalf("deploy-windows-cloudbase missing companion file %q", want)
+		}
+	}
+	for _, wantParam := range []string{"transport", "ssh_pubkey", "network_data_json", "user_data_ps1", "boot_timeout"} {
+		if _, ok := winPkg.Script.Params[wantParam]; !ok {
+			t.Fatalf("deploy-windows-cloudbase missing param %q", wantParam)
 		}
 	}
 	if _, ok := winPkg.Files["files/unattend.xml.tmpl"]; ok {
@@ -428,5 +433,27 @@ func TestH5ValidationAndPinnedVersion(t *testing.T) {
 	builtinPinned, err := st.Get("inspect-hardware@1.0.0")
 	if err != nil || builtinPinned.Layer != LayerBuiltin {
 		t.Fatalf("expected builtin pinned inspect-hardware@1.0.0, got %+v err=%v", builtinPinned, err)
+	}
+
+	pushPkg := Package{
+		Script: Script{
+			SchemaVersion: 1,
+			ID:            "push-fw-demo",
+			Version:       "1.0.0",
+			Title:         "Push Firmware Demo",
+			Steps: []Step{
+				{ID: "push", Title: "Push", Primitive: "redfish.push-firmware", With: map[string]any{}},
+				{ID: "hyg", Title: "Hygiene", Primitive: "verify.bmc-hygiene"},
+			},
+		},
+	}
+	pushJoined := strings.Join(Validate(pushPkg), "\n")
+	if !strings.Contains(pushJoined, "allow_disruptive is false") || !strings.Contains(pushJoined, `requires with.blob_id`) {
+		t.Fatalf("expected push-firmware disruptive & blob_id errors, got:\n%s", pushJoined)
+	}
+	pushPkg.Script.Capabilities.AllowDisruptive = true
+	pushPkg.Script.Steps[0].With = map[string]any{"blob_id": "sha256:abc"}
+	if errs := Validate(pushPkg); len(errs) > 0 {
+		t.Fatalf("expected valid push-firmware script, got %v", errs)
 	}
 }

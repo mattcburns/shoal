@@ -777,6 +777,22 @@
             -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://sanitization/${CERT_ID}\"}}" \
             | jq -e '.result.contents[0].text | fromjson | .passed == true' >/dev/null
 
+          # 9. Verify D1/D2/D4 and Cloudbase Windows live-image tools (qemu-img, xzcat)
+          shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/agent/jobs/{id}/redfish/push-firmware"' >/dev/null
+          shoal guest exec -job "$JOB_ID" -- qemu-img --version | jq -e '.response.ok == true' >/dev/null
+          shoal guest exec -job "$JOB_ID" -- xzcat --version | jq -e '.response.ok == true' >/dev/null
+          shoal script run -id deploy-windows-cloudbase -device shoal-uefi-1 -dry-run \
+            -param hostname=win-smoke \
+            -param image_src=https://example.invalid/win2022.qcow2.xz \
+            -param admin_password=SmokeTestOnly!123 \
+            -param transport=dual | jq -e '.status == "dry_run"' >/dev/null
+          for kind in firmware bios storage network bmc; do
+            shoal device "$kind" -id shoal-uefi-1 | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and has($k)' >/dev/null
+          done
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"shoal://devices/shoal-uefi-1/inventory/bmc"}}' \
+            | jq -e '.result.contents[0].text | fromjson | .kind == "bmc"' >/dev/null
+
           shoal media eject -job "$JOB_ID" >/dev/null
           shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null
           shoal job complete -job "$JOB_ID" -summary "Phase 5 security smoke test passed" | jq -e '.state == "completed"' >/dev/null

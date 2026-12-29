@@ -600,6 +600,31 @@ func cmdRedfish(args []string) int {
 			"length":           *length,
 		})
 
+	case "push-firmware":
+		fs := flag.NewFlagSet("redfish push-firmware", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		blobID := fs.String("blob", "", "cached blob ID of firmware package")
+		pushURI := fs.String("push-uri", "", "optional explicit Redfish HttpPushUri or MultipartHttpPushUri")
+		var targets repeatFlag
+		fs.Var(&targets, "target", "repeatable Redfish target URI (e.g. /redfish/v1/Managers/1)")
+		applyTime := fs.String("apply-time", "", "optional @Redfish.OperationApplyTime (Immediate | OnReset)")
+		forceRaw := fs.Bool("raw", false, "force raw application/octet-stream HttpPushUri upload instead of multipart")
+		timeout := fs.Duration("timeout", 15*time.Minute, "upload timeout")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/push-firmware", map[string]any{
+			"blob_id":    *blobID,
+			"push_uri":   *pushURI,
+			"targets":    []string(targets),
+			"apply_time": *applyTime,
+			"force_raw":  *forceRaw,
+			"timeout":    timeout.String(),
+		})
+
 	case "secure-boot":
 		fs := flag.NewFlagSet("redfish secure-boot", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)

@@ -257,10 +257,11 @@ func (p *Poller) Targets() []Target {
 }
 
 type Result struct {
-	SELNew          int
-	SensorsWritten  int
-	FirmwareWritten int
-	PowerState      string
+	SELNew           int
+	SensorsWritten   int
+	FirmwareWritten  int
+	InventoryWritten int
+	PowerState       string
 }
 
 func (p *Poller) beginFlight(ctx context.Context, deviceID string) error {
@@ -577,6 +578,23 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			continue
 		}
 		out.FirmwareWritten++
+	}
+
+	if ic, ok := bmc.(redfish.InventoryClient); ok {
+		if inv, ierr := ic.CollectInventory(ctx, t.SystemID); ierr == nil {
+			for kind, data := range inv {
+				if werr := p.Store.WriteInventory(ctx, telemetry.InventorySnapshot{
+					DeviceID: t.DeviceID,
+					Kind:     kind,
+					TS:       now,
+					Data:     data,
+				}); werr != nil {
+					p.Log.Warn("poll write inventory", "device_id", t.DeviceID, "kind", kind, "err", werr.Error())
+					continue
+				}
+				out.InventoryWritten++
+			}
+		}
 	}
 
 	if sysErr == nil && strings.TrimSpace(sys.PowerState) != "" {
