@@ -135,6 +135,12 @@ func auditRepo(root string) ([]violation, error) {
 	}
 	violations = append(violations, parityViolations...)
 
+	workflowViolations, err := auditWorkflows(osRoot)
+	if err != nil {
+		return nil, err
+	}
+	violations = append(violations, workflowViolations...)
+
 	return violations, nil
 }
 
