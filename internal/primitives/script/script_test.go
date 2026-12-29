@@ -13,6 +13,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
 )
 
 func TestStoreBuiltinsAndLocalOverride(t *testing.T) {
@@ -183,5 +184,77 @@ func TestRunnerInspectHardwareAndPauseOnError(t *testing.T) {
 	pausedJob, _ := k.GetJob(pauseRes.JobID)
 	if pausedJob.State != primitives.JobStateAwaitingApproval {
 		t.Fatalf("expected job state awaiting_approval, got %q", pausedJob.State)
+	}
+}
+
+func TestBuiltinOSProvisionSeedsValidateAndInterpolateNetwork(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	for _, id := range []string{"deploy-ubuntu-cloud", "deploy-flatcar", "deploy-windows-cloudbase"} {
+		pkg, err := st.Get(id)
+		if err != nil {
+			t.Fatalf("Get(%q): %v", id, err)
+		}
+		if errs := Validate(pkg); len(errs) > 0 {
+			t.Fatalf("Validate(%q) failed: %s", id, strings.Join(errs, "; "))
+		}
+		for _, wantParam := range []string{"secure_boot", "attest_policy", "trust_bundle", "pcr_bank"} {
+			if _, ok := pkg.Script.Params[wantParam]; !ok {
+				t.Fatalf("%q missing param %q", id, wantParam)
+			}
+		}
+		if id != "deploy-windows-cloudbase" {
+			if _, ok := pkg.Script.Params["transport"]; !ok {
+				t.Fatalf("%q missing transport param", id)
+			}
+		}
+	}
+
+	if evalWhen(" != ''") {
+		t.Fatal("expected empty != '' to evaluate false")
+	}
+	if !evalWhen("policy-1 != ''") {
+		t.Fatal("expected policy-1 != '' to evaluate true")
+	}
+	msg := failedAttestChecks([]attest.CheckDetail{
+		{Name: "pcr0", Passed: true, Detail: "ok"},
+		{Name: "secure_boot", Passed: false, Detail: "disabled"},
+	})
+	if msg != "secure_boot: disabled" {
+		t.Fatalf("failedAttestChecks = %q, want %q", msg, "secure_boot: disabled")
+	}
+
+	r := &Runner{Secrets: secrets.NewMemory()}
+	rawNet := map[string]any{
+		"mode":      "{{param.net_mode}}",
+		"interface": "{{param.net_interface}}",
+		"address":   "{{param.net_addr}}",
+		"gateway":   "{{param.net_gw}}",
+	}
+	emptyCfg, err := r.parseGuestNetworkConfig(t.Context(), rawNet, map[string]string{
+		"net_mode":      "",
+		"net_interface": "",
+		"net_addr":      "",
+		"net_gw":        "",
+	}, nil)
+	if err != nil {
+		t.Fatalf("parseGuestNetworkConfig empty: %v", err)
+	}
+	if emptyCfg != nil {
+		t.Fatalf("expected nil network config when all fields empty, got %+v", emptyCfg)
+	}
+	staticCfg, err := r.parseGuestNetworkConfig(t.Context(), rawNet, map[string]string{
+		"net_mode":      "static",
+		"net_interface": "eth0",
+		"net_addr":      "192.168.124.51/24",
+		"net_gw":        "192.168.124.1",
+	}, nil)
+	if err != nil {
+		t.Fatalf("parseGuestNetworkConfig static: %v", err)
+	}
+	if staticCfg == nil || staticCfg.Mode != "static" || staticCfg.Interface != "eth0" || staticCfg.Address != "192.168.124.51/24" || staticCfg.Gateway != "192.168.124.1" {
+		t.Fatalf("unexpected static network config: %+v", staticCfg)
 	}
 }

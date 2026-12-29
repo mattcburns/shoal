@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "title": "Provision Ubuntu 24.04 Cloud Image via Zero-Copy VirtualISO + SOL",
   "description": "Streams an Ubuntu 24.04 cloud image directly from zero-copy VirtualMedia to local disk, writes a NoCloud CIDATA seed partition, verifies disk state in-band, ejects media, reboots, and confirms login prompt over SOL.",
-  "tags": ["os:ubuntu-24.04", "os:ubuntu", "transport:oob_bmc"],
+  "tags": ["os:ubuntu-24.04", "os:ubuntu", "transport:oob_bmc", "transport:inband_https"],
   "capabilities": {
     "allow_disruptive": true,
     "allow_destructive": true
@@ -31,6 +31,59 @@
       "type": "boolean",
       "default": false,
       "description": "Enable and verify UEFI Secure Boot during provisioning."
+    },
+    "attest_policy": {
+      "type": "string",
+      "default": "",
+      "description": "Optional TPM 2.0 attestation policy ID to verify measured boot before streaming OS."
+    },
+    "trust_bundle": {
+      "type": "string",
+      "default": "",
+      "description": "Optional offline HW trust bundle ID for TPM 2.0 attestation."
+    },
+    "pcr_bank": {
+      "type": "string",
+      "default": "sha256",
+      "pattern": "^(sha256|sha384)$",
+      "description": "TPM 2.0 PCR bank for measured boot attestation."
+    },
+    "transport": {
+      "type": "string",
+      "default": "sol",
+      "pattern": "^(sol|dual|https)$",
+      "description": "Guest RPC/streaming transport (sol, dual, or https)."
+    },
+    "net_mode": {
+      "type": "string",
+      "default": "",
+      "pattern": "^(|dhcp|static)$",
+      "description": "Optional guest transit network mode for dual/https transport."
+    },
+    "net_interface": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest transit interface name for dual/https transport."
+    },
+    "net_addr": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest static CIDR address for dual/https transport."
+    },
+    "net_gw": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest static gateway for dual/https transport."
+    },
+    "boot_timeout": {
+      "type": "string",
+      "default": "3m",
+      "description": "Timeout waiting for shoal-guestd to become ready."
+    },
+    "login_timeout": {
+      "type": "string",
+      "default": "5m",
+      "description": "Timeout waiting for OS login prompt over SOL after reboot."
     }
   },
   "steps": [
@@ -49,16 +102,49 @@
       "register": { "os_blob": "$.blob.blob_id" }
     },
     {
-      "id": "boot-live",
-      "title": "Boot target into shoal-guestd with zero-copy OS overlay",
+      "id": "boot-live-sol",
+      "title": "Boot target into shoal-guestd with zero-copy OS overlay (SOL)",
+      "when": "{{param.transport}} == sol",
       "primitive": "guest.boot-live",
       "with": {
+        "transport": "sol",
         "overlays": [
           { "iso_path": "images/os.raw.gz", "blob_id": "{{var.os_blob}}" },
-          { "iso_path": "shoal/seed-cidata.sh", "file": "files/seed-cidata.sh" }
+          { "iso_path": "shoal/seed_cidata.sh", "file": "files/seed-cidata.sh" }
         ],
-        "timeout": "3m"
+        "timeout": "{{param.boot_timeout}}"
       }
+    },
+    {
+      "id": "boot-live-inband",
+      "title": "Boot target into shoal-guestd for in-band HTTPS streaming",
+      "when": "{{param.transport}} != sol",
+      "primitive": "guest.boot-live",
+      "with": {
+        "transport": "{{param.transport}}",
+        "network": {
+          "mode": "{{param.net_mode}}",
+          "interface": "{{param.net_interface}}",
+          "address": "{{param.net_addr}}",
+          "gateway": "{{param.net_gw}}"
+        },
+        "overlays": [
+          { "iso_path": "shoal/seed_cidata.sh", "file": "files/seed-cidata.sh" }
+        ],
+        "timeout": "{{param.boot_timeout}}"
+      }
+    },
+    {
+      "id": "attest-tpm",
+      "title": "Verify TPM 2.0 measured-boot attestation before streaming OS",
+      "when": "{{param.attest_policy}} != ''",
+      "primitive": "attest.tpm",
+      "with": {
+        "policy_id": "{{param.attest_policy}}",
+        "trust_bundle_id": "{{param.trust_bundle}}",
+        "pcr_bank": "{{param.pcr_bank}}"
+      },
+      "register": { "attest_receipt_id": "$.receipt.receipt_id" }
     },
     {
       "id": "select-disk",
@@ -71,10 +157,18 @@
       "register": { "target_disk": "$.response.stdout_trimmed" }
     },
     {
-      "id": "stream-os",
-      "title": "Stream Ubuntu cloud image to target disk",
+      "id": "stream-os-sol",
+      "title": "Stream Ubuntu cloud image from VirtualISO to target disk",
+      "when": "{{param.transport}} == sol",
       "primitive": "guest.stream-image",
       "with": { "source": "/cdrom/images/os.raw.gz", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "stream-os-inband",
+      "title": "Stream Ubuntu cloud image over HTTPS blob stream to target disk",
+      "when": "{{param.transport}} != sol",
+      "primitive": "guest.stream-image",
+      "with": { "source": "blob:{{var.os_blob}}", "target": "{{var.target_disk}}" }
     },
     {
       "id": "seed-cidata",
@@ -82,7 +176,7 @@
       "primitive": "guest.exec",
       "with": {
         "command": "sh",
-        "args": ["/cdrom/shoal/seed-cidata.sh", "{{var.target_disk}}"]
+        "args": ["/cdrom/shoal/seed_cidata.sh", "{{var.target_disk}}"]
       }
     },
     {
@@ -151,7 +245,7 @@
       "with": {
         "patterns": ["{{param.hostname}} login:"],
         "error_patterns": ["Kernel panic"],
-        "timeout": "3m"
+        "timeout": "{{param.login_timeout}}"
       }
     },
     {

@@ -17,6 +17,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
 )
 
 type Runner struct {
@@ -224,8 +225,10 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 	}
 	durField := func(k string, def time.Duration) time.Duration {
 		if raw, ok := st.With[k].(string); ok && strings.TrimSpace(raw) != "" {
-			if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
-				return d
+			if s, err := interp(raw); err == nil && strings.TrimSpace(s) != "" {
+				if d, perr := time.ParseDuration(strings.TrimSpace(s)); perr == nil && d > 0 {
+					return d
+				}
 			}
 		}
 		return def
@@ -339,6 +342,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		if !rec.Passed {
+			return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), fmt.Errorf("attest.tpm failed (receipt=%s): %s", rec.ReceiptID, failedAttestChecks(rec.Checks))
+		}
 		return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), nil
 
 	case "guest.sanitize":
@@ -430,6 +436,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		if !rec.Passed {
+			return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), fmt.Errorf("cc.attest failed (receipt=%s): %s", rec.ReceiptID, failedAttestChecks(rec.Checks))
+		}
 		return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), nil
 
 	case "verify.confidential-compute":
@@ -443,6 +452,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		})
 		if err != nil {
 			return nil, err
+		}
+		if !res.Assertion.Passed {
+			return toMap(res), fmt.Errorf("verify.confidential-compute failed: %s", res.Assertion.Summary)
 		}
 		return toMap(res), nil
 
@@ -599,15 +611,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		transport, _ := strField("transport")
 		bootDelivery, _ := strField("boot_delivery")
-		var netCfg *agent.GuestNetworkConfig
-		if rawNet, ok := st.With["network"].(map[string]any); ok {
-			nb, merr := json.Marshal(rawNet)
-			if merr == nil {
-				var parsed agent.GuestNetworkConfig
-				if json.Unmarshal(nb, &parsed) == nil {
-					netCfg = &parsed
-				}
-			}
+		netCfg, nerr := r.parseGuestNetworkConfig(ctx, st.With["network"], params, vars)
+		if nerr != nil {
+			return nil, nerr
 		}
 		timeout := durField("timeout", 3*time.Minute)
 		bctx, cancel := context.WithTimeout(ctx, timeout)
@@ -803,6 +809,29 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 	default:
 		return nil, fmt.Errorf("unsupported primitive %q", st.Primitive)
 	}
+}
+
+func (r *Runner) parseGuestNetworkConfig(ctx context.Context, raw any, params, vars map[string]string) (*agent.GuestNetworkConfig, error) {
+	rawNet, ok := raw.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	nb, err := json.Marshal(rawNet)
+	if err != nil {
+		return nil, fmt.Errorf("guest.boot-live network marshal: %w", err)
+	}
+	interpNet, err := r.interpolate(ctx, string(nb), params, vars)
+	if err != nil {
+		return nil, err
+	}
+	var parsed agent.GuestNetworkConfig
+	if err := json.Unmarshal([]byte(interpNet), &parsed); err != nil {
+		return nil, fmt.Errorf("guest.boot-live network unmarshal: %w", err)
+	}
+	if parsed.Mode == "" && parsed.Interface == "" && parsed.Address == "" && parsed.Gateway == "" && parsed.VLAN == 0 {
+		return nil, nil
+	}
+	return &parsed, nil
 }
 
 func (r *Runner) resolveOverlays(ctx context.Context, pkg Package, raw any, params, vars map[string]string) ([]primitives.OverlaySpec, error) {
@@ -1003,6 +1032,19 @@ func extractDotPath(m map[string]any, expr string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprint(cur), true
+}
+
+func failedAttestChecks(checks []attest.CheckDetail) string {
+	var failed []string
+	for _, c := range checks {
+		if !c.Passed {
+			failed = append(failed, fmt.Sprintf("%s: %s", c.Name, c.Detail))
+		}
+	}
+	if len(failed) == 0 {
+		return "policy check failed"
+	}
+	return strings.Join(failed, "; ")
 }
 
 func evalWhen(expr string) bool {

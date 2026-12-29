@@ -3,10 +3,13 @@
 package sol
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSolDebugFileCapturesRawBytes(t *testing.T) {
@@ -48,4 +51,77 @@ func TestSolDebugFileDisabledByDefault(t *testing.T) {
 	if dbg := solDebugFile("redfish", "x"); dbg != nil {
 		t.Fatal("expected nil debug file when env empty")
 	}
+}
+
+func TestScanLinesWithIdleFlushEmitsPrompt(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	defer func() { _ = pr.Close() }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ch := make(chan string, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanLinesWithIdleFlush(ctx, pr, ch, 40*time.Millisecond)
+	}()
+
+	if _, err := pw.Write([]byte("ubuntu-sol login: ")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-ch:
+		if got != "ubuntu-sol login: " {
+			t.Fatalf("got %q, want %q", got, "ubuntu-sol login: ")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for non-newline prompt flush")
+	}
+
+	cancel()
+	_ = pw.Close()
+	_ = pr.Close()
+	<-done
+}
+
+func TestScanLinesWithIdleFlushHoldsIncompleteShoalMarker(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	defer func() { _ = pr.Close() }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ch := make(chan string, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanLinesWithIdleFlush(ctx, pr, ch, 40*time.Millisecond)
+	}()
+
+	if _, err := pw.Write([]byte("SHOAL_DATA|req-1|0|1|abc")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-ch:
+		t.Fatalf("prematurely flushed incomplete marker: %q", got)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	if _, err := pw.Write([]byte("def\n")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-ch:
+		if got != "SHOAL_DATA|req-1|0|1|abcdef" {
+			t.Fatalf("got %q, want complete marker", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for completed marker line")
+	}
+
+	cancel()
+	_ = pw.Close()
+	_ = pr.Close()
+	<-done
 }

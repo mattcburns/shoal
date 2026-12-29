@@ -269,3 +269,80 @@ func TestIPXEBindingLookupAndCrossJobBlobIsolation(t *testing.T) {
 		t.Fatalf("expected invalid upload_id rejection, got %v", err)
 	}
 }
+
+func TestVerifyInbandRoutesOverHTTPS(t *testing.T) {
+	ctx := t.Context()
+	ev := eventlog.NewMemoryStore(64)
+	bs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := NewKernel(KernelOptions{
+		Events: ev,
+		Blobs:  bs,
+		NewBMC: func(redfish.Config) (redfish.BMC, error) {
+			return redfish.NewFake(), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := k.StartJob(ctx, StartJobInput{
+		DeviceID:        "n-https",
+		BMCEndpoint:     "http://bmc",
+		Intent:          "verify inband over https",
+		AllowDisruptive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID := started.Job.ID
+	k.mu.Lock()
+	gtok := k.mintGuestBootstrapTokenLocked(jobID, "n-https", string(agent.TransportHTTPS), false)
+	k.jobs[jobID].GuestTransport = string(agent.TransportHTTPS)
+	k.mu.Unlock()
+
+	ready, err := k.GuestSessionReady(ctx, gtok, agent.GuestHello{OS: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		req, ok, perr := k.PollGuestRPC(ctx, ready.SessionToken, 2*time.Second)
+		if perr != nil {
+			done <- perr
+			return
+		}
+		if !ok || req.Method != "inband_check" {
+			done <- errors.New("expected inband_check RPC over HTTPS")
+			return
+		}
+		done <- k.SubmitGuestRPCResult(ctx, ready.SessionToken, req.ID, agent.GuestRPCResponse{
+			ID:       req.ID,
+			OK:       true,
+			ExitCode: 0,
+			CheckResults: []agent.InbandCheckResult{
+				{Kind: "file_exists", Target: "/mnt/cidata/user-data", Passed: true, Detail: "ok"},
+			},
+		})
+	}()
+
+	assertion, err := k.VerifyInband(ctx, jobID, []agent.InbandCheckSpec{
+		{Kind: "file_exists", Path: "/mnt/cidata/user-data"},
+	}, "")
+	if err != nil {
+		t.Fatalf("VerifyInband over HTTPS failed: %v", err)
+	}
+	if !assertion.Passed {
+		t.Fatalf("expected passed assertion, got %+v", assertion)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("HTTPS guest worker error: %v", err)
+	}
+	since, err := ev.Since(ctx, eventlog.SinceFilter{JobID: jobID, Types: []string{"guest.rpc_completed"}})
+	if err != nil || len(since.Events) != 1 || since.Events[0].Data["transport"] != "https" {
+		t.Fatalf("expected 1 HTTPS guest.rpc_completed event, got %+v err=%v", since.Events, err)
+	}
+}

@@ -30,6 +30,22 @@
       "type": "boolean",
       "default": false,
       "description": "Enable and verify UEFI Secure Boot during provisioning."
+    },
+    "attest_policy": {
+      "type": "string",
+      "default": "",
+      "description": "Optional TPM 2.0 attestation policy ID to verify measured boot before streaming OS."
+    },
+    "trust_bundle": {
+      "type": "string",
+      "default": "",
+      "description": "Optional offline HW trust bundle ID for TPM 2.0 attestation."
+    },
+    "pcr_bank": {
+      "type": "string",
+      "default": "sha256",
+      "pattern": "^(sha256|sha384)$",
+      "description": "TPM 2.0 PCR bank for measured boot attestation."
     }
   },
   "steps": [
@@ -57,6 +73,18 @@
         ],
         "timeout": "3m"
       }
+    },
+    {
+      "id": "attest-tpm",
+      "title": "Verify TPM 2.0 measured-boot attestation before streaming OS",
+      "when": "{{param.attest_policy}} != ''",
+      "primitive": "attest.tpm",
+      "with": {
+        "policy_id": "{{param.attest_policy}}",
+        "trust_bundle_id": "{{param.trust_bundle}}",
+        "pcr_bank": "{{param.pcr_bank}}"
+      },
+      "register": { "attest_receipt_id": "$.receipt.receipt_id" }
     },
     {
       "id": "select-disk",
