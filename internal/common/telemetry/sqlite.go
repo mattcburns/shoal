@@ -149,6 +149,60 @@ func (s *SQLiteStore) WriteFirmware(ctx context.Context, c FirmwareComponent) er
 	return nil
 }
 
+func (s *SQLiteStore) WriteInventory(ctx context.Context, snap InventorySnapshot) error {
+	if snap.DeviceID == "" {
+		return fmt.Errorf("telemetry: inventory device_id required")
+	}
+	if snap.Kind == "" {
+		return fmt.Errorf("telemetry: inventory kind required")
+	}
+	if snap.TS.IsZero() {
+		snap.TS = time.Now().UTC()
+	} else {
+		snap.TS = snap.TS.UTC()
+	}
+	if snap.Data == nil {
+		snap.Data = map[string]any{}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("telemetry: encode inventory: %w", err)
+	}
+	_, err = s.db.Writer().ExecContext(ctx, `
+		INSERT INTO telemetry_inventory_latest (device_id, kind, ts, data_json) VALUES (?, ?, ?, ?)
+		ON CONFLICT(device_id, kind) DO UPDATE SET ts = excluded.ts, data_json = excluded.data_json
+	`, snap.DeviceID, snap.Kind, sqlite.FormatTimestamp(snap.TS), string(raw))
+	if err != nil {
+		return fmt.Errorf("telemetry: write inventory: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) GetInventory(ctx context.Context, deviceID, kind string) (InventorySnapshot, error) {
+	if deviceID == "" {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: device_id required")
+	}
+	if kind == "" {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: inventory kind required")
+	}
+	var raw string
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT data_json FROM telemetry_inventory_latest WHERE device_id = ? AND kind = ?`, deviceID, kind).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return InventorySnapshot{DeviceID: deviceID, Kind: kind, Data: map[string]any{}}, nil
+	}
+	if err != nil {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: get inventory: %w", err)
+	}
+	var snap InventorySnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: decode inventory: %w", err)
+	}
+	if snap.Data == nil {
+		snap.Data = map[string]any{}
+	}
+	return snap, nil
+}
+
 func (s *SQLiteStore) LatestPower(ctx context.Context, deviceID string) (PowerReading, error) {
 	if deviceID == "" {
 		return PowerReading{}, fmt.Errorf("telemetry: device_id required")

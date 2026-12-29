@@ -4,9 +4,13 @@ package api
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path"
 	"strings"
+
+	"github.com/mattcburns/shoal/internal/common/blobstore"
 )
 
 func (s *Server) registerBootRoutes() {
@@ -59,8 +63,36 @@ func (s *Server) handleBootInitrd(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveLiveBootAsset(w http.ResponseWriter, r *http.Request, name string) {
 	dir := strings.TrimSpace(s.cfg.LiveImageDir)
-	if dir == "" || strings.HasPrefix(dir, "http://") || strings.HasPrefix(dir, "https://") {
+	if dir == "" {
 		http.NotFound(w, r)
+		return
+	}
+	if strings.HasPrefix(dir, "http://") || strings.HasPrefix(dir, "https://") {
+		if s.primitives == nil || s.primitives.Blobs() == nil {
+			http.NotFound(w, r)
+			return
+		}
+		base := strings.TrimRight(dir, "/")
+		if strings.HasSuffix(strings.ToLower(base), ".iso") {
+			base = path.Dir(base)
+		}
+		assetURL := base + "/" + name
+		meta, err := s.primitives.Blobs().Fetch(r.Context(), blobstore.FetchRequest{
+			Source:      assetURL,
+			Filename:    name,
+			Passthrough: true,
+		})
+		if err != nil {
+			http.Error(w, "upstream boot asset unavailable: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		res, err := s.primitives.Blobs().Resolve(meta.ID)
+		if err != nil || res.ReaderAt == nil {
+			http.Error(w, "resolve upstream boot asset failed", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeContent(w, r, name, res.Meta.CreatedAt, io.NewSectionReader(res.ReaderAt, 0, res.Meta.SizeBytes))
 		return
 	}
 	root, err := os.OpenRoot(dir)

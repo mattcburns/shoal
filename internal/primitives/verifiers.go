@@ -10,14 +10,16 @@ import (
 	"github.com/mattcburns/shoal/internal/agent"
 )
 
-func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.InbandCheckSpec, serialTarget string) (VerificationAssertion, error) {
+func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.InbandCheckSpec, serialTarget string) (_ VerificationAssertion, retErr error) {
 	if len(checks) == 0 {
 		return VerificationAssertion{}, fmt.Errorf("%w: at least one inband check is required", ErrValidation)
 	}
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerificationAssertion{}, err
 	}
+	sp := k.startSpan(jobID, "verify.inband", "CLIENT", map[string]string{"shoal.check_count": fmt.Sprintf("%d", len(checks))})
+	defer func() { sp.End(retErr) }()
 
 	resp, _, err := k.CallGuestRPC(ctx, jobID, agent.GuestRPCRequest{
 		Method: "inband_check",

@@ -44,7 +44,7 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 5. `script_run` — Execute a validated operator script (supports `params`, `on_error: "pause"|"cleanup_and_fail"`, `dry_run`, `async`).
 
 ### Safety Lease & Reactive Events
-6. `job_start` — Acquire an exclusive device lease, probe Redfish fingerprint, and return Turn-0 `matched_guidance`.
+6. `job_start` — Acquire an exclusive device lease, probe Redfish fingerprint, and return Turn-0 `matched_guidance` (supports `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `allow_sanitize`, `allow_trust_write`).
 7. `job_status` — Inspect job state, `PlanLedger`, assertions, `receipt`, and `latest_seq`.
 8. `job_complete` — Enforce `oob.bmc_hygiene`, emit `VerificationReceipt`, tear down ephemeral mounts/secrets, release lease.
 9. `job_cancel` — Abort job, run best-effort BMC cleanup (respecting `flash_lock`), release lease.
@@ -53,6 +53,7 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 ### Out-of-Band BMC, Media & Interactive Guest
 11. `redfish_map` — Fast Redfish topology discovery (`Systems`, `Managers`, `VirtualMedia`, `AllowableValues`).
 12. `redfish_request` — Brokered `GET`/`POST`/`PATCH`/`DELETE` on the leased BMC (auto-`ETag`, `flash_lock`, secret redaction).
+13. `redfish_push_firmware` — Stream a cached firmware blob directly to `UpdateService` `MultipartHttpPushUri`/`HttpPushUri`, engaging `flash_lock` and returning the Task URI.
 13. `blob_stage` — Fetch a local/remote artifact (`blob.fetch`), pull an OCI container (`blob.pull-oci`), or expose a blob (`blob.expose`).
 14. `media_manage` — Compose a zero-copy VirtualISO (`compose-iso`), insert VirtualMedia (`insert`), or eject (`eject`).
 15. `console_screenshot` — Capture a BMC virtual KVM/POST screenshot into `blobstore` and return structured JSON metadata **plus** a native MCP `image` content block (`type: "image"`, base64 `data`, `mimeType`).
@@ -64,7 +65,7 @@ Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burni
 19. `secure_boot` — Query or manage server OS Secure Boot state and keys via Redfish.
 20. `attest_verify` — Run TPM 2.0 measured-boot attestation (and TCG event-log replay) against an attestation policy and HW Trust Bundle.
 21. `sanitize` — Execute NIST SP 800-88 Clear/Purge sanitization and emit a durable Certificate of Sanitization.
-22. `cc_manage` — Configure, probe, attest, and verify AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC environments.
+22. `cc_manage` — Configure, probe, attest (forwarding optional `evidence` bundle), and verify AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC environments.
 23. `db_backup` — Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` into `dest_dir`.
 24. `job_list` — List agent jobs with optional `device_id` filter and `limit`/`cursor` pagination.
 25. `audit_query` — Query the append-only security audit log with filters and `limit`/`cursor` pagination.
@@ -86,7 +87,7 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 ## 4. Safety, Long-Running Calls & Error Semantics
 
 - **Zero-trust credentials:** MCP callers only pass `device_id`. Plaintext BMC passwords never cross `/mcp` in either direction.
-- **All Kernel gates & RBAC enforced identically:** Exclusive `deviceLeases`, active-host `maintenance_mode`, `allow_disruptive` / `allow_destructive` / `allow_credential_mutation`, `flash_lock`, `SHOAL_ARTIFACT_ALLOWED_HOSTS`, per-tool RBAC permission checks, label-scoped `device_selector` filtering, capability ceilings, and append-only audit logging apply uniformly because `/mcp` calls `primitives.Kernel`, `script.Runner`, and `server.recordAudit` directly.
+- **All Kernel gates & RBAC enforced identically:** Exclusive `deviceLeases`, active-host `maintenance_mode`, `allow_disruptive` / `allow_destructive` / `allow_credential_mutation` / `allow_sanitize` / `allow_trust_write`, `flash_lock`, `SHOAL_ARTIFACT_ALLOWED_HOSTS`, per-tool and per-resource RBAC permission checks (including read/write split for `attest_verify`/`sanitize` and all 9 `resources/read` URIs), label-scoped `device_selector` / `AuthorizeJob` / `AuthorizeDevice` filtering (covering `job_status`, `script_list` `match_job`, `events_wait`, `blob_stage` `expose`, `attest_verify`, `sanitize`, and `shoal://jobs/{id}/trace`, `shoal://attest/receipts/{id}`, `shoal://sanitization/{id}`), capability ceilings, and append-only audit logging (with `device_id`, `job_id`, and `trace_id`, plus `resources/read` denials) apply uniformly because `/mcp` calls `primitives.Kernel`, `script.Runner`, and `server.recordAudit` directly.
 - **Long-running operations:** Tool calls that block (`guest_boot_live`, `events_wait`, `script_run`) honor the HTTP request context timeout and return structured JSON results. For multi-minute waits, agents can poll with `events_wait` (e.g., 30–60s slices) to stay well under reverse-proxy timeouts.
 - **Structured errors:** Kernel errors return MCP `CallToolResult{IsError: true}` with `{"code":"policy_blocked|lease_conflict|timeout|hardware_error|draining","error":"..."}` so agents can branch cleanly (e.g., pausing or requesting `maintenance_mode`).
 
@@ -100,4 +101,4 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - **`internal/cli/mcp_cmd.go`:**
   - `shoal mcp [-api <url>] [-token <tok>] [-timeout 5m]` stdio-to-HTTP bridge for local stdio-only MCP clients.
 - **Tests (`internal/api/mcp_test.go`, `internal/cli/mcp_cmd_test.go`):**
-  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (25 curated tools including `whoami`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.
+  - Verifies `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call` (26 curated tools including `whoami`, `redfish_push_firmware`, `console_screenshot`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, and `policy_blocked` `isError` mapping), `resources/list`, `resources/templates/list`, `resources/read` (`shoal://guide`, `scripts`, `guidance`, `vendors`, `trace`, `primitives`, `trust-bundles`, `sanitization`, `attest/receipts`, `devices/{id}/inventory/{kind}`), Bearer/RBAC auth + audit logging, `SHOAL_MCP_ENABLED=false`, and the `shoal mcp` stdio bridge.

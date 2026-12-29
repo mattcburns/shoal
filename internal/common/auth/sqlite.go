@@ -118,3 +118,18 @@ func (s *Store) persistTableLocked(ctx context.Context, table string) error {
 	}
 	return tx.Commit()
 }
+
+func (s *Store) persistKeyLastUsed(ctx context.Context, rec APIKeyRecord) {
+	if s.db == nil {
+		return
+	}
+	w := s.db.Writer()
+	if w == nil {
+		return
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	_, _ = w.ExecContext(ctx, `UPDATE auth_keys SET data_json = ? WHERE key_id = ?`, string(raw), rec.KeyID)
+}

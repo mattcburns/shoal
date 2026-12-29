@@ -117,6 +117,7 @@ type Store struct {
 	mu              sync.RWMutex
 	bundles         map[string]*loadedBundle
 	scriptOverlay   map[string]script.Package
+	scriptVersions  map[string]script.Package
 	guidanceOverlay map[string]guidance.Entry
 	vendorOverlay   map[string]profiles.Profile
 }
@@ -136,6 +137,7 @@ func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidan
 		httpClient:      &http.Client{Timeout: 60 * time.Second},
 		bundles:         make(map[string]*loadedBundle),
 		scriptOverlay:   make(map[string]script.Package),
+		scriptVersions:  make(map[string]script.Package),
 		guidanceOverlay: make(map[string]guidance.Entry),
 		vendorOverlay:   make(map[string]profiles.Profile),
 	}
@@ -144,6 +146,7 @@ func NewStore(dir, shoalVersion string, scStore *script.Store, guidStore *guidan
 	}
 	if scStore != nil {
 		scStore.SetOverlay(st.ScriptsOverlay)
+		scStore.SetVersionedOverlay(st.GetScriptVersion)
 	}
 	if guidStore != nil {
 		guidStore.SetOverlay(st.GuidanceOverlay)
@@ -261,7 +264,11 @@ func (s *Store) Export(opts ExportOptions) ([]byte, Manifest, error) {
 	}
 
 	if s.guidance != nil {
-		for _, e := range s.guidance.ListAll() {
+		src := s.guidance.ListExportable()
+		if len(opts.Tags) > 0 {
+			src = s.guidance.ListAll()
+		}
+		for _, e := range src {
 			if len(opts.Tags) > 0 && !matchesAnyTag(e.Tags, opts.Tags) {
 				continue
 			}
@@ -684,6 +691,15 @@ func (s *Store) rebuildOverlayLocked() {
 	for id, c := range bestScripts {
 		s.scriptOverlay[id] = c.pkg
 	}
+	s.scriptVersions = make(map[string]script.Package)
+	for _, b := range s.bundles {
+		for id, se := range b.scripts {
+			key := id + "@" + se.version
+			if _, exists := s.scriptVersions[key]; !exists {
+				s.scriptVersions[key] = se.pkg
+			}
+		}
+	}
 	s.guidanceOverlay = make(map[string]guidance.Entry, len(bestGUID))
 	for id, c := range bestGUID {
 		s.guidanceOverlay[id] = c.entry
@@ -692,6 +708,16 @@ func (s *Store) rebuildOverlayLocked() {
 	for id, c := range bestVendors {
 		s.vendorOverlay[id] = c.profile
 	}
+}
+
+func (s *Store) GetScriptVersion(id, version string) (script.Package, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pkg, ok := s.scriptVersions[strings.TrimSpace(id)+"@"+strings.TrimSpace(version)]
+	if !ok {
+		return script.Package{}, false
+	}
+	return pkg, true
 }
 
 func beats(verA string, expA time.Time, idA, verB string, expB time.Time, idB string) bool {

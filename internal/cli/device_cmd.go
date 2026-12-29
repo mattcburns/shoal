@@ -15,7 +15,7 @@ import (
 
 func cmdDevice(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put|firmware|bios|storage|network|bmc> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -197,8 +197,37 @@ func cmdDevice(args []string) int {
 			"bmc_ip":   *bmcIP,
 		})
 
+	case "firmware":
+		return cmdDeviceInventory("firmware", args[1:])
+	case "bios":
+		return cmdDeviceInventory("bios", args[1:])
+	case "storage":
+		return cmdDeviceInventory("storage", args[1:])
+	case "network":
+		return cmdDeviceInventory("network", args[1:])
+	case "bmc":
+		return cmdDeviceInventory("bmc", args[1:])
+
 	default:
-		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put|firmware|bios|storage|network|bmc> [flags]")
 		return 2
 	}
+}
+
+func cmdDeviceInventory(kind string, args []string) int {
+	fs := flag.NewFlagSet("device "+kind, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	apiURL, tok := addCommonPrimFlags(fs)
+	id := fs.String("id", "", "device ID, serial, or name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *id == "" && fs.NArg() > 0 {
+		*id = fs.Arg(0)
+	}
+	if strings.TrimSpace(*id) == "" {
+		fmt.Fprintln(os.Stderr, "error: -id is required")
+		return 2
+	}
+	return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/devices/"+url.PathEscape(*id)+"/"+kind, nil)
 }

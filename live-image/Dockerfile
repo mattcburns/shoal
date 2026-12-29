@@ -48,6 +48,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       sg3-utils \
       mokutil \
       sbsigntool \
+      qemu-utils \
+      xz-utils \
       busybox-static \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 

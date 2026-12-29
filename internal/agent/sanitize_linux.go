@@ -68,7 +68,7 @@ func runGuestSanitize(ctx context.Context, req SanitizeRequest) SanitizeResponse
 		Media:  results,
 	}
 	if req.IncludePlatform {
-		resp.Platform = runPlatformPurge()
+		resp.Platform = runPlatformPurge(ctx)
 	}
 	return resp
 }
@@ -344,7 +344,7 @@ func pollNVMeSanitizeLog(ctx context.Context, devPath string) string {
 	return last
 }
 
-func runPlatformPurge() PlatformPurgeResult {
+func runPlatformPurge(ctx context.Context) PlatformPurgeResult {
 	res := PlatformPurgeResult{Requested: true}
 	c, err := tpm.OpenDefault()
 	if err != nil {
@@ -356,6 +356,36 @@ func runPlatformPurge() PlatformPurgeResult {
 		} else {
 			res.TPMCleared = true
 			res.TPMDetail = "TPM2_Clear completed"
+		}
+	}
+	if _, err := os.Stat("/sys/firmware/efi/efivars"); err == nil {
+		if _, lpErr := exec.LookPath("efibootmgr"); lpErr == nil {
+			out, eErr := exec.CommandContext(ctx, "efibootmgr", "-v").CombinedOutput()
+			if eErr != nil {
+				res.UEFIDetail = "efibootmgr list failed: " + eErr.Error()
+			} else {
+				removed := 0
+				var errs []string
+				for ln := range strings.SplitSeq(string(out), "\n") {
+					t := strings.TrimSpace(ln)
+					if len(t) < 8 || !strings.HasPrefix(t, "Boot") || !strings.Contains(t, "HD(") {
+						continue
+					}
+					num := t[4:8]
+					if _, dErr := exec.CommandContext(ctx, "efibootmgr", "-b", num, "-B").CombinedOutput(); dErr != nil {
+						errs = append(errs, num+":"+dErr.Error())
+					} else {
+						removed++
+					}
+				}
+				if len(errs) == 0 {
+					res.UEFIReset = true
+					res.UEFIDetail = fmt.Sprintf("removed %d local-disk UEFI boot entr(y/ies)", removed)
+				} else {
+					res.UEFIDetail = fmt.Sprintf("removed %d boot entr(y/ies); errors=%s", removed, strings.Join(errs, ","))
+				}
+			}
+			return res
 		}
 	}
 	res.UEFIDetail = "uefi reset delegated to BMC/Redfish platform purge when configured"

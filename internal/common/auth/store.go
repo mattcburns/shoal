@@ -385,6 +385,10 @@ func (s *Store) DeleteKey(ctx context.Context, id string) error {
 }
 
 func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) {
+	return s.authenticateKey(context.Background(), token, now)
+}
+
+func (s *Store) authenticateKey(ctx context.Context, token string, now time.Time) (Principal, error) {
 	keyID, secret, ok := parseAPIKey(token)
 	if !ok {
 		return Principal{}, ErrUnauthorized
@@ -399,10 +403,19 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 			s.mu.Unlock()
 			return Principal{}, ErrUnauthorized
 		}
+		prev := rec.LastUsedAt
 		t := now.UTC()
 		rec.LastUsedAt = &t
 		s.keys[keyID] = rec
+		shouldPersist := prev == nil || t.Sub(*prev) >= time.Minute
+		var persistRec APIKeyRecord
+		if shouldPersist {
+			persistRec = rec
+		}
 		s.mu.Unlock()
+		if shouldPersist {
+			s.persistKeyLastUsed(ctx, persistRec)
+		}
 		return p, nil
 	}
 	rec, exists := s.keys[keyID]
@@ -433,13 +446,22 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 		s.mu.Unlock()
 		return Principal{}, ErrUnauthorized
 	}
+	prev := rec.LastUsedAt
 	t := now.UTC()
 	rec.LastUsedAt = &t
 	s.keys[keyID] = rec
+	shouldPersist := prev == nil || t.Sub(*prev) >= time.Minute
+	var persistRec APIKeyRecord
+	if shouldPersist {
+		persistRec = rec
+	}
 	roles := s.resolveRolesLocked(rec.Roles)
 	p := buildPrincipal("key:"+rec.KeyID, "api_key", rec.Name, "api_key", roles, rec.Scopes)
 	s.verified.put(cacheKey, keyID, p, now)
 	s.mu.Unlock()
+	if shouldPersist {
+		s.persistKeyLastUsed(ctx, persistRec)
+	}
 	return p, nil
 }
 

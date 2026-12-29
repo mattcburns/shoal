@@ -262,3 +262,69 @@ func TestKernelVendorRedfishContracts(t *testing.T) {
 		})
 	}
 }
+
+func TestKernelDellJIDJobStateWaitTask(t *testing.T) {
+	fixturesRoot := vendorFixturesRoot(t)
+	mock, err := contractmock.LoadFromDir(fixturesRoot, "dell-idrac9", contractmock.Profile{
+		VendorName:        "dell-idrac9",
+		RequireETagStatus: http.StatusPreconditionFailed,
+		DellOEMBoot:       true,
+		Username:          "root",
+		Password:          "initial-dell",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	ev := eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
+	defer func() { _ = ev.Close() }()
+	sec := secrets.NewMemory()
+	credRef := "bmc-dell-jid"
+	if err := sec.Put(t.Context(), credRef, secrets.Credential{Username: "root", Password: "initial-dell"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := directory.NewMemory()
+	devID, err := dir.UpsertDevice(t.Context(), models.DeviceIdentity{
+		Name:           "dell-jid",
+		Serial:         "SN-DELL-JID",
+		BMCIP:          "192.0.2.56",
+		CredentialRef:  credRef,
+		LifecycleState: models.StateAvailable,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kern, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir:   t.TempDir(),
+		Events:    ev,
+		Directory: dir,
+		Secrets:   sec,
+		NewBMC:    redfish.NewBMC,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := kern.StartJob(t.Context(), primitives.StartJobInput{
+		DeviceID:    devID,
+		BMCEndpoint: ts.URL,
+		Intent:      "dell jid jobstate wait",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = kern.CancelJob(t.Context(), started.Job.ID, "cleanup") }()
+
+	res, err := kern.RedfishWaitTask(t.Context(), started.Job.ID, "/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/Jobs/JID_123456789", false, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RedfishWaitTask JID failed: %v", err)
+	}
+	if res["JobState"] != "Completed" {
+		t.Fatalf("expected JobState=Completed, got %+v", res)
+	}
+	evs, _ := ev.Since(t.Context(), eventlog.SinceFilter{JobID: started.Job.ID, Types: []string{"redfish.task_completed"}})
+	if len(evs.Events) != 1 || evs.Events[0].Data["task_state"] != "Completed" {
+		t.Fatalf("expected redfish.task_completed event with Completed state, got %+v", evs)
+	}
+}

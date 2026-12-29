@@ -346,8 +346,11 @@ func (s *Store) ActiveTrustMaterial(bundleID string) (TrustMaterial, error) {
 					mat.IntelTCBInfo = append(json.RawMessage(nil), data...)
 				case strings.Contains(lower, "qe") && strings.HasSuffix(lower, ".json"):
 					mat.IntelQEIdentity = append(json.RawMessage(nil), data...)
+				case strings.HasSuffix(lower, ".crl") || strings.Contains(lower, "crl"):
+					mat.IntelPCKCRLs = append(mat.IntelPCKCRLs, parsePEMOrDERCRLs(data)...)
 				default:
 					appendPEMCerts(mat.IntelTDX, data)
+					mat.IntelPCKCRLs = append(mat.IntelPCKCRLs, parsePEMCRLs(data)...)
 				}
 			case CategoryNVIDIACC:
 				if strings.HasSuffix(strings.ToLower(ent.Path), ".json") {
@@ -367,6 +370,34 @@ func (s *Store) ActiveTrustMaterial(bundleID string) (TrustMaterial, error) {
 		}
 	}
 	return mat, nil
+}
+
+func parsePEMCRLs(data []byte) []*x509.RevocationList {
+	var out []*x509.RevocationList
+	rest := data
+	for {
+		block, r := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		rest = r
+		if block.Type == "X509 CRL" {
+			if crl, err := x509.ParseRevocationList(block.Bytes); err == nil {
+				out = append(out, crl)
+			}
+		}
+	}
+	return out
+}
+
+func parsePEMOrDERCRLs(data []byte) []*x509.RevocationList {
+	out := parsePEMCRLs(data)
+	if len(out) == 0 {
+		if crl, err := x509.ParseRevocationList(data); err == nil {
+			out = append(out, crl)
+		}
+	}
+	return out
 }
 
 func appendPEMCerts(pool *x509.CertPool, data []byte) int {
@@ -556,9 +587,14 @@ func parseAndValidate(rawTarGz []byte, layer string) (bundle *parsedBundle, cert
 				return nil, 0, 0, fmt.Errorf("%w: invalid json %s: %w", ErrValidation, ent.Path, err)
 			}
 			jsonCount++
+		case strings.HasSuffix(lower, ".crl"):
+			if len(parsePEMOrDERCRLs(data)) == 0 {
+				return nil, 0, 0, fmt.Errorf("%w: no valid X.509 CRL in %s", ErrValidation, ent.Path)
+			}
+			certCount++
 		case strings.HasSuffix(lower, ".pem"), strings.HasSuffix(lower, ".crt"), strings.HasSuffix(lower, ".cer"), strings.HasSuffix(lower, ".der"):
 			pool := x509.NewCertPool()
-			if appendPEMCerts(pool, data) == 0 {
+			if appendPEMCerts(pool, data) == 0 && len(parsePEMCRLs(data)) == 0 {
 				return nil, 0, 0, fmt.Errorf("%w: no valid X.509 certificate in %s", ErrValidation, ent.Path)
 			}
 			certCount++

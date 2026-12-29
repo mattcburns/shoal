@@ -101,6 +101,7 @@ type Poller struct {
 	seenSEL    map[string]*selWindow
 	lastPower  map[string]string
 	lastPoll   map[string]time.Time
+	alertState map[string]string
 	failStreak map[string]int
 	removedGen map[string]uint64
 	inFlight   map[string]bool
@@ -256,10 +257,11 @@ func (p *Poller) Targets() []Target {
 }
 
 type Result struct {
-	SELNew          int
-	SensorsWritten  int
-	FirmwareWritten int
-	PowerState      string
+	SELNew           int
+	SensorsWritten   int
+	FirmwareWritten  int
+	InventoryWritten int
+	PowerState       string
 }
 
 func (p *Poller) beginFlight(ctx context.Context, deviceID string) error {
@@ -540,6 +542,7 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			continue
 		}
 		out.SensorsWritten++
+		p.checkSensorThreshold(ctx, t.DeviceID, name, s)
 	}
 
 	for _, fw := range fwItems {
@@ -575,6 +578,23 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			continue
 		}
 		out.FirmwareWritten++
+	}
+
+	if ic, ok := bmc.(redfish.InventoryClient); ok {
+		if inv, ierr := ic.CollectInventory(ctx, t.SystemID); ierr == nil {
+			for kind, data := range inv {
+				if werr := p.Store.WriteInventory(ctx, telemetry.InventorySnapshot{
+					DeviceID: t.DeviceID,
+					Kind:     kind,
+					TS:       now,
+					Data:     data,
+				}); werr != nil {
+					p.Log.Warn("poll write inventory", "device_id", t.DeviceID, "kind", kind, "err", werr.Error())
+					continue
+				}
+				out.InventoryWritten++
+			}
+		}
 	}
 
 	if sysErr == nil && strings.TrimSpace(sys.PowerState) != "" {
@@ -804,6 +824,70 @@ func (p *Poller) FailStreak(deviceID string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.failStreak[deviceID]
+}
+
+func (p *Poller) checkSensorThreshold(ctx context.Context, deviceID, sensorName string, s redfish.SensorSample) {
+	if p.EventLog == nil {
+		return
+	}
+	sev := ""
+	reason := ""
+	switch strings.ToLower(strings.TrimSpace(s.Status)) {
+	case "critical":
+		sev = eventlog.SeverityCritical
+		reason = "status=Critical"
+	case "warning", "warn":
+		sev = eventlog.SeverityWarn
+		reason = "status=Warning"
+	}
+	unit := strings.ToLower(strings.TrimSpace(s.Units))
+	if sev == "" && s.HasReading && (unit == "cel" || unit == "c" || unit == "°c" || strings.EqualFold(s.Kind, "temperature")) {
+		if s.Reading > 85 {
+			sev = eventlog.SeverityCritical
+			reason = fmt.Sprintf("temperature %.1f exceeds critical threshold 85C", s.Reading)
+		}
+	}
+	if sev == "" && strings.EqualFold(s.Kind, "power") && s.Status != "" && !strings.EqualFold(s.Status, "ok") {
+		sev = eventlog.SeverityWarn
+		reason = "power sensor status=" + s.Status
+	}
+
+	key := deviceID + "/" + sensorName
+	p.mu.Lock()
+	if p.alertState == nil {
+		p.alertState = make(map[string]string)
+	}
+	prev := p.alertState[key]
+	if sev == "" {
+		delete(p.alertState, key)
+		p.mu.Unlock()
+		return
+	}
+	if prev == sev {
+		p.mu.Unlock()
+		return
+	}
+	p.alertState[key] = sev
+	p.mu.Unlock()
+
+	data := map[string]any{
+		"sensor": sensorName,
+		"kind":   s.Kind,
+		"status": s.Status,
+		"unit":   s.Units,
+		"reason": reason,
+	}
+	if s.HasReading {
+		data["value"] = s.Reading
+	}
+	_, _ = p.EventLog.Append(ctx, eventlog.Event{
+		DeviceID: deviceID,
+		Source:   "bmc",
+		Type:     "bmc.sensor_threshold",
+		Severity: sev,
+		Summary:  fmt.Sprintf("sensor %s threshold alert: %s", sensorName, reason),
+		Data:     data,
+	})
 }
 
 func (p *Poller) SeenSELCount(deviceID string) int {

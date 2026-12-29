@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -38,6 +39,9 @@ type TDXEvidence struct {
 	PCKCertPEM       string   `json:"pck_cert_pem"`
 	IntermediatesPEM []string `json:"intermediates_pem,omitempty"`
 	ExpectedNonceHex string   `json:"expected_nonce_hex,omitempty"`
+	QEMRSignerHex    string   `json:"qe_mrsigner_hex,omitempty"`
+	QEISVProdID      *uint16  `json:"qe_isv_prod_id,omitempty"`
+	QEISVSVN         *uint16  `json:"qe_isv_svn,omitempty"`
 }
 
 type TDISPEvidence struct {
@@ -137,6 +141,10 @@ func VerifySEVSNP(ev SEVSNPEvidence, expectedNonce []byte, roots *x509.CertPool,
 }
 
 func VerifyTDX(ev TDXEvidence, expectedNonce []byte, roots *x509.CertPool, tcbJSON json.RawMessage) CheckResult {
+	return VerifyTDXWithPolicy(ev, expectedNonce, roots, tcbJSON, nil, nil)
+}
+
+func VerifyTDXWithPolicy(ev TDXEvidence, expectedNonce []byte, roots *x509.CertPool, tcbJSON, qeIdentityJSON json.RawMessage, crls []*x509.RevocationList) CheckResult {
 	quote, err := base64.StdEncoding.DecodeString(ev.QuoteBase64)
 	if err != nil {
 		return CheckResult{Component: "intel_tdx", Passed: false, Detail: "invalid quote_base64: " + err.Error()}
@@ -172,6 +180,12 @@ func VerifyTDX(ev TDXEvidence, expectedNonce []byte, roots *x509.CertPool, tcbJS
 	if err != nil {
 		return CheckResult{Component: "intel_tdx", Passed: false, Detail: "PCK chain: " + err.Error()}
 	}
+	if err := checkPCKCRLs(pck, ev.IntermediatesPEM, crls); err != nil {
+		return CheckResult{Component: "intel_tdx", Passed: false, Detail: err.Error()}
+	}
+	if err := checkTDXQEIdentity(ev, qeIdentityJSON); err != nil {
+		return CheckResult{Component: "intel_tdx", Passed: false, Detail: err.Error()}
+	}
 	pub, ok := pck.PublicKey.(*ecdsa.PublicKey)
 	if !ok {
 		return CheckResult{Component: "intel_tdx", Passed: false, Detail: "PCK public key must be ECDSA"}
@@ -191,7 +205,109 @@ func VerifyTDX(ev TDXEvidence, expectedNonce []byte, roots *x509.CertPool, tcbJS
 			return CheckResult{Component: "intel_tdx", Passed: false, Detail: "TDX quote signature invalid"}
 		}
 	}
-	return CheckResult{Component: "intel_tdx", Passed: true, Detail: "PCK chain, TDX v4 quote signature, nonce, and TCB SVN verified"}
+	return CheckResult{Component: "intel_tdx", Passed: true, Detail: "PCK chain, TDX v4 quote signature, nonce, TCB SVN, CRL, and QE identity verified"}
+}
+
+type qeTCBLevel struct {
+	TCB struct {
+		ISVSVN uint16 `json:"isvsvn"`
+	} `json:"tcb"`
+	TCBStatus string `json:"tcbStatus"`
+}
+
+type qeIdentityDoc struct {
+	MRSigner        string  `json:"mrsigner"`
+	ISVProdID       *uint16 `json:"isvprodid"`
+	MinISVSVN       *uint16 `json:"min_isvsvn"`
+	EnclaveIdentity *struct {
+		MRSigner  string       `json:"mrsigner"`
+		ISVProdID *uint16      `json:"isvprodid"`
+		TCBLevels []qeTCBLevel `json:"tcbLevels"`
+	} `json:"enclaveIdentity"`
+}
+
+func checkPCKCRLs(pck *x509.Certificate, intermediatesPEM []string, crls []*x509.RevocationList) error {
+	if len(crls) == 0 {
+		return nil
+	}
+	var issuers []*x509.Certificate
+	for _, raw := range intermediatesPEM {
+		if ic, err := parseSinglePEMCert(raw); err == nil {
+			issuers = append(issuers, ic)
+		}
+	}
+	now := time.Now().UTC()
+	for _, crl := range crls {
+		if crl == nil {
+			continue
+		}
+		if !crl.NextUpdate.IsZero() && now.After(crl.NextUpdate) {
+			return errors.New("PCK CRL expired")
+		}
+		for _, issuer := range issuers {
+			if issuer.Subject.String() == crl.Issuer.String() {
+				if err := crl.CheckSignatureFrom(issuer); err != nil {
+					return fmt.Errorf("PCK CRL signature invalid: %w", err)
+				}
+			}
+		}
+		for _, entry := range crl.RevokedCertificateEntries {
+			if entry.SerialNumber != nil && entry.SerialNumber.Cmp(pck.SerialNumber) == 0 {
+				return fmt.Errorf("PCK certificate serial %s is revoked by CRL", pck.SerialNumber.String())
+			}
+		}
+	}
+	return nil
+}
+
+func checkTDXQEIdentity(ev TDXEvidence, qeIdentityJSON json.RawMessage) error {
+	if len(qeIdentityJSON) == 0 {
+		return nil
+	}
+	var doc qeIdentityDoc
+	if err := json.Unmarshal(qeIdentityJSON, &doc); err != nil {
+		return fmt.Errorf("invalid Intel QE identity JSON: %w", err)
+	}
+	mrSigner := doc.MRSigner
+	prodID := doc.ISVProdID
+	minSVN := doc.MinISVSVN
+	var levels []qeTCBLevel
+	if doc.EnclaveIdentity != nil {
+		if doc.EnclaveIdentity.MRSigner != "" {
+			mrSigner = doc.EnclaveIdentity.MRSigner
+		}
+		if doc.EnclaveIdentity.ISVProdID != nil {
+			prodID = doc.EnclaveIdentity.ISVProdID
+		}
+		levels = doc.EnclaveIdentity.TCBLevels
+	}
+	if ev.QEMRSignerHex != "" && mrSigner != "" && !strings.EqualFold(strings.TrimSpace(ev.QEMRSignerHex), strings.TrimSpace(mrSigner)) {
+		return fmt.Errorf("TDX QE mrsigner %q does not match policy %q", ev.QEMRSignerHex, mrSigner)
+	}
+	if ev.QEISVProdID != nil && prodID != nil && *ev.QEISVProdID != *prodID {
+		return fmt.Errorf("TDX QE isvprodid %d does not match policy %d", *ev.QEISVProdID, *prodID)
+	}
+	if ev.QEISVSVN != nil {
+		if minSVN != nil && *ev.QEISVSVN < *minSVN {
+			return fmt.Errorf("TDX QE isvsvn %d below floor %d", *ev.QEISVSVN, *minSVN)
+		}
+		if len(levels) > 0 {
+			matched := false
+			for _, lvl := range levels {
+				if *ev.QEISVSVN >= lvl.TCB.ISVSVN {
+					matched = true
+					if strings.EqualFold(lvl.TCBStatus, "Revoked") {
+						return fmt.Errorf("TDX QE isvsvn %d is revoked", *ev.QEISVSVN)
+					}
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("TDX QE isvsvn %d below all allowed QE identity TCB levels", *ev.QEISVSVN)
+			}
+		}
+	}
+	return nil
 }
 
 func VerifyTDISP(ev TDISPEvidence, expectedNonce []byte, roots *x509.CertPool) CheckResult {

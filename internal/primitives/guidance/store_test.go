@@ -42,7 +42,7 @@ func TestGuidanceSaveMatchFeedbackAndSecretGuard(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	matches := st2.Match([]string{"vendor:dell", "model:poweredge r750"}, "boot Ubuntu live image", 5)
-	if len(matches) != 1 || matches[0].ID != "dell-r750-vcd-boot" {
+	if len(matches) < 1 || matches[0].ID != "dell-r750-vcd-boot" {
 		t.Fatalf("unexpected Match result: %+v", matches)
 	}
 
@@ -55,8 +55,10 @@ func TestGuidanceSaveMatchFeedbackAndSecretGuard(t *testing.T) {
 	if err != nil || !outdated.Outdated {
 		t.Fatalf("Feedback outdated: %+v, err=%v", outdated, err)
 	}
-	if got := st2.Match([]string{"vendor:dell"}, "boot", 5); len(got) != 0 {
-		t.Fatalf("expected outdated entry excluded from Match, got %+v", got)
+	for _, m := range st2.Match([]string{"vendor:dell"}, "boot", 5) {
+		if m.ID == "dell-r750-vcd-boot" {
+			t.Fatalf("expected outdated entry excluded from Match, got %+v", m)
+		}
 	}
 }
 
@@ -93,5 +95,60 @@ func TestStoreDelete(t *testing.T) {
 	}
 	if err := st.Delete("bundle-quirk"); !errors.Is(err, ErrBundleReadOnly) {
 		t.Fatalf("expected ErrBundleReadOnly, got %v", err)
+	}
+}
+
+func TestH5FeedbackCountsBMCFWFilterAndBuiltins(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"dell-idrac-bios-jobs", "hpe-ilo-fwpkg", "supermicro-sft-oob-lic"} {
+		e, ok := st.Get(id)
+		if !ok {
+			t.Fatalf("missing builtin firmware quirk %q", id)
+		}
+		if e.Kind != KindQuirk || e.Body == "" {
+			t.Fatalf("invalid builtin quirk %q: %+v", id, e)
+		}
+	}
+
+	if _, err := st.Save(Entry{
+		ID:       "dell-fw-scoped",
+		Kind:     KindQuirk,
+		Tags:     []string{"vendor:dell", "firmware"},
+		BMCFWMin: "6.00.00",
+		BMCFWMax: "7.10.00",
+		Body:     "Applies only to iDRAC 6.00..7.10",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inRange := st.Match([]string{"vendor:dell", "bmc_fw:7.00.30"}, "firmware", 10)
+	foundIn := false
+	for _, e := range inRange {
+		if e.ID == "dell-fw-scoped" {
+			foundIn = true
+		}
+	}
+	if !foundIn {
+		t.Fatalf("expected dell-fw-scoped in range, got %+v", inRange)
+	}
+	outOfRange := st.Match([]string{"vendor:dell", "bmc_fw:7.20.00"}, "firmware", 10)
+	for _, e := range outOfRange {
+		if e.ID == "dell-fw-scoped" {
+			t.Fatalf("expected dell-fw-scoped excluded for bmc_fw 7.20.00, got %+v", outOfRange)
+		}
+	}
+	if !IsStaleForBMCFW(Entry{BMCFWMin: "6.00"}, "5.99") {
+		t.Fatal("expected 5.99 stale for min 6.00")
+	}
+
+	e1, err := st.Feedback("dell-fw-scoped", "job-1", "helped", "")
+	if err != nil || e1.HelpedCount != 1 || e1.OutdatedCount != 0 {
+		t.Fatalf("unexpected helped feedback: %+v err=%v", e1, err)
+	}
+	e2, err := st.Feedback("dell-fw-scoped", "job-2", "outdated", "fixed")
+	if err != nil || e2.HelpedCount != 1 || e2.OutdatedCount != 1 || !e2.Outdated {
+		t.Fatalf("unexpected outdated feedback: %+v err=%v", e2, err)
 	}
 }

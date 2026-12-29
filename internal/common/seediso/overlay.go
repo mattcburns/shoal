@@ -32,13 +32,17 @@ type BootEntry struct {
 }
 
 type BaseISOIndex struct {
-	Path     string        `json:"path"`
-	VolumeID string        `json:"volume_id"`
-	Size     int64         `json:"size"`
-	BIOSBoot *BootEntry    `json:"bios_boot,omitempty"`
-	UEFIBoot *BootEntry    `json:"uefi_boot,omitempty"`
-	Files    []IndexedFile `json:"files"`
-	ReaderAt io.ReaderAt   `json:"-"`
+	Path             string        `json:"path"`
+	VolumeID         string        `json:"volume_id"`
+	Size             int64         `json:"size"`
+	BIOSBoot         *BootEntry    `json:"bios_boot,omitempty"`
+	UEFIBoot         *BootEntry    `json:"uefi_boot,omitempty"`
+	EmbeddedEFICfg   bool          `json:"embedded_efi_cfg,omitempty"`
+	IsUDF            bool          `json:"is_udf,omitempty"`
+	NoPromptBootPath string        `json:"no_prompt_boot_path,omitempty"`
+	UDF              *UDFMetadata  `json:"udf,omitempty"`
+	Files            []IndexedFile `json:"files"`
+	ReaderAt         io.ReaderAt   `json:"-"`
 }
 
 func openRootFile(p string) (*os.File, error) {
@@ -142,7 +146,30 @@ func IndexReaderAt(r io.ReaderAt, totalSize int64, sourcePath string) (*BaseISOI
 			parseElToritoCatalog(cat, totalSize, files, idx)
 		}
 	}
+	detectAndIndexUDF(r, totalSize, catalogLBA, idx)
+	if idx.UEFIBoot != nil && idx.UEFIBoot.LoadRBA > 0 && idx.UEFIBoot.ImageByteSize > 0 {
+		idx.EmbeddedEFICfg = detectEmbeddedEFICfg(r, totalSize, idx.UEFIBoot)
+	}
 	return idx, nil
+}
+
+func detectEmbeddedEFICfg(r io.ReaderAt, totalSize int64, boot *BootEntry) bool {
+	offset := int64(boot.LoadRBA) * sectorSize
+	if offset < 0 || offset >= totalSize {
+		return false
+	}
+	const maxScanBytes int64 = 16 << 20
+	scanLen := min(boot.ImageByteSize, maxScanBytes, totalSize-offset)
+	if scanLen <= 0 {
+		return false
+	}
+	img := make([]byte, scanLen)
+	n, _ := r.ReadAt(img, offset)
+	if n <= 0 {
+		return false
+	}
+	img = img[:n]
+	return bytes.Contains(img, []byte("BOOT    CFG")) || bytes.Contains(img, []byte("GRUB    CFG"))
 }
 
 func walkISODir(r io.ReaderAt, isoSize int64, dirLBA, dirSize uint32, prefix string, visited map[uint32]bool, out *[]IndexedFile) error {
@@ -398,10 +425,11 @@ type OverlayFile struct {
 }
 
 type ComposeOptions struct {
-	VolumeID  string
-	LiveImage *LiveImageConfig
-	BaseISO   *BaseISOIndex
-	Overlays  []OverlayFile
+	VolumeID           string
+	LiveImage          *LiveImageConfig
+	BaseISO            *BaseISOIndex
+	Overlays           []OverlayFile
+	PreserveBootPrompt bool
 }
 
 type composeTreeFile struct {
@@ -457,6 +485,9 @@ func (v *VirtualISO) ReadAt(p []byte, off int64) (int, error) {
 func ComposeVirtualISO(opts ComposeOptions) (*VirtualISO, error) {
 	if opts.LiveImage != nil && opts.BaseISO != nil {
 		return nil, fmt.Errorf("seediso: LiveImage and BaseISO are mutually exclusive")
+	}
+	if opts.BaseISO != nil && opts.BaseISO.IsUDF {
+		return composeUDFOverlay(opts)
 	}
 
 	fileMap := map[string]*composeTreeFile{}

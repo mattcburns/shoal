@@ -384,3 +384,43 @@ func TestDeviceFirmwareUpstreamError(t *testing.T) {
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
+
+func TestD2CachedInventoryEndpoints(t *testing.T) {
+	store := telemetry.NewMemory()
+	ctx := t.Context()
+	for _, tc := range []struct {
+		kind string
+		data map[string]any
+	}{
+		{"bios", map[string]any{"attributes": map[string]any{"BootMode": "Uefi"}}},
+		{"storage", map[string]any{"controllers": []any{map[string]any{"id": "0"}}}},
+		{"network", map[string]any{"interfaces": []any{map[string]any{"mac_address": "aa:bb:cc:dd:ee:ff"}}}},
+		{"bmc", map[string]any{"firmware_version": "7.10.00"}},
+	} {
+		if err := store.WriteInventory(ctx, telemetry.InventorySnapshot{
+			DeviceID: "inv-1",
+			Kind:     tc.kind,
+			Data:     tc.data,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs := observe.New(nil, nil, store, nil)
+	s := api.New(config.Config{}, nil).WithObserve(obs)
+	h := s.Handler()
+	for _, kind := range []string{"bios", "storage", "network", "bmc"} {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/devices/inv-1/"+kind, http.NoBody)
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s code=%d body=%s", kind, rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out["kind"] != kind || out["device_id"] != "inv-1" || out[kind] == nil {
+			t.Fatalf("unexpected %s payload: %+v", kind, out)
+		}
+	}
+}

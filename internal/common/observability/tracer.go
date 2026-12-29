@@ -160,6 +160,47 @@ func (t *Tracer) StartSpan(traceID, parentSpanID, jobID, deviceID, name, kind st
 	}
 }
 
+func (t *Tracer) RecordCompletedSpan(sp Span) {
+	if t == nil {
+		return
+	}
+	if sp.TraceID == "" {
+		sp.TraceID = NewTraceID()
+	}
+	if sp.SpanID == "" {
+		sp.SpanID = NewSpanID()
+	}
+	if sp.Kind == "" {
+		sp.Kind = "INTERNAL"
+	}
+	if sp.Status == "" {
+		if sp.Error != "" {
+			sp.Status = "ERROR"
+		} else {
+			sp.Status = "OK"
+		}
+	}
+	cleanAttrs := make(map[string]string, len(sp.Attrs)+2)
+	if sp.JobID != "" {
+		cleanAttrs["shoal.job_id"] = sp.JobID
+	}
+	if sp.DeviceID != "" {
+		cleanAttrs["shoal.device_id"] = sp.DeviceID
+	}
+	for k, v := range sp.Attrs {
+		if redact.IsSensitiveKey(k) {
+			cleanAttrs[k] = "[REDACTED]"
+		} else {
+			cleanAttrs[k] = v
+		}
+	}
+	sp.Attrs = cleanAttrs
+	if sp.DurationMS == 0 && !sp.EndTime.IsZero() && !sp.StartTime.IsZero() {
+		sp.DurationMS = sp.EndTime.Sub(sp.StartTime).Milliseconds()
+	}
+	t.record(sp)
+}
+
 func (t *Tracer) record(sp Span) {
 	if sp.JobID != "" {
 		t.mu.Lock()

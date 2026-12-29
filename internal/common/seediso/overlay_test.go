@@ -239,3 +239,45 @@ func TestComposeVirtualISO_UEFIOnlyLiveImage(t *testing.T) {
 		t.Fatalf("expected non-nil UEFIBoot for UEFI-only live image")
 	}
 }
+
+func TestH5EmbeddedEFICfgDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker string
+		want   bool
+	}{
+		{name: "boot_cfg", marker: "BOOT    CFG", want: true},
+		{name: "grub_cfg", marker: "GRUB    CFG", want: true},
+		{name: "plain_efi", marker: "EFIBOOTX64", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			efiImg := make([]byte, 4096)
+			copy(efiImg[128:], tc.marker)
+			for name, b := range map[string][]byte{
+				"vmlinuz":     []byte("KERNEL"),
+				"initrd.gz":   []byte("INITRD"),
+				"efiboot.img": efiImg,
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			viso, err := ComposeVirtualISO(ComposeOptions{
+				VolumeID:  "EFI_DETECT",
+				LiveImage: &LiveImageConfig{Dir: dir},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = viso.Close() }()
+			idx, err := IndexReaderAt(viso, viso.Size(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if idx.EmbeddedEFICfg != tc.want {
+				t.Fatalf("EmbeddedEFICfg=%t, want %t", idx.EmbeddedEFICfg, tc.want)
+			}
+		})
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -44,6 +45,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	if req.DryRun {
+		observability.ObserveScriptRun(pkg.Script.ID, "dry_run", 0)
 		return RunResult{
 			ScriptID: pkg.Script.ID,
 			Version:  pkg.Script.Version,
@@ -104,7 +106,15 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return r.executeStarted(ctx, req, pkg, params, jobID)
 }
 
-func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (RunResult, error) {
+func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (res RunResult, retErr error) {
+	started := time.Now()
+	defer func() {
+		outcome := res.Status
+		if outcome == "" {
+			outcome = "failed"
+		}
+		observability.ObserveScriptRun(pkg.Script.ID, outcome, time.Since(started))
+	}()
 	planTasks := make([]primitives.PlanTask, 0, len(pkg.Script.Steps))
 	for _, st := range pkg.Script.Steps {
 		planTasks = append(planTasks, primitives.PlanTask{
@@ -143,6 +153,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 				stepErr := fmt.Errorf("%w: step %q requires passing attestation", primitives.ErrPolicyBlocked, st.ID)
 				_, _ = r.Kernel.CheckpointTask(ctx, jobID, st.ID, "failed", stepErr.Error())
 				_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, stepErr.Error())
+				r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 				return RunResult{JobID: jobID, ScriptID: pkg.Script.ID, Version: pkg.Script.Version, Status: "failed", FailedStep: st.ID, Error: stepErr.Error(), StepsRun: stepsRun}, stepErr
 			}
 		}
@@ -166,6 +177,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 				}, nil
 			}
 			_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
+			r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 			return RunResult{
 				JobID:      jobID,
 				ScriptID:   pkg.Script.ID,
@@ -188,6 +200,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 	}
 
 	if _, err := r.Kernel.CompleteJob(ctx, jobID, fmt.Sprintf("script %s@%s completed (%d steps)", pkg.Script.ID, pkg.Script.Version, stepsRun), false); err != nil {
+		r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 		return RunResult{
 			JobID:    jobID,
 			ScriptID: pkg.Script.ID,
@@ -469,6 +482,56 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		return toMap(map[string]any{"task": res}), nil
 
+	case "redfish.push-firmware":
+		blobID, err := strField("blob_id")
+		if err != nil {
+			return nil, err
+		}
+		pushURI, _ := strField("push_uri")
+		applyTime, _ := strField("apply_time")
+		var targets []string
+		if rawTargets, ok := st.With["targets"].([]any); ok {
+			for _, rt := range rawTargets {
+				if s, ok := rt.(string); ok && strings.TrimSpace(s) != "" {
+					targets = append(targets, strings.TrimSpace(s))
+				}
+			}
+		}
+		res, err := r.Kernel.RedfishPushFirmware(ctx, jobID, primitives.RedfishPushFirmwareRequest{
+			BlobID:    blobID,
+			PushURI:   pushURI,
+			Targets:   targets,
+			ApplyTime: applyTime,
+			ForceRaw:  boolField("force_raw", false),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "redfish.rotate-password":
+		acctURI, _ := strField("account_uri")
+		user, _ := strField("username")
+		fromBlob, _ := strField("from_secret_blob")
+		length := 0
+		switch v := st.With["length"].(type) {
+		case float64:
+			length = int(v)
+		case int:
+			length = v
+		}
+		res, err := r.Kernel.RedfishRotatePassword(ctx, jobID, primitives.RedfishRotatePasswordRequest{
+			AccountURI:     acctURI,
+			Username:       user,
+			Generate:       boolField("generate", false),
+			Length:         length,
+			FromSecretBlob: fromBlob,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
 	case "blob.put":
 		fn, err := strField("filename")
 		if err != nil {
@@ -514,7 +577,7 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			return nil, err
 		}
 		fn, _ := strField("filename")
-		u, exp, err := r.Kernel.BlobExpose(jobID, blobID, fn)
+		u, exp, err := r.Kernel.BlobExpose(ctx, jobID, blobID, fn)
 		if err != nil {
 			return nil, err
 		}

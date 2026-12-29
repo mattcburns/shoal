@@ -220,3 +220,40 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 		"firmware":  comps,
 	})
 }
+
+func (s *Server) handleDeviceInventory(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.observe == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error": "observe not configured",
+			})
+			return
+		}
+		id := r.PathValue("id")
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+			return
+		}
+		if !s.authorizeDeviceAccess(r.Context(), w, id) {
+			return
+		}
+		snap, err := s.observe.GetInventory(r.Context(), id, kind)
+		if err != nil {
+			if isNotConfiguredErr(err) {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "observe not configured"})
+				return
+			}
+			writeUpstreamError(w, s.log, "device "+kind, err, "device_id", id)
+			return
+		}
+		if snap.Data == nil {
+			snap.Data = map[string]any{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"device_id": id,
+			"kind":      kind,
+			"ts":        snap.TS,
+			kind:        snap.Data,
+		})
+	}
+}

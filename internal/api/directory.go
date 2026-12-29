@@ -162,6 +162,26 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !p.MatchesDevice(req.Labels) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: device labels outside principal scope", "code": "forbidden"})
+			return
+		}
+		for _, candidate := range []string{strings.TrimSpace(req.Serial), strings.TrimSpace(req.Name)} {
+			if candidate == "" {
+				continue
+			}
+			existingID, rerr := s.directory.ResolveDeviceID(r.Context(), candidate)
+			if rerr != nil {
+				continue
+			}
+			existing, gerr := s.directory.GetDevice(r.Context(), existingID)
+			if gerr == nil && !p.MatchesDevice(existing.Labels) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: existing device outside principal scope", "code": "forbidden"})
+				return
+			}
+		}
+	}
 	d := models.DeviceIdentity{
 		Name:           req.Name,
 		Serial:         req.Serial,

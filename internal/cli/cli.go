@@ -138,7 +138,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | rotate-password | secure-boot | sanitize
+  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password | secure-boot | sanitize
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
@@ -148,7 +148,7 @@ Primitives Kernel (CLI -> shoal serve):
   script     Portable operator scripts: schema | list | show | validate | save | run | delete
   bundle     Unextracted content bundles: list | export | import | sync | remove
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
-  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put
+  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | firmware | bios | storage | network | bmc
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
   security   Security signing metadata: signing-key
@@ -365,6 +365,7 @@ func cmdServe(args []string) int {
 		VirtualISOs:           virtISOs,
 		ImagePuller:           imgPuller,
 		ISOBaseURL:            cfg.ISOBaseURL,
+		ISODebugDir:           cfg.ISODebugDir,
 		HTTPListenAddr:        cfg.HTTPAddr,
 		ISOListenAddr:         cfg.ISOHTTPAddr,
 		LiveImageDir:          cfg.LiveImageDir,
@@ -569,11 +570,9 @@ func cmdServe(args []string) int {
 		go func() {
 			errCh <- isoSrv.Serve(ln)
 		}()
-		select {
-		case <-ctx.Done():
-			drainAndShutdown(log, primKernel, cfg, httpSrv, isoSrv)
-			return 0
-		case err := <-errCh:
+		return waitForShutdown(ctx, stop, errCh, func() {
+			drainAndShutdown(log, primKernel, virtISOs, cfg, httpSrv, isoSrv)
+		}, func(err error) int {
 			_ = isoLn.Close()
 			_ = httpLn.Close()
 			if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -581,7 +580,7 @@ func cmdServe(args []string) int {
 				return 1
 			}
 			return 0
-		}
+		})
 	}
 
 	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
@@ -601,32 +600,51 @@ func cmdServe(args []string) int {
 		errCh <- httpSrv.Serve(httpLn)
 	}()
 
-	select {
-	case <-ctx.Done():
-		drainAndShutdown(log, primKernel, cfg, httpSrv, nil)
-		return 0
-	case err := <-errCh:
+	return waitForShutdown(ctx, stop, errCh, func() {
+		drainAndShutdown(log, primKernel, virtISOs, cfg, httpSrv, nil)
+	}, func(err error) int {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server error", "err", err.Error())
 			return 1
 		}
 		return 0
+	})
+}
+
+func waitForShutdown(ctx context.Context, stop context.CancelFunc, errCh <-chan error, onSignal func(), onErr func(error) int) int {
+	select {
+	case <-ctx.Done():
+		stop()
+		onSignal()
+		return 0
+	case err := <-errCh:
+		return onErr(err)
 	}
 }
 
-func drainAndShutdown(log *slog.Logger, primKernel *primitives.Kernel, cfg config.Config, httpSrv, isoSrv *http.Server) {
+type isoStreamCounter interface {
+	ActiveStreamCount() int64
+}
+
+func drainAndShutdown(log *slog.Logger, primKernel *primitives.Kernel, isoStreams isoStreamCounter, cfg config.Config, httpSrv, isoSrv *http.Server) {
+	activeStreams := func() int64 {
+		if isoStreams == nil {
+			return 0
+		}
+		return isoStreams.ActiveStreamCount()
+	}
 	if primKernel != nil {
 		primKernel.SetDraining(true)
-		if active := primKernel.ActiveJobCount(); active > 0 && cfg.DrainTimeout > 0 {
-			log.Info("draining active jobs before shutdown", "active_jobs", active, "timeout", cfg.DrainTimeout.String())
+		if (primKernel.ActiveJobCount() > 0 || activeStreams() > 0) && cfg.DrainTimeout > 0 {
+			log.Info("draining active jobs and ISO streams before shutdown", "active_jobs", primKernel.ActiveJobCount(), "active_iso_streams", activeStreams(), "timeout", cfg.DrainTimeout.String())
 			deadline := time.Now().Add(cfg.DrainTimeout)
 			ticker := time.NewTicker(500 * time.Millisecond)
-			for primKernel.ActiveJobCount() > 0 && time.Now().Before(deadline) {
+			for (primKernel.ActiveJobCount() > 0 || activeStreams() > 0) && time.Now().Before(deadline) {
 				<-ticker.C
 			}
 			ticker.Stop()
-			if rem := primKernel.ActiveJobCount(); rem > 0 {
-				log.Warn("drain timeout reached with active jobs still running", "active_jobs", rem)
+			if remJobs, remStreams := primKernel.ActiveJobCount(), activeStreams(); remJobs > 0 || remStreams > 0 {
+				log.Warn("drain timeout reached with active work still running", "active_jobs", remJobs, "active_iso_streams", remStreams)
 			}
 		}
 	}
@@ -811,5 +829,5 @@ func newLoggerWithFormat(level, format string) *slog.Logger {
 	} else {
 		h = slog.NewJSONHandler(os.Stderr, opts)
 	}
-	return slog.New(h)
+	return slog.New(observability.NewContextHandler(h))
 }

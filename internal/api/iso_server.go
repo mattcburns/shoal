@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,8 +14,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/seediso"
 )
 
@@ -31,9 +34,10 @@ type registeredISO struct {
 }
 
 type VirtualISORegistry struct {
-	mu    sync.RWMutex
-	isos  map[string]registeredISO
-	blobs *blobstore.Store
+	mu            sync.RWMutex
+	isos          map[string]registeredISO
+	blobs         *blobstore.Store
+	activeStreams atomic.Int64
 }
 
 func NewVirtualISORegistry() *VirtualISORegistry {
@@ -82,6 +86,17 @@ func (r *VirtualISORegistry) Close() {
 			_ = ent.iso.Close()
 		}
 	}
+}
+
+func (r *VirtualISORegistry) ActiveCount() int {
+	r.mu.RLock()
+	n := len(r.isos)
+	r.mu.RUnlock()
+	return n
+}
+
+func (r *VirtualISORegistry) ActiveStreamCount() int64 {
+	return r.activeStreams.Load()
 }
 
 func normalizeISORegKey(name string) string {
@@ -158,6 +173,34 @@ func NewISOHandler(dir string) http.Handler {
 	return NewISOHandlerWithVirtual(dir, nil)
 }
 
+type isoMetricsWriter struct {
+	http.ResponseWriter
+	code  int
+	bytes uint64
+}
+
+func (w *isoMetricsWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+type countingReadSeeker struct {
+	inner io.ReadSeeker
+	bytes *uint64
+}
+
+func (c *countingReadSeeker) Read(p []byte) (int, error) {
+	n, err := c.inner.Read(p)
+	if n > 0 && c.bytes != nil {
+		*c.bytes += uint64(n)
+	}
+	return n, err
+}
+
+func (c *countingReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	return c.inner.Seek(offset, whence)
+}
+
 func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler {
 	cleanDir := ""
 	if strings.TrimSpace(dir) != "" {
@@ -186,28 +229,51 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 			return
 		}
 
+		kind := "static"
+		mw := &isoMetricsWriter{ResponseWriter: w, code: http.StatusOK}
+		defer func() {
+			observability.IncISORequest(kind, r.Method, fmt.Sprintf("%dxx", mw.code/100))
+			observability.AddISOBytesServed(kind, mw.bytes)
+		}()
+		w = mw
+
 		if reg != nil {
 			if ent, ok := reg.getEntry(rel); ok {
+				kind = "virtual"
+				reg.activeStreams.Add(1)
+				defer reg.activeStreams.Add(-1)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 				w.Header().Set("Content-Type", "application/octet-stream")
 				rawReader := ent.iso.NewReader()
 				defer func() { _ = rawReader.Close() }()
 				var rs io.ReadSeeker = rawReader
-				if r.Method == http.MethodGet && ent.onRead != nil {
-					rs = &observedReadSeeker{inner: rawReader, onRead: ent.onRead}
+				if r.Method == http.MethodGet {
+					if ent.onRead != nil {
+						rs = &observedReadSeeker{inner: rawReader, onRead: ent.onRead}
+					}
+					rs = &countingReadSeeker{inner: rs, bytes: &mw.bytes}
 				}
 				http.ServeContent(w, r, path.Base(rel), ent.iso.ModTime(), rs)
 				return
 			}
 
 			if after, ok := strings.CutPrefix(rel, "blobs/"); ok {
+				kind = "blob"
 				if bs := reg.blobStore(); bs != nil {
 					rest := after
 					parts := strings.SplitN(rest, "/", 2)
 					if len(parts) == 2 {
 						if res, exp, ok := bs.LookupExposure(parts[0], parts[1]); ok {
+							w.Header().Set("X-Content-Type-Options", "nosniff")
 							w.Header().Set("Content-Type", "application/octet-stream")
+							wrapRS := func(rs io.ReadSeeker) io.ReadSeeker {
+								if r.Method == http.MethodGet {
+									return &countingReadSeeker{inner: rs, bytes: &mw.bytes}
+								}
+								return rs
+							}
 							if res.ReaderAt != nil {
-								http.ServeContent(w, r, exp.Filename, exp.CreatedAt, io.NewSectionReader(res.ReaderAt, 0, res.Meta.SizeBytes))
+								http.ServeContent(w, r, exp.Filename, exp.CreatedAt, wrapRS(io.NewSectionReader(res.ReaderAt, 0, res.Meta.SizeBytes)))
 								return
 							}
 							if res.DiskPath != "" {
@@ -223,10 +289,10 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 									return
 								}
 								defer func() { _ = f.Close() }()
-								http.ServeContent(w, r, exp.Filename, exp.CreatedAt, f)
+								http.ServeContent(w, r, exp.Filename, exp.CreatedAt, wrapRS(f))
 								return
 							}
-							http.ServeContent(w, r, exp.Filename, exp.CreatedAt, bytes.NewReader(res.RAMData))
+							http.ServeContent(w, r, exp.Filename, exp.CreatedAt, wrapRS(bytes.NewReader(res.RAMData)))
 							return
 						}
 					}
@@ -258,11 +324,13 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 			return
 		}
 
-		ext := strings.ToLower(filepath.Ext(info.Name()))
-		if ext == ".iso" || ext == ".img" {
-			w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		var rs io.ReadSeeker = f
+		if r.Method == http.MethodGet {
+			rs = &countingReadSeeker{inner: f, bytes: &mw.bytes}
 		}
-		http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+		http.ServeContent(w, r, info.Name(), info.ModTime(), rs)
 	})
 }
 

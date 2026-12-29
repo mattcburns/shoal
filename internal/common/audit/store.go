@@ -7,22 +7,16 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 var errInvalidCursor = errors.New("audit: invalid cursor")
-
-var secretValueRe = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|authorization|psid)\s*[:=]\s*\S+|shoal_ak_[A-Za-z0-9_-]+|gtok_[A-Za-z0-9_-]+|gsess_[A-Za-z0-9_-]+`)
-
-func scrubText(s string) string {
-	return secretValueRe.ReplaceAllString(s, "[REDACTED]")
-}
 
 const (
 	defaultQueryLimit = 100
@@ -176,10 +170,10 @@ func normalizeRecord(rec Record) Record {
 		rec.Decision = DecisionAllow
 	}
 	if rec.Resource != "" {
-		rec.Resource = scrubText(rec.Resource)
+		rec.Resource = redact.Text(rec.Resource)
 	}
 	if rec.Reason != "" {
-		rec.Reason = scrubText(rec.Reason)
+		rec.Reason = redact.Text(rec.Reason)
 	}
 	rec.Roles = slices.Clone(rec.Roles)
 	rec.Warnings = slices.Clone(rec.Warnings)

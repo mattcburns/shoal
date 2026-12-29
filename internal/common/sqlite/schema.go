@@ -145,4 +145,16 @@ var telemetryMigrations = []migration{
 			`CREATE INDEX telemetry_sel_ts ON telemetry_sel(ts)`,
 		},
 	},
+	{
+		version: 2,
+		stmts: []string{
+			`CREATE TABLE telemetry_inventory_latest (
+				device_id TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				PRIMARY KEY (device_id, kind)
+			)`,
+		},
+	},
 }

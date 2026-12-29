@@ -77,7 +77,7 @@ Shoal captures raw PNG/JPEG screenshots deterministically over Redfish (migrated
   ```
 - **Optional inline bytes:** Query parameter `?inline=true` (API) / `-inline` (CLI) includes `image_base64` for immediate consumption without a second fetch.
 - **CLI surface:**
-  - `shoal observe screenshot -device <id> [-kind current|last_crash] [-out <path>] [-inline] [-json]`
+  - `shoal observe screenshot -device-id <id> -bmc-url <url> [-kind current|last_crash] [-out <path>] [-inline] [-json]`
   - `shoal console screenshot -job <id> [-kind current|last_crash] [-inline] [-json]` (no `-ocr` flag)
 - **MCP multimodal upgrade (`console_screenshot`):**
   - Exposes `console_screenshot` in `internal/api/mcp_tools.go` returning **both** a JSON metadata text block and a native MCP `image` content block:

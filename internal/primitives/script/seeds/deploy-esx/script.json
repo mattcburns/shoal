@@ -54,8 +54,25 @@
       "register": { "iso_blob": "$.blob.blob_id" }
     },
     {
+      "id": "compose-iso-with-bootcfg",
+      "title": "Compose zero-copy ESXi Kickstart VirtualISO with patched boot.cfg",
+      "when": "{{param.boot_cfg_text}} != ''",
+      "primitive": "media.compose-iso",
+      "with": {
+        "base": "{{var.iso_blob}}",
+        "volume_label": "ESXI_KS",
+        "overlays": [
+          { "iso_path": "KS.CFG", "file": "files/ks.cfg.tmpl" },
+          { "iso_path": "efi/boot/boot.cfg", "inline_text": "{{param.boot_cfg_text}}" },
+          { "iso_path": "boot.cfg", "inline_text": "{{param.boot_cfg_text}}" }
+        ]
+      },
+      "register": { "bmc_url": "$.mount.bmc_url" }
+    },
+    {
       "id": "compose-iso",
       "title": "Compose zero-copy ESXi Kickstart VirtualISO",
+      "when": "{{param.boot_cfg_text}} == ''",
       "primitive": "media.compose-iso",
       "with": {
         "base": "{{var.iso_blob}}",

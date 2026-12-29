@@ -33,9 +33,15 @@ type Fake struct {
 	Screenshot    *Screenshot
 	ScreenshotErr error
 
-	SOLStream       SOLStream
-	SOLErr          error
-	AccountPassword string
+	SOLStream         SOLStream
+	SOLErr            error
+	AccountPassword   string
+	LastPushURI       string
+	LastPushFilename  string
+	LastPushMultipart bool
+	LastPushTargets   []string
+	LastPushBytes     int64
+	Inventory         map[string]map[string]any
 }
 
 func NewFake() *Fake {
