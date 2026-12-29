@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "title": "Provision Flatcar Container Linux via Zero-Copy VirtualISO + Ignition",
   "description": "Streams flatcar_production_image.bin.bz2 to local disk, writes Ignition config.ign onto the OEM partition, verifies disk state in-band, ejects media, reboots, and confirms login over SOL.",
-  "tags": ["os:flatcar", "transport:oob_bmc"],
+  "tags": ["os:flatcar", "transport:oob_bmc", "transport:inband_https"],
   "capabilities": {
     "allow_disruptive": true,
     "allow_destructive": true
@@ -28,6 +28,59 @@
       "type": "boolean",
       "default": false,
       "description": "Enable and verify UEFI Secure Boot during provisioning."
+    },
+    "attest_policy": {
+      "type": "string",
+      "default": "",
+      "description": "Optional TPM 2.0 attestation policy ID to verify measured boot before streaming OS."
+    },
+    "trust_bundle": {
+      "type": "string",
+      "default": "",
+      "description": "Optional offline HW trust bundle ID for TPM 2.0 attestation."
+    },
+    "pcr_bank": {
+      "type": "string",
+      "default": "sha256",
+      "pattern": "^(sha256|sha384)$",
+      "description": "TPM 2.0 PCR bank for measured boot attestation."
+    },
+    "transport": {
+      "type": "string",
+      "default": "sol",
+      "pattern": "^(sol|dual|https)$",
+      "description": "Guest RPC/streaming transport (sol, dual, or https)."
+    },
+    "net_mode": {
+      "type": "string",
+      "default": "",
+      "pattern": "^(|dhcp|static)$",
+      "description": "Optional guest transit network mode for dual/https transport."
+    },
+    "net_interface": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest transit interface name for dual/https transport."
+    },
+    "net_addr": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest static CIDR address for dual/https transport."
+    },
+    "net_gw": {
+      "type": "string",
+      "default": "",
+      "description": "Optional guest static gateway for dual/https transport."
+    },
+    "boot_timeout": {
+      "type": "string",
+      "default": "3m",
+      "description": "Timeout waiting for shoal-guestd to become ready."
+    },
+    "login_timeout": {
+      "type": "string",
+      "default": "5m",
+      "description": "Timeout waiting for OS login prompt over SOL after reboot."
     }
   },
   "steps": [
@@ -46,15 +99,45 @@
       "register": { "os_blob": "$.blob.blob_id" }
     },
     {
-      "id": "boot-live",
-      "title": "Boot target into shoal-guestd with Flatcar image overlay",
+      "id": "boot-live-sol",
+      "title": "Boot target into shoal-guestd with Flatcar image overlay (SOL)",
+      "when": "{{param.transport}} == sol",
       "primitive": "guest.boot-live",
       "with": {
+        "transport": "sol",
         "overlays": [
           { "iso_path": "images/flatcar.bin.bz2", "blob_id": "{{var.os_blob}}" }
         ],
-        "timeout": "3m"
+        "timeout": "{{param.boot_timeout}}"
       }
+    },
+    {
+      "id": "boot-live-inband",
+      "title": "Boot target into shoal-guestd for in-band HTTPS streaming",
+      "when": "{{param.transport}} != sol",
+      "primitive": "guest.boot-live",
+      "with": {
+        "transport": "{{param.transport}}",
+        "network": {
+          "mode": "{{param.net_mode}}",
+          "interface": "{{param.net_interface}}",
+          "address": "{{param.net_addr}}",
+          "gateway": "{{param.net_gw}}"
+        },
+        "timeout": "{{param.boot_timeout}}"
+      }
+    },
+    {
+      "id": "attest-tpm",
+      "title": "Verify TPM 2.0 measured-boot attestation before streaming OS",
+      "when": "{{param.attest_policy}} != ''",
+      "primitive": "attest.tpm",
+      "with": {
+        "policy_id": "{{param.attest_policy}}",
+        "trust_bundle_id": "{{param.trust_bundle}}",
+        "pcr_bank": "{{param.pcr_bank}}"
+      },
+      "register": { "attest_receipt_id": "$.receipt.receipt_id" }
     },
     {
       "id": "select-disk",
@@ -67,10 +150,18 @@
       "register": { "target_disk": "$.response.stdout_trimmed" }
     },
     {
-      "id": "stream-os",
-      "title": "Stream Flatcar image to target disk",
+      "id": "stream-os-sol",
+      "title": "Stream Flatcar image from VirtualISO to target disk",
+      "when": "{{param.transport}} == sol",
       "primitive": "guest.stream-image",
       "with": { "source": "/cdrom/images/flatcar.bin.bz2", "target": "{{var.target_disk}}" }
+    },
+    {
+      "id": "stream-os-inband",
+      "title": "Stream Flatcar image over HTTPS blob stream to target disk",
+      "when": "{{param.transport}} != sol",
+      "primitive": "guest.stream-image",
+      "with": { "source": "blob:{{var.os_blob}}", "target": "{{var.target_disk}}" }
     },
     {
       "id": "mount-oem",
@@ -78,7 +169,7 @@
       "primitive": "guest.exec",
       "with": {
         "command": "sh",
-        "args": ["-ceu", "partprobe '{{var.target_disk}}' || true; sleep 1; mkdir -p /mnt/oem; mount LABEL=OEM /mnt/oem"]
+        "args": ["-ceu", "partprobe '{{var.target_disk}}' 2>/dev/null || blockdev --rereadpt '{{var.target_disk}}' || true; udevadm settle 2>/dev/null || true; sleep 1; mkdir -p /mnt/oem; mount LABEL=OEM /mnt/oem"]
       }
     },
     {
@@ -134,7 +225,7 @@
       "with": {
         "patterns": ["{{param.hostname}} login:", "localhost login:"],
         "error_patterns": ["Kernel panic"],
-        "timeout": "3m"
+        "timeout": "{{param.login_timeout}}"
       }
     },
     {

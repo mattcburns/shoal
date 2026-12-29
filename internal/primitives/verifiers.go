@@ -19,14 +19,10 @@ func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.
 		return VerificationAssertion{}, err
 	}
 
-	sess, err := k.ensureSOLSession(ctx, j, serialTarget)
-	if err != nil {
-		return VerificationAssertion{}, err
-	}
-	resp, err := k.sendGuestRPCOnSession(ctx, sess, agent.GuestRPCRequest{
+	resp, _, err := k.CallGuestRPC(ctx, jobID, agent.GuestRPCRequest{
 		Method: "inband_check",
 		Checks: checks,
-	})
+	}, false, serialTarget)
 	if err != nil {
 		return VerificationAssertion{}, err
 	}
