@@ -998,3 +998,118 @@ func TestSSHClientConfigRequirePQKEX(t *testing.T) {
 		t.Fatalf("expected [%s], got %v", ssh.KeyExchangeMLKEM768X25519, strict.KeyExchanges)
 	}
 }
+
+func TestOpenSOL_WebSocketDell_SessionAuth(t *testing.T) {
+	var gotToken, gotAuth string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"@odata.id": "/redfish/v1/",
+			"RedfishVersion": "1.9.0",
+			"Systems": {"@odata.id": "/redfish/v1/Systems"},
+			"Managers": {"@odata.id": "/redfish/v1/Managers"},
+			"Links": {"Sessions": {"@odata.id": "/redfish/v1/SessionService/Sessions"}}
+		}`)
+	})
+	mux.HandleFunc("/redfish/v1/SessionService/Sessions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("X-Auth-Token", "sess-tok-123")
+		w.Header().Set("Location", "/redfish/v1/SessionService/Sessions/1")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"@odata.id":"/redfish/v1/SessionService/Sessions/1","Id":"1"}`)
+	})
+	mux.HandleFunc("/redfish/v1/SessionService/Sessions/1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Members":[{"@odata.id":"/redfish/v1/Systems/1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems/1", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, systemJSONDellNoConsole)
+	})
+	mux.HandleFunc("/redfish/v1/Managers", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Members":[]}`)
+	})
+	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Auth-Token")
+		gotAuth = r.Header.Get("Authorization")
+		framer, conn, err := wsTestAccept(w, r)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = framer.writeFrame(wsOpText, []byte("ws-session-hello\n"))
+		time.Sleep(150 * time.Millisecond)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	bmc, err := NewBMC(Config{BaseURL: srv.URL, Username: "admin", Password: "password", AuthMode: "session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bmc.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bmc.Close(t.Context()) }()
+
+	stream, err := bmc.OpenSOL(t.Context(), "1")
+	if err != nil {
+		t.Fatalf("OpenSOL session WS failed: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	if stream.Kind != SOLConnectWebSocket {
+		t.Fatalf("kind = %q, want websocket", stream.Kind)
+	}
+	if gotToken != "sess-tok-123" || gotAuth != "" {
+		t.Fatalf("WS headers mismatch: X-Auth-Token=%q Authorization=%q", gotToken, gotAuth)
+	}
+	buf := make([]byte, 64)
+	n, rerr := stream.Read(buf)
+	if rerr != nil && n == 0 {
+		t.Fatalf("read: %v", rerr)
+	}
+	if !strings.Contains(string(buf[:n]), "ws-session-hello") {
+		t.Fatalf("stream = %q, want ws-session-hello", string(buf[:n]))
+	}
+}
+
+func TestOpenSOL_SSHGenericShellFallback(t *testing.T) {
+	sshPort := startFakeSSHServer(t, fakeSSHOptions{
+		user:  "admin",
+		pass:  "password",
+		lines: []string{"shell-fallback-hello"},
+	})
+	srv := newFakeSOLServer(t, fakeSOLServerOpts{
+		systemJSON: systemJSONWithHostSerialConsole(true, false, false, sshPort, ""),
+	})
+	c := openFakeClient(t, srv.URL)
+
+	stream, err := c.OpenSOL(t.Context(), "1")
+	if err != nil {
+		t.Fatalf("OpenSOL generic SSH shell fallback failed: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	if stream.Kind != SOLConnectSSH {
+		t.Fatalf("kind = %q, want ssh", stream.Kind)
+	}
+	buf := make([]byte, 64)
+	n, rerr := stream.Read(buf)
+	if rerr != nil && n == 0 {
+		t.Fatalf("read: %v", rerr)
+	}
+	if !strings.Contains(string(buf[:n]), "shell-fallback-hello") {
+		t.Fatalf("stream = %q, want shell-fallback-hello", string(buf[:n]))
+	}
+}

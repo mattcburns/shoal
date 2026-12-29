@@ -282,9 +282,11 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, prof profiles.P
 			}
 		}
 	default:
-		_ = cl.Close()
-		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh: no ConsoleEntryCommand; vendor attach not implemented"})
-		return SOLStream{}, fmt.Errorf("redfish: ssh sol: no ConsoleEntryCommand; vendor attach not implemented")
+		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "ssh: no ConsoleEntryCommand; falling back to direct interactive shell"})
+		session, stdout, stdin, err = openSess()
+		if err == nil {
+			err = session.Shell()
+		}
 	}
 	if err != nil {
 		if session != nil {
