@@ -569,11 +569,9 @@ func cmdServe(args []string) int {
 		go func() {
 			errCh <- isoSrv.Serve(ln)
 		}()
-		select {
-		case <-ctx.Done():
+		return waitForShutdown(ctx, stop, errCh, func() {
 			drainAndShutdown(log, primKernel, cfg, httpSrv, isoSrv)
-			return 0
-		case err := <-errCh:
+		}, func(err error) int {
 			_ = isoLn.Close()
 			_ = httpLn.Close()
 			if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -581,7 +579,7 @@ func cmdServe(args []string) int {
 				return 1
 			}
 			return 0
-		}
+		})
 	}
 
 	if cfg.EventRetentionDays > 0 || cfg.TelemetryRetentionDays > 0 || cfg.AuditRetentionDays > 0 {
@@ -601,16 +599,25 @@ func cmdServe(args []string) int {
 		errCh <- httpSrv.Serve(httpLn)
 	}()
 
-	select {
-	case <-ctx.Done():
+	return waitForShutdown(ctx, stop, errCh, func() {
 		drainAndShutdown(log, primKernel, cfg, httpSrv, nil)
-		return 0
-	case err := <-errCh:
+	}, func(err error) int {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server error", "err", err.Error())
 			return 1
 		}
 		return 0
+	})
+}
+
+func waitForShutdown(ctx context.Context, stop context.CancelFunc, errCh <-chan error, onSignal func(), onErr func(error) int) int {
+	select {
+	case <-ctx.Done():
+		stop()
+		onSignal()
+		return 0
+	case err := <-errCh:
+		return onErr(err)
 	}
 }
 

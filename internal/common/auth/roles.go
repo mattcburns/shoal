@@ -36,6 +36,8 @@ func builtinRoles() map[string]Role {
 		PermVendorRead,
 		PermBundleRead,
 		PermMetricsRead,
+		PermSecurityAttestRead,
+		PermSecuritySanitizeRead,
 	}
 	operatorPerms := append(slices.Clone(viewerPerms),
 		PermObservePoll,
@@ -62,8 +64,6 @@ func builtinRoles() map[string]Role {
 	)
 	auditorPerms := append(slices.Clone(viewerPerms),
 		PermAuditRead,
-		PermSecurityAttest,
-		PermSecuritySanitize,
 	)
 	return map[string]Role{
 		RoleViewer: {

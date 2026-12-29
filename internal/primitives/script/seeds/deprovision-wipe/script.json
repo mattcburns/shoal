@@ -45,6 +45,7 @@
     {
       "id": "power-off",
       "title": "Power off deprovisioned server",
+      "when": "{{param.power_off}}",
       "primitive": "redfish.power",
       "with": { "reset_type": "ForceOff" }
     },

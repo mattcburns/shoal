@@ -167,11 +167,17 @@ func (s *Server) handleEventsSince(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	jobID := strings.TrimSpace(q.Get("job_id"))
+	devID := strings.TrimSpace(q.Get("device_id"))
+	if err := authorizeEventQuery(r.Context(), k, jobID, devID); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
 	afterSeq, _ := strconv.ParseUint(q.Get("after_seq"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	res, err := k.Events().Since(r.Context(), eventlog.SinceFilter{
-		JobID:    q.Get("job_id"),
-		DeviceID: q.Get("device_id"),
+		JobID:    jobID,
+		DeviceID: devID,
 		AfterSeq: afterSeq,
 		Types:    parseCSVQuery(q.Get("types")),
 		Limit:    limit,
@@ -180,6 +186,7 @@ func (s *Server) handleEventsSince(w http.ResponseWriter, r *http.Request) {
 		writePrimitiveErr(w, err)
 		return
 	}
+	res.Events = filterAuthorizedEvents(r.Context(), k, res.Events)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -189,6 +196,12 @@ func (s *Server) handleEventsWait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	jobID := strings.TrimSpace(q.Get("job_id"))
+	devID := strings.TrimSpace(q.Get("device_id"))
+	if err := authorizeEventQuery(r.Context(), k, jobID, devID); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
 	afterSeq, _ := strconv.ParseUint(q.Get("after_seq"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	timeout := 60 * time.Second
@@ -201,8 +214,8 @@ func (s *Server) handleEventsWait(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	res, err := k.Events().Wait(ctx, eventlog.WaitFilter{
-		JobID:    q.Get("job_id"),
-		DeviceID: q.Get("device_id"),
+		JobID:    jobID,
+		DeviceID: devID,
 		AfterSeq: afterSeq,
 		Types:    parseCSVQuery(q.Get("types")),
 		Until:    parseCSVQuery(q.Get("until")),
@@ -212,6 +225,7 @@ func (s *Server) handleEventsWait(w http.ResponseWriter, r *http.Request) {
 		writePrimitiveErr(w, err)
 		return
 	}
+	res.Events = filterAuthorizedEvents(r.Context(), k, res.Events)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -221,6 +235,12 @@ func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	jobID := strings.TrimSpace(q.Get("job_id"))
+	devID := strings.TrimSpace(q.Get("device_id"))
+	if err := authorizeEventQuery(r.Context(), k, jobID, devID); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	var since time.Time
 	if rawS := strings.TrimSpace(q.Get("since")); rawS != "" {
@@ -231,8 +251,8 @@ func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	evs, err := k.Events().History(r.Context(), eventlog.HistoryFilter{
-		DeviceID: q.Get("device_id"),
-		JobID:    q.Get("job_id"),
+		DeviceID: devID,
+		JobID:    jobID,
 		Since:    since,
 		Types:    parseCSVQuery(q.Get("types")),
 		Limit:    limit,
@@ -241,10 +261,36 @@ func (s *Server) handleEventsHistory(w http.ResponseWriter, r *http.Request) {
 		writePrimitiveErr(w, err)
 		return
 	}
+	evs = filterAuthorizedEvents(r.Context(), k, evs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"events":     evs,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func authorizeEventQuery(ctx context.Context, k *primitives.Kernel, jobID, deviceID string) error {
+	if jobID != "" {
+		if err := k.AuthorizeJob(ctx, jobID); err != nil {
+			return err
+		}
+	}
+	if deviceID != "" {
+		if err := k.AuthorizeDevice(ctx, deviceID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func filterAuthorizedEvents(ctx context.Context, k *primitives.Kernel, events []eventlog.Event) []eventlog.Event {
+	out := make([]eventlog.Event, 0, len(events))
+	for _, ev := range events {
+		if ev.DeviceID != "" && k.AuthorizeDevice(ctx, ev.DeviceID) != nil {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out
 }
 
 func (s *Server) handleAgentJobList(w http.ResponseWriter, r *http.Request) {
@@ -727,7 +773,11 @@ func (s *Server) handleAgentBlobExpose(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	bmcURL, exp, err := k.BlobExpose(body.JobID, body.BlobID, body.Filename)
+	if err := k.AuthorizeJob(r.Context(), body.JobID); err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	bmcURL, exp, err := k.BlobExpose(r.Context(), body.JobID, body.BlobID, body.Filename)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

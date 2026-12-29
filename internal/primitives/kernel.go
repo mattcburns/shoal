@@ -30,6 +30,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/ocipull"
+	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
@@ -1017,6 +1018,9 @@ func (k *Kernel) SetPlan(ctx context.Context, jobID string, tasks []PlanTask, ra
 		cleanTasks = append(cleanTasks, t)
 	}
 
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return AgentJob{}, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -1066,6 +1070,9 @@ func (k *Kernel) CheckpointTask(ctx context.Context, jobID, taskID, status, evid
 		return AgentJob{}, fmt.Errorf("%w: invalid task status %q", ErrValidation, status)
 	}
 
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return AgentJob{}, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -1119,6 +1126,9 @@ func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedSt
 	if strings.TrimSpace(prompt) == "" {
 		return AgentJob{}, fmt.Errorf("%w: approval prompt is required", ErrValidation)
 	}
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return AgentJob{}, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -1150,7 +1160,7 @@ func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedSt
 }
 
 func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.ResourceMap, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return redfish.ResourceMap{}, err
 	}
@@ -1179,6 +1189,9 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	req.Method = method
 	subPath := strings.TrimSpace(req.Path)
 
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return redfish.RawHTTPResponse{}, 0, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -1214,6 +1227,25 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	resp, err := rc.RawRequest(ctx, req)
 	if err != nil {
 		return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %w", ErrHardware, err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && jobCopy.CredentialRef != "" && k.secrets != nil {
+		if inv, ok := k.secrets.(secrets.Invalidator); ok {
+			inv.Invalidate(jobCopy.CredentialRef)
+			_ = bmc.Close(context.WithoutCancel(ctx))
+			retryBMC, reopenErr := k.openJobBMC(ctx, jobCopy)
+			if reopenErr != nil {
+				return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %w", ErrHardware, reopenErr)
+			}
+			bmc = retryBMC
+			retryRC, ok := bmc.(redfish.RawClient)
+			if !ok {
+				return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: BMC client does not implement RawClient", ErrHardware)
+			}
+			resp, err = retryRC.RawRequest(ctx, req)
+			if err != nil {
+				return redfish.RawHTTPResponse{}, k.events.LatestSeq(), fmt.Errorf("%w: %w", ErrHardware, err)
+			}
+		}
 	}
 
 	if method != http.MethodGet && method != http.MethodHead {
@@ -1277,7 +1309,7 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return fmt.Errorf("%w: AccountService mutation requires allow_credential_mutation", ErrPolicyBlocked)
 	}
 
-	if strings.Contains(lp, "computersystem.reset") || strings.HasSuffix(lp, "/actions/ chassis.reset") {
+	if strings.Contains(lp, "computersystem.reset") || strings.HasSuffix(lp, "/actions/chassis.reset") {
 		if j.FlashLock {
 			return fmt.Errorf("%w: flash_lock is active (%s); power resets are blocked to prevent hardware bricking", ErrPolicyBlocked, j.FlashTaskURI)
 		}
@@ -1328,7 +1360,7 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 	if pollInterval <= 0 {
 		pollInterval = 2 * time.Second
 	}
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -1344,8 +1376,7 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 		} else if m, ok := resp.BodyJSON.(map[string]any); ok {
 			state, _ := m["TaskState"].(string)
 			if state == "" {
-				state, _ := m["JobState"].(string)
-				_ = state
+				state, _ = m["JobState"].(string)
 			}
 			pct := -1
 			if f, ok := m["PercentComplete"].(float64); ok {
@@ -1399,7 +1430,7 @@ func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (
 }
 
 func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req RedfishRotatePasswordRequest) (RedfishRotatePasswordResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return RedfishRotatePasswordResult{}, err
 	}
@@ -1663,7 +1694,7 @@ func (k *Kernel) clearFlashLockIfMatch(ctx context.Context, jobID, devID, taskUR
 
 func (k *Kernel) BlobPut(ctx context.Context, jobID, filename string, data []byte, secret bool) (blobstore.Meta, error) {
 	if jobID != "" {
-		j, err := k.getActiveOrPausedJob(jobID)
+		j, err := k.getActiveOrPausedJob(ctx, jobID)
 		if err != nil {
 			return blobstore.Meta{}, err
 		}
@@ -1718,11 +1749,11 @@ func (k *Kernel) BlobFetch(ctx context.Context, jobID, source, expectedSHA256, f
 }
 
 func (k *Kernel) BlobFetchWithOptions(ctx context.Context, req blobstore.FetchRequest) (_ blobstore.Meta, retErr error) {
-	sp := k.startSpan(req.JobID, "blob.fetch", "CLIENT", map[string]string{"shoal.blob_source": req.Source})
+	sp := k.startSpan(req.JobID, "blob.fetch", "CLIENT", map[string]string{"shoal.blob_source": redact.URL(req.Source)})
 	defer func() { sp.End(retErr) }()
 	var devID string
 	if req.JobID != "" {
-		j, err := k.getActiveOrPausedJob(req.JobID)
+		j, err := k.getActiveOrPausedJob(ctx, req.JobID)
 		if err != nil {
 			return blobstore.Meta{}, err
 		}
@@ -1812,8 +1843,8 @@ func (k *Kernel) BlobInspectISO(blobID, readPath string) (*seediso.BaseISOIndex,
 	return idx, content, nil
 }
 
-func (k *Kernel) BlobExpose(jobID, blobID, filename string) (string, blobstore.Exposure, error) {
-	if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+func (k *Kernel) BlobExpose(ctx context.Context, jobID, blobID, filename string) (string, blobstore.Exposure, error) {
+	if _, err := k.getActiveOrPausedJob(ctx, jobID); err != nil {
 		return "", blobstore.Exposure{}, err
 	}
 	exp, err := k.blobs.Expose(jobID, blobID, filename)
@@ -1828,6 +1859,9 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 	defer func() { sp.End(retErr) }()
 	if k.virtualISOs == nil {
 		return ComposeISOResult{}, fmt.Errorf("%w: VirtualISO HTTP registry is not configured", ErrValidation)
+	}
+	if err := k.AuthorizeJob(ctx, req.JobID); err != nil {
+		return ComposeISOResult{}, err
 	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(req.JobID)
@@ -2048,6 +2082,9 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 	if imageURL == "" {
 		return 0, fmt.Errorf("%w: url is required", ErrValidation)
 	}
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return 0, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -2119,7 +2156,7 @@ func (k *Kernel) MediaInsert(ctx context.Context, jobID, imageURL string, bootOn
 func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr error) {
 	sp := k.startSpan(jobID, "media.eject", "CLIENT", nil)
 	defer func() { sp.End(retErr) }()
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return 0, err
 	}
@@ -2150,7 +2187,7 @@ func (k *Kernel) MediaEject(ctx context.Context, jobID string) (_ uint64, retErr
 func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ VerificationAssertion, retErr error) {
 	sp := k.startSpan(jobID, "verify.bmc_hygiene", "CLIENT", nil)
 	defer func() { sp.End(retErr) }()
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerificationAssertion{}, err
 	}
@@ -2215,7 +2252,7 @@ func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectat
 	if err != nil {
 		return VerificationAssertion{}, err
 	}
-	j, _ := k.getActiveOrPausedJob(jobID)
+	j, _ := k.getActiveOrPausedJob(ctx, jobID)
 	doc, ok := resp.BodyJSON.(map[string]any)
 	if !ok {
 		return k.recordAssertion(ctx, jobID, j.DeviceID, SchemeOOBRedfish, false,
@@ -2244,7 +2281,7 @@ func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectat
 }
 
 func (k *Kernel) VerifyBootEvidence(ctx context.Context, jobID, scheme, solPattern string, params map[string]any) (VerificationAssertion, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerificationAssertion{}, err
 	}
@@ -2694,6 +2731,19 @@ func (k *Kernel) openBMCWith(ctx context.Context, bmcURL, credRef string) (redfi
 			user, pass = c.Username, c.Password
 		}
 	}
+	bmc, err := k.openBMCOnce(ctx, bmcURL, user, pass)
+	if err != nil && credRef != "" && k.secrets != nil && redfish.IsUnauthorized(err) {
+		if inv, ok := k.secrets.(secrets.Invalidator); ok {
+			inv.Invalidate(credRef)
+			if c, gerr := k.secrets.Get(ctx, credRef); gerr == nil {
+				return k.openBMCOnce(ctx, bmcURL, c.Username, c.Password)
+			}
+		}
+	}
+	return bmc, err
+}
+
+func (k *Kernel) openBMCOnce(ctx context.Context, bmcURL, user, pass string) (redfish.BMC, error) {
 	bmc, err := k.newBMC(redfish.Config{
 		BaseURL:               bmcURL,
 		Username:              user,
@@ -2744,18 +2794,25 @@ func (k *Kernel) requireActiveJobLocked(jobID string) (*AgentJob, error) {
 	return j, nil
 }
 
-func (k *Kernel) getActiveOrPausedJob(jobID string) (AgentJob, error) {
+func (k *Kernel) getActiveOrPausedJob(ctx context.Context, jobID string) (AgentJob, error) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	j, ok := k.jobs[strings.TrimSpace(jobID)]
 	if !ok {
+		k.mu.Unlock()
 		return AgentJob{}, fmt.Errorf("%w: job %q not found", ErrNotFound, jobID)
 	}
 	if !isLeaseHoldingState(j.State) {
-		return AgentJob{}, fmt.Errorf("%w: job %q is already terminal (%s)", ErrPolicyBlocked, jobID, j.State)
+		state := j.State
+		k.mu.Unlock()
+		return AgentJob{}, fmt.Errorf("%w: job %q is already terminal (%s)", ErrPolicyBlocked, jobID, state)
 	}
 	k.foldMountStatsLocked(j)
-	return cloneJob(j), nil
+	cp := cloneJob(j)
+	k.mu.Unlock()
+	if err := k.AuthorizeDevice(ctx, cp.DeviceID); err != nil {
+		return AgentJob{}, err
+	}
+	return cp, nil
 }
 
 func (k *Kernel) persistJobLocked(j *AgentJob) error {

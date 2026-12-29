@@ -5,6 +5,7 @@ package cli
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -43,6 +44,7 @@ func cmdSecretsRekey(args []string) int {
 	newKeyFile := fs.String("new-key-file", "", "path to new encryption key file")
 	updateMaster := fs.Bool("update-master-key", false, "write the new key to master.key in -dir")
 	generate := fs.Bool("generate", false, "generate a fresh random 32-byte key (requires -update-master-key)")
+	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -98,6 +100,19 @@ func cmdSecretsRekey(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "secrets rekey: %v\n", err)
 		return 1
+	}
+	if *asJSON {
+		raw, merr := json.MarshalIndent(map[string]any{
+			"rekeyed":            count,
+			"dir":                targetDir,
+			"master_key_updated": *updateMaster,
+		}, "", "  ")
+		if merr != nil {
+			fmt.Fprintf(os.Stderr, "secrets rekey: encode json: %v\n", merr)
+			return 1
+		}
+		_, _ = fmt.Fprintln(os.Stdout, string(raw))
+		return 0
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "rekeyed %d secret(s) in %s\n", count, targetDir)
 	return 0

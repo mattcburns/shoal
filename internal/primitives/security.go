@@ -122,7 +122,7 @@ type VerifyConfidentialComputeResult struct {
 }
 
 func (k *Kernel) RedfishSecureBoot(ctx context.Context, jobID string, req RedfishSecureBootRequest) (RedfishSecureBootResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return RedfishSecureBootResult{}, err
 	}
@@ -254,9 +254,12 @@ func (k *Kernel) RedfishSecureBoot(ctx context.Context, jobID string, req Redfis
 }
 
 func (k *Kernel) AttestTPM(ctx context.Context, jobID string, req AttestTPMRequest) (attest.Receipt, uint64, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return attest.Receipt{}, 0, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return attest.Receipt{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	nonceHex := strings.TrimSpace(req.NonceHex)
 	if nonceHex == "" {
@@ -353,7 +356,7 @@ func (k *Kernel) AttestTPM(ctx context.Context, jobID string, req AttestTPMReque
 }
 
 func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanitizeRequest) (SanitizeResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return SanitizeResult{}, err
 	}
@@ -466,7 +469,7 @@ func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanit
 }
 
 func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishSanitizeRequest) (SanitizeResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return SanitizeResult{}, err
 	}
@@ -596,7 +599,7 @@ func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishS
 }
 
 func (k *Kernel) CCConfigure(ctx context.Context, jobID string, req CCConfigureRequest) (CCConfigureResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return CCConfigureResult{}, err
 	}
@@ -662,8 +665,11 @@ func (k *Kernel) CCConfigure(ctx context.Context, jobID string, req CCConfigureR
 }
 
 func (k *Kernel) CCProbe(ctx context.Context, jobID, serialTarget string) (agentcc.ProbeReport, uint64, error) {
-	if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+	if _, err := k.getActiveOrPausedJob(ctx, jobID); err != nil {
 		return agentcc.ProbeReport{}, 0, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return agentcc.ProbeReport{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	rpcResp, seq, err := k.CallGuestRPC(ctx, jobID, agent.GuestRPCRequest{
 		Method: "cc_probe",
@@ -681,9 +687,12 @@ func (k *Kernel) CCProbe(ctx context.Context, jobID, serialTarget string) (agent
 }
 
 func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest) (attest.Receipt, uint64, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return attest.Receipt{}, 0, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return attest.Receipt{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	mat, mErr := k.trustBundles.ActiveTrustMaterial(req.TrustBundleID)
 	if mErr != nil && strings.TrimSpace(req.TrustBundleID) != "" {
@@ -761,9 +770,12 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 }
 
 func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, req VerifyConfidentialComputeRequest) (VerifyConfidentialComputeResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerifyConfidentialComputeResult{}, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return VerifyConfidentialComputeResult{}, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	nonceHex := strings.TrimSpace(req.NonceHex)
 	if nonceHex == "" {
@@ -944,6 +956,7 @@ func (k *Kernel) emitSecurityAudit(ctx context.Context, j AgentJob, action, reso
 		Resource:      resource,
 		DeviceID:      j.DeviceID,
 		JobID:         j.ID,
+		TraceID:       j.TraceID,
 		Decision:      decision,
 		Warnings:      slices.Clone(warnings),
 	})

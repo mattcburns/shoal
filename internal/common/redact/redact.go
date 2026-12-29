@@ -4,8 +4,47 @@ package redact
 
 import (
 	"log/slog"
+	"net/url"
+	"regexp"
 	"strings"
 )
+
+var (
+	secretValueRe = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|authorization|psid)\s*[:=]\s*\S+|shoal_ak_[A-Za-z0-9_-]+|gtok_[A-Za-z0-9_-]+|gsess_[A-Za-z0-9_-]+`)
+	embeddedURLRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
+)
+
+func URL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+		return raw
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return raw
+	}
+	changed := false
+	if u.User != nil {
+		u.User = url.User("[REDACTED]")
+		changed = true
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = "REDACTED"
+		changed = true
+	}
+	if !changed {
+		return raw
+	}
+	return u.String()
+}
+
+func Text(s string) string {
+	if s == "" {
+		return s
+	}
+	out := embeddedURLRe.ReplaceAllStringFunc(s, URL)
+	return secretValueRe.ReplaceAllString(out, "[REDACTED]")
+}
 
 var sensitiveKeys = map[string]struct{}{
 	"password":      {},

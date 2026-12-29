@@ -38,6 +38,14 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if strings.HasPrefix(p, "/debug/pprof/") && !s.authActive() && !isLoopbackHost(sourceIP(r)) {
+			s.recordAudit(r.Context(), auth.Principal{ID: "anonymous:local", Type: "none"}, sourceIP(r), "http", auth.PermDebugRead, p, "", "", audit.DecisionDeny, http.StatusForbidden, "pprof restricted to loopback when auth is disabled")
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "forbidden: pprof restricted to loopback when auth is disabled",
+				"code":  "forbidden",
+			})
+			return
+		}
 
 		token := bearerToken(r.Header.Get("Authorization"))
 		principal, err := s.authenticator.Authenticate(r.Context(), token)
@@ -135,16 +143,16 @@ func requiredPermission(method, path string) string {
 		return auth.PermDeviceRead
 	case strings.HasPrefix(path, "/v1/attest/policies"):
 		if method == http.MethodGet {
-			return auth.PermSecurityAttest
+			return auth.PermSecurityAttestRead
 		}
 		return auth.PermSecurityTrustWrite
 	case strings.HasPrefix(path, "/v1/attest/receipts"):
-		return auth.PermSecurityAttest
+		return auth.PermSecurityAttestRead
 	case strings.HasPrefix(path, "/v1/sanitization/certificates"):
-		return auth.PermSecuritySanitize
+		return auth.PermSecuritySanitizeRead
 	case strings.HasPrefix(path, "/v1/agent/trust-bundles"):
 		if method == http.MethodGet || strings.HasSuffix(path, "/verify") {
-			return auth.PermSecurityAttest
+			return auth.PermSecurityAttestRead
 		}
 		return auth.PermSecurityTrustWrite
 	case strings.HasSuffix(path, "/guest/sanitize") || strings.HasSuffix(path, "/redfish/sanitize"):
@@ -237,6 +245,15 @@ func (s *Server) recordAudit(ctx context.Context, p auth.Principal, srcIP, surfa
 	if s.auditStore == nil {
 		return
 	}
+	traceID := ""
+	if jobID != "" && s.primitives != nil {
+		if j, err := s.primitives.GetJob(jobID); err == nil {
+			traceID = j.TraceID
+			if deviceID == "" {
+				deviceID = j.DeviceID
+			}
+		}
+	}
 	_, _ = s.auditStore.Append(ctx, audit.Record{
 		TS:            time.Now().UTC(),
 		PrincipalID:   p.ID,
@@ -248,10 +265,19 @@ func (s *Server) recordAudit(ctx context.Context, p auth.Principal, srcIP, surfa
 		Resource:      resource,
 		DeviceID:      deviceID,
 		JobID:         jobID,
+		TraceID:       traceID,
 		Decision:      decision,
 		StatusCode:    status,
 		Reason:        reason,
 	})
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(strings.TrimSpace(host), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) authorizeDeviceAccess(ctx context.Context, w http.ResponseWriter, deviceID string) bool {

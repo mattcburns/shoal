@@ -169,7 +169,7 @@
       "primitive": "guest.exec",
       "with": {
         "command": "sh",
-        "args": ["-ceu", "partprobe '{{var.target_disk}}' 2>/dev/null || blockdev --rereadpt '{{var.target_disk}}' || true; udevadm settle 2>/dev/null || true; sleep 1; mkdir -p /mnt/oem; mount LABEL=OEM /mnt/oem"]
+        "args": ["-ceu", "sgdisk -e '{{var.target_disk}}' || true; partprobe '{{var.target_disk}}' 2>/dev/null || blockdev --rereadpt '{{var.target_disk}}' || true; udevadm settle 2>/dev/null || true; sleep 1; mkdir -p /mnt/oem; mount LABEL=OEM /mnt/oem"]
       }
     },
     {
@@ -179,12 +179,22 @@
       "with": { "path": "/mnt/oem/config.ign", "file": "files/ignition.json.tmpl" }
     },
     {
+      "id": "touch-first-boot",
+      "title": "Ensure Flatcar first_boot marker on EFI-SYSTEM partition",
+      "primitive": "guest.exec",
+      "with": {
+        "command": "sh",
+        "args": ["-ceu", "mkdir -p /mnt/esp; mount PARTLABEL=EFI-SYSTEM /mnt/esp 2>/dev/null || mount LABEL=EFI-SYSTEM /mnt/esp; mkdir -p /mnt/esp/flatcar; touch /mnt/esp/flatcar/first_boot; sync; umount /mnt/esp"]
+      }
+    },
+    {
       "id": "verify-disk",
-      "title": "Verify GPT and Ignition JSON validity before reboot",
+      "title": "Verify GPT, OEM partition, and Ignition JSON validity before reboot",
       "primitive": "verify.inband",
       "with": {
         "checks": [
           { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
+          { "kind": "partlabel_exists", "path": "OEM" },
           { "kind": "json_valid", "path": "/mnt/oem/config.ign" }
         ]
       }

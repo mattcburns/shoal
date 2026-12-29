@@ -210,6 +210,11 @@ func (e *rfHTTPError) Error() string {
 	return fmt.Sprintf("redfish: %s %s: HTTP %d: %s", e.Method, e.URL, e.StatusCode, msg)
 }
 
+func IsUnauthorized(err error) bool {
+	var httpErr *rfHTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
+}
+
 func fetchOne[T any](ctx context.Context, a *rfAPI, link string) (*T, error) {
 	if link == "" {
 		return nil, nil

@@ -192,6 +192,68 @@ func TestBuiltinOSProvisionSeedsValidateAndInterpolateNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	for _, id := range []string{"inspect-hardware", "deprovision-wipe", "deploy-ubuntu-cloud", "deploy-flatcar", "deploy-esx", "deploy-windows-cloudbase"} {
+		pkg, err := st.Get(id)
+		if err != nil {
+			t.Fatalf("Get(%q): %v", id, err)
+		}
+		if errs := Validate(pkg); len(errs) > 0 {
+			t.Fatalf("Validate(%q) failed: %s", id, strings.Join(errs, "; "))
+		}
+	}
+	esxPkg, _ := st.Get("deploy-esx")
+	hasESXBootCfg := false
+	for _, step := range esxPkg.Script.Steps {
+		if step.ID == "compose-iso-with-bootcfg" {
+			hasESXBootCfg = strings.Contains(step.When, "boot_cfg_text")
+		}
+	}
+	if !hasESXBootCfg {
+		t.Fatal("deploy-esx missing boot_cfg_text guarded compose step")
+	}
+	winPkg, _ := st.Get("deploy-windows-cloudbase")
+	for _, want := range []string{"files/meta_data.json.tmpl", "files/network_data.json.tmpl", "files/user_data.ps1.tmpl"} {
+		if _, ok := winPkg.Files[want]; !ok {
+			t.Fatalf("deploy-windows-cloudbase missing companion file %q", want)
+		}
+	}
+	if _, ok := winPkg.Files["files/unattend.xml.tmpl"]; ok {
+		t.Fatal("deploy-windows-cloudbase should not ship unused unattend.xml.tmpl")
+	}
+	flatPkg, _ := st.Get("deploy-flatcar")
+	hasSgdisk, hasFirstBoot := false, false
+	for _, step := range flatPkg.Script.Steps {
+		if step.ID == "mount-oem" {
+			args, _ := step.With["args"].([]any)
+			for _, a := range args {
+				if strings.Contains(a.(string), "sgdisk -e") {
+					hasSgdisk = true
+				}
+			}
+		}
+		if step.ID == "touch-first-boot" {
+			args, _ := step.With["args"].([]any)
+			for _, a := range args {
+				if strings.Contains(a.(string), "flatcar/first_boot") {
+					hasFirstBoot = true
+				}
+			}
+		}
+	}
+	if !hasSgdisk || !hasFirstBoot {
+		t.Fatalf("deploy-flatcar missing sgdisk=%t first_boot=%t", hasSgdisk, hasFirstBoot)
+	}
+	wipePkg, _ := st.Get("deprovision-wipe")
+	hasPowerOffWhen := false
+	for _, step := range wipePkg.Script.Steps {
+		if step.ID == "power-off" && strings.Contains(step.When, "param.power_off") {
+			hasPowerOffWhen = true
+		}
+	}
+	if !hasPowerOffWhen {
+		t.Fatal("deprovision-wipe power-off step missing when guard for param.power_off")
+	}
+
 	for _, id := range []string{"deploy-ubuntu-cloud", "deploy-flatcar", "deploy-windows-cloudbase"} {
 		pkg, err := st.Get(id)
 		if err != nil {

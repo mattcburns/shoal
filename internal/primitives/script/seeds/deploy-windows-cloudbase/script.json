@@ -26,6 +26,11 @@
       "required": true,
       "secret": true
     },
+    "instance_uuid": {
+      "type": "string",
+      "default": "00000000-0000-4000-8000-000000000001",
+      "description": "OpenStack config-drive instance UUID for meta_data.json."
+    },
     "secure_boot": {
       "type": "boolean",
       "default": false,
@@ -110,24 +115,39 @@
         "command": "sh",
         "args": [
           "-ceu",
-          "sgdisk -e '{{var.target_disk}}'; N=$(sgdisk -p '{{var.target_disk}}' | awk '/^ *[0-9]+ /{n=$1} END{print n+1}'); sgdisk -n \"${N}:-32M:0\" -t \"${N}:0700\" -c \"${N}:config-2\" '{{var.target_disk}}'; partprobe '{{var.target_disk}}' || true; sleep 1; P='{{var.target_disk}}'${N}; case '{{var.target_disk}}' in *nvme*|*mmcblk*) P='{{var.target_disk}}'p${N};; esac; mkfs.vfat -n config-2 \"$P\"; mkdir -p /mnt/cfg; mount \"$P\" /mnt/cfg"
+          "sgdisk -e '{{var.target_disk}}'; N=$(sgdisk -p '{{var.target_disk}}' | awk '/^ *[0-9]+ /{n=$1} END{print n+1}'); sgdisk -n \"${N}:-32M:0\" -t \"${N}:0700\" -c \"${N}:config-2\" '{{var.target_disk}}'; partprobe '{{var.target_disk}}' || true; sleep 1; P='{{var.target_disk}}'${N}; case '{{var.target_disk}}' in *nvme*|*mmcblk*) P='{{var.target_disk}}'p${N};; esac; mkfs.vfat -F 32 -n config-2 \"$P\"; mkdir -p /mnt/cfg; mount \"$P\" /mnt/cfg; mkdir -p /mnt/cfg/openstack/latest"
         ]
       }
     },
     {
-      "id": "write-unattend",
-      "title": "Write Windows unattend.xml onto config drive",
+      "id": "write-meta-data",
+      "title": "Write Cloudbase-Init meta_data.json onto config drive",
       "primitive": "guest.put-file",
-      "with": { "path": "/mnt/cfg/unattend.xml", "file": "files/unattend.xml.tmpl" }
+      "with": { "path": "/mnt/cfg/openstack/latest/meta_data.json", "file": "files/meta_data.json.tmpl" }
+    },
+    {
+      "id": "write-network-data",
+      "title": "Write Cloudbase-Init network_data.json onto config drive",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cfg/openstack/latest/network_data.json", "file": "files/network_data.json.tmpl" }
+    },
+    {
+      "id": "write-user-data",
+      "title": "Write Cloudbase-Init user_data onto config drive",
+      "primitive": "guest.put-file",
+      "with": { "path": "/mnt/cfg/openstack/latest/user_data", "file": "files/user_data.ps1.tmpl" }
     },
     {
       "id": "verify-disk",
-      "title": "Verify GPT and unattend.xml before reboot",
+      "title": "Verify GPT, config-2 partition, and Cloudbase-Init metadata before reboot",
       "primitive": "verify.inband",
       "with": {
         "checks": [
           { "kind": "gpt_or_mbr", "path": "{{var.target_disk}}" },
-          { "kind": "file_exists", "path": "/mnt/cfg/unattend.xml" }
+          { "kind": "partlabel_exists", "path": "config-2" },
+          { "kind": "json_valid", "path": "/mnt/cfg/openstack/latest/meta_data.json" },
+          { "kind": "json_valid", "path": "/mnt/cfg/openstack/latest/network_data.json" },
+          { "kind": "file_exists", "path": "/mnt/cfg/openstack/latest/user_data" }
         ]
       }
     },

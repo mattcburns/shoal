@@ -127,3 +127,4 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory
   - `switch-deployment.md` — Multi-arch (`amd64`/`arm64`) open-source switch-as-a-service deployment (SONiC and generic Linux whitebox NOS), local/CI Linux VRF Switch Test Lab (`scripts/e2e-switch-setup.sh`, `lab/ansible/playbooks/switch-lab.yml`, `.github/workflows/switch-e2e.yml`), `internal/common/netvrf` Linux `SO_BINDTODEVICE` split listeners, `SHOAL_STORAGE_PROFILE=switch` flash-sparing defaults, pass-through-only HTTP Range `VirtualISO` streaming, `packaging/switch/{sonic,linux-whitebox}/`, and `scripts/install.sh --switch-profile`.
 - **Roadmap:**
   - `implementation-roadmap.md` — Execution roadmap tracking Phases 1–6 and S1–S4 (Implemented).
+  - `design-parity-and-hardening-plan.md` — Planned follow-up phases H1–H5 closing security/RBAC, bug, observability, CC/sanitize, and resilience gaps from the 15-doc audit, plus the Deferred / Optional backlog.

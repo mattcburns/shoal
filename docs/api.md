@@ -19,7 +19,7 @@
 - **`GET /metrics`** → Plain-text Prometheus-style metrics (`shoal_http_requests_total`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_draining`, `shoal_agent_jobs_active`, `shoal_blob_cache_bytes`, `go_goroutines`)
 - **`POST /v1/admin/drain`** → Enter graceful drain mode (reject new job leases with `503` + `Retry-After: 30` while allowing active jobs and `/iso/mounts/*` streams to finish)
 - **`POST /v1/admin/db/backup`** → Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` (`{"dest_dir":"<dir>"}`; CLI `shoal db backup -out <dir>`; MCP `db_backup`). `dest_dir` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Requires `admin:drain`.
-- **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`, protected by `SHOAL_API_TOKEN`)
+- **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`; protected by RBAC when auth is enabled and restricted to loopback when auth is disabled)
 
 ---
 
@@ -131,7 +131,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 - **`GET /v1/auth/whoami`** — Return the authenticated principal identity, roles, device-label scopes, permissions, and capability ceilings.
 - **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation). Successful verifications are cached briefly by `(key_id, HMAC-SHA256(secret))` with a process-local MAC key and invalidated immediately on update, revoke, or delete.
-- **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins).
+- **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins). `viewer` and `auditor` carry read-only `security:attest:read` and `security:sanitize:read` permissions (not mutating `security:attest` / `security:sanitize`).
 - **`GET /v1/auth/oidc-mappings`**, **`POST /v1/auth/oidc-mappings`**, **`GET /v1/auth/oidc-mappings/{id}`**, **`PUT /v1/auth/oidc-mappings/{id}`**, **`DELETE /v1/auth/oidc-mappings/{id}`** — Manage declarative OIDC claim-to-role/scope mappings for pure-Go JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`).
 - **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=&cursor=]`** — Query the dedicated append-only audit log in `shoal.db` (separate from operational `eventlog`) with `next_cursor` pagination.
 
@@ -144,7 +144,7 @@ Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API key
 - **Methods:** `initialize`, `notifications/initialized` (`202`), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`.
 - **25 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_list`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `audit_query`.
 - **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`), `shoal://vendors/{id}` (`application/json`), `shoal://trust-bundles/{id}` (`application/json`), `shoal://sanitization/{id}` (`application/json`), `shoal://attest/receipts/{id}` (`application/json`).
-- **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.
+- **Errors & RBAC:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`. All tools and `resources/read` URIs enforce RBAC permissions, `device_selector` / `AuthorizeJob` / `AuthorizeDevice` scoping, and audit logging (`device_id`, `job_id`, `trace_id`). `job_start` supports `allow_sanitize` and `cc_manage` forwards optional `evidence`.
 
 ## Guest Transport (`/v1/guest/*`) & BYO-iPXE Boot (`/v1/boot/*`)
 

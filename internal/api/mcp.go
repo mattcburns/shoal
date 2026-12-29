@@ -306,7 +306,12 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 			}
 		}
 		if err != nil || params.Name != "whoami" {
-			s.recordAudit(r.Context(), p, sourceIP(r), "mcp", "mcp:"+params.Name, "/mcp", "", "", decision, status, reason)
+			var scopeArgs struct {
+				DeviceID string `json:"device_id"`
+				JobID    string `json:"job_id"`
+			}
+			_ = json.Unmarshal(params.Arguments, &scopeArgs)
+			s.recordAudit(r.Context(), p, sourceIP(r), "mcp", "mcp:"+params.Name, "/mcp", strings.TrimSpace(scopeArgs.DeviceID), strings.TrimSpace(scopeArgs.JobID), decision, status, reason)
 		}
 	}
 	if err != nil {
@@ -349,6 +354,11 @@ func (s *Server) handleMCPResourcesRead(w http.ResponseWriter, r *http.Request, 
 	}
 	content, err := s.readMCPResource(r.Context(), strings.TrimSpace(params.URI))
 	if err != nil {
+		if errors.Is(err, primitives.ErrPolicyBlocked) || errors.Is(err, auth.ErrForbidden) {
+			if p, ok := auth.PrincipalFromContext(r.Context()); ok {
+				s.recordAudit(r.Context(), p, sourceIP(r), "mcp", "mcp:resource_read", strings.TrimSpace(params.URI), "", "", audit.DecisionDeny, http.StatusForbidden, err.Error())
+			}
+		}
 		writeMCPRPC(w, http.StatusOK, req.ID, nil, &mcpRPCError{Code: -32002, Message: err.Error()})
 		return
 	}
@@ -357,9 +367,19 @@ func (s *Server) handleMCPResourcesRead(w http.ResponseWriter, r *http.Request, 
 	}, nil)
 }
 
+func requireMCPPermission(ctx context.Context, perm string) error {
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(perm) {
+		return fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, perm)
+	}
+	return nil
+}
+
 func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceContent, error) {
 	switch {
 	case uri == "shoal://guide":
+		if err := requireMCPPermission(ctx, auth.PermDeviceRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		doc, err := s.buildGuideDocument(ctx, nil, "", "", "", false)
 		if err != nil {
 			return mcpResourceContent{}, err
@@ -371,6 +391,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		}, nil
 
 	case strings.HasPrefix(uri, "shoal://scripts/"):
+		if err := requireMCPPermission(ctx, auth.PermScriptRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimPrefix(uri, "shoal://scripts/")
 		st := s.scriptStore
 		if st == nil {
@@ -391,6 +414,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
 	case strings.HasPrefix(uri, "shoal://guidance/"):
+		if err := requireMCPPermission(ctx, auth.PermGuidanceRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimPrefix(uri, "shoal://guidance/")
 		if s.primitives == nil || s.primitives.Guidance() == nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
@@ -402,9 +428,15 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "text/markdown", Text: guidance.FormatMarkdown(entry)}, nil
 
 	case strings.HasPrefix(uri, "shoal://jobs/") && strings.HasSuffix(uri, "/trace"):
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimSuffix(strings.TrimPrefix(uri, "shoal://jobs/"), "/trace")
 		if s.primitives == nil || id == "" {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		if err := s.primitives.AuthorizeJob(ctx, id); err != nil {
+			return mcpResourceContent{}, err
 		}
 		traceID, spans, err := s.primitives.JobTrace(id)
 		if err != nil {
@@ -421,6 +453,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
 	case strings.HasPrefix(uri, "shoal://primitives/"):
+		if err := requireMCPPermission(ctx, auth.PermDeviceRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		name := strings.TrimPrefix(uri, "shoal://primitives/")
 		sp, ok := primitives.Describe(name)
 		if !ok {
@@ -433,6 +468,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
 	case strings.HasPrefix(uri, "shoal://vendors/"):
+		if err := requireMCPPermission(ctx, auth.PermVendorRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimPrefix(uri, "shoal://vendors/")
 		reg := s.vendorProfiles
 		if reg == nil {
@@ -449,6 +487,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
 	case strings.HasPrefix(uri, "shoal://trust-bundles/"):
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimPrefix(uri, "shoal://trust-bundles/")
 		if s.primitives == nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
@@ -464,6 +505,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
 	case strings.HasPrefix(uri, "shoal://sanitization/"):
+		if err := requireMCPPermission(ctx, auth.PermSecuritySanitizeRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimPrefix(uri, "shoal://sanitization/")
 		if s.primitives == nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
@@ -472,6 +516,11 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		if err != nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
 		}
+		if cert.Device.DeviceID != "" {
+			if err := s.primitives.AuthorizeDevice(ctx, cert.Device.DeviceID); err != nil {
+				return mcpResourceContent{}, err
+			}
+		}
 		raw, err := json.MarshalIndent(cert, "", "  ")
 		if err != nil {
 			return mcpResourceContent{}, err
@@ -479,6 +528,9 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
 	case strings.HasPrefix(uri, "shoal://attest/receipts/"):
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
+			return mcpResourceContent{}, err
+		}
 		id := strings.TrimPrefix(uri, "shoal://attest/receipts/")
 		if s.primitives == nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
@@ -486,6 +538,11 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		rec, err := s.primitives.AttestStore().GetReceipt(ctx, id)
 		if err != nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		if rec.DeviceID != "" {
+			if err := s.primitives.AuthorizeDevice(ctx, rec.DeviceID); err != nil {
+				return mcpResourceContent{}, err
+			}
 		}
 		raw, err := json.MarshalIndent(rec, "", "  ")
 		if err != nil {

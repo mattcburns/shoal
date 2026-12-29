@@ -14,7 +14,7 @@ func (k *Kernel) VerifyInband(ctx context.Context, jobID string, checks []agent.
 	if len(checks) == 0 {
 		return VerificationAssertion{}, fmt.Errorf("%w: at least one inband check is required", ErrValidation)
 	}
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerificationAssertion{}, err
 	}

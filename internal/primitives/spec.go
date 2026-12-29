@@ -739,7 +739,7 @@ func Catalog() []PrimitiveSpec {
 		{
 			Name:       "secrets.rekey",
 			Group:      "secrets",
-			CLI:        "shoal secrets rekey [-dir <path>] [-new-key <k> | -new-key-file <p> | -generate -update-master-key]",
+			CLI:        "shoal secrets rekey [-dir <path>] [-new-key <k> | -new-key-file <p> | -generate -update-master-key] [-json]",
 			HTTPMethod: "CLI",
 			HTTPPath:   "local:encrypted_file",
 			Summary:    "Re-encrypt all local AES-256-GCM secret files under a new key (and optionally rotate master.key).",

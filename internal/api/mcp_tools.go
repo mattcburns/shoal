@@ -22,6 +22,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
+	"github.com/mattcburns/shoal/internal/primitives/cc"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 	"github.com/mattcburns/shoal/internal/primitives/script"
 )
@@ -116,6 +117,7 @@ func mcpToolCatalog() []mcpToolSpec {
 				"serial_target":             strProp("Optional host:port for tcp_sol"),
 				"allow_disruptive":          boolProp("Permit power/boot/BIOS/storage/VirtualMedia mutations"),
 				"allow_destructive":         boolProp("Permit disk wipes, volume deletes, and stream_image"),
+				"allow_sanitize":            boolProp("Permit NIST SP 800-88 sanitization primitives"),
 				"allow_credential_mutation": boolProp("Permit AccountService password updates"),
 				"maintenance_override":      boolProp("Override active-host maintenance_mode gate"),
 				"idempotency_key":           strProp("Optional idempotency key"),
@@ -409,9 +411,9 @@ func mcpToolPermission(name string) string {
 	case "events_wait":
 		return auth.PermEventRead
 	case "attest_verify":
-		return auth.PermSecurityAttest
+		return ""
 	case "sanitize":
-		return auth.PermSecuritySanitize
+		return ""
 	case "cc_manage":
 		return auth.PermSecurityAttest
 	case "db_backup":
@@ -441,7 +443,7 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 	case "device_set_state":
 		res, err = s.mcpDeviceSetState(ctx, rawArgs)
 	case "script_list":
-		res, err = s.mcpScriptList(rawArgs)
+		res, err = s.mcpScriptList(ctx, rawArgs)
 	case "script_run":
 		res, err = s.mcpScriptRun(ctx, rawArgs)
 	case "job_start":
@@ -449,7 +451,7 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 	case "job_list":
 		res, err = s.mcpJobList(ctx, rawArgs)
 	case "job_status":
-		res, err = s.mcpJobStatus(rawArgs)
+		res, err = s.mcpJobStatus(ctx, rawArgs)
 	case "job_complete":
 		res, err = s.mcpJobComplete(ctx, rawArgs)
 	case "job_cancel":
@@ -680,7 +682,7 @@ func (s *Server) mcpDeviceSetState(ctx context.Context, raw json.RawMessage) (an
 	return toGuideDeviceSummary(dev), nil
 }
 
-func (s *Server) mcpScriptList(raw json.RawMessage) (any, error) {
+func (s *Server) mcpScriptList(ctx context.Context, raw json.RawMessage) (any, error) {
 	st := s.scriptStore
 	if st == nil {
 		builtin, err := script.NewStore("")
@@ -697,6 +699,9 @@ func (s *Server) mcpScriptList(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if jobID := strings.TrimSpace(args.MatchJob); jobID != "" {
+		if err := s.primitives.AuthorizeJob(ctx, jobID); err != nil {
+			return nil, err
+		}
 		j, err := s.primitives.GetJob(jobID)
 		if err != nil {
 			return nil, err
@@ -733,6 +738,7 @@ func (s *Server) mcpJobStart(ctx context.Context, raw json.RawMessage) (any, err
 		Intent                  string `json:"intent"`
 		AllowDisruptive         bool   `json:"allow_disruptive"`
 		AllowDestructive        bool   `json:"allow_destructive"`
+		AllowSanitize           bool   `json:"allow_sanitize"`
 		AllowCredentialMutation bool   `json:"allow_credential_mutation"`
 		MaintenanceOverride     bool   `json:"maintenance_override"`
 		IdempotencyKey          string `json:"idempotency_key"`
@@ -748,17 +754,21 @@ func (s *Server) mcpJobStart(ctx context.Context, raw json.RawMessage) (any, err
 		Intent:                  args.Intent,
 		AllowDisruptive:         args.AllowDisruptive,
 		AllowDestructive:        args.AllowDestructive,
+		AllowSanitize:           args.AllowSanitize,
 		AllowCredentialMutation: args.AllowCredentialMutation,
 		MaintenanceOverride:     args.MaintenanceOverride,
 		IdempotencyKey:          args.IdempotencyKey,
 	})
 }
 
-func (s *Server) mcpJobStatus(raw json.RawMessage) (any, error) {
+func (s *Server) mcpJobStatus(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
 		JobID string `json:"job_id"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if err := s.primitives.AuthorizeJob(ctx, args.JobID); err != nil {
 		return nil, err
 	}
 	return s.primitives.GetJob(args.JobID)
@@ -800,25 +810,40 @@ func (s *Server) mcpEventsWait(ctx context.Context, raw json.RawMessage) (any, e
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
 	}
+	jobID := strings.TrimSpace(args.JobID)
+	devID := strings.TrimSpace(args.DeviceID)
+	if err := authorizeEventQuery(ctx, s.primitives, jobID, devID); err != nil {
+		return nil, err
+	}
 	if len(args.Until) > 0 {
 		waitCtx, cancel := context.WithTimeout(ctx, parseToolDuration(args.Timeout, 60*time.Second))
 		defer cancel()
-		return s.primitives.Events().Wait(waitCtx, eventlog.WaitFilter{
-			JobID:    args.JobID,
-			DeviceID: args.DeviceID,
+		res, err := s.primitives.Events().Wait(waitCtx, eventlog.WaitFilter{
+			JobID:    jobID,
+			DeviceID: devID,
 			AfterSeq: args.AfterSeq,
 			Types:    args.Types,
 			Until:    args.Until,
 			Limit:    args.Limit,
 		})
+		if err != nil {
+			return nil, err
+		}
+		res.Events = filterAuthorizedEvents(ctx, s.primitives, res.Events)
+		return res, nil
 	}
-	return s.primitives.Events().Since(ctx, eventlog.SinceFilter{
-		JobID:    args.JobID,
-		DeviceID: args.DeviceID,
+	res, err := s.primitives.Events().Since(ctx, eventlog.SinceFilter{
+		JobID:    jobID,
+		DeviceID: devID,
 		AfterSeq: args.AfterSeq,
 		Types:    args.Types,
 		Limit:    args.Limit,
 	})
+	if err != nil {
+		return nil, err
+	}
+	res.Events = filterAuthorizedEvents(ctx, s.primitives, res.Events)
+	return res, nil
 }
 
 func (s *Server) mcpRedfishMap(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -920,7 +945,10 @@ func (s *Server) mcpBlobStage(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		return map[string]any{"blob": meta, "latest_seq": s.primitives.Events().LatestSeq()}, nil
 	case "expose":
-		u, exp, err := s.primitives.BlobExpose(args.JobID, args.BlobID, args.Filename)
+		if err := s.primitives.AuthorizeJob(ctx, args.JobID); err != nil {
+			return nil, err
+		}
+		u, exp, err := s.primitives.BlobExpose(ctx, args.JobID, args.BlobID, args.Filename)
 		if err != nil {
 			return nil, err
 		}
@@ -1171,6 +1199,9 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "attest_tpm":
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttest); err != nil {
+			return nil, err
+		}
 		rec, seq, err := s.primitives.AttestTPM(ctx, args.JobID, primitives.AttestTPMRequest{
 			PolicyID:      args.PolicyID,
 			TrustBundleID: args.TrustBundleID,
@@ -1181,14 +1212,23 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		}
 		return map[string]any{"receipt": rec, "latest_seq": seq}, nil
 	case "verify_cc":
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttest); err != nil {
+			return nil, err
+		}
 		return s.primitives.VerifyConfidentialCompute(ctx, args.JobID, primitives.VerifyConfidentialComputeRequest{
 			PolicyID:          args.PolicyID,
 			TrustBundleID:     args.TrustBundleID,
 			RequireSecureBoot: args.RequireSecureBoot,
 		})
 	case "list_policies":
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
+			return nil, err
+		}
 		return map[string]any{"policies": s.primitives.AttestStore().ListPolicies()}, nil
 	case "get_policy":
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
+			return nil, err
+		}
 		return s.primitives.AttestStore().GetPolicy(args.PolicyID)
 	case "put_policy":
 		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityTrustWrite) {
@@ -1231,18 +1271,28 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		}
 		return map[string]any{"deleted": args.PolicyID}, nil
 	case "list_receipts":
-		page, err := s.primitives.AttestStore().ListReceiptsPage(ctx, attest.ReceiptListQuery{
-			DeviceID: args.DeviceID,
-			JobID:    args.JobID,
-			Limit:    args.Limit,
-			Cursor:   args.Cursor,
-		})
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
+			return nil, err
+		}
+		page, err := s.listAuthorizedAttestReceipts(ctx, args.DeviceID, args.JobID, args.Limit, args.Cursor)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"receipts": page.Receipts, "next_cursor": page.NextCursor}, nil
 	case "get_receipt":
-		return s.primitives.AttestStore().GetReceipt(ctx, args.ReceiptID)
+		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
+			return nil, err
+		}
+		rec, err := s.primitives.AttestStore().GetReceipt(ctx, args.ReceiptID)
+		if err != nil {
+			return nil, err
+		}
+		if rec.DeviceID != "" {
+			if err := s.primitives.AuthorizeDevice(ctx, rec.DeviceID); err != nil {
+				return nil, err
+			}
+		}
+		return rec, nil
 	default:
 		return nil, fmt.Errorf("%w: unknown attest_verify action %q", primitives.ErrValidation, args.Action)
 	}
@@ -1266,31 +1316,43 @@ func (s *Server) mcpSanitize(ctx context.Context, raw json.RawMessage) (any, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "guest":
+		if err := requireMCPPermission(ctx, auth.PermSecuritySanitize); err != nil {
+			return nil, err
+		}
 		return s.primitives.GuestSanitize(ctx, args.JobID, primitives.GuestSanitizeRequest{
 			Level:           args.Level,
 			Method:          args.Method,
 			IncludePlatform: args.IncludePlatform,
 		})
 	case "redfish":
+		if err := requireMCPPermission(ctx, auth.PermSecuritySanitize); err != nil {
+			return nil, err
+		}
 		return s.primitives.RedfishSanitize(ctx, args.JobID, primitives.RedfishSanitizeRequest{
 			Level:           args.Level,
 			IncludePlatform: args.IncludePlatform,
 		})
 	case "list_certs":
-		page, err := s.primitives.SanitizeStore().ListPage(ctx, sanitize.CertListQuery{
-			DeviceID: args.DeviceID,
-			JobID:    args.JobID,
-			Limit:    args.Limit,
-			Cursor:   args.Cursor,
-		})
+		if err := requireMCPPermission(ctx, auth.PermSecuritySanitizeRead); err != nil {
+			return nil, err
+		}
+		page, err := s.listAuthorizedSanitizeCerts(ctx, args.DeviceID, args.JobID, args.Limit, args.Cursor)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"certificates": page.Certificates, "next_cursor": page.NextCursor}, nil
 	case "get_cert":
+		if err := requireMCPPermission(ctx, auth.PermSecuritySanitizeRead); err != nil {
+			return nil, err
+		}
 		cert, err := s.primitives.SanitizeStore().Get(ctx, args.CertID)
 		if err != nil {
 			return nil, err
+		}
+		if cert.Device.DeviceID != "" {
+			if err := s.primitives.AuthorizeDevice(ctx, cert.Device.DeviceID); err != nil {
+				return nil, err
+			}
 		}
 		if strings.EqualFold(args.Format, "markdown") {
 			return map[string]any{"cert_id": cert.CertID, "markdown": sanitize.RenderMarkdown(cert)}, nil
@@ -1303,12 +1365,13 @@ func (s *Server) mcpSanitize(ctx context.Context, raw json.RawMessage) (any, err
 
 func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Action        string         `json:"action"`
-		JobID         string         `json:"job_id"`
-		Technology    string         `json:"technology"`
-		Attributes    map[string]any `json:"attributes"`
-		Reboot        bool           `json:"reboot"`
-		TrustBundleID string         `json:"trust_bundle_id"`
+		Action        string             `json:"action"`
+		JobID         string             `json:"job_id"`
+		Technology    string             `json:"technology"`
+		Attributes    map[string]any     `json:"attributes"`
+		Reboot        bool               `json:"reboot"`
+		TrustBundleID string             `json:"trust_bundle_id"`
+		Evidence      *cc.EvidenceBundle `json:"evidence"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
@@ -1329,6 +1392,7 @@ func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, err
 	case "attest":
 		rec, seq, err := s.primitives.CCAttest(ctx, args.JobID, primitives.CCAttestRequest{
 			TrustBundleID: args.TrustBundleID,
+			Evidence:      args.Evidence,
 		})
 		if err != nil {
 			return nil, err

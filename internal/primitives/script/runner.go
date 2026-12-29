@@ -514,7 +514,7 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			return nil, err
 		}
 		fn, _ := strField("filename")
-		u, exp, err := r.Kernel.BlobExpose(jobID, blobID, fn)
+		u, exp, err := r.Kernel.BlobExpose(ctx, jobID, blobID, fn)
 		if err != nil {
 			return nil, err
 		}

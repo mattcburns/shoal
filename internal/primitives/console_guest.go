@@ -559,7 +559,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 }
 
 func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tailLines int, serialTarget string) (ConsoleReadResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleReadResult{}, err
 	}
@@ -621,7 +621,7 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 		errRes = append(errRes, re)
 	}
 
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleExpectResult{}, err
 	}
@@ -750,6 +750,9 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 }
 
 func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget string) (bytesSent int, latestSeq uint64, err error) {
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return 0, 0, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -797,7 +800,7 @@ func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget
 }
 
 func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfish.ScreenshotKind, inline bool) (ConsoleScreenshotResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleScreenshotResult{}, err
 	}
@@ -877,6 +880,9 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		"shoal.boot_delivery":   bootDelivery,
 	})
 	defer func() { sp.End(retErr) }()
+	if err := k.AuthorizeJob(ctx, req.JobID); err != nil {
+		return GuestBootLiveResult{}, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(req.JobID)
 	if err != nil {
@@ -1223,6 +1229,9 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		"shoal.firmware_flash": fmt.Sprintf("%v", firmwareFlash),
 	})
 	defer func() { sp.End(retErr) }()
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return agent.GuestRPCResponse{}, 0, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
