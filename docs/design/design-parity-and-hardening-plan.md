@@ -1,6 +1,6 @@
 # Implementation Plan: Design Parity, Security Hardening & Gap Closure (Phases H1–H5)
 
-**Status:** Phases H1–H2 Implemented; Phases H3–H5 Planned  
+**Status:** Phases H1–H3 Implemented; Phases H4–H5 Planned  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [mcp-interface.md](./mcp-interface.md), [app-observability.md](./app-observability.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [firmware-and-config.md](./firmware-and-config.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [inband-http-transport.md](./inband-http-transport.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Single source of truth for closing all concrete security/RBAC gaps (Priority 1), code & seed script bugs (Priority 2), and stubbed or incomplete sub-features (Priority 3) identified during the full 15-design-doc codebase audit at `master` (`2f4658f`), while keeping explicitly deferred/optional items tracked in Section 4 until decided.
 
@@ -42,7 +42,7 @@ Phase H5: Resilience, Firmware, Switch & Kernel Polish (Priority 3C)
 |---|---|---|---|---|
 | **H1** | P1 (Security & RBAC) | Implemented | 2 PRs (`H1A`, `H1B`) | Kernel `AuthorizeJob`, `viewer`/`auditor` split, MCP & REST scope checks, trace URL redaction, audit context |
 | **H2** | P2 (Bugs) | Implemented | 1–2 PRs | `RedfishWaitTask` `JobState`, `flash_lock` typo, 2nd-SIGTERM exit, `401` cache invalidation, Layer 0 seeds |
-| **H3** | P3A (Observability) | Planned | 1–2 PRs | Full Prometheus metrics + labels, `slog` trace enrichment, `traceparent`, missing spans, E2E trace artifacts |
+| **H3** | P3A (Observability) | Implemented | 1–2 PRs | Full Prometheus metrics + labels, `slog` trace enrichment, `traceparent`, missing spans, E2E trace artifacts |
 | **H4** | P3B (CC & Sanitize) | Planned | 2 PRs | In-band `cc.attest`, `cc.probe`/`VerifyTDX` depth, `cc.configure` verify, `sanitize` TaskService/platform purge, UKI |
 | **H5** | P3C (Polish) | Planned | 2–3 PRs | `FlashTaskURI` re-attach, cold `PowerCycle`, script validator/pinning, switch `/v1/boot/*`, SOL reconnect, quirks, doc sync |
 
@@ -122,15 +122,15 @@ Before merging any PR in Phases H1–H5:
 
 ### Phase H3 — Observability & Metrics Completion (Priority 3A)
 
-- [ ] Complete `GET /metrics` (`internal/api/metrics.go`):
+- [x] Complete `GET /metrics` (`internal/api/metrics.go`):
   - Restore `{method,route,status_class}` labels on `shoal_http_requests_total` (currently dropped at lines 91–92).
   - Add missing metrics designed in `app-observability.md`: `shoal_devices_by_state{state}`, `shoal_devices_maintenance_mode`, `shoal_devices_cleanup_pending`, `shoal_agent_jobs_total{outcome}`, `shoal_script_runs_total{script,outcome}`, `shoal_script_duration_seconds{script,outcome}`, `shoal_virtual_isos_active`, `shoal_iso_bytes_served_total{kind}`, `shoal_iso_requests_total{kind,method,status_class}`, `shoal_blob_pulls_total{outcome}`, `shoal_oci_pulls_total{outcome}`, `shoal_redfish_requests_total{op,vendor,outcome}`, `shoal_redfish_request_duration_seconds{op,vendor}`, `shoal_sol_sessions_active{kind}`, `shoal_sol_reconnects_total`, `shoal_sol_nack_retransmits_total`, `go_memstats_heap_inuse_bytes`, `process_uptime_seconds`.
-- [ ] Wrap `newLoggerWithFormat` (`internal/cli/cli.go:792-815`) with a context-aware `slog.Handler` injecting `trace_id`, `span_id`, `job_id`, and `device_id` when present on `context.Context`.
-- [ ] Parse incoming W3C `traceparent` headers in `internal/api/` into `StartJobInput` / `AgentJob.TraceID` (`internal/primitives/kernel.go:810`).
-- [ ] Emit a root `agent.job` span for `AgentJob.RootSpanID` and add child spans for `redfish.request`, `redfish.map`, `redfish.wait-task`, `redfish.rotate-password`, `console.expect`, `verify.redfish`, `verify.inband`, and `verify.boot-evidence`.
-- [ ] In Tier 2 failure artifact collection (`test/e2e/kvm_e2e_test.go:190`), fetch `GET /v1/agent/jobs/{id}/trace` from the in-memory ring and persist it under the artifact directory before shutdown.
-- [ ] **Tests & Lab:** Unit/API tests validating Prometheus metric names/labels, `traceparent` propagation, root+child span continuity, and `slog` JSON field injection; confirm OTel traces and `/metrics` scrape cleanly in live lab.
-- [ ] **Exit Gate:** Full verification suite passes with `-race`, and `/metrics` + job trace ring expose all designed signals.
+- [x] Wrap `newLoggerWithFormat` (`internal/cli/cli.go:792-815`) with a context-aware `slog.Handler` injecting `trace_id`, `span_id`, `job_id`, and `device_id` when present on `context.Context`.
+- [x] Parse incoming W3C `traceparent` headers in `internal/api/` into `StartJobInput` / `AgentJob.TraceID` (`internal/primitives/kernel.go:810`).
+- [x] Emit a root `agent.job` span for `AgentJob.RootSpanID` and add child spans for `redfish.request`, `redfish.map`, `redfish.wait-task`, `redfish.rotate-password`, `console.expect`, `verify.redfish`, `verify.inband`, and `verify.boot-evidence`.
+- [x] In Tier 2 failure artifact collection (`test/e2e/kvm_e2e_test.go:190`), fetch `GET /v1/agent/jobs/{id}/trace` from the in-memory ring and persist it under the artifact directory before shutdown.
+- [x] **Tests & Lab:** Unit/API tests validating Prometheus metric names/labels, `traceparent` propagation, root+child span continuity, and `slog` JSON field injection; confirm OTel traces and `/metrics` scrape cleanly in live lab.
+- [x] **Exit Gate:** Full verification suite passes with `-race`, and `/metrics` + job trace ring expose all designed signals.
 
 ---
 

@@ -49,6 +49,13 @@ func (r *testVisoReg) Unregister(name string) {
 	}
 }
 
+func (r *testVisoReg) ActiveCount() int {
+	r.mu.Lock()
+	n := len(r.isos)
+	r.mu.Unlock()
+	return n
+}
+
 func (r *testVisoReg) simulateBMCRead(t *testing.T, name string) {
 	t.Helper()
 	r.mu.Lock()

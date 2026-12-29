@@ -20,6 +20,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 )
@@ -384,6 +385,7 @@ func (k *Kernel) ingestSOLLine(runCtx context.Context, sess *jobSOLSession, rawL
 				}
 				if len(missing) > 0 {
 					sess.mu.Unlock()
+					observability.IncSOLNackRetransmit()
 					_, _ = sess.writeBytes([]byte("SHOAL_NACK|" + reqID + "|" + strings.Join(missing, ",") + "\n"))
 					return
 				}
@@ -453,7 +455,11 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		sess.mu.Unlock()
 		return sess, nil
 	}
+	reconnecting := sess.trans != nil
 	sess.mu.Unlock()
+	if reconnecting {
+		observability.IncSOLReconnect()
+	}
 
 	transportKind := k.serialTransport
 	if transportKind == "" {
@@ -523,8 +529,20 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		Summary:  fmt.Sprintf("attached %s SOL stream (%s)", transportKind, target),
 	})
 
+	metricKind := "sol"
+	switch strings.ToLower(transportKind) {
+	case "tcp_sol":
+		metricKind = "tcp"
+	case "redfish_sol":
+		metricKind = "redfish_ws"
+	case "ipmi_sol":
+		metricKind = "ipmi"
+	}
+	observability.AddSOLSession(metricKind, 1)
+
 	go func() {
 		defer func() {
+			observability.AddSOLSession(metricKind, -1)
 			sess.mu.Lock()
 			sess.connected = false
 			sess.broadcastLocked()
@@ -600,7 +618,9 @@ func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tai
 	}, nil
 }
 
-func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (ConsoleExpectResult, error) {
+func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (_ ConsoleExpectResult, retErr error) {
+	sp := k.startSpan(jobID, "console.expect", "CLIENT", map[string]string{"shoal.pattern_count": fmt.Sprintf("%d", len(patterns))})
+	defer func() { sp.End(retErr) }()
 	if len(patterns) == 0 {
 		return ConsoleExpectResult{}, fmt.Errorf("%w: at least one pattern regex is required", ErrValidation)
 	}

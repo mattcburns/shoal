@@ -18,6 +18,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -746,6 +747,11 @@ func (s *Server) mcpJobStart(ctx context.Context, raw json.RawMessage) (any, err
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
 	}
+	var traceID, parentSpanID string
+	if lf := observability.LogFieldsFromContext(ctx); lf.TraceID != "" {
+		traceID = lf.TraceID
+		parentSpanID = lf.SpanID
+	}
 	return s.primitives.StartJob(ctx, primitives.StartJobInput{
 		DeviceID:                args.DeviceID,
 		BMCEndpoint:             args.BMCEndpoint,
@@ -758,6 +764,8 @@ func (s *Server) mcpJobStart(ctx context.Context, raw json.RawMessage) (any, err
 		AllowCredentialMutation: args.AllowCredentialMutation,
 		MaintenanceOverride:     args.MaintenanceOverride,
 		IdempotencyKey:          args.IdempotencyKey,
+		TraceID:                 traceID,
+		ParentSpanID:            parentSpanID,
 	})
 }
 

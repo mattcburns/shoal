@@ -818,5 +818,5 @@ func newLoggerWithFormat(level, format string) *slog.Logger {
 	} else {
 		h = slog.NewJSONHandler(os.Stderr, opts)
 	}
-	return slog.New(h)
+	return slog.New(observability.NewContextHandler(h))
 }

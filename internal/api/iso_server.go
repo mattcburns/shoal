@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/seediso"
 )
 
@@ -82,6 +84,13 @@ func (r *VirtualISORegistry) Close() {
 			_ = ent.iso.Close()
 		}
 	}
+}
+
+func (r *VirtualISORegistry) ActiveCount() int {
+	r.mu.RLock()
+	n := len(r.isos)
+	r.mu.RUnlock()
+	return n
 }
 
 func normalizeISORegKey(name string) string {
@@ -158,6 +167,25 @@ func NewISOHandler(dir string) http.Handler {
 	return NewISOHandlerWithVirtual(dir, nil)
 }
 
+type isoMetricsWriter struct {
+	http.ResponseWriter
+	code  int
+	bytes uint64
+}
+
+func (w *isoMetricsWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *isoMetricsWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if n > 0 {
+		w.bytes += uint64(n)
+	}
+	return n, err
+}
+
 func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler {
 	cleanDir := ""
 	if strings.TrimSpace(dir) != "" {
@@ -186,8 +214,17 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 			return
 		}
 
+		kind := "static"
+		mw := &isoMetricsWriter{ResponseWriter: w, code: http.StatusOK}
+		defer func() {
+			observability.IncISORequest(kind, r.Method, fmt.Sprintf("%dxx", mw.code/100))
+			observability.AddISOBytesServed(kind, mw.bytes)
+		}()
+		w = mw
+
 		if reg != nil {
 			if ent, ok := reg.getEntry(rel); ok {
+				kind = "virtual"
 				w.Header().Set("Content-Type", "application/octet-stream")
 				rawReader := ent.iso.NewReader()
 				defer func() { _ = rawReader.Close() }()
@@ -200,6 +237,7 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 			}
 
 			if after, ok := strings.CutPrefix(rel, "blobs/"); ok {
+				kind = "blob"
 				if bs := reg.blobStore(); bs != nil {
 					rest := after
 					parts := strings.SplitN(rest, "/", 2)

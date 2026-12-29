@@ -3,10 +3,13 @@
 package observability_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,5 +83,95 @@ func TestTracerExportsOTLPJSON(t *testing.T) {
 
 	if received.Load() != 1 || gotPath != "/v1/traces" {
 		t.Fatalf("received=%d path=%q", received.Load(), gotPath)
+	}
+}
+
+func TestParseTraceparentContextHandlerAndMetrics(t *testing.T) {
+	tid, psid, ok := observability.ParseTraceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01")
+	if !ok || tid != "4bf92f3577b34da6a3ce929d0e0e4736" || psid != "00f067aa0ba902b7" {
+		t.Fatalf("unexpected parse result ok=%t tid=%q psid=%q", ok, tid, psid)
+	}
+	for _, bad := range []string{
+		"",
+		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+		"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+		"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"00-short-00f067aa0ba902b7-01",
+	} {
+		if _, _, ok := observability.ParseTraceparent(bad); ok {
+			t.Fatalf("expected invalid traceparent %q rejected", bad)
+		}
+	}
+
+	var buf bytes.Buffer
+	log := slog.New(observability.NewContextHandler(slog.NewJSONHandler(&buf, nil)))
+	ctx := observability.WithLogFields(t.Context(), observability.LogFields{
+		TraceID:  tid,
+		SpanID:   psid,
+		JobID:    "agjob_log",
+		DeviceID: "dev-log",
+	})
+	log.InfoContext(ctx, "hello trace")
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatalf("decode slog json: %v (%s)", err, buf.String())
+	}
+	if rec["trace_id"] != tid || rec["span_id"] != psid || rec["job_id"] != "agjob_log" || rec["device_id"] != "dev-log" {
+		t.Fatalf("missing enriched slog fields: %+v", rec)
+	}
+
+	tr := observability.NewTracer("", 10, "test", nil)
+	start := time.Now().UTC().Add(-250 * time.Millisecond)
+	tr.RecordCompletedSpan(observability.Span{
+		TraceID:      tid,
+		SpanID:       "1111111111111111",
+		ParentSpanID: psid,
+		JobID:        "agjob_root",
+		DeviceID:     "dev-root",
+		Name:         "agent.job",
+		Kind:         "SERVER",
+		StartTime:    start,
+		EndTime:      time.Now().UTC(),
+		Attrs:        map[string]string{"password": "nope"},
+	})
+	got := tr.JobTrace("agjob_root")
+	if len(got) != 1 || got[0].Name != "agent.job" || got[0].ParentSpanID != psid || got[0].Attrs["password"] != "[REDACTED]" {
+		t.Fatalf("unexpected completed root span: %+v", got)
+	}
+
+	observability.ResetMetrics()
+	observability.IncHTTPRequest("GET", "/healthz", "2xx")
+	observability.IncAgentJob("completed")
+	observability.ObserveScriptRun("inspect-hardware", "completed", 250*time.Millisecond)
+	observability.IncISORequest("virtual", "GET", "2xx")
+	observability.AddISOBytesServed("virtual", 4096)
+	observability.IncBlobPull("ok")
+	observability.IncOCIPull("ok")
+	observability.ObserveRedfishRequest("map", "generic-redfish", "ok", 50*time.Millisecond)
+	observability.AddSOLSession("tcp", 1)
+	observability.IncSOLReconnect()
+	observability.IncSOLNackRetransmit()
+
+	var out bytes.Buffer
+	observability.WritePrometheusMetrics(&out)
+	text := out.String()
+	for _, want := range []string{
+		`shoal_http_requests_total{method="GET",route="/healthz",status_class="2xx"} 1`,
+		`shoal_agent_jobs_total{outcome="completed"} 1`,
+		`shoal_script_runs_total{script="inspect-hardware",outcome="completed"} 1`,
+		`shoal_script_duration_seconds_count{script="inspect-hardware",outcome="completed"} 1`,
+		`shoal_iso_bytes_served_total{kind="virtual"} 4096`,
+		`shoal_iso_requests_total{kind="virtual",method="GET",status_class="2xx"} 1`,
+		`shoal_blob_pulls_total{outcome="ok"} 1`,
+		`shoal_oci_pulls_total{outcome="ok"} 1`,
+		`shoal_redfish_requests_total{op="map",vendor="generic-redfish",outcome="ok"} 1`,
+		`shoal_redfish_request_duration_seconds_count{op="map",vendor="generic-redfish"} 1`,
+		`shoal_sol_sessions_active{kind="tcp"} 1`,
+		`shoal_sol_reconnects_total 1`,
+		`shoal_sol_nack_retransmits_total 1`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing metric line %q in:\n%s", want, text)
+		}
 	}
 }

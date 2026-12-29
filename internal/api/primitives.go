@@ -15,6 +15,7 @@ import (
 	"github.com/mattcburns/shoal/internal/agent"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
@@ -380,6 +381,12 @@ func (s *Server) handleAgentJobStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(in.IdempotencyKey) == "" {
 		in.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
+	if strings.TrimSpace(in.TraceID) == "" {
+		if tid, psid, ok := observability.ParseTraceparent(r.Header.Get("traceparent")); ok {
+			in.TraceID = tid
+			in.ParentSpanID = psid
+		}
 	}
 	res, err := k.StartJob(r.Context(), in)
 	if err != nil {

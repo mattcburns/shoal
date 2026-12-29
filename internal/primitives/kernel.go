@@ -51,6 +51,7 @@ type ImagePuller interface {
 type ReadObservedVirtualISORegistrar interface {
 	RegisterObserved(name string, iso *seediso.VirtualISO, onRead func(offset int64, n int))
 	Unregister(name string)
+	ActiveCount() int
 }
 
 type KernelOptions struct {
@@ -428,6 +429,48 @@ func (k *Kernel) ActiveJobCount() int {
 		active[jobID] = struct{}{}
 	}
 	return len(active)
+}
+
+func (k *Kernel) VirtualISOCount() int {
+	if k.virtualISOs == nil {
+		return 0
+	}
+	return k.virtualISOs.ActiveCount()
+}
+
+func jobVendorID(j AgentJob) string {
+	if j.MatchedVendorProfile != nil && strings.TrimSpace(j.MatchedVendorProfile.ID) != "" {
+		return strings.TrimSpace(j.MatchedVendorProfile.ID)
+	}
+	return "unknown"
+}
+
+func (k *Kernel) recordJobRootSpan(j *AgentJob, end time.Time, outcome, errMsg string) {
+	if k.tracer == nil || j == nil {
+		return
+	}
+	status := "OK"
+	if outcome != "completed" && errMsg != "" {
+		status = "ERROR"
+	}
+	k.tracer.RecordCompletedSpan(observability.Span{
+		TraceID:      j.TraceID,
+		SpanID:       j.RootSpanID,
+		ParentSpanID: j.ParentSpanID,
+		JobID:        j.ID,
+		DeviceID:     j.DeviceID,
+		Name:         "agent.job",
+		Kind:         "SERVER",
+		StartTime:    j.CreatedAt,
+		EndTime:      end,
+		DurationMS:   end.Sub(j.CreatedAt).Milliseconds(),
+		Status:       status,
+		Error:        errMsg,
+		Attrs: map[string]string{
+			"shoal.intent":  j.Intent,
+			"shoal.outcome": outcome,
+		},
+	})
 }
 
 func (k *Kernel) BeginBackgroundJob(jobID string, cancel context.CancelFunc) {
@@ -808,8 +851,14 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		return StartJobResult{}, fmt.Errorf("%w: device %q is already leased by active job %q", ErrLeaseConflict, devID, activeID)
 	}
 	now := time.Now().UTC()
-	traceID := observability.NewTraceID()
+	traceID := strings.TrimSpace(in.TraceID)
+	if tid, _, ok := observability.ParseTraceparent("00-" + traceID + "-0000000000000001-01"); ok {
+		traceID = tid
+	} else {
+		traceID = observability.NewTraceID()
+	}
 	rootSpanID := observability.NewSpanID()
+	parentSpanID := strings.TrimSpace(in.ParentSpanID)
 	j := &AgentJob{
 		ID:                      jobID,
 		DeviceID:                devID,
@@ -830,6 +879,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		IdempotencyKey:          idemKey,
 		TraceID:                 traceID,
 		RootSpanID:              rootSpanID,
+		ParentSpanID:            parentSpanID,
 		Plan:                    PlanLedger{Revision: 0, Tasks: []PlanTask{}},
 		CreatedAt:               now,
 		UpdatedAt:               now,
@@ -1159,11 +1209,22 @@ func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedSt
 	return k.GetJob(jobID)
 }
 
-func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.ResourceMap, error) {
+func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (_ redfish.ResourceMap, retErr error) {
+	started := time.Now()
 	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return redfish.ResourceMap{}, err
 	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.map", "CLIENT", map[string]string{"shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("map", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
 	bmc, err := k.openJobBMC(ctx, j)
 	if err != nil {
 		return redfish.ResourceMap{}, fmt.Errorf("%w: %w", ErrHardware, err)
@@ -1181,7 +1242,8 @@ func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (redfish.Resource
 	return rm, nil
 }
 
-func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.RawHTTPRequest) (redfish.RawHTTPResponse, uint64, error) {
+func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.RawHTTPRequest) (_ redfish.RawHTTPResponse, _ uint64, retErr error) {
+	started := time.Now()
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	if method == "" {
 		method = http.MethodGet
@@ -1192,12 +1254,23 @@ func (k *Kernel) RedfishRequest(ctx context.Context, jobID string, req redfish.R
 	if err := k.AuthorizeJob(ctx, jobID); err != nil {
 		return redfish.RawHTTPResponse{}, 0, err
 	}
+	sp := k.startSpan(jobID, "redfish.request", "CLIENT", map[string]string{"http.method": method, "redfish.path": subPath})
+	vendor := "unknown"
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("request", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
 		k.mu.Unlock()
 		return redfish.RawHTTPResponse{}, 0, err
 	}
+	vendor = jobVendorID(*j)
 	if err := evaluateRedfishPolicy(j, method, subPath, req.Body); err != nil {
 		k.mu.Unlock()
 		_, _ = k.events.Append(ctx, eventlog.Event{
@@ -1352,7 +1425,8 @@ func isMediaOrBootMutation(method, subPath string, body []byte) bool {
 	return false
 }
 
-func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmcRebootExpected bool, pollInterval time.Duration) (map[string]any, error) {
+func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmcRebootExpected bool, pollInterval time.Duration) (_ map[string]any, retErr error) {
+	started := time.Now()
 	taskURI = strings.TrimSpace(taskURI)
 	if !strings.HasPrefix(taskURI, "/redfish/") {
 		return nil, fmt.Errorf("%w: task_uri must start with /redfish/", ErrValidation)
@@ -1364,6 +1438,16 @@ func (k *Kernel) RedfishWaitTask(ctx context.Context, jobID, taskURI string, bmc
 	if err != nil {
 		return nil, err
 	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.wait-task", "CLIENT", map[string]string{"redfish.task_uri": taskURI, "shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("wait_task", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
 
 	lastState := ""
 	lastPct := -1
@@ -1429,11 +1513,22 @@ func (k *Kernel) pollTaskOnce(ctx context.Context, j AgentJob, taskURI string) (
 	return rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: taskURI})
 }
 
-func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req RedfishRotatePasswordRequest) (RedfishRotatePasswordResult, error) {
+func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req RedfishRotatePasswordRequest) (_ RedfishRotatePasswordResult, retErr error) {
+	started := time.Now()
 	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return RedfishRotatePasswordResult{}, err
 	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.rotate-password", "CLIENT", map[string]string{"shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("rotate_password", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
 	if !j.AllowCredentialMutation {
 		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: password rotation requires allow_credential_mutation", ErrPolicyBlocked)
 	}
@@ -1761,11 +1856,13 @@ func (k *Kernel) BlobFetchWithOptions(ctx context.Context, req blobstore.FetchRe
 	}
 	m, err := k.blobs.Fetch(ctx, req)
 	if err != nil {
+		observability.IncBlobPull("error")
 		if errors.Is(err, blobstore.ErrSwitchStorageForbidden) {
 			return blobstore.Meta{}, fmt.Errorf("%w: %w", ErrPolicyBlocked, err)
 		}
 		return blobstore.Meta{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
+	observability.IncBlobPull("ok")
 	if req.JobID != "" {
 		_, _ = k.events.Append(ctx, eventlog.Event{
 			DeviceID: devID,
@@ -1787,8 +1884,10 @@ func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (_ blo
 	}
 	tarPath, err := k.imagePuller.PullToCache(ctx, strings.TrimSpace(imageRef))
 	if err != nil {
+		observability.IncOCIPull("error")
 		return blobstore.Meta{}, fmt.Errorf("%w: oci pull %q: %w", ErrHardware, imageRef, err)
 	}
+	observability.IncOCIPull("ok")
 	m, err := k.blobs.RegisterDiskFile(tarPath, filepath.Base(tarPath), "oci")
 	if err != nil {
 		return blobstore.Meta{}, err
@@ -2241,7 +2340,9 @@ func (k *Kernel) VerifyBMCHygiene(ctx context.Context, jobID string) (_ Verifica
 	}, true)
 }
 
-func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectations map[string]string) (VerificationAssertion, error) {
+func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectations map[string]string) (_ VerificationAssertion, retErr error) {
+	sp := k.startSpan(jobID, "verify.redfish", "CLIENT", map[string]string{"redfish.path": path})
+	defer func() { sp.End(retErr) }()
 	if len(expectations) == 0 {
 		return VerificationAssertion{}, fmt.Errorf("%w: at least one expectation (key=value) is required", ErrValidation)
 	}
@@ -2280,7 +2381,9 @@ func (k *Kernel) VerifyRedfish(ctx context.Context, jobID, path string, expectat
 	}, false)
 }
 
-func (k *Kernel) VerifyBootEvidence(ctx context.Context, jobID, scheme, solPattern string, params map[string]any) (VerificationAssertion, error) {
+func (k *Kernel) VerifyBootEvidence(ctx context.Context, jobID, scheme, solPattern string, params map[string]any) (_ VerificationAssertion, retErr error) {
+	sp := k.startSpan(jobID, "verify.boot-evidence", "CLIENT", map[string]string{"shoal.scheme": scheme})
+	defer func() { sp.End(retErr) }()
 	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerificationAssertion{}, err
@@ -2431,12 +2534,15 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 	if !holdRescue {
 		delete(k.deviceLeases, devID)
 	}
+	jobSnap := cloneJob(j)
 	_ = k.persistJobLocked(j)
 	k.mu.Unlock()
 
 	if !holdRescue {
 		k.teardownJobEphemeral(jobID, mounts)
 	}
+	k.recordJobRootSpan(&jobSnap, now, "completed", "")
+	observability.IncAgentJob("completed")
 
 	_, _ = k.events.Append(ctx, eventlog.Event{
 		DeviceID: devID,
@@ -2548,6 +2654,8 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 			Summary:  "job canceled while firmware flash active; skipped BMC reset/eject to prevent hardware bricking",
 		})
 	}
+	k.recordJobRootSpan(&jobCopy, now, "canceled", reason)
+	observability.IncAgentJob("canceled")
 
 	_, _ = k.events.Append(ctx, eventlog.Event{
 		DeviceID: jobCopy.DeviceID,

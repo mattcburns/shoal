@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -44,6 +45,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	if req.DryRun {
+		observability.ObserveScriptRun(pkg.Script.ID, "dry_run", 0)
 		return RunResult{
 			ScriptID: pkg.Script.ID,
 			Version:  pkg.Script.Version,
@@ -104,7 +106,15 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return r.executeStarted(ctx, req, pkg, params, jobID)
 }
 
-func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (RunResult, error) {
+func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (res RunResult, retErr error) {
+	started := time.Now()
+	defer func() {
+		outcome := res.Status
+		if outcome == "" {
+			outcome = "failed"
+		}
+		observability.ObserveScriptRun(pkg.Script.ID, outcome, time.Since(started))
+	}()
 	planTasks := make([]primitives.PlanTask, 0, len(pkg.Script.Steps))
 	for _, st := range pkg.Script.Steps {
 		planTasks = append(planTasks, primitives.PlanTask{
