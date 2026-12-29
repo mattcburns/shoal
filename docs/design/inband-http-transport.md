@@ -69,7 +69,7 @@ Because the RPC schema is unchanged, all existing Kernel primitives (`guest.exec
 When a job holds both an active SOL session and an active HTTPS guest session:
 1. **Control & interactive diagnostics** (`console.read`, `console.expect`, `console.send`, early boot markers) stay on **SOL**.
 2. **Bulk data & evidence RPCs** (`stream_image`, `put_file`, `get_file`, `tpm_attest`, `cc_attest`, and large `exec` outputs) automatically route over **HTTPS**.
-3. **Graceful degradation:** If the HTTPS long-poll disconnects or misses its heartbeat (for example, during a NIC firmware update), the kernel emits a `guest.transport_fallback` event and transparently routes eligible RPCs back over **SOL** until HTTPS reconnects.
+3. **Healthy `dual` routing & graceful degradation:** While HTTPS is healthy in `dual` mode, **all guest RPCs route over HTTPS** with SOL held in warm standby. If the HTTPS long-poll disconnects or misses its heartbeat (for example, during a NIC firmware update), the kernel emits a `guest.transport_fallback` event and transparently routes eligible RPCs back over **SOL** until HTTPS reconnects.
 
 ---
 
@@ -114,7 +114,7 @@ Shoal will **not** implement or manage a DHCP, TFTP, or iPXE server. That infras
 
 ### Primitive, CLI, MCP & Guide Updates
 - `guest.boot-live` / `POST /v1/agent/jobs/{id}/guest/boot-live` / `shoal guest boot-live`: add `-transport sol|dual|https` and `-boot-delivery virtual-media|ipxe`.
-- `job.status` and `guest.ready` events report active transports (`transports: ["sol", "https"]`).
+- `job.status` reports `active_transports: ["sol", "https"]` and `guest.ready` events report `transports: ["sol", "https"]`.
 - Update `primitives.Catalog()`, `shoal guide`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, and `README.md`.
 
 ---

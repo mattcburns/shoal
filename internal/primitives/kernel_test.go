@@ -116,8 +116,8 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartJob ro: %v", err)
 	}
-	if len(roStart.MatchedGuidance) != 1 || roStart.MatchedGuidance[0].ID != "dell-r750-vcd" {
-		t.Fatalf("expected auto-matched Dell R750 guidance, got %+v", roStart.MatchedGuidance)
+	if len(roStart.MatchedGuidance) < 1 || roStart.MatchedGuidance[0].ID != "dell-r750-vcd" {
+		t.Fatalf("expected auto-matched Dell R750 guidance first, got %+v", roStart.MatchedGuidance)
 	}
 
 	if _, err := kern.StartJob(ctx, StartJobInput{

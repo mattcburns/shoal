@@ -333,3 +333,100 @@ func TestBuiltinOSProvisionSeedsValidateAndInterpolateNetwork(t *testing.T) {
 		t.Fatalf("unexpected static network config: %+v", staticCfg)
 	}
 }
+
+func TestH5ValidationAndPinnedVersion(t *testing.T) {
+	rotatePkg := Package{
+		Script: Script{
+			SchemaVersion: 1,
+			ID:            "rotate-bmc",
+			Version:       "1.0.0",
+			Title:         "Rotate BMC Password",
+			Steps: []Step{
+				{ID: "rot", Title: "Rotate", Primitive: "redfish.rotate-password"},
+				{ID: "hyg", Title: "Hygiene", Primitive: "verify.bmc-hygiene"},
+			},
+		},
+	}
+	errs := Validate(rotatePkg)
+	if !strings.Contains(strings.Join(errs, "\n"), "allow_credential_mutation is false") {
+		t.Fatalf("expected allow_credential_mutation error, got %v", errs)
+	}
+	rotatePkg.Script.Capabilities.AllowCredentialMutation = true
+	if errs := Validate(rotatePkg); len(errs) > 0 {
+		t.Fatalf("expected rotate-bmc valid with capability, got %v", errs)
+	}
+
+	reqMissingPkg := Package{
+		Script: Script{
+			SchemaVersion: 1,
+			ID:            "missing-with",
+			Version:       "1.0.0",
+			Title:         "Missing With Fields",
+			Steps: []Step{
+				{ID: "req", Title: "Req", Primitive: "redfish.request", With: map[string]any{}},
+				{ID: "ver", Title: "Verify", Primitive: "verify.redfish", With: map[string]any{"path": "/redfish/v1/Systems/1"}},
+				{ID: "stm", Title: "Stream", Primitive: "guest.stream-image", With: map[string]any{"source": "http://example/img"}},
+				{ID: "hyg", Title: "Hygiene", Primitive: "verify.bmc-hygiene"},
+			},
+		},
+	}
+	joined := strings.Join(Validate(reqMissingPkg), "\n")
+	for _, want := range []string{
+		`primitive "redfish.request" requires with.path`,
+		`primitive "verify.redfish" requires with.expect`,
+		`primitive "guest.stream-image" requires with.target`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in validation errors:\n%s", want, joined)
+		}
+	}
+
+	volPkg := Package{
+		Script: Script{
+			SchemaVersion: 1,
+			ID:            "delete-volume",
+			Version:       "1.0.0",
+			Title:         "Delete Volume",
+			Steps: []Step{
+				{ID: "del", Title: "Delete", Primitive: "redfish.request", With: map[string]any{"method": "DELETE", "path": "/redfish/v1/Systems/1/Storage/1/Volumes/1"}},
+				{ID: "hyg", Title: "Hygiene", Primitive: "verify.bmc-hygiene"},
+			},
+		},
+	}
+	volJoined := strings.Join(Validate(volPkg), "\n")
+	if !strings.Contains(volJoined, "allow_destructive is false") || !strings.Contains(volJoined, "allow_disruptive is false") {
+		t.Fatalf("expected destructive & disruptive errors for volume DELETE, got:\n%s", volJoined)
+	}
+
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetVersionedOverlay(func(id, version string) (Package, bool) {
+		if id == "pinned-demo" && version == "1.2.3" {
+			return Package{
+				Script: Script{
+					SchemaVersion: 1,
+					ID:            "pinned-demo",
+					Version:       "1.2.3",
+					Title:         "Pinned Demo",
+				},
+			}, true
+		}
+		return Package{}, false
+	})
+	pinned, err := st.Get("pinned-demo@1.2.3")
+	if err != nil {
+		t.Fatalf("Get pinned-demo@1.2.3: %v", err)
+	}
+	if pinned.Layer != LayerBundle || pinned.Script.Version != "1.2.3" {
+		t.Fatalf("unexpected pinned package: %+v", pinned)
+	}
+	if _, err := st.Get("pinned-demo@9.9.9"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing version, got %v", err)
+	}
+	builtinPinned, err := st.Get("inspect-hardware@1.0.0")
+	if err != nil || builtinPinned.Layer != LayerBuiltin {
+		t.Fatalf("expected builtin pinned inspect-hardware@1.0.0, got %+v err=%v", builtinPinned, err)
+	}
+}

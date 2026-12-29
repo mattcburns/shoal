@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/observability"
@@ -33,9 +34,10 @@ type registeredISO struct {
 }
 
 type VirtualISORegistry struct {
-	mu    sync.RWMutex
-	isos  map[string]registeredISO
-	blobs *blobstore.Store
+	mu            sync.RWMutex
+	isos          map[string]registeredISO
+	blobs         *blobstore.Store
+	activeStreams atomic.Int64
 }
 
 func NewVirtualISORegistry() *VirtualISORegistry {
@@ -91,6 +93,10 @@ func (r *VirtualISORegistry) ActiveCount() int {
 	n := len(r.isos)
 	r.mu.RUnlock()
 	return n
+}
+
+func (r *VirtualISORegistry) ActiveStreamCount() int64 {
+	return r.activeStreams.Load()
 }
 
 func normalizeISORegKey(name string) string {
@@ -225,6 +231,8 @@ func NewISOHandlerWithVirtual(dir string, reg *VirtualISORegistry) http.Handler 
 		if reg != nil {
 			if ent, ok := reg.getEntry(rel); ok {
 				kind = "virtual"
+				reg.activeStreams.Add(1)
+				defer reg.activeStreams.Add(-1)
 				w.Header().Set("Content-Type", "application/octet-stream")
 				rawReader := ent.iso.NewReader()
 				defer func() { _ = rawReader.Close() }()

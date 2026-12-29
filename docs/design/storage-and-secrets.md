@@ -23,7 +23,7 @@ A single-site `shoal serve` instance manages facility-scoped state in SQLite WAL
 | **Causal event stream** (`events/since`, `wait`, `history`) | `shoal.db` `events` + 8,192-event RAM ring | Monotonic `seq`; indexed TTL retention pruning |
 | **Hardware telemetry** (SEL, sensors, firmware) | `telemetry.db` (in-memory SQLite on switch) | Latest snapshots plus history; indexed TTL retention pruning |
 | **Auth, audit, attest, sanitization** | `shoal.db` | Argon2id key hashes only; audit/attest/certs survive restart |
-| **BMC credentials** (`secrets.Backend`) | External (`vault` / `exec`) or `secrets/secrets.enc` (AES-256-GCM) | **Zero plaintext passwords on disk**; never stored in SQLite |
+| **BMC credentials** (`secrets.Backend`) | External (`vault` / `exec`) or `secrets/<ref>.enc` (AES-256-GCM) | **Zero plaintext passwords on disk**; never stored in SQLite |
 | **Unextracted bundles** (`*.tar.gz`) | `bundles/<id>@<ver>.tar.gz` | Immutable archives; atomic `rename` install & 1-file rollback |
 | **Scripts & Guidance** (`scripts/`, `knowledge/`) | Plain JSON / Markdown files | Git-friendly, human-editable Layer 2 overrides |
 | **CAS Blobs & Local ISOs** (`blobs/`, `SHOAL_ISO_DIR`) | Raw disk files | Multi-GiB `io.ReaderAt` zero-copy VirtualISO backing with LRU cache eviction |

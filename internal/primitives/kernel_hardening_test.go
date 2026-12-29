@@ -219,8 +219,11 @@ func TestReconcileOrphansAndCleanupSweeper(t *testing.T) {
 		t.Fatalf("orphan-1 state=%q, want failed", j1.State)
 	}
 	j2, _ := k2.GetJob(r2.Job.ID)
-	if j2.State != JobStateFailed {
-		t.Fatalf("flash-1 state=%q, want failed", j2.State)
+	if !j2.FlashLock {
+		t.Fatalf("expected flash-1 FlashLock preserved when BMC is unreachable, got %+v", j2)
+	}
+	if !k2.HasWatch("flash-1") {
+		t.Fatalf("expected flash-1 lease preserved when BMC is unreachable")
 	}
 	dev2, _ := dir.GetDevice(ctx, "flash-1")
 	if dev2.LifecycleState != models.StateFailed || dev2.CleanupPending {

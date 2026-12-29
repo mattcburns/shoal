@@ -107,6 +107,7 @@
               "redfish.request",
               "redfish.power",
               "redfish.wait-task",
+              "redfish.rotate-password",
               "redfish.secure-boot",
               "redfish.sanitize",
               "blob.put",

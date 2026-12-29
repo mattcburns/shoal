@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/observe/poll"
@@ -149,5 +150,60 @@ func TestIntervalElevatedWhenWatching(t *testing.T) {
 	}
 	if p.IntervalFor("other") != time.Minute {
 		t.Fatal(p.IntervalFor("other"))
+	}
+}
+
+func TestH5SensorThresholdAlertEdgeDedup(t *testing.T) {
+	store := telemetry.NewMemory()
+	ev := eventlog.NewMemoryStore(32)
+	defer func() { _ = ev.Close() }()
+	fake := redfish.NewFake()
+	fake.Sensors = []redfish.SensorSample{
+		{Name: "CPU1", Reading: 92, HasReading: true, Units: "Cel", Kind: "temperature", Status: "OK"},
+		{Name: "PSU1", Kind: "power", Status: "Warning"},
+	}
+	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) { return fake, nil })
+	p.EventLog = ev
+	tgt := poll.Target{DeviceID: "dev-h5", BMC: redfish.Config{BaseURL: "http://fake"}}
+
+	if _, err := p.PollOnce(context.Background(), tgt); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := ev.Since(context.Background(), eventlog.SinceFilter{Limit: 10})
+	if len(evs.Events) != 2 {
+		t.Fatalf("expected 2 initial threshold alerts, got %d: %+v", len(evs.Events), evs.Events)
+	}
+	for _, e := range evs.Events {
+		if e.Type != "bmc.sensor_threshold" {
+			t.Fatalf("unexpected event type %q", e.Type)
+		}
+	}
+
+	if _, err := p.PollOnce(context.Background(), tgt); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ = ev.Since(context.Background(), eventlog.SinceFilter{Limit: 10})
+	if len(evs.Events) != 2 {
+		t.Fatalf("expected edge dedup to keep 2 events, got %d", len(evs.Events))
+	}
+
+	fake.Sensors = []redfish.SensorSample{
+		{Name: "CPU1", Reading: 45, HasReading: true, Units: "Cel", Kind: "temperature", Status: "OK"},
+		{Name: "PSU1", Kind: "power", Status: "OK"},
+	}
+	if _, err := p.PollOnce(context.Background(), tgt); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.Sensors = []redfish.SensorSample{
+		{Name: "CPU1", Reading: 90, HasReading: true, Units: "Cel", Kind: "temperature", Status: "OK"},
+		{Name: "PSU1", Kind: "power", Status: "OK"},
+	}
+	if _, err := p.PollOnce(context.Background(), tgt); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ = ev.Since(context.Background(), eventlog.SinceFilter{Limit: 10})
+	if len(evs.Events) != 3 {
+		t.Fatalf("expected alert to re-fire after recovery, got %d", len(evs.Events))
 	}
 }

@@ -365,6 +365,7 @@ func cmdServe(args []string) int {
 		VirtualISOs:           virtISOs,
 		ImagePuller:           imgPuller,
 		ISOBaseURL:            cfg.ISOBaseURL,
+		ISODebugDir:           cfg.ISODebugDir,
 		HTTPListenAddr:        cfg.HTTPAddr,
 		ISOListenAddr:         cfg.ISOHTTPAddr,
 		LiveImageDir:          cfg.LiveImageDir,
@@ -570,7 +571,7 @@ func cmdServe(args []string) int {
 			errCh <- isoSrv.Serve(ln)
 		}()
 		return waitForShutdown(ctx, stop, errCh, func() {
-			drainAndShutdown(log, primKernel, cfg, httpSrv, isoSrv)
+			drainAndShutdown(log, primKernel, virtISOs, cfg, httpSrv, isoSrv)
 		}, func(err error) int {
 			_ = isoLn.Close()
 			_ = httpLn.Close()
@@ -600,7 +601,7 @@ func cmdServe(args []string) int {
 	}()
 
 	return waitForShutdown(ctx, stop, errCh, func() {
-		drainAndShutdown(log, primKernel, cfg, httpSrv, nil)
+		drainAndShutdown(log, primKernel, virtISOs, cfg, httpSrv, nil)
 	}, func(err error) int {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server error", "err", err.Error())
@@ -621,19 +622,29 @@ func waitForShutdown(ctx context.Context, stop context.CancelFunc, errCh <-chan 
 	}
 }
 
-func drainAndShutdown(log *slog.Logger, primKernel *primitives.Kernel, cfg config.Config, httpSrv, isoSrv *http.Server) {
+type isoStreamCounter interface {
+	ActiveStreamCount() int64
+}
+
+func drainAndShutdown(log *slog.Logger, primKernel *primitives.Kernel, isoStreams isoStreamCounter, cfg config.Config, httpSrv, isoSrv *http.Server) {
+	activeStreams := func() int64 {
+		if isoStreams == nil {
+			return 0
+		}
+		return isoStreams.ActiveStreamCount()
+	}
 	if primKernel != nil {
 		primKernel.SetDraining(true)
-		if active := primKernel.ActiveJobCount(); active > 0 && cfg.DrainTimeout > 0 {
-			log.Info("draining active jobs before shutdown", "active_jobs", active, "timeout", cfg.DrainTimeout.String())
+		if (primKernel.ActiveJobCount() > 0 || activeStreams() > 0) && cfg.DrainTimeout > 0 {
+			log.Info("draining active jobs and ISO streams before shutdown", "active_jobs", primKernel.ActiveJobCount(), "active_iso_streams", activeStreams(), "timeout", cfg.DrainTimeout.String())
 			deadline := time.Now().Add(cfg.DrainTimeout)
 			ticker := time.NewTicker(500 * time.Millisecond)
-			for primKernel.ActiveJobCount() > 0 && time.Now().Before(deadline) {
+			for (primKernel.ActiveJobCount() > 0 || activeStreams() > 0) && time.Now().Before(deadline) {
 				<-ticker.C
 			}
 			ticker.Stop()
-			if rem := primKernel.ActiveJobCount(); rem > 0 {
-				log.Warn("drain timeout reached with active jobs still running", "active_jobs", rem)
+			if remJobs, remStreams := primKernel.ActiveJobCount(), activeStreams(); remJobs > 0 || remStreams > 0 {
+				log.Warn("drain timeout reached with active work still running", "active_jobs", remJobs, "active_iso_streams", remStreams)
 			}
 		}
 	}

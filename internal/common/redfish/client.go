@@ -703,26 +703,77 @@ func (c *client) Power(ctx context.Context, systemID, resetType string) error {
 	return c.Reset(ctx, systemID, resetType)
 }
 
+var coldPowerCycleDrainDelay = 10 * time.Second
+
 func (c *client) Reset(ctx context.Context, systemID, resetType string) error {
 	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		return err
 	}
-	if allowed := sys.Actions.Reset.AllowedResetTypes; len(allowed) > 0 {
-		valid := slices.Contains(allowed, resetType)
-		if !valid {
-			return fmt.Errorf("redfish: reset type %q is not supported by this service", resetType)
-		}
-	}
 	api, err := c.apiClient()
 	if err != nil {
 		return err
+	}
+	allowed := sys.Actions.Reset.AllowedResetTypes
+	supported := len(allowed) == 0 || slices.Contains(allowed, resetType)
+	if resetType == "PowerCycle" {
+		if !supported {
+			return c.coldPowerCycleFallback(ctx, systemID, api, sys.Actions.Reset.Target)
+		}
+		resp, postErr := api.Post(ctx, sys.Actions.Reset.Target, map[string]string{"ResetType": resetType})
+		if postErr == nil {
+			_ = resp.Body.Close()
+			return nil
+		}
+		return c.coldPowerCycleFallback(ctx, systemID, api, sys.Actions.Reset.Target)
+	}
+	if !supported {
+		return fmt.Errorf("redfish: reset type %q is not supported by this service", resetType)
 	}
 	resp, err := api.Post(ctx, sys.Actions.Reset.Target, map[string]string{"ResetType": resetType})
 	if err != nil {
 		return fmt.Errorf("redfish: power %s: %w", resetType, err)
 	}
 	_ = resp.Body.Close()
+	return nil
+}
+
+func (c *client) coldPowerCycleFallback(ctx context.Context, systemID string, api *rfAPI, target string) error {
+	resp, err := api.Post(ctx, target, map[string]string{"ResetType": "ForceOff"})
+	if err != nil {
+		return fmt.Errorf("redfish: cold power cycle ForceOff: %w", err)
+	}
+	_ = resp.Body.Close()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		info, gerr := c.GetSystem(ctx, systemID)
+		if gerr == nil && strings.EqualFold(info.PowerState, "Off") {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("redfish: cold power cycle timed out waiting for Off")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("redfish: cold power cycle wait Off: %w", ctx.Err())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+
+	if coldPowerCycleDrainDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("redfish: cold power cycle drain: %w", ctx.Err())
+		case <-time.After(coldPowerCycleDrainDelay):
+		}
+	}
+
+	onResp, err := api.Post(ctx, target, map[string]string{"ResetType": "On"})
+	if err != nil {
+		return fmt.Errorf("redfish: cold power cycle On: %w", err)
+	}
+	_ = onResp.Body.Close()
 	return nil
 }
 

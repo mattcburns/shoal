@@ -97,7 +97,7 @@ Gated by **both** `allow_destructive` and RBAC capability `allow_sanitize` (`sec
   2. Perform representative random-sector readback sampling (configurable sample count & size) confirming prior data is zeroed/unreadable.
 
 ### 4.2 Durable Certificate of Sanitization
-Stored atomically under `$SHOAL_DATA_DIR/sanitization/<cert_id>.json` (exportable as JSON or printable Markdown), containing NIST SP 800-88 Appendix G fields:
+Stored in SQLite `shoal.db` tables (`attest_policies`, `attest_receipts`, `sanitization_certs`; certificates exportable as JSON or printable Markdown), containing NIST SP 800-88 Appendix G fields:
 - Device manufacturer, model, serial, asset ID, and labels
 - Per-media inventory (path, model, serial, WWN/EUI-64, capacity, bus type)
 - Level (`Clear` | `Purge`), exact method/tool, start/end UTC timestamps

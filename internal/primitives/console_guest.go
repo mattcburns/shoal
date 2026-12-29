@@ -738,6 +738,33 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 			}, nil
 		}
 
+		sess.mu.Lock()
+		isConnected := sess.connected
+		sess.mu.Unlock()
+		if !isConnected {
+			reconnected := false
+			for range 3 {
+				select {
+				case <-ctx.Done():
+					return ConsoleExpectResult{
+						TimedOut:   true,
+						TailText:   tail,
+						NextOffset: totalBytes,
+						LatestSeq:  k.events.LatestSeq(),
+					}, nil
+				case <-time.After(500 * time.Millisecond):
+				}
+				if newSess, rerr := k.ensureSOLSession(ctx, j, serialTarget); rerr == nil {
+					sess = newSess
+					reconnected = true
+					break
+				}
+			}
+			if reconnected {
+				continue
+			}
+		}
+
 		var stallTimer <-chan time.Time
 		var timer *time.Timer
 		if stallTimeout > 0 {
@@ -1012,13 +1039,15 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 			rollbackTransport()
 			return GuestBootLiveResult{}, fmt.Errorf("%w: boot_delivery=ipxe requires SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
-		if _, err := os.Stat(filepath.Join(k.liveImgDir, "vmlinuz")); err != nil {
-			rollbackTransport()
-			return GuestBootLiveResult{}, fmt.Errorf("%w: live image vmlinuz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
-		}
-		if _, err := os.Stat(filepath.Join(k.liveImgDir, "initrd.gz")); err != nil {
-			rollbackTransport()
-			return GuestBootLiveResult{}, fmt.Errorf("%w: live image initrd.gz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+		if !strings.HasPrefix(k.liveImgDir, "http://") && !strings.HasPrefix(k.liveImgDir, "https://") {
+			if _, err := os.Stat(filepath.Join(k.liveImgDir, "vmlinuz")); err != nil {
+				rollbackTransport()
+				return GuestBootLiveResult{}, fmt.Errorf("%w: live image vmlinuz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+			}
+			if _, err := os.Stat(filepath.Join(k.liveImgDir, "initrd.gz")); err != nil {
+				rollbackTransport()
+				return GuestBootLiveResult{}, fmt.Errorf("%w: live image initrd.gz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+			}
 		}
 	}
 
@@ -1404,6 +1433,11 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 			return agent.GuestRPCResponse{}, 0, err
 		}
 		resp, err = k.sendGuestRPCOnSession(ctx, sess, req)
+		if err != nil && !errors.Is(err, ErrTimeout) && !errors.Is(err, ErrValidation) && ctx.Err() == nil {
+			if retrySess, rerr := k.ensureSOLSession(ctx, jobCopy, serialTarget); rerr == nil {
+				resp, err = k.sendGuestRPCOnSession(ctx, retrySess, req)
+			}
+		}
 	}
 	if err != nil {
 		return agent.GuestRPCResponse{}, k.events.LatestSeq(), err

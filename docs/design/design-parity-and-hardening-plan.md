@@ -1,6 +1,6 @@
 # Implementation Plan: Design Parity, Security Hardening & Gap Closure (Phases H1–H5)
 
-**Status:** Phases H1–H4 Implemented; Phase H5 Planned  
+**Status:** Phases H1–H5 Implemented  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [mcp-interface.md](./mcp-interface.md), [app-observability.md](./app-observability.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [firmware-and-config.md](./firmware-and-config.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [inband-http-transport.md](./inband-http-transport.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Single source of truth for closing all concrete security/RBAC gaps (Priority 1), code & seed script bugs (Priority 2), and stubbed or incomplete sub-features (Priority 3) identified during the full 15-design-doc codebase audit at `master` (`2f4658f`), while keeping explicitly deferred/optional items tracked in Section 4 until decided.
 
@@ -44,7 +44,7 @@ Phase H5: Resilience, Firmware, Switch & Kernel Polish (Priority 3C)
 | **H2** | P2 (Bugs) | Implemented | 1–2 PRs | `RedfishWaitTask` `JobState`, `flash_lock` typo, 2nd-SIGTERM exit, `401` cache invalidation, Layer 0 seeds |
 | **H3** | P3A (Observability) | Implemented | 1–2 PRs | Full Prometheus metrics + labels, `slog` trace enrichment, `traceparent`, missing spans, E2E trace artifacts |
 | **H4** | P3B (CC & Sanitize) | Implemented | 2 PRs | In-band `cc.attest`, `cc.probe`/`VerifyTDX` depth, `cc.configure` verify, `sanitize` TaskService/platform purge, UKI |
-| **H5** | P3C (Polish) | Planned | 2–3 PRs | `FlashTaskURI` re-attach, cold `PowerCycle`, script validator/pinning, switch `/v1/boot/*`, SOL reconnect, quirks, doc sync |
+| **H5** | P3C (Polish) | Implemented | 2–3 PRs | `FlashTaskURI` re-attach, cold `PowerCycle`, script validator/pinning, switch `/v1/boot/*`, SOL reconnect, quirks, doc sync |
 
 ---
 
@@ -150,34 +150,34 @@ Before merging any PR in Phases H1–H5:
 
 ### Phase H5 — Resilience, Firmware, Switch & Kernel Polish (Priority 3C)
 
-- [ ] **Orphan flash task re-attachment:** Update `Kernel.ReconcileOrphans` (`internal/primitives/kernel.go:469-482`) to re-attach to persisted `FlashTaskURI` and poll Redfish `TaskService` to completion before releasing `flash_lock` and the lease (leaving host power untouched if the task is unreachable/in-progress).
-- [ ] **Cold `PowerCycle` fallback & BMC-only update gate:**
+- [x] **Orphan flash task re-attachment:** Update `Kernel.ReconcileOrphans` (`internal/primitives/kernel.go:469-482`) to re-attach to persisted `FlashTaskURI` and poll Redfish `TaskService` to completion before releasing `flash_lock` and the lease (leaving host power untouched if the task is unreachable/in-progress).
+- [x] **Cold `PowerCycle` fallback & BMC-only update gate:**
   - Add `ForceOff` → poll `Off` → 10s capacitor drain → `On` fallback in `internal/common/redfish/client.go:695-727` when `PowerCycle` is rejected or absent from `AllowableValues`.
   - Allow non-disruptive BMC-only updates (`Managers/*` and BMC-only `SimpleUpdate`) on `active` hosts without requiring `maintenance_mode` (`evaluateRedfishPolicy` in `internal/primitives/kernel.go:1306-1308`).
-- [ ] **Script runner & validator parity:**
+- [x] **Script runner & validator parity:**
   - Expose `redfish.rotate-password` in `script/validate.go`, `script/runner.go`, and `prompts/schemas/script.v1.json`.
   - Drive `script/validate.go` allowed-primitive checks from `primitives.Catalog()`, validate per-primitive required `with` fields, and flag `redfish.request` storage volume deletes as `allow_destructive`.
   - Support pinned `<id>@<version>` lookup in `script.Store.Get` (`internal/primitives/script/store.go:230-233`) and retain multiple versions in `bundle.Store.rebuildOverlayLocked` (`internal/primitives/bundle/store.go:639-705`).
-- [ ] **Switch BYO-iPXE upstream pass-through:** Allow `SHOAL_LIVE_IMAGE_DIR=http(s)://...` on switches so `/v1/boot/kernel` and `/v1/boot/initrd` (`internal/api/boot_handlers.go:59-64`) stream via HTTP Range pass-through without requiring local `os.Stat` in `internal/primitives/console_guest.go:986-996`.
-- [ ] **ISO, blobstore, drain & SOL polish:**
+- [x] **Switch BYO-iPXE upstream pass-through:** Allow `SHOAL_LIVE_IMAGE_DIR=http(s)://...` on switches so `/v1/boot/kernel` and `/v1/boot/initrd` (`internal/api/boot_handlers.go:59-64`) stream via HTTP Range pass-through without requiring local `os.Stat` in `internal/primitives/console_guest.go:986-996`.
+- [x] **ISO, blobstore, drain & SOL polish:**
   - Wire `cfg.ISODebugDir` (`SHOAL_ISO_DEBUG_DIR`) into `Kernel`/`seediso` to dump generated VirtualISOs + sector maps and emit a `WARN` when jobs interpolate `{{secret:...}}`.
   - Add `BaseISOIndex.EmbeddedEFICfg` detection in `internal/common/seediso/overlay.go` (`blob.inspect-iso`).
   - Add a pre-download free-disk-space reserve check in `internal/common/blobstore/store.go`.
   - Track active `VirtualISO` HTTP `Range` stream refcounts in `VirtualISORegistry` (`internal/api/iso_server.go`) and include them in `drainAndShutdown()` (`internal/cli/cli.go:617-644`).
   - Add automatic SOL reconnect loops on transient disconnect during in-flight `ConsoleExpect` and `sendGuestRPCOnSession`.
-- [ ] **Poller, resting states & guidance:**
+- [x] **Poller, resting states & guidance:**
   - Emit critical thermal/PSU threshold-crossing events to `eventlog` in `poll.Poller.PollOnce` (`internal/observe/poll/poller.go:500-531`).
   - Transition `DeviceIdentity.LifecycleState` to `failed` on failed script runs (`internal/primitives/script/runner.go:159`).
   - Add `helped_count`, `outdated_count`, and `bmc_fw` version-range staleness checks in `internal/primitives/guidance/store.go`, and seed Layer 0 firmware quirks (`dell-idrac` `Bios/Settings` + `Jobs`, `hpe-ilo` `.fwpkg`, `supermicro` `SFT-OOB-LIC` `403`).
-- [ ] **Doc-vs-code drift cleanup:**
+- [x] **Doc-vs-code drift cleanup:**
   - `storage-and-secrets.md`: `secrets/secrets.enc` → `secrets/<ref>.enc`.
   - `confidential-computing-and-security.md`: note SQLite `shoal.db` tables (`attest_policies`, `attest_receipts`, `sanitization_certs`) instead of legacy file paths.
   - `deterministic-kernel-ai-removal.md`: `shoal observe screenshot -device-id` / `-bmc-url`.
   - `access-control-rbac-audit.md`: §7 milestone 3 segmented JSONL → SQLite `audit_log`.
   - `inband-http-transport.md`: `active_transports` field name on `job.status` and document that healthy `dual` routes all RPCs over HTTPS with SOL standby.
   - `switch-deployment.md`: note `GOMEMLIMIT=448MiB` within `--memory 512m`.
-- [ ] **Tests & Lab:** Unit/contract/API tests for every item plus live `switch-lab.yml`, `smoke-test.yml`, `os-provision-test.yml`, and `scale-stress.yml` checks.
-- [ ] **Exit Gate:** Full verification suite passes with `-race`, all design docs match code cleanly, and all lab playbooks pass.
+- [x] **Tests & Lab:** Unit/contract/API tests for every item plus live `switch-lab.yml`, `smoke-test.yml`, `os-provision-test.yml`, and `scale-stress.yml` checks.
+- [x] **Exit Gate:** Full verification suite passes with `-race`, all design docs match code cleanly, and all lab playbooks pass.
 
 ---
 

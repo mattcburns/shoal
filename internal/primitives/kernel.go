@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -69,6 +70,7 @@ type KernelOptions struct {
 	VirtualISOs           ReadObservedVirtualISORegistrar
 	ImagePuller           ImagePuller
 	ISOBaseURL            string
+	ISODebugDir           string
 	HTTPListenAddr        string
 	ISOListenAddr         string
 	LiveImageDir          string
@@ -148,6 +150,7 @@ type Kernel struct {
 	virtualISOs              ReadObservedVirtualISORegistrar
 	imagePuller              ImagePuller
 	isoBaseURL               string
+	isoDebugDir              string
 	httpAddr                 string
 	isoListenAddr            string
 	liveImgDir               string
@@ -283,6 +286,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		virtualISOs:              opts.VirtualISOs,
 		imagePuller:              opts.ImagePuller,
 		isoBaseURL:               strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
+		isoDebugDir:              strings.TrimSpace(opts.ISODebugDir),
 		httpAddr:                 strings.TrimSpace(opts.HTTPListenAddr),
 		isoListenAddr:            strings.TrimSpace(opts.ISOListenAddr),
 		liveImgDir:               strings.TrimSpace(opts.LiveImageDir),
@@ -501,6 +505,55 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 	recovered := 0
 	for _, orig := range orphans {
 		recovered++
+		if orig.FlashLock {
+			if orig.FlashTaskURI != "" && orig.BMCEndpoint != "" {
+				if resp, perr := k.pollTaskOnce(ctx, orig, orig.FlashTaskURI); perr == nil {
+					if m, ok := resp.BodyJSON.(map[string]any); ok {
+						state, _ := m["TaskState"].(string)
+						if state == "" {
+							state, _ = m["JobState"].(string)
+						}
+						if isTerminalRedfishTaskState(state) {
+							now := time.Now().UTC()
+							k.mu.Lock()
+							if j := k.jobs[orig.ID]; j != nil {
+								j.FlashLock = false
+								j.State = JobStateFailed
+								j.CompletedAt = &now
+								j.UpdatedAt = now
+								delete(k.deviceLeases, j.DeviceID)
+								_ = k.persistJobLocked(j)
+							}
+							k.mu.Unlock()
+							k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+							_, _ = k.events.Append(ctx, eventlog.Event{
+								DeviceID: orig.DeviceID,
+								JobID:    orig.ID,
+								Source:   "lease",
+								Type:     "lease.orphan_recovered",
+								Severity: eventlog.SeverityWarn,
+								Summary:  fmt.Sprintf("re-attached flash task %s reached terminal state %s; released flash_lock", orig.FlashTaskURI, state),
+								Data:     map[string]any{"flash_lock": false, "flash_task_uri": orig.FlashTaskURI, "flash_task_reattached": true, "flash_task_state": state},
+							})
+							k.events.UnpinJob(orig.ID)
+							continue
+						}
+					}
+				}
+			}
+			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
+			_, _ = k.events.Append(ctx, eventlog.Event{
+				DeviceID: orig.DeviceID,
+				JobID:    orig.ID,
+				Source:   "lease",
+				Type:     "lease.orphan_recovered",
+				Severity: eventlog.SeverityCritical,
+				Summary:  "shoal service restarted during firmware flash; keeping flash_lock and lease held with host power untouched",
+				Data:     map[string]any{"flash_lock": true, "flash_task_uri": orig.FlashTaskURI, "flash_task_reattached": orig.FlashTaskURI != ""},
+			})
+			continue
+		}
+
 		now := time.Now().UTC()
 		k.mu.Lock()
 		j := k.jobs[orig.ID]
@@ -512,21 +565,6 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 			_ = k.persistJobLocked(j)
 		}
 		k.mu.Unlock()
-
-		if orig.FlashLock {
-			k.setDeviceRestingState(ctx, orig.DeviceID, models.StateFailed)
-			_, _ = k.events.Append(ctx, eventlog.Event{
-				DeviceID: orig.DeviceID,
-				JobID:    orig.ID,
-				Source:   "lease",
-				Type:     "lease.orphan_recovered",
-				Severity: eventlog.SeverityCritical,
-				Summary:  "shoal service restarted during firmware flash; host power left untouched",
-				Data:     map[string]any{"flash_lock": true, "flash_task_uri": orig.FlashTaskURI},
-			})
-			k.events.UnpinJob(orig.ID)
-			continue
-		}
 
 		cleanErr := k.cleanupJobBMC(ctx, orig)
 		if cleanErr != nil {
@@ -1399,11 +1437,41 @@ func evaluateRedfishPolicy(j *AgentJob, method, subPath string, body []byte) err
 		return nil
 	}
 
+	if isBMCOnlyUpdate(method, subPath, body) {
+		return nil
+	}
 	if !j.AllowDisruptive {
 		return fmt.Errorf("%w: mutating %s %s requires allow_disruptive", ErrPolicyBlocked, method, subPath)
 	}
-	_ = body
 	return nil
+}
+
+func isBMCOnlyUpdate(method, subPath string, body []byte) bool {
+	if method != http.MethodPost && method != http.MethodPatch {
+		return false
+	}
+	lp := strings.ToLower(subPath)
+	if strings.Contains(lp, "/accountservice") || strings.Contains(lp, "/systems/") || strings.Contains(lp, "/bios") || strings.Contains(lp, "/chassis/") {
+		return false
+	}
+	if strings.HasPrefix(lp, "/redfish/v1/managers/") && !strings.Contains(lp, "virtualmedia") {
+		return true
+	}
+	if strings.Contains(lp, "updateservice.simpleupdate") && len(body) > 0 {
+		var payload struct {
+			Targets []string `json:"Targets"`
+		}
+		if json.Unmarshal(body, &payload) == nil && len(payload.Targets) > 0 {
+			for _, tgt := range payload.Targets {
+				lt := strings.ToLower(strings.TrimSpace(tgt))
+				if !strings.HasPrefix(lt, "/redfish/v1/managers/") {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func isFirmwareUpdatePath(subPath string) bool {
@@ -2033,10 +2101,14 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 		compOpts.BaseISO = idx
 	}
 
+	usedSecretTemplate := false
 	for _, ov := range req.Overlays {
 		isoPath := strings.TrimSpace(ov.ISOPath)
 		if isoPath == "" {
 			return ComposeISOResult{}, fmt.Errorf("%w: overlay iso_path is required", ErrValidation)
+		}
+		if strings.Contains(ov.InlineText, "{{secret:") {
+			usedSecretTemplate = true
 		}
 		if strings.TrimSpace(ov.BlobID) != "" {
 			res, err := k.blobs.Resolve(ov.BlobID)
@@ -2066,6 +2138,10 @@ func (k *Kernel) ComposeISO(ctx context.Context, req ComposeISORequest) (_ Compo
 	mountID := "mnt_" + randToken(8)
 	relPath := "mounts/" + mountID + ".iso"
 	bmcURL := k.buildISOURL(relPath)
+
+	if k.isoDebugDir != "" {
+		k.writeISODebugDump(req.JobID, mountID, base, req.Overlays, viso, usedSecretTemplate)
+	}
 
 	tracker := &mountTracker{
 		jobID:      req.JobID,
@@ -2566,6 +2642,48 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 		k.setDeviceRestingState(ctx, devID, models.StateRescue)
 	}
 	return k.GetJob(jobID)
+}
+
+func (k *Kernel) MarkDeviceFailed(ctx context.Context, deviceID string) {
+	k.setDeviceRestingState(ctx, deviceID, models.StateFailed)
+}
+
+func (k *Kernel) writeISODebugDump(jobID, mountID, base string, overlays []OverlaySpec, viso *seediso.VirtualISO, hasSecrets bool) {
+	if hasSecrets {
+		k.log.Warn("SHOAL_ISO_DEBUG_DIR enabled on job with interpolated secrets; debug dump contains rendered credentials",
+			"job_id", jobID, "mount_id", mountID, "debug_dir", k.isoDebugDir)
+	}
+	if err := os.MkdirAll(k.isoDebugDir, 0o700); err != nil {
+		k.log.Warn("iso debug dump mkdir failed", "dir", k.isoDebugDir, "err", err.Error())
+		return
+	}
+	isoPath := filepath.Join(k.isoDebugDir, mountID+".iso")
+	f, err := os.OpenFile(isoPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		k.log.Warn("iso debug dump create failed", "path", isoPath, "err", err.Error())
+		return
+	}
+	rdr := viso.NewReader()
+	_, copyErr := io.Copy(f, rdr)
+	_ = rdr.Close()
+	_ = f.Close()
+	if copyErr != nil {
+		k.log.Warn("iso debug dump write failed", "path", isoPath, "err", copyErr.Error())
+	}
+	paths := make([]string, 0, len(overlays))
+	for _, ov := range overlays {
+		paths = append(paths, ov.ISOPath)
+	}
+	metaRaw, _ := json.MarshalIndent(map[string]any{
+		"job_id":      jobID,
+		"mount_id":    mountID,
+		"base":        base,
+		"size_bytes":  viso.Size(),
+		"overlays":    paths,
+		"has_secrets": hasSecrets,
+		"layout":      viso.LayoutSummary(),
+	}, "", "  ")
+	_ = os.WriteFile(filepath.Join(k.isoDebugDir, mountID+".map.json"), append(metaRaw, '\n'), 0o600)
 }
 
 func (k *Kernel) setDeviceRestingState(ctx context.Context, deviceID string, state models.LifecycleState) {

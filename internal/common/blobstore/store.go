@@ -28,10 +28,11 @@ import (
 )
 
 var (
-	ErrBlobPinned     = errors.New("blobstore: blob is pinned by an active job")
-	ErrNotEvictable   = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
-	ErrHostNotAllowed = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
-	ErrBlobTooLarge   = errors.New("blobstore: upload exceeds maximum size")
+	ErrBlobPinned        = errors.New("blobstore: blob is pinned by an active job")
+	ErrNotEvictable      = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
+	ErrHostNotAllowed    = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
+	ErrBlobTooLarge      = errors.New("blobstore: upload exceeds maximum size")
+	ErrInsufficientSpace = errors.New("blobstore: insufficient free disk space")
 )
 
 type Meta struct {
@@ -119,6 +120,7 @@ type Store struct {
 	passthroughBufBytes int
 	httpClient          *http.Client
 	maxCacheBytes       int64
+	minFreeBytes        int64
 	allowedHosts        []string
 	authUser            string
 	authPass            string
@@ -143,6 +145,7 @@ type Options struct {
 	ArtifactVRF         string
 	HTTPClient          *http.Client
 	MaxCacheBytes       int64
+	MinFreeBytes        int64
 	AllowedHosts        []string
 	Username            string
 	Password            string
@@ -197,6 +200,12 @@ func New(opts Options) (*Store, error) {
 	if opts.PassthroughBufferMB > 0 {
 		bufBytes = clampPassthroughBuffer(opts.PassthroughBufferMB << 20)
 	}
+	minFree := opts.MinFreeBytes
+	if minFree == 0 {
+		minFree = 512 << 20
+	} else if minFree < 0 {
+		minFree = 0
+	}
 	s := &Store{
 		dir:                 dir,
 		isoDir:              strings.TrimSpace(opts.ISODir),
@@ -205,6 +214,7 @@ func New(opts Options) (*Store, error) {
 		passthroughBufBytes: bufBytes,
 		httpClient:          hc,
 		maxCacheBytes:       opts.MaxCacheBytes,
+		minFreeBytes:        minFree,
 		allowedHosts:        hosts,
 		authUser:            opts.Username,
 		authPass:            opts.Password,
@@ -226,6 +236,23 @@ func New(opts Options) (*Store, error) {
 
 func (s *Store) isSwitch() bool {
 	return s.storageProfile == "switch"
+}
+
+func (s *Store) checkFreeSpace(contentBytes int64) error {
+	if s.dir == "" || s.minFreeBytes <= 0 {
+		return nil
+	}
+	need := contentBytes + s.minFreeBytes
+	free := freeDiskBytes(s.dir)
+	if free == 0 || free >= need {
+		return nil
+	}
+	s.evictLRUFor(need - free)
+	free = freeDiskBytes(s.dir)
+	if free > 0 && free < need {
+		return fmt.Errorf("%w: need %d bytes (including %d reserve), %d free in %s", ErrInsufficientSpace, need, s.minFreeBytes, free, s.dir)
+	}
+	return nil
 }
 
 func (s *Store) sweepTempFiles() {
@@ -734,6 +761,10 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 	if s.maxCacheBytes > 0 {
 		need := max(resp.ContentLength, 0)
 		s.evictLRUFor(need)
+	}
+	if err := s.checkFreeSpace(max(resp.ContentLength, 0)); err != nil {
+		flight.err = err
+		return Meta{}, err
 	}
 
 	shaDir := filepath.Join(s.dir, "sha256")

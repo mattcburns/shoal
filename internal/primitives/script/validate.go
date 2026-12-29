@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/redact"
+	"github.com/mattcburns/shoal/internal/primitives"
 )
 
 var (
@@ -22,40 +23,73 @@ var (
 	templateRe = regexp.MustCompile(`\{\{\s*(param|var|secret)\.([a-zA-Z0-9_.-]+)\s*\}\}`)
 )
 
-var allowedPrimitives = map[string]bool{
-	"redfish.map":                 true,
-	"redfish.request":             true,
-	"redfish.power":               true,
-	"redfish.wait-task":           true,
-	"redfish.secure-boot":         true,
-	"redfish.sanitize":            true,
-	"blob.put":                    true,
-	"blob.fetch":                  true,
-	"blob.pull-oci":               true,
-	"blob.expose":                 true,
-	"media.compose-iso":           true,
-	"media.insert":                true,
-	"media.eject":                 true,
-	"console.read":                true,
-	"console.expect":              true,
-	"console.send":                true,
-	"console.screenshot":          true,
-	"guest.boot-live":             true,
-	"guest.exec":                  true,
-	"guest.stream-image":          true,
-	"guest.put-file":              true,
-	"guest.get-file":              true,
-	"guest.sanitize":              true,
-	"attest.tpm":                  true,
-	"cc.configure":                true,
-	"cc.probe":                    true,
-	"cc.attest":                   true,
-	"verify.bmc-hygiene":          true,
-	"verify.redfish":              true,
-	"verify.inband":               true,
-	"verify.boot-evidence":        true,
-	"verify.all-oob":              true,
-	"verify.confidential-compute": true,
+var stepEligibleCatalogGroups = map[string]bool{
+	"redfish": true,
+	"blob":    true,
+	"media":   true,
+	"console": true,
+	"guest":   true,
+	"attest":  true,
+	"cc":      true,
+	"verify":  true,
+}
+
+var excludedCatalogPrimitives = map[string]bool{
+	"blob.list":        true,
+	"blob.evict":       true,
+	"blob.inspect-iso": true,
+	"guest.ready":      true,
+	"guest.poll":       true,
+	"guest.rpc.result": true,
+	"guest.blob.get":   true,
+	"guest.blob.put":   true,
+}
+
+var extraRunnerPrimitives = map[string]bool{
+	"redfish.power":  true,
+	"verify.all-oob": true,
+}
+
+func buildAllowedPrimitives() map[string]bool {
+	out := make(map[string]bool, len(extraRunnerPrimitives)+32)
+	for name := range extraRunnerPrimitives {
+		out[name] = true
+	}
+	for _, spec := range primitives.Catalog() {
+		if !stepEligibleCatalogGroups[spec.Group] || excludedCatalogPrimitives[spec.Name] {
+			continue
+		}
+		if strings.Count(spec.Name, ".") != 1 {
+			continue
+		}
+		out[spec.Name] = true
+	}
+	return out
+}
+
+var allowedPrimitives = buildAllowedPrimitives()
+
+var requiredWithFields = map[string][]string{
+	"redfish.request":    {"path"},
+	"redfish.wait-task":  {"task_uri"},
+	"blob.fetch":         {"source"},
+	"blob.put":           {"filename"},
+	"blob.pull-oci":      {"image_ref"},
+	"blob.expose":        {"blob_id"},
+	"media.insert":       {"url"},
+	"console.expect":     {"patterns"},
+	"console.send":       {"text"},
+	"guest.exec":         {"command"},
+	"guest.stream-image": {"source", "target"},
+	"guest.put-file":     {"path"},
+	"guest.get-file":     {"path"},
+	"verify.redfish":     {"path", "expect"},
+	"verify.inband":      {"checks"},
+	"cc.configure":       {"technology"},
+}
+
+var credentialMutationPrimitives = map[string]bool{
+	"redfish.rotate-password": true,
 }
 
 var disruptivePrimitives = map[string]bool{
@@ -151,6 +185,7 @@ func Validate(pkg Package) []string {
 	needsDisruptive := false
 	needsDestructive := false
 	needsSanitize := false
+	needsCredMut := false
 
 	for idx, st := range s.Steps {
 		loc := fmt.Sprintf("steps[%d] (%s)", idx, st.ID)
@@ -179,6 +214,23 @@ func Validate(pkg Package) []string {
 		if sanitizePrimitives[st.Primitive] {
 			needsSanitize = true
 		}
+		if credentialMutationPrimitives[st.Primitive] {
+			needsCredMut = true
+		}
+		if isDestructiveRedfishVolumeStep(st) {
+			needsDisruptive = true
+			needsDestructive = true
+		}
+		if reqFields, ok := requiredWithFields[st.Primitive]; ok {
+			for _, rf := range reqFields {
+				val, exists := st.With[rf]
+				if !exists || val == nil {
+					errs = append(errs, fmt.Sprintf("%s: primitive %q requires with.%s", loc, st.Primitive, rf))
+				} else if str, isStr := val.(string); isStr && strings.TrimSpace(str) == "" {
+					errs = append(errs, fmt.Sprintf("%s: primitive %q requires non-empty with.%s", loc, st.Primitive, rf))
+				}
+			}
+		}
 		if st.Primitive == "verify.bmc-hygiene" || st.Primitive == "verify.all-oob" {
 			hasHygiene = true
 		}
@@ -205,11 +257,28 @@ func Validate(pkg Package) []string {
 	if needsSanitize && !s.Capabilities.AllowSanitize {
 		errs = append(errs, "script invokes sanitization primitives but capabilities.allow_sanitize is false")
 	}
+	if needsCredMut && !s.Capabilities.AllowCredentialMutation {
+		errs = append(errs, "script invokes credential mutation primitives but capabilities.allow_credential_mutation is false")
+	}
 	if !hasHygiene {
 		errs = append(errs, "script must include a verify.bmc-hygiene or verify.all-oob step")
 	}
 
 	return errs
+}
+
+func isDestructiveRedfishVolumeStep(st Step) bool {
+	if st.Primitive != "redfish.request" {
+		return false
+	}
+	rawPath, _ := st.With["path"].(string)
+	lp := strings.ToLower(rawPath)
+	if !strings.Contains(lp, "/volumes") {
+		return false
+	}
+	rawMethod, _ := st.With["method"].(string)
+	method := strings.ToUpper(strings.TrimSpace(rawMethod))
+	return method == "DELETE" || method == "POST" || strings.Contains(lp, "initialize")
 }
 
 func isSafeCompanionPath(rel string) bool {

@@ -170,7 +170,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 
 1. Add `Labels` to `DeviceIdentity` and label filtering on `/v1/devices`.
 2. Build `internal/common/auth/` (scoped API key store, pure-Go OIDC/JWKS verifier, role & scope evaluator, HTTP middleware).
-3. Build `internal/common/audit/` (segmented JSONL store, retention pruner, optional webhook/syslog forwarders).
+3. Build `internal/common/audit/` (append-only SQLite `audit_log` store in `shoal.db`, retention pruner, optional webhook/syslog forwarders).
 4. Wire principal enforcement into `primitives.Kernel` (device label scopes + capability ceilings) and `/mcp`.
 5. Expose full CRUD endpoints, CLI verbs, `primitives.Catalog()`, `shoal guide`, and docs.
 6. Test RS256/ES256/EdDSA JWT verification + rotation, `alg:none` rejection, expired/revoked API keys, cross-scope `403` denials, audit log redaction, and pass `go run ./scripts/repoaudit` + full test matrix.

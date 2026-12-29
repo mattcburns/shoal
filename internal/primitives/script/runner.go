@@ -153,6 +153,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 				stepErr := fmt.Errorf("%w: step %q requires passing attestation", primitives.ErrPolicyBlocked, st.ID)
 				_, _ = r.Kernel.CheckpointTask(ctx, jobID, st.ID, "failed", stepErr.Error())
 				_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, stepErr.Error())
+				r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 				return RunResult{JobID: jobID, ScriptID: pkg.Script.ID, Version: pkg.Script.Version, Status: "failed", FailedStep: st.ID, Error: stepErr.Error(), StepsRun: stepsRun}, stepErr
 			}
 		}
@@ -176,6 +177,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 				}, nil
 			}
 			_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
+			r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 			return RunResult{
 				JobID:      jobID,
 				ScriptID:   pkg.Script.ID,
@@ -198,6 +200,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 	}
 
 	if _, err := r.Kernel.CompleteJob(ctx, jobID, fmt.Sprintf("script %s@%s completed (%d steps)", pkg.Script.ID, pkg.Script.Version, stepsRun), false); err != nil {
+		r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 		return RunResult{
 			JobID:    jobID,
 			ScriptID: pkg.Script.ID,
@@ -478,6 +481,29 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			return nil, err
 		}
 		return toMap(map[string]any{"task": res}), nil
+
+	case "redfish.rotate-password":
+		acctURI, _ := strField("account_uri")
+		user, _ := strField("username")
+		fromBlob, _ := strField("from_secret_blob")
+		length := 0
+		switch v := st.With["length"].(type) {
+		case float64:
+			length = int(v)
+		case int:
+			length = v
+		}
+		res, err := r.Kernel.RedfishRotatePassword(ctx, jobID, primitives.RedfishRotatePasswordRequest{
+			AccountURI:     acctURI,
+			Username:       user,
+			Generate:       boolField("generate", false),
+			Length:         length,
+			FromSecretBlob: fromBlob,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
 
 	case "blob.put":
 		fn, err := strField("filename")

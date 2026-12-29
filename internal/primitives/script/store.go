@@ -32,15 +32,22 @@ var (
 )
 
 type Store struct {
-	dir      string
-	mu       sync.RWMutex
-	builtins map[string]Package
-	overlay  func() map[string]Package
+	dir              string
+	mu               sync.RWMutex
+	builtins         map[string]Package
+	overlay          func() map[string]Package
+	versionedOverlay func(id, version string) (Package, bool)
 }
 
 func (s *Store) SetOverlay(fn func() map[string]Package) {
 	s.mu.Lock()
 	s.overlay = fn
+	s.mu.Unlock()
+}
+
+func (s *Store) SetVersionedOverlay(fn func(id, version string) (Package, bool)) {
+	s.mu.Lock()
+	s.versionedOverlay = fn
 	s.mu.Unlock()
 }
 
@@ -240,6 +247,33 @@ func (s *Store) mergedPackages() map[string]Package {
 
 func (s *Store) Get(id string) (Package, error) {
 	id = strings.TrimSpace(id)
+	pinID, pinVer, hasPin := strings.Cut(id, "@")
+	if hasPin {
+		pinID = strings.TrimSpace(pinID)
+		pinVer = strings.TrimSpace(pinVer)
+		if !slugRe.MatchString(pinID) || !semverRe.MatchString(pinVer) {
+			return Package{}, fmt.Errorf("%w: %q", ErrNotFound, id)
+		}
+		if s.dir != "" {
+			if pkg, err := s.loadLocal(pinID); err == nil && pkg.Script.Version == pinVer {
+				return pkg, nil
+			}
+		}
+		s.mu.RLock()
+		verFn := s.versionedOverlay
+		builtinPkg, isBuiltin := s.builtins[pinID]
+		s.mu.RUnlock()
+		if verFn != nil {
+			if pkg, ok := verFn(pinID, pinVer); ok {
+				pkg.Layer = LayerBundle
+				return clonePackage(pkg), nil
+			}
+		}
+		if isBuiltin && builtinPkg.Script.Version == pinVer {
+			return clonePackage(builtinPkg), nil
+		}
+		return Package{}, fmt.Errorf("%w: %q", ErrNotFound, id)
+	}
 	if !slugRe.MatchString(id) {
 		return Package{}, fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
