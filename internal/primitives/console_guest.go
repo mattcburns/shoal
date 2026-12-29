@@ -438,6 +438,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 	if k.solSessions == nil {
 		k.solSessions = map[string]*jobSOLSession{}
 	}
+	created := false
 	sess := k.solSessions[j.ID]
 	if sess == nil {
 		pace := max(k.solLinePace, 0)
@@ -447,6 +448,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		}
 		sess = newJobSOLSession(j.ID, j.DeviceID, solLogDir, pace)
 		k.solSessions[j.ID] = sess
+		created = true
 	}
 	k.mu.Unlock()
 
@@ -506,6 +508,14 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 	lineCh, err := tr.Open(runCtx, target)
 	if err != nil {
 		cancel()
+		if created {
+			k.mu.Lock()
+			if k.solSessions[j.ID] == sess {
+				delete(k.solSessions, j.ID)
+			}
+			k.mu.Unlock()
+			sess.close()
+		}
 		return nil, fmt.Errorf("%w: attach SOL (%s %s): %w", ErrHardware, transportKind, target, err)
 	}
 
