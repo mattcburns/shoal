@@ -1,6 +1,6 @@
 # Implementation Plan: Design Parity, Security Hardening & Gap Closure (Phases H1–H5)
 
-**Status:** Phases H1–H5 Implemented  
+**Status:** Phases H1–H5 and D1, D2, D4 Implemented (D3 & D5 Deferred)  
 **Related:** [implementation-roadmap.md](./implementation-roadmap.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [mcp-interface.md](./mcp-interface.md), [app-observability.md](./app-observability.md), [confidential-computing-and-security.md](./confidential-computing-and-security.md), [firmware-and-config.md](./firmware-and-config.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [storage-and-secrets.md](./storage-and-secrets.md), [inband-http-transport.md](./inband-http-transport.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md)  
 **Scope:** Single source of truth for closing all concrete security/RBAC gaps (Priority 1), code & seed script bugs (Priority 2), and stubbed or incomplete sub-features (Priority 3) identified during the full 15-design-doc codebase audit at `master` (`2f4658f`), while keeping explicitly deferred/optional items tracked in Section 4 until decided.
 

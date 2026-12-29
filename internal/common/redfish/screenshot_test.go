@@ -3,7 +3,6 @@
 package redfish
 
 import (
-	"context"
 	"testing"
 )
 
@@ -43,7 +42,7 @@ func TestParseImagePayloadJPEGMagic(t *testing.T) {
 
 func TestFakeCaptureScreenshot(t *testing.T) {
 	f := NewFake()
-	ctx := context.TODO()
+	ctx := t.Context()
 	_, err := f.CaptureScreenshot(ctx, "1", ScreenshotCurrent)
 	if err == nil {
 		t.Fatal("expected error without screenshot")
