@@ -537,6 +537,122 @@
         ],
         "type": "object"
       },
+      "CreateRotationRequest": {
+        "properties": {
+          "canary_count": {
+            "type": "integer"
+          },
+          "cert_auto_sign": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cert_common_name_template": {
+            "type": "string"
+          },
+          "cert_country": {
+            "type": "string"
+          },
+          "cert_organization": {
+            "type": "string"
+          },
+          "cert_sans": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cert_verify_tls": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "device_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "emit_rekey_reminder": {
+            "type": "boolean"
+          },
+          "export_audit_since": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_secret_blob": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_concurrency": {
+            "type": "integer"
+          },
+          "max_failures": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "password_length": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "ref_template": {
+            "type": "string"
+          },
+          "revoke_api_keys_before": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selector": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "split_shared_refs": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "verify_login": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "mode"
+        ],
+        "type": "object"
+      },
       "DeleteResult": {
         "properties": {
           "deleted": {
@@ -764,6 +880,30 @@
         "required": [
           "device_id",
           "reset_type"
+        ],
+        "type": "object"
+      },
+      "DryRunSplitPlan": {
+        "properties": {
+          "planned_items": {
+            "items": {
+              "$ref": "#/components/schemas/RotationItem"
+            },
+            "type": "array"
+          },
+          "shared_ref_groups": {
+            "items": {
+              "$ref": "#/components/schemas/SharedRefGroup"
+            },
+            "type": "array"
+          },
+          "total_devices": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planned_items",
+          "total_devices"
         ],
         "type": "object"
       },
@@ -2231,6 +2371,25 @@
         ],
         "type": "object"
       },
+      "RetiredRefStatus": {
+        "properties": {
+          "credential_ref": {
+            "type": "string"
+          },
+          "ready_to_retire": {
+            "type": "boolean"
+          },
+          "remaining_devices": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "credential_ref",
+          "ready_to_retire",
+          "remaining_devices"
+        ],
+        "type": "object"
+      },
       "Role": {
         "properties": {
           "builtin": {
@@ -2261,6 +2420,300 @@
         "required": [
           "id",
           "permissions"
+        ],
+        "type": "object"
+      },
+      "RotationItem": {
+        "properties": {
+          "attempt_count": {
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "is_canary": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "last_attempt_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "new_cert_fp": {
+            "type": "string"
+          },
+          "new_credential_ref": {
+            "type": "string"
+          },
+          "old_cert_fp": {
+            "type": "string"
+          },
+          "old_credential_ref": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "verify_login_ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attempt_count",
+          "device_id",
+          "order",
+          "run_id",
+          "state",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "RotationItemPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RotationItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "RotationRun": {
+        "properties": {
+          "audit_query_path": {
+            "type": "string"
+          },
+          "canary_count": {
+            "type": "integer"
+          },
+          "cert_auto_sign": {
+            "type": "boolean"
+          },
+          "cert_common_name_template": {
+            "type": "string"
+          },
+          "cert_country": {
+            "type": "string"
+          },
+          "cert_organization": {
+            "type": "string"
+          },
+          "cert_sans": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cert_verify_tls": {
+            "type": "boolean"
+          },
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "device_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from_secret_blob": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_concurrency": {
+            "type": "integer"
+          },
+          "max_failures": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "password_length": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "ref_template": {
+            "type": "string"
+          },
+          "remediation_checklist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revoked_api_key_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "selector": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "split_shared_refs": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "total_devices": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "verify_login": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "canary_count",
+          "cert_auto_sign",
+          "cert_verify_tls",
+          "created_at",
+          "id",
+          "kind",
+          "max_concurrency",
+          "max_failures",
+          "mode",
+          "split_shared_refs",
+          "state",
+          "total_devices",
+          "updated_at",
+          "verify_login"
+        ],
+        "type": "object"
+      },
+      "RotationRunPage": {
+        "properties": {
+          "next_cursor": {
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/RotationRun"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "RotationRunSummary": {
+        "properties": {
+          "audit_query_path": {
+            "type": "string"
+          },
+          "counts_by_state": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "remediation_checklist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "retired_refs": {
+            "items": {
+              "$ref": "#/components/schemas/RetiredRefStatus"
+            },
+            "type": "array"
+          },
+          "retry_hint": {
+            "type": "string"
+          },
+          "retryable_count": {
+            "type": "integer"
+          },
+          "revoked_api_key_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "run": {
+            "$ref": "#/components/schemas/RotationRun"
+          },
+          "split_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DryRunSplitPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "counts_by_state",
+          "retryable_count",
+          "run"
         ],
         "type": "object"
       },
@@ -2469,6 +2922,32 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "SharedRefGroup": {
+        "properties": {
+          "credential_ref": {
+            "type": "string"
+          },
+          "device_count": {
+            "type": "integer"
+          },
+          "device_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "will_split": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "credential_ref",
+          "device_count",
+          "device_ids",
+          "will_split"
+        ],
         "type": "object"
       },
       "SignatureEnvelope": {
@@ -2775,6 +3254,17 @@
           "layer_num",
           "profile"
         ],
+        "type": "object"
+      },
+      "rotationRetryRequest": {
+        "properties": {
+          "device_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       }
     },
@@ -12888,6 +13378,720 @@
           "security"
         ],
         "x-shoal-permission": "security:sanitize:read"
+      }
+    },
+    "/v1/security/rotations": {
+      "get": {
+        "operationId": "rotationList",
+        "parameters": [
+          {
+            "description": "",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "List bulk rotation runs",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-primitive": "rotate.list"
+      },
+      "post": {
+        "operationId": "rotationCreate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunSummary"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Create and start a bulk BMC password/TLS rotation run",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write"
+      }
+    },
+    "/v1/security/rotations/{id}": {
+      "delete": {
+        "operationId": "rotationDelete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Delete a terminal bulk rotation run",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "rotate.delete"
+      },
+      "get": {
+        "operationId": "rotationGet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Get bulk rotation run summary",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-primitive": "rotate.get"
+      }
+    },
+    "/v1/security/rotations/{id}/cancel": {
+      "post": {
+        "operationId": "rotationCancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Cancel a bulk rotation run",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "rotate.cancel"
+      }
+    },
+    "/v1/security/rotations/{id}/items": {
+      "get": {
+        "operationId": "rotationItemsList",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationItemPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "List per-device items for a bulk rotation run",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-primitive": "rotate.items"
+      }
+    },
+    "/v1/security/rotations/{id}/pause": {
+      "post": {
+        "operationId": "rotationPause",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Pause a running bulk rotation run",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "rotate.pause"
+      }
+    },
+    "/v1/security/rotations/{id}/resume": {
+      "post": {
+        "operationId": "rotationResume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunSummary"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Resume a paused bulk rotation run",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "rotate.resume"
+      }
+    },
+    "/v1/security/rotations/{id}/retry": {
+      "post": {
+        "operationId": "rotationRetry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/rotationRetryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationRunSummary"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Explicitly retry failed, offline, or deferred rotation items",
+        "tags": [
+          "security"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "rotate.retry"
       }
     },
     "/v1/security/signing-key": {

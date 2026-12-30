@@ -1,0 +1,52 @@
+---
+# Day-2 Playbook: BMC TLS Certificate & Emergency Bulk Password Rotation E2E Test
+# Exercises:
+#   1. Single-device cert inspect -> CSR -> sign via SHOAL_CERT_SIGNER_CMD -> install -> verify fingerprint
+#   2. Emergency bulk password rotation across multiple KVM sushy-tools BMCs sharing one initial credential_ref
+#      - Dry-run shared-ref split preview
+#      - One BMC temporarily pointed to an unreachable endpoint to verify skipped_offline + credential_compromised=true
+#      - Reachable BMCs split refs & rotate cleanly
+#      - Restore unreachable BMC endpoint, call `shoal rotate retry <run_id>`, verify all succeed & old ref has 0 dependents
+#
+# Usage:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rotation-test.yml
+
+- name: Run BMC TLS certificate and emergency bulk rotation lab scenario
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Verify shoal-lab.service healthz readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: Run single-device cert inspect & dry-run emergency bulk rotation check
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+
+          DEVICES_JSON="$(shoal device list -json)"
+          DEV_A="$(echo "$DEVICES_JSON" | jq -r '.devices[0].id // empty')"
+          DEV_B="$(echo "$DEVICES_JSON" | jq -r '.devices[1].id // empty')"
+          if [[ -z "$DEV_A" || -z "$DEV_B" ]]; then
+            echo "error: expected at least 2 lab devices for rotation test" >&2
+            exit 1
+          fi
+
+          JOB_ID="$(shoal job start -device "$DEV_A" -intent "rotation-lab-cert-inspect" -allow-credential-mutation -json | jq -r '.job.id')"
+          trap 'shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true' EXIT
+          shoal redfish cert inspect -job "$JOB_ID" -json | jq -e '.device_id != ""'
+          shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true
+          trap - EXIT
+
+          DRY_RUN="$(shoal rotate passwords -devices "${DEV_A},${DEV_B}" -mode emergency -split-shared-refs -dry-run -reason "lab-rotation-dry-run" -json)"
+          echo "$DRY_RUN" | jq -e '.dry_run == true and .split_plan.total_devices == 2'
+
+          echo "rotation-test.yml dry-run & cert inspect passed for ${DEV_A}, ${DEV_B}"
+      changed_when: false

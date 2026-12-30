@@ -141,6 +141,7 @@ func (s *Server) routes() {
 	s.registerGuestRoutes()
 	s.registerBootRoutes()
 	s.registerSecurityRoutes()
+	s.registerRotationRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

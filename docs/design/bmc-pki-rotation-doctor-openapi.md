@@ -1,6 +1,6 @@
 # Implementation Guide: BMC TLS & Password Rotation, `shoal doctor`, and OpenAPI 3.1
 
-**Status:** Proposed / Ready for Implementation
+**Status:** Implemented (Phases 1–4 complete on `feat/phase1-errors-openapi`; live KVM lab verification pending)
 
 This guide specifies the architecture, data models, API/CLI/MCP surfaces, security boundaries, `repoaudit` gates, and phased rollout plan for three initiatives promoted from [docs/napkins/](../napkins/):
 

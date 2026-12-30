@@ -207,6 +207,20 @@ Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FIL
 | `POST` | `/v1/agent/jobs/{id}/cc/attest` | Verify SEV-SNP, TDX, PCIe TDISP, and NVIDIA CC evidence against an offline HW Trust Bundle |
 | `POST` | `/v1/agent/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
 
-### Phase 5 MCP Additions (`POST /mcp`)
-- **Tools (25 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage` (plus `db_backup`, `job_list`, and `audit_query` from S2B/S3).
-- **Resource Templates (9 total):** adds `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, and `shoal://attest/receipts/{id}`.
+### Bulk BMC Rotation & Emergency Breach Mode (`/v1/security/rotations*`)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/security/rotations` | Create & start a bulk `password`, `cert`, or `both` rotation run (`mode`: `canary` \| `emergency`; `dry_run: true` previews shared `credential_ref` split plan). Requires `device:credentials:write`, `allow_credential_mutation`, and full device-label scope (fail-closed `403`). |
+| `GET` | `/v1/security/rotations` | List bulk rotation runs (`?state=&kind=&mode=&limit=&cursor=`). Requires `device:credentials:read` or `audit:read`. |
+| `GET` | `/v1/security/rotations/{id}` | Run summary with `counts_by_state`, `retryable_count`, `retry_hint`, and `retired_refs` readiness (`remaining_devices`, `ready_to_retire`). |
+| `GET` | `/v1/security/rotations/{id}/items` | Cursor-paginated per-device statuses, `error`, `error_code`, `retryable`, ref names, and cert fingerprints (never secrets). |
+| `POST` | `/v1/security/rotations/{id}/pause` | Pause scheduling new items in a running rotation run. |
+| `POST` | `/v1/security/rotations/{id}/resume` | Resume a paused rotation run. |
+| `POST` | `/v1/security/rotations/{id}/cancel` | Cancel pending items in a rotation run. |
+| `POST` | `/v1/security/rotations/{id}/retry` | Explicitly retry `failed`, `skipped_offline`, and `deferred_busy` items (optional `device_ids` filter). |
+| `DELETE` | `/v1/security/rotations/{id}` | Delete a terminal rotation run (`409` if active). |
+
+### MCP Additions (`POST /mcp`)
+- **Tools (28 total):** adds `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, `doctor_check`, and `bmc_rotate`.
+- **Resource Templates (12 total):** adds `shoal://openapi.json`, `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, `shoal://attest/receipts/{id}`, and `shoal://security/rotations/{id}`.

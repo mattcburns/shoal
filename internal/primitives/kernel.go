@@ -103,6 +103,8 @@ type KernelOptions struct {
 	AttestVerifier        *attest.Verifier
 	SanitizeStore         *sanitize.Store
 	AuditStore            audit.Store
+	RotationStore         RotationStore
+	APIKeyRevoker         APIKeyRevoker
 	HotTerminalJobs       int
 	MaxConcurrentJobs     int
 	MaxConcurrentBoots    int
@@ -185,6 +187,12 @@ type Kernel struct {
 	attestVerifier           *attest.Verifier
 	sanitizeStore            *sanitize.Store
 	auditStore               audit.Store
+	rotations                RotationStore
+	keyRevoker               APIKeyRevoker
+
+	rotationMu      sync.Mutex
+	rotationWG      sync.WaitGroup
+	rotationCancels map[string]context.CancelFunc
 
 	mu                 sync.Mutex
 	draining           bool
@@ -274,6 +282,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if sanStore == nil {
 		sanStore = sanitize.NewStore()
 	}
+	rotStore := opts.RotationStore
+	if rotStore == nil {
+		rotStore = NewMemoryRotationStore()
+	}
 
 	k := &Kernel{
 		log:                      log,
@@ -323,6 +335,9 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		attestVerifier:           attVer,
 		sanitizeStore:            sanStore,
 		auditStore:               opts.AuditStore,
+		rotations:                rotStore,
+		keyRevoker:               opts.APIKeyRevoker,
+		rotationCancels:          make(map[string]context.CancelFunc),
 		hotTerminalJobs:          opts.HotTerminalJobs,
 		maxConcurrentJobs:        opts.MaxConcurrentJobs,
 		maxConcurrentBoots:       opts.MaxConcurrentBoots,
@@ -599,6 +614,7 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 		})
 		k.events.UnpinJob(orig.ID)
 	}
+	recovered += k.reconcileRotationOrphans(ctx)
 	return recovered
 }
 
@@ -2894,6 +2910,40 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 		k.setDeviceRestingState(ctx, devID, models.StateRescue)
 	}
 	return k.GetJob(jobID)
+}
+
+func (k *Kernel) finishInternalJob(ctx context.Context, jobID, state, summary string) {
+	now := time.Now().UTC()
+	k.mu.Lock()
+	j := k.jobs[jobID]
+	if j == nil || !isLeaseHoldingState(j.State) {
+		k.mu.Unlock()
+		return
+	}
+	j.State = state
+	j.CompletedAt = &now
+	j.UpdatedAt = now
+	devID := j.DeviceID
+	delete(k.deviceLeases, devID)
+	_ = k.persistJobLocked(j)
+	k.mu.Unlock()
+
+	k.teardownJobEphemeral(jobID, nil)
+	evType := "job.completed"
+	sev := eventlog.SeverityInfo
+	if state == JobStateFailed {
+		evType = "job.failed"
+		sev = eventlog.SeverityWarn
+	}
+	_, _ = k.events.Append(ctx, eventlog.Event{
+		DeviceID: devID,
+		JobID:    jobID,
+		Source:   "rotation",
+		Type:     evType,
+		Severity: sev,
+		Summary:  summary,
+	})
+	k.events.UnpinJob(jobID)
 }
 
 func (k *Kernel) MarkDeviceFailed(ctx context.Context, deviceID string) {

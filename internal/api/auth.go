@@ -141,6 +141,11 @@ func requiredPermission(method, path string) string {
 		return auth.PermAuditRead
 	case path == "/v1/security/signing-key":
 		return auth.PermDeviceRead
+	case strings.HasPrefix(path, "/v1/security/rotations"):
+		if method == http.MethodGet {
+			return ""
+		}
+		return auth.PermDeviceAuthWrite
 	case strings.HasPrefix(path, "/v1/attest/policies"):
 		if method == http.MethodGet {
 			return auth.PermSecurityAttestRead

@@ -114,6 +114,8 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 		return http.StatusNotFound, ErrorEnvelope{Code: "not_found", Error: err.Error()}
 	case errors.Is(err, primitives.ErrLeaseConflict):
 		return http.StatusConflict, ErrorEnvelope{Code: "lease_conflict", Error: err.Error()}
+	case errors.Is(err, primitives.ErrFlashLocked):
+		return http.StatusConflict, ErrorEnvelope{Code: "flash_lock_active", Error: err.Error(), Retryable: true}
 	case errors.Is(err, bundle.ErrIncompatible):
 		return http.StatusConflict, ErrorEnvelope{Code: "incompatible", Error: err.Error()}
 	case errors.Is(err, profiles.ErrBundleReadOnly),

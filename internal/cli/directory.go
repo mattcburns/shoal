@@ -29,15 +29,16 @@ import (
 )
 
 type runtimeStores struct {
-	pair     *sqlite.Pair
-	dir      directory.Store
-	events   eventlog.Store
-	auth     *auth.Store
-	audit    audit.Store
-	attest   *attest.Store
-	sanitize *sanitize.Store
-	jobs     primitives.JobStore
-	telem    telemetry.Store
+	pair      *sqlite.Pair
+	dir       directory.Store
+	events    eventlog.Store
+	auth      *auth.Store
+	audit     audit.Store
+	attest    *attest.Store
+	sanitize  *sanitize.Store
+	jobs      primitives.JobStore
+	rotations primitives.RotationStore
+	telem     telemetry.Store
 }
 
 func defaultDataSubdir(name string) string {
@@ -114,6 +115,12 @@ func openRuntimeStores(cfg config.Config, log *slog.Logger) (*runtimeStores, err
 		return nil, err
 	}
 	rs.jobs = jobStore
+	rotStore, err := primitives.NewSQLiteRotationStore(pair.Shoal)
+	if err != nil {
+		_ = pair.Close()
+		return nil, err
+	}
+	rs.rotations = rotStore
 	if cfg.TelemetryStore == "memory" {
 		rs.telem = telemetry.NewMemory()
 	} else {

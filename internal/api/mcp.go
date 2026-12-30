@@ -271,6 +271,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					Description: "Latest polled read-only Redfish inventory snapshot (firmware|bios|storage|network|bmc)",
 					MimeType:    "application/json",
 				},
+				{
+					URITemplate: "shoal://security/rotations/{id}",
+					Name:        "Bulk Rotation Run",
+					Description: "Bulk BMC password/TLS certificate rotation run summary and retired-ref readiness JSON",
+					MimeType:    "application/json",
+				},
 			},
 		}, nil)
 
@@ -572,6 +578,24 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			}
 		}
 		raw, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
+
+	case strings.HasPrefix(uri, "shoal://security/rotations/"):
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermDeviceAuthRead) && !p.HasPermission(auth.PermAuditRead) {
+			return mcpResourceContent{}, fmt.Errorf("%w: missing permission device:credentials:read or audit:read", auth.ErrForbidden)
+		}
+		id := strings.TrimPrefix(uri, "shoal://security/rotations/")
+		if s.primitives == nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		sum, err := s.primitives.GetRotationRun(ctx, id)
+		if err != nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		raw, err := json.MarshalIndent(sum, "", "  ")
 		if err != nil {
 			return mcpResourceContent{}, err
 		}

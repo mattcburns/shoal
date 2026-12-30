@@ -100,6 +100,33 @@ var shoalMigrations = []migration{
 			`CREATE INDEX sanitization_certs_job_completed ON sanitization_certs(job_id, completed_at DESC)`,
 		},
 	},
+	{
+		version: 2,
+		stmts: []string{
+			`CREATE TABLE rotation_runs (
+				id TEXT PRIMARY KEY,
+				kind TEXT NOT NULL,
+				mode TEXT NOT NULL,
+				state TEXT NOT NULL,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				data_json TEXT NOT NULL
+			)`,
+			`CREATE INDEX rotation_runs_state_created ON rotation_runs(state, created_at DESC, id DESC)`,
+			`CREATE INDEX rotation_runs_created_id ON rotation_runs(created_at DESC, id DESC)`,
+			`CREATE TABLE rotation_items (
+				run_id TEXT NOT NULL,
+				device_id TEXT NOT NULL,
+				state TEXT NOT NULL,
+				attempt_count INTEGER NOT NULL DEFAULT 0,
+				updated_at TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				PRIMARY KEY (run_id, device_id),
+				FOREIGN KEY (run_id) REFERENCES rotation_runs(id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX rotation_items_run_state ON rotation_items(run_id, state)`,
+		},
+	},
 }
 
 var telemetryMigrations = []migration{
