@@ -7,7 +7,7 @@
 #                           crun, udev, nvme-cli, and shoal-agent
 #   - slim:                 fast-boot initramfs only (busybox-static + shoal-agent)
 
-FROM golang:1.26-bookworm AS agent-build
+FROM golang:1.27-bookworm AS agent-build
 ARG TARGETARCH=amd64
 WORKDIR /src
 COPY go.mod go.sum ./
