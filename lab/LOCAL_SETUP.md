@@ -176,6 +176,15 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \
   lab/ansible/playbooks/scale-stress.yml
 
+# 6. End-to-end live OS provisioning (requires seeded upstream OS images):
+#    Tests Ubuntu 24.04 Cloud (SATA/e1000e + enforcing Secure Boot/swtpm) and
+#    Flatcar (VirtIO/swtpm) across both OOB-only SOL (transport=sol) and
+#    in-band HTTPS/dual paths with TPM 2.0 measured-boot attestation gating,
+#    rebooting from local disk and verifying login prompt over SOL.
+sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
+  ansible-playbook -i lab/ansible/inventory/local.yml \
+  lab/ansible/playbooks/os-provision-test.yml
+
 # Optional: also define a real SONiC virtual switch (`sonic-vs`) KVM VM:
 sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
   ansible-playbook -i lab/ansible/inventory/local.yml \

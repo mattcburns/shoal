@@ -149,3 +149,121 @@ func TestVerifyAllCCVectors(t *testing.T) {
 		t.Fatal("expected NVIDIA driver golden check to fail")
 	}
 }
+
+func TestVerifyTDXCRLAndQEIdentity(t *testing.T) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Intel-TDX-CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, _ := x509.ParseCertificate(caDER)
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+
+	pckKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pckSerial := big.NewInt(42)
+	pckTmpl := &x509.Certificate{
+		SerialNumber: pckSerial,
+		Subject:      pkix.Name{CommonName: "Intel-PCK"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	pckDER, err := x509.CreateCertificate(rand.Reader, pckTmpl, caCert, &pckKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pckPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pckDER}))
+
+	nonce := make([]byte, 32)
+	nonce[0] = 7
+	const bodyLen = 584
+	prefix := make([]byte, TDXQuoteHeaderLen+bodyLen)
+	binary.LittleEndian.PutUint16(prefix[0:2], 4)
+	binary.LittleEndian.PutUint32(prefix[4:8], TDXTEEType)
+	prefix[TDXQuoteHeaderLen] = 5
+	copy(prefix[TDXQuoteHeaderLen+520:TDXQuoteHeaderLen+584], nonce)
+	qd := sha256.Sum256(prefix)
+	tdxSig, err := ecdsa.SignASN1(rand.Reader, pckKey, qd[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lenBuf [4]byte
+	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(tdxSig)))
+	quote := append(append([]byte(nil), prefix...), lenBuf[:]...)
+	quote = append(quote, tdxSig...)
+
+	prodID := uint16(2)
+	isvSVN := uint16(3)
+	tdxEv := TDXEvidence{
+		QuoteBase64:      base64.StdEncoding.EncodeToString(quote),
+		PCKCertPEM:       pckPEM,
+		IntermediatesPEM: []string{caPEM},
+		QEMRSignerHex:    "abcdef01",
+		QEISVProdID:      &prodID,
+		QEISVSVN:         &isvSVN,
+	}
+
+	makeCRL := func(revoked []pkix.RevokedCertificate, nextUpdate time.Time) *x509.RevocationList {
+		entries := make([]x509.RevocationListEntry, 0, len(revoked))
+		for _, rc := range revoked {
+			entries = append(entries, x509.RevocationListEntry{SerialNumber: rc.SerialNumber, RevocationTime: rc.RevocationTime})
+		}
+		der, cErr := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+			Number:                    big.NewInt(1),
+			ThisUpdate:                time.Now().Add(-time.Hour),
+			NextUpdate:                nextUpdate,
+			RevokedCertificateEntries: entries,
+		}, caCert, caKey)
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		crl, pErr := x509.ParseRevocationList(der)
+		if pErr != nil {
+			t.Fatal(pErr)
+		}
+		return crl
+	}
+
+	qeOK := []byte(`{"enclaveIdentity":{"mrsigner":"abcdef01","isvprodid":2,"tcbLevels":[{"tcb":{"isvsvn":2},"tcbStatus":"UpToDate"}]}}`)
+	validCRL := makeCRL(nil, time.Now().Add(24*time.Hour))
+	if res := VerifyTDXWithPolicy(tdxEv, nonce, pool, []byte(`{"min_tcb_svn":[3]}`), qeOK, []*x509.RevocationList{validCRL}); !res.Passed {
+		t.Fatalf("expected valid TDX CRL+QE check to pass, got %+v", res)
+	}
+
+	revokedCRL := makeCRL([]pkix.RevokedCertificate{{SerialNumber: pckSerial, RevocationTime: time.Now()}}, time.Now().Add(24*time.Hour))
+	if res := VerifyTDXWithPolicy(tdxEv, nonce, pool, nil, qeOK, []*x509.RevocationList{revokedCRL}); res.Passed {
+		t.Fatal("expected revoked PCK serial in CRL to fail")
+	}
+
+	expiredCRL := makeCRL(nil, time.Now().Add(-time.Minute))
+	if res := VerifyTDXWithPolicy(tdxEv, nonce, pool, nil, qeOK, []*x509.RevocationList{expiredCRL}); res.Passed {
+		t.Fatal("expected expired CRL to fail")
+	}
+
+	qeMismatch := []byte(`{"enclaveIdentity":{"mrsigner":"deadbeef","isvprodid":2,"tcbLevels":[{"tcb":{"isvsvn":2},"tcbStatus":"UpToDate"}]}}`)
+	if res := VerifyTDXWithPolicy(tdxEv, nonce, pool, nil, qeMismatch, nil); res.Passed {
+		t.Fatal("expected QE mrsigner mismatch to fail")
+	}
+
+	qeRevoked := []byte(`{"enclaveIdentity":{"mrsigner":"abcdef01","isvprodid":2,"tcbLevels":[{"tcb":{"isvsvn":3},"tcbStatus":"Revoked"}]}}`)
+	if res := VerifyTDXWithPolicy(tdxEv, nonce, pool, nil, qeRevoked, nil); res.Passed {
+		t.Fatal("expected revoked QE TCB level to fail")
+	}
+}

@@ -97,7 +97,7 @@ Gated by **both** `allow_destructive` and RBAC capability `allow_sanitize` (`sec
   2. Perform representative random-sector readback sampling (configurable sample count & size) confirming prior data is zeroed/unreadable.
 
 ### 4.2 Durable Certificate of Sanitization
-Stored atomically under `$SHOAL_DATA_DIR/sanitization/<cert_id>.json` (exportable as JSON or printable Markdown), containing NIST SP 800-88 Appendix G fields:
+Stored in SQLite `shoal.db` tables (`attest_policies`, `attest_receipts`, `sanitization_certs`; certificates exportable as JSON or printable Markdown), containing NIST SP 800-88 Appendix G fields:
 - Device manufacturer, model, serial, asset ID, and labels
 - Per-media inventory (path, model, serial, WWN/EUI-64, capacity, bus type)
 - Level (`Clear` | `Purge`), exact method/tool, start/end UTC timestamps
@@ -146,8 +146,6 @@ trust-bundle-<id>@<ver>.tar.gz
 |---|---|---|
 | `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty — warns)* | Optional Ed25519 private key file for signing Attestation Receipts & Sanitization Certificates |
 | `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives |
-| `SHOAL_ATTEST_POLICIES_DIR` | `$SHOAL_DATA_DIR/attest-policies` | Directory for declarative TPM/CC attestation policy JSON files |
-| `SHOAL_SANITIZATION_DIR` | `$SHOAL_DATA_DIR/sanitization` | Directory for durable NIST SP 800-88 Certificates of Sanitization |
 | `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier endpoint (Keylime / Trustee / Intel Trust Authority) |
 | `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external verifier exec helper |
 

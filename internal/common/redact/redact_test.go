@@ -109,3 +109,25 @@ func TestIsSensitiveKey(t *testing.T) {
 		}
 	}
 }
+
+func TestURLAndTextRedaction(t *testing.T) {
+	raw := "https://user:s3cret@s3.example.com/images/ubuntu.iso?X-Amz-Signature=deadbeef&token=xyz#frag"
+	gotURL := redact.URL(raw)
+	if strings.Contains(gotURL, "s3cret") || strings.Contains(gotURL, "deadbeef") || strings.Contains(gotURL, "xyz") {
+		t.Fatalf("URL leaked credentials or query string: %q", gotURL)
+	}
+	if !strings.Contains(gotURL, "https://") || !strings.Contains(gotURL, "/images/ubuntu.iso") {
+		t.Fatalf("URL lost scheme or path: %q", gotURL)
+	}
+	if got := redact.URL("/var/lib/shoal/ubuntu.iso"); got != "/var/lib/shoal/ubuntu.iso" {
+		t.Fatalf("local path should remain unchanged, got %q", got)
+	}
+
+	txt := "fetching " + raw + " with password=topsecret"
+	gotTxt := redact.Text(txt)
+	for _, leak := range []string{"s3cret", "deadbeef", "xyz", "topsecret"} {
+		if strings.Contains(gotTxt, leak) {
+			t.Fatalf("Text leaked %q: %q", leak, gotTxt)
+		}
+	}
+}

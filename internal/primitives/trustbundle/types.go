@@ -95,6 +95,7 @@ type TrustMaterial struct {
 	TPMCAs           *x509.CertPool
 	AMDSEV           *x509.CertPool
 	IntelTDX         *x509.CertPool
+	IntelPCKCRLs     []*x509.RevocationList
 	NVIDIACC         *x509.CertPool
 	TDISP            *x509.CertPool
 	SecureBoot       *x509.CertPool

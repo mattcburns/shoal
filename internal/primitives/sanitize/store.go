@@ -68,9 +68,11 @@ func (s *Store) Save(ctx context.Context, c Certificate) (Certificate, error) {
 	if err := s.persist(ctx, c); err != nil {
 		return Certificate{}, err
 	}
-	s.mu.Lock()
-	s.certs[c.CertID] = c
-	s.mu.Unlock()
+	if s.db == nil {
+		s.mu.Lock()
+		s.certs[c.CertID] = c
+		s.mu.Unlock()
+	}
 	return c, nil
 }
 
@@ -140,7 +142,7 @@ func (s *Store) persist(ctx context.Context, c Certificate) error {
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO sanitization_certs (cert_id, device_id, job_id, completed_at, data_json) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(cert_id) DO UPDATE SET device_id = excluded.device_id, job_id = excluded.job_id, completed_at = excluded.completed_at, data_json = excluded.data_json
-	`, c.CertID, nullIfEmpty(c.Device.DeviceID), nullIfEmpty(c.JobID), c.CompletedAt.UTC().Format(time.RFC3339Nano), string(raw))
+	`, c.CertID, nullIfEmpty(c.Device.DeviceID), nullIfEmpty(c.JobID), sqlite.FormatTimestamp(c.CompletedAt), string(raw))
 	return err
 }
 

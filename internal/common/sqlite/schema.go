@@ -16,6 +16,7 @@ var shoalMigrations = []migration{
 				data_json TEXT NOT NULL
 			)`,
 			`CREATE UNIQUE INDEX devices_serial ON devices(serial) WHERE serial IS NOT NULL AND serial != ''`,
+			`CREATE INDEX devices_name ON devices(json_extract(data_json, '$.name'))`,
 			`CREATE TABLE device_labels (
 				device_id TEXT NOT NULL,
 				key TEXT NOT NULL,
@@ -33,8 +34,10 @@ var shoalMigrations = []migration{
 				data_json TEXT NOT NULL
 			)`,
 			`CREATE INDEX jobs_device_state ON jobs(device_id, state)`,
+			`CREATE INDEX jobs_state_created ON jobs(state, created_at DESC, id DESC)`,
 			`CREATE INDEX jobs_created_at ON jobs(created_at DESC)`,
-			`CREATE UNIQUE INDEX jobs_idempotency_key ON jobs(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != ''`,
+			`CREATE INDEX jobs_created_id ON jobs(created_at DESC, id DESC)`,
+			`CREATE UNIQUE INDEX jobs_device_idempotency_key ON jobs(device_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != ''`,
 			`CREATE TABLE events (
 				seq INTEGER PRIMARY KEY AUTOINCREMENT,
 				job_id TEXT,
@@ -139,6 +142,19 @@ var telemetryMigrations = []migration{
 				UNIQUE (device_id, entry_key)
 			)`,
 			`CREATE INDEX telemetry_sel_device_ts ON telemetry_sel(device_id, ts DESC)`,
+			`CREATE INDEX telemetry_sel_ts ON telemetry_sel(ts)`,
+		},
+	},
+	{
+		version: 2,
+		stmts: []string{
+			`CREATE TABLE telemetry_inventory_latest (
+				device_id TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				PRIMARY KEY (device_id, kind)
+			)`,
 		},
 	},
 }

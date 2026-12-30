@@ -28,10 +28,11 @@ import (
 )
 
 var (
-	ErrBlobPinned     = errors.New("blobstore: blob is pinned by an active job")
-	ErrNotEvictable   = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
-	ErrHostNotAllowed = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
-	ErrBlobTooLarge   = errors.New("blobstore: upload exceeds maximum size")
+	ErrBlobPinned        = errors.New("blobstore: blob is pinned by an active job")
+	ErrNotEvictable      = errors.New("blobstore: local SHOAL_ISO_DIR files cannot be evicted via API")
+	ErrHostNotAllowed    = errors.New("blobstore: remote host not in SHOAL_ARTIFACT_ALLOWED_HOSTS")
+	ErrBlobTooLarge      = errors.New("blobstore: upload exceeds maximum size")
+	ErrInsufficientSpace = errors.New("blobstore: insufficient free disk space")
 )
 
 type Meta struct {
@@ -119,6 +120,7 @@ type Store struct {
 	passthroughBufBytes int
 	httpClient          *http.Client
 	maxCacheBytes       int64
+	minFreeBytes        int64
 	allowedHosts        []string
 	authUser            string
 	authPass            string
@@ -143,6 +145,7 @@ type Options struct {
 	ArtifactVRF         string
 	HTTPClient          *http.Client
 	MaxCacheBytes       int64
+	MinFreeBytes        int64
 	AllowedHosts        []string
 	Username            string
 	Password            string
@@ -197,6 +200,12 @@ func New(opts Options) (*Store, error) {
 	if opts.PassthroughBufferMB > 0 {
 		bufBytes = clampPassthroughBuffer(opts.PassthroughBufferMB << 20)
 	}
+	minFree := opts.MinFreeBytes
+	if minFree == 0 {
+		minFree = 512 << 20
+	} else if minFree < 0 {
+		minFree = 0
+	}
 	s := &Store{
 		dir:                 dir,
 		isoDir:              strings.TrimSpace(opts.ISODir),
@@ -205,6 +214,7 @@ func New(opts Options) (*Store, error) {
 		passthroughBufBytes: bufBytes,
 		httpClient:          hc,
 		maxCacheBytes:       opts.MaxCacheBytes,
+		minFreeBytes:        minFree,
 		allowedHosts:        hosts,
 		authUser:            opts.Username,
 		authPass:            opts.Password,
@@ -226,6 +236,23 @@ func New(opts Options) (*Store, error) {
 
 func (s *Store) isSwitch() bool {
 	return s.storageProfile == "switch"
+}
+
+func (s *Store) checkFreeSpace(contentBytes int64) error {
+	if s.dir == "" || s.minFreeBytes <= 0 {
+		return nil
+	}
+	need := contentBytes + s.minFreeBytes
+	free := freeDiskBytes(s.dir)
+	if free == 0 || free >= need {
+		return nil
+	}
+	s.evictLRUFor(need - free)
+	free = freeDiskBytes(s.dir)
+	if free > 0 && free < need {
+		return fmt.Errorf("%w: need %d bytes (including %d reserve), %d free in %s", ErrInsufficientSpace, need, s.minFreeBytes, free, s.dir)
+	}
+	return nil
 }
 
 func (s *Store) sweepTempFiles() {
@@ -621,6 +648,7 @@ func (s *Store) fetchHTTPPassthrough(ctx context.Context, rawURL, wantSHA, filen
 	}
 	sum := sha256.Sum256([]byte(rawURL + "|" + rr.ETag()))
 	id := "pt:" + hex.EncodeToString(sum[:8])
+	trimmedJob := strings.TrimSpace(jobID)
 	meta := Meta{
 		ID:          id,
 		Filename:    name,
@@ -630,10 +658,22 @@ func (s *Store) fetchHTTPPassthrough(ctx context.Context, rawURL, wantSHA, filen
 		Source:      "http_passthrough",
 		CreatedAt:   rr.ModTime(),
 		LastUsedAt:  time.Now().UTC(),
-		JobID:       strings.TrimSpace(jobID),
+		JobID:       trimmedJob,
 	}
 	s.mu.Lock()
-	s.passthroughRefs[id] = passthroughRef{meta: meta, reader: rr}
+	if existing, ok := s.passthroughRefs[id]; ok && existing.reader != nil && existing.reader.URL() == rawURL && existing.reader.ETag() == rr.ETag() {
+		existing.meta.LastUsedAt = meta.LastUsedAt
+		s.passthroughRefs[id] = existing
+		meta = existing.meta
+	} else {
+		s.passthroughRefs[id] = passthroughRef{meta: meta, reader: rr}
+	}
+	if trimmedJob != "" {
+		if s.pins[id] == nil {
+			s.pins[id] = make(map[string]struct{})
+		}
+		s.pins[id][trimmedJob] = struct{}{}
+	}
 	s.mu.Unlock()
 	return meta, nil
 }
@@ -721,6 +761,10 @@ func (s *Store) fetchHTTP(ctx context.Context, rawURL, wantSHA, filename string)
 	if s.maxCacheBytes > 0 {
 		need := max(resp.ContentLength, 0)
 		s.evictLRUFor(need)
+	}
+	if err := s.checkFreeSpace(max(resp.ContentLength, 0)); err != nil {
+		flight.err = err
+		return Meta{}, err
 	}
 
 	shaDir := filepath.Join(s.dir, "sha256")
@@ -1039,16 +1083,19 @@ func (s *Store) ReleaseJob(jobID string) {
 			delete(s.exposures, tok)
 		}
 	}
+	var unpinned []string
 	for blobID, jobs := range s.pins {
+		if _, had := jobs[jobID]; !had {
+			continue
+		}
 		delete(jobs, jobID)
 		if len(jobs) == 0 {
 			delete(s.pins, blobID)
+			unpinned = append(unpinned, blobID)
 		}
 	}
-	for id := range s.passthroughRefs {
-		if len(s.pins[id]) == 0 {
-			delete(s.passthroughRefs, id)
-		}
+	for _, id := range unpinned {
+		delete(s.passthroughRefs, id)
 	}
 }
 

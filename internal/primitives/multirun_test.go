@@ -136,8 +136,8 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 	if err != nil {
 		t.Fatalf("Run #1 StartJob: %v", err)
 	}
-	if len(run1.MatchedGuidance) != 0 {
-		t.Fatalf("expected 0 guidance entries on cold Run #1, got %d", len(run1.MatchedGuidance))
+	if len(run1.MatchedGuidance) != 1 || run1.MatchedGuidance[0].ID != "supermicro-sft-oob-lic" {
+		t.Fatalf("expected only builtin supermicro-sft-oob-lic guidance on cold Run #1, got %+v", run1.MatchedGuidance)
 	}
 	j1 := run1.Job.ID
 
@@ -222,8 +222,8 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 	if err != nil {
 		t.Fatalf("Run #2 StartJob: %v", err)
 	}
-	if len(run2.MatchedGuidance) != 2 {
-		t.Fatalf("expected 2 matched guidance entries on Run #2, got %+v", run2.MatchedGuidance)
+	if len(run2.MatchedGuidance) != 3 {
+		t.Fatalf("expected 3 matched guidance entries on Run #2 (2 saved + builtin), got %+v", run2.MatchedGuidance)
 	}
 	j2 := run2.Job.ID
 

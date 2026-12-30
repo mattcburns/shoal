@@ -76,6 +76,7 @@ type RedfishSanitizeRequest struct {
 	DriveURIs       []string `json:"drive_uris,omitempty"`
 	Level           string   `json:"level,omitempty"`
 	IncludePlatform bool     `json:"include_platform,omitempty"`
+	TaskPollMS      int      `json:"task_poll_ms,omitempty"`
 }
 
 type SanitizeResult struct {
@@ -84,24 +85,32 @@ type SanitizeResult struct {
 }
 
 type CCConfigureRequest struct {
-	Technology string         `json:"technology"`
-	Attributes map[string]any `json:"attributes,omitempty"`
-	Reboot     bool           `json:"reboot,omitempty"`
+	Technology        string         `json:"technology"`
+	Attributes        map[string]any `json:"attributes,omitempty"`
+	Reboot            bool           `json:"reboot,omitempty"`
+	WaitForConfirm    bool           `json:"wait_for_confirm,omitempty"`
+	ConfirmTimeoutSec int            `json:"confirm_timeout_sec,omitempty"`
+	ConfirmPollMS     int            `json:"confirm_poll_ms,omitempty"`
 }
 
 type CCConfigureResult struct {
-	Technology string         `json:"technology"`
-	Attributes map[string]any `json:"attributes"`
-	BIOSURI    string         `json:"bios_uri"`
-	StatusCode int            `json:"status_code"`
-	TaskURI    string         `json:"task_uri,omitempty"`
-	Rebooted   bool           `json:"rebooted,omitempty"`
-	LatestSeq  uint64         `json:"latest_seq"`
+	Technology          string         `json:"technology"`
+	Attributes          map[string]any `json:"attributes"`
+	BIOSURI             string         `json:"bios_uri"`
+	StatusCode          int            `json:"status_code"`
+	TaskURI             string         `json:"task_uri,omitempty"`
+	Rebooted            bool           `json:"rebooted,omitempty"`
+	Confirmed           bool           `json:"confirmed,omitempty"`
+	ConfirmedAttributes map[string]any `json:"confirmed_attributes,omitempty"`
+	LatestSeq           uint64         `json:"latest_seq"`
 }
 
 type CCAttestRequest struct {
 	TrustBundleID string             `json:"trust_bundle_id,omitempty"`
 	NonceHex      string             `json:"nonce_hex,omitempty"`
+	Technology    string             `json:"technology,omitempty"`
+	ContainerTar  string             `json:"container_tar,omitempty"`
+	EvidenceDir   string             `json:"evidence_dir,omitempty"`
 	Evidence      *cc.EvidenceBundle `json:"evidence,omitempty"`
 	SerialTarget  string             `json:"serial_target,omitempty"`
 }
@@ -110,6 +119,9 @@ type VerifyConfidentialComputeRequest struct {
 	PolicyID          string              `json:"policy_id,omitempty"`
 	TrustBundleID     string              `json:"trust_bundle_id,omitempty"`
 	RequireSecureBoot bool                `json:"require_secure_boot,omitempty"`
+	ContainerTar      string              `json:"container_tar,omitempty"`
+	EvidenceDir       string              `json:"evidence_dir,omitempty"`
+	SerialTarget      string              `json:"serial_target,omitempty"`
 	TPMEvidence       *tpm.AttestEvidence `json:"tpm_evidence,omitempty"`
 	CCEvidence        *cc.EvidenceBundle  `json:"cc_evidence,omitempty"`
 	NonceHex          string              `json:"nonce_hex,omitempty"`
@@ -122,7 +134,7 @@ type VerifyConfidentialComputeResult struct {
 }
 
 func (k *Kernel) RedfishSecureBoot(ctx context.Context, jobID string, req RedfishSecureBootRequest) (RedfishSecureBootResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return RedfishSecureBootResult{}, err
 	}
@@ -254,9 +266,12 @@ func (k *Kernel) RedfishSecureBoot(ctx context.Context, jobID string, req Redfis
 }
 
 func (k *Kernel) AttestTPM(ctx context.Context, jobID string, req AttestTPMRequest) (attest.Receipt, uint64, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return attest.Receipt{}, 0, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return attest.Receipt{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	nonceHex := strings.TrimSpace(req.NonceHex)
 	if nonceHex == "" {
@@ -353,7 +368,7 @@ func (k *Kernel) AttestTPM(ctx context.Context, jobID string, req AttestTPMReque
 }
 
 func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanitizeRequest) (SanitizeResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return SanitizeResult{}, err
 	}
@@ -425,6 +440,28 @@ func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanit
 			Error:                  m.Error,
 		})
 	}
+	platRec := sanitize.PlatformRecord{
+		Requested:  sResp.Platform.Requested,
+		TPMCleared: sResp.Platform.TPMCleared,
+		TPMDetail:  sResp.Platform.TPMDetail,
+		UEFIReset:  sResp.Platform.UEFIReset,
+		UEFIDetail: sResp.Platform.UEFIDetail,
+	}
+	if req.IncludePlatform && !platRec.UEFIReset {
+		sbRes, sbErr := k.RedfishSecureBoot(ctx, jobID, RedfishSecureBootRequest{
+			Action:        "reset-keys",
+			ResetKeysType: "ResetAllKeysToDefault",
+		})
+		switch {
+		case sbErr == nil && sbRes.StatusCode >= 200 && sbRes.StatusCode < 300:
+			platRec.UEFIReset = true
+			platRec.UEFIDetail = fmt.Sprintf("Redfish SecureBoot ResetKeys HTTP %d", sbRes.StatusCode)
+		case sbErr != nil && platRec.UEFIDetail == "":
+			platRec.UEFIDetail = "Redfish SecureBoot ResetKeys unavailable: " + sbErr.Error()
+		case sbErr != nil:
+			platRec.UEFIDetail += "; Redfish ResetKeys unavailable: " + sbErr.Error()
+		}
+	}
 	cert := sanitize.Certificate{
 		JobID:       jobID,
 		Device:      k.deviceMetadata(ctx, j),
@@ -433,15 +470,9 @@ func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanit
 		StartedAt:   started,
 		CompletedAt: time.Now().UTC(),
 		Media:       media,
-		Platform: sanitize.PlatformRecord{
-			Requested:  sResp.Platform.Requested,
-			TPMCleared: sResp.Platform.TPMCleared,
-			TPMDetail:  sResp.Platform.TPMDetail,
-			UEFIReset:  sResp.Platform.UEFIReset,
-			UEFIDetail: sResp.Platform.UEFIDetail,
-		},
-		Passed:    sResp.Passed,
-		Principal: k.principalID(ctx),
+		Platform:    platRec,
+		Passed:      sResp.Passed,
+		Principal:   k.principalID(ctx),
 	}
 	sig, warnings, sErr := k.receiptSigner.Sign(cert)
 	if sErr != nil {
@@ -466,7 +497,7 @@ func (k *Kernel) GuestSanitize(ctx context.Context, jobID string, req GuestSanit
 }
 
 func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishSanitizeRequest) (SanitizeResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return SanitizeResult{}, err
 	}
@@ -539,18 +570,39 @@ func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishS
 		}
 	}
 
+	pollInterval := 2 * time.Second
+	if req.TaskPollMS > 0 {
+		pollInterval = time.Duration(req.TaskPollMS) * time.Millisecond
+	}
 	var media []sanitize.MediaRecord
 	allOK := len(drives) > 0
 	for _, dURI := range drives {
 		actPath := strings.ReplaceAll(actionTmpl, "{drive}", strings.TrimRight(dURI, "/"))
 		resp, rErr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodPost, Path: actPath, Body: []byte(`{}`)})
 		okDrive := rErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300
-		if !okDrive {
-			allOK = false
-		}
 		detail := fmt.Sprintf("HTTP %d", resp.StatusCode)
 		if rErr != nil {
 			detail = rErr.Error()
+		} else if okDrive && (resp.StatusCode == http.StatusAccepted || strings.TrimSpace(resp.TaskURI) != "") && strings.TrimSpace(resp.TaskURI) != "" {
+			taskBody, tErr := k.RedfishWaitTask(ctx, jobID, resp.TaskURI, false, pollInterval)
+			if tErr != nil {
+				okDrive = false
+				detail = fmt.Sprintf("task %s failed: %v", resp.TaskURI, tErr)
+			} else {
+				state, _ := taskBody["TaskState"].(string)
+				if state == "" {
+					state, _ = taskBody["JobState"].(string)
+				}
+				if strings.EqualFold(state, "Completed") || strings.EqualFold(state, "OK") {
+					detail = fmt.Sprintf("task %s completed (%s)", resp.TaskURI, state)
+				} else {
+					okDrive = false
+					detail = fmt.Sprintf("task %s ended in state %q", resp.TaskURI, state)
+				}
+			}
+		}
+		if !okDrive {
+			allOK = false
 		}
 		media = append(media, sanitize.MediaRecord{
 			Path:                   dURI,
@@ -561,6 +613,82 @@ func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishS
 			Passed:                 okDrive,
 		})
 	}
+	platRec := sanitize.PlatformRecord{Requested: req.IncludePlatform}
+	if req.IncludePlatform {
+		sysID := k.resolveSystemID(ctx, j, rc)
+		tpmCandidates := []string{
+			"/redfish/v1/Systems/" + sysID + "/TrustedModules/Actions/TrustedModule.ClearTPM",
+			"/redfish/v1/Systems/" + sysID + "/Actions/ComputerSystem.ClearTPM",
+		}
+		if k.vendorProfiles != nil && j.MatchedVendorProfile != nil {
+			if rec, gErr := k.vendorProfiles.Get(j.MatchedVendorProfile.ID); gErr == nil && len(rec.Profile.Sanitize.OEMPurgeActions) > 0 {
+				var custom []string
+				for _, a := range rec.Profile.Sanitize.OEMPurgeActions {
+					custom = append(custom, strings.ReplaceAll(a, "{system_id}", sysID))
+				}
+				tpmCandidates = append(custom, tpmCandidates...)
+			}
+		}
+		for _, uri := range tpmCandidates {
+			pResp, pErr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodPost, Path: uri, Body: []byte(`{}`)})
+			if pErr != nil || pResp.StatusCode < 200 || pResp.StatusCode >= 300 {
+				if platRec.TPMDetail == "" {
+					if pErr != nil {
+						platRec.TPMDetail = pErr.Error()
+					} else {
+						platRec.TPMDetail = fmt.Sprintf("%s returned HTTP %d", uri, pResp.StatusCode)
+					}
+				}
+				continue
+			}
+			if (pResp.StatusCode == http.StatusAccepted || strings.TrimSpace(pResp.TaskURI) != "") && strings.TrimSpace(pResp.TaskURI) != "" {
+				taskBody, tErr := k.RedfishWaitTask(ctx, jobID, pResp.TaskURI, false, pollInterval)
+				if tErr != nil {
+					platRec.TPMDetail = fmt.Sprintf("ClearTPM task %s failed: %v", pResp.TaskURI, tErr)
+					continue
+				}
+				state, _ := taskBody["TaskState"].(string)
+				if state == "" {
+					state, _ = taskBody["JobState"].(string)
+				}
+				if !strings.EqualFold(state, "Completed") && !strings.EqualFold(state, "OK") {
+					platRec.TPMDetail = fmt.Sprintf("ClearTPM task %s ended in state %q", pResp.TaskURI, state)
+					continue
+				}
+			}
+			platRec.TPMCleared = true
+			platRec.TPMDetail = fmt.Sprintf("cleared via %s (HTTP %d)", uri, pResp.StatusCode)
+			break
+		}
+		sbRes, sbErr := k.RedfishSecureBoot(ctx, jobID, RedfishSecureBootRequest{
+			Action:        "reset-keys",
+			ResetKeysType: "ResetAllKeysToDefault",
+		})
+		switch {
+		case sbErr == nil && sbRes.StatusCode >= 200 && sbRes.StatusCode < 300:
+			if strings.TrimSpace(sbRes.TaskURI) != "" {
+				if _, tErr := k.RedfishWaitTask(ctx, jobID, sbRes.TaskURI, false, pollInterval); tErr == nil {
+					platRec.UEFIReset = true
+					platRec.UEFIDetail = fmt.Sprintf("SecureBoot ResetKeys task %s completed", sbRes.TaskURI)
+				} else {
+					platRec.UEFIDetail = fmt.Sprintf("SecureBoot ResetKeys task %s failed: %v", sbRes.TaskURI, tErr)
+				}
+			} else {
+				platRec.UEFIReset = true
+				platRec.UEFIDetail = fmt.Sprintf("SecureBoot ResetKeys HTTP %d", sbRes.StatusCode)
+			}
+		case sbErr != nil:
+			platRec.UEFIDetail = "SecureBoot ResetKeys failed: " + sbErr.Error()
+		default:
+			platRec.UEFIDetail = fmt.Sprintf("SecureBoot ResetKeys returned HTTP %d", sbRes.StatusCode)
+		}
+		if hyg, hErr := k.VerifyBMCHygiene(ctx, jobID); hErr == nil {
+			platRec.BMCHygienePassed = hyg.Passed
+			platRec.BMCHygieneSummary = hyg.Summary
+		} else {
+			platRec.BMCHygieneSummary = hErr.Error()
+		}
+	}
 	cert := sanitize.Certificate{
 		JobID:       jobID,
 		Device:      k.deviceMetadata(ctx, j),
@@ -569,7 +697,7 @@ func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishS
 		StartedAt:   started,
 		CompletedAt: time.Now().UTC(),
 		Media:       media,
-		Platform:    sanitize.PlatformRecord{Requested: req.IncludePlatform},
+		Platform:    platRec,
 		Passed:      allOK,
 		Principal:   k.principalID(ctx),
 	}
@@ -596,7 +724,7 @@ func (k *Kernel) RedfishSanitize(ctx context.Context, jobID string, req RedfishS
 }
 
 func (k *Kernel) CCConfigure(ctx context.Context, jobID string, req CCConfigureRequest) (CCConfigureResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return CCConfigureResult{}, err
 	}
@@ -637,9 +765,66 @@ func (k *Kernel) CCConfigure(ctx context.Context, jobID string, req CCConfigureR
 		return CCConfigureResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 	rebooted := false
+	confirmPoll := 2 * time.Second
+	if req.ConfirmPollMS > 0 {
+		confirmPoll = time.Duration(req.ConfirmPollMS) * time.Millisecond
+	}
 	if req.Reboot && rfResp.StatusCode >= 200 && rfResp.StatusCode < 300 {
+		if strings.TrimSpace(rfResp.TaskURI) != "" {
+			if _, tErr := k.RedfishWaitTask(ctx, jobID, rfResp.TaskURI, false, confirmPoll); tErr != nil {
+				return CCConfigureResult{}, tErr
+			}
+		}
 		if pErr := bmc.Power(ctx, sysID, "ForceRestart"); pErr == nil {
 			rebooted = true
+		}
+	}
+	confirmed := false
+	var confirmedAttrs map[string]any
+	if req.WaitForConfirm && rfResp.StatusCode >= 200 && rfResp.StatusCode < 300 {
+		timeout := 180 * time.Second
+		if req.ConfirmTimeoutSec > 0 {
+			timeout = time.Duration(req.ConfirmTimeoutSec) * time.Second
+		}
+		activeBIOSURI := "/redfish/v1/Systems/" + sysID + "/Bios"
+		deadline := time.Now().Add(timeout)
+		var lastMismatch string
+		for {
+			bResp, bErr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: activeBIOSURI})
+			if bErr == nil && bResp.StatusCode >= 200 && bResp.StatusCode < 300 {
+				if bm, ok := bResp.BodyJSON.(map[string]any); ok {
+					if curAttrs, ok := bm["Attributes"].(map[string]any); ok {
+						matchedAll := true
+						var mismatches []string
+						snap := make(map[string]any, len(attrs))
+						for ak, wantVal := range attrs {
+							gotVal, exists := curAttrs[ak]
+							snap[ak] = gotVal
+							if !exists || !biosAttrEqual(gotVal, wantVal) {
+								matchedAll = false
+								mismatches = append(mismatches, fmt.Sprintf("%s=%v (want %v)", ak, gotVal, wantVal))
+							}
+						}
+						if matchedAll {
+							confirmed = true
+							confirmedAttrs = snap
+							break
+						}
+						slices.Sort(mismatches)
+						lastMismatch = strings.Join(mismatches, ", ")
+					}
+				}
+			} else if bErr != nil {
+				lastMismatch = bErr.Error()
+			}
+			if time.Now().After(deadline) {
+				return CCConfigureResult{}, fmt.Errorf("%w: active BIOS attributes did not match %s: %s", ErrTimeout, activeBIOSURI, lastMismatch)
+			}
+			select {
+			case <-ctx.Done():
+				return CCConfigureResult{}, fmt.Errorf("%w: waiting for BIOS confirm: %w", ErrTimeout, ctx.Err())
+			case <-time.After(confirmPoll):
+			}
 		}
 	}
 	ev, _ := k.events.Append(ctx, eventlog.Event{
@@ -648,22 +833,31 @@ func (k *Kernel) CCConfigure(ctx context.Context, jobID string, req CCConfigureR
 		Source:   "cc",
 		Type:     "cc.configure",
 		Summary:  fmt.Sprintf("cc.configure %s applied %d BIOS attribute(s)", techKey, len(attrs)),
-		Data:     map[string]any{"technology": techKey, "bios_uri": biosURI, "status_code": rfResp.StatusCode, "rebooted": rebooted},
+		Data:     map[string]any{"technology": techKey, "bios_uri": biosURI, "status_code": rfResp.StatusCode, "rebooted": rebooted, "confirmed": confirmed},
 	})
 	return CCConfigureResult{
-		Technology: techKey,
-		Attributes: attrs,
-		BIOSURI:    biosURI,
-		StatusCode: rfResp.StatusCode,
-		TaskURI:    rfResp.TaskURI,
-		Rebooted:   rebooted,
-		LatestSeq:  ev.Seq,
+		Technology:          techKey,
+		Attributes:          attrs,
+		BIOSURI:             biosURI,
+		StatusCode:          rfResp.StatusCode,
+		TaskURI:             rfResp.TaskURI,
+		Rebooted:            rebooted,
+		Confirmed:           confirmed,
+		ConfirmedAttributes: confirmedAttrs,
+		LatestSeq:           ev.Seq,
 	}, nil
 }
 
+func biosAttrEqual(got, want any) bool {
+	return strings.EqualFold(strings.TrimSpace(fmt.Sprint(got)), strings.TrimSpace(fmt.Sprint(want)))
+}
+
 func (k *Kernel) CCProbe(ctx context.Context, jobID, serialTarget string) (agentcc.ProbeReport, uint64, error) {
-	if _, err := k.getActiveOrPausedJob(jobID); err != nil {
+	if _, err := k.getActiveOrPausedJob(ctx, jobID); err != nil {
 		return agentcc.ProbeReport{}, 0, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return agentcc.ProbeReport{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	rpcResp, seq, err := k.CallGuestRPC(ctx, jobID, agent.GuestRPCRequest{
 		Method: "cc_probe",
@@ -681,9 +875,12 @@ func (k *Kernel) CCProbe(ctx context.Context, jobID, serialTarget string) (agent
 }
 
 func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest) (attest.Receipt, uint64, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return attest.Receipt{}, 0, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return attest.Receipt{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	mat, mErr := k.trustBundles.ActiveTrustMaterial(req.TrustBundleID)
 	if mErr != nil && strings.TrimSpace(req.TrustBundleID) != "" {
@@ -701,8 +898,29 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 			return attest.Receipt{}, 0, fmt.Errorf("%w: invalid nonce_hex", ErrValidation)
 		}
 	}
-	if req.Evidence == nil {
-		return attest.Receipt{}, 0, fmt.Errorf("%w: evidence bundle is required for cc.attest", ErrValidation)
+	evidence := req.Evidence
+	if evidence == nil {
+		payload, _ := json.Marshal(agentcc.AttestRequest{
+			NonceHex:     nonceHex,
+			Technology:   req.Technology,
+			ContainerTar: req.ContainerTar,
+			EvidenceDir:  req.EvidenceDir,
+		})
+		rpcResp, _, rErr := k.CallGuestRPC(ctx, jobID, agent.GuestRPCRequest{
+			Method:  "cc_attest",
+			Payload: payload,
+		}, false, req.SerialTarget)
+		if rErr != nil {
+			return attest.Receipt{}, 0, rErr
+		}
+		if !rpcResp.OK || len(rpcResp.Data) == 0 {
+			return attest.Receipt{}, 0, fmt.Errorf("%w: in-band cc_attest failed: %s", ErrHardware, rpcResp.Error)
+		}
+		var collected cc.EvidenceBundle
+		if err := json.Unmarshal(rpcResp.Data, &collected); err != nil {
+			return attest.Receipt{}, 0, fmt.Errorf("decode cc_attest evidence: %w", err)
+		}
+		evidence = &collected
 	}
 	rec := attest.Receipt{
 		Kind:      "cc",
@@ -722,16 +940,16 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 			rec.Passed = false
 		}
 	}
-	if req.Evidence.SEVSNP != nil {
-		add(cc.VerifySEVSNP(*req.Evidence.SEVSNP, nonce, mat.AMDSEV, mat.AMDMinTCB))
+	if evidence.SEVSNP != nil {
+		add(cc.VerifySEVSNP(*evidence.SEVSNP, nonce, mat.AMDSEV, mat.AMDMinTCB))
 	}
-	if req.Evidence.TDX != nil {
-		add(cc.VerifyTDX(*req.Evidence.TDX, nonce, mat.IntelTDX, mat.IntelTCBInfo))
+	if evidence.TDX != nil {
+		add(cc.VerifyTDXWithPolicy(*evidence.TDX, nonce, mat.IntelTDX, mat.IntelTCBInfo, mat.IntelQEIdentity, mat.IntelPCKCRLs))
 	}
-	for _, td := range req.Evidence.TDISP {
+	for _, td := range evidence.TDISP {
 		add(cc.VerifyTDISP(td, nonce, mat.TDISP))
 	}
-	for _, nv := range req.Evidence.NVIDIACC {
+	for _, nv := range evidence.NVIDIACC {
 		add(cc.VerifyNVIDIACC(nv, nonce, mat.NVIDIACC, mat.NVIDIAGolden))
 	}
 	if len(rec.Checks) == 0 {
@@ -761,9 +979,12 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 }
 
 func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, req VerifyConfidentialComputeRequest) (VerifyConfidentialComputeResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return VerifyConfidentialComputeResult{}, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
+		return VerifyConfidentialComputeResult{}, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
 	nonceHex := strings.TrimSpace(req.NonceHex)
 	if nonceHex == "" {
@@ -773,10 +994,11 @@ func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, re
 	}
 	var checks []attest.CheckDetail
 	allOK := true
-	if req.TPMEvidence != nil {
+	if req.TPMEvidence != nil || strings.TrimSpace(req.PolicyID) != "" || req.RequireSecureBoot {
 		tpmRec, _, tErr := k.AttestTPM(ctx, jobID, AttestTPMRequest{
 			PolicyID:      req.PolicyID,
 			TrustBundleID: req.TrustBundleID,
+			SerialTarget:  req.SerialTarget,
 			Evidence:      req.TPMEvidence,
 			NonceHex:      nonceHex,
 		})
@@ -794,9 +1016,12 @@ func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, re
 			}
 		}
 	}
-	if req.CCEvidence != nil {
+	if req.CCEvidence != nil || strings.TrimSpace(req.ContainerTar) != "" || strings.TrimSpace(req.EvidenceDir) != "" || req.TPMEvidence == nil {
 		ccRec, _, cErr := k.CCAttest(ctx, jobID, CCAttestRequest{
 			TrustBundleID: req.TrustBundleID,
+			ContainerTar:  req.ContainerTar,
+			EvidenceDir:   req.EvidenceDir,
+			SerialTarget:  req.SerialTarget,
 			Evidence:      req.CCEvidence,
 			NonceHex:      nonceHex,
 		})
@@ -944,6 +1169,7 @@ func (k *Kernel) emitSecurityAudit(ctx context.Context, j AgentJob, action, reso
 		Resource:      resource,
 		DeviceID:      j.DeviceID,
 		JobID:         j.ID,
+		TraceID:       j.TraceID,
 		Decision:      decision,
 		Warnings:      slices.Clone(warnings),
 	})

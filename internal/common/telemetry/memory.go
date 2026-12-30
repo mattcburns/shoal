@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ type Memory struct {
 	sensors     []SensorReading
 	power       map[string]PowerReading
 	firmware    []FirmwareComponent
+	inventory   map[string]InventorySnapshot
 }
 
 func NewMemory() *Memory {
@@ -258,6 +260,58 @@ func (m *Memory) ListSensors(_ context.Context, deviceID string, since time.Time
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (m *Memory) WriteInventory(_ context.Context, snap InventorySnapshot) error {
+	if snap.DeviceID == "" {
+		return fmt.Errorf("telemetry: inventory device_id required")
+	}
+	if snap.Kind == "" {
+		return fmt.Errorf("telemetry: inventory kind required")
+	}
+	if snap.TS.IsZero() {
+		snap.TS = time.Now().UTC()
+	} else {
+		snap.TS = snap.TS.UTC()
+	}
+	cp := InventorySnapshot{
+		DeviceID: snap.DeviceID,
+		Kind:     snap.Kind,
+		TS:       snap.TS,
+		Data:     make(map[string]any, len(snap.Data)),
+	}
+	maps.Copy(cp.Data, snap.Data)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inventory == nil {
+		m.inventory = map[string]InventorySnapshot{}
+	}
+	m.inventory[snap.DeviceID+"\x00"+snap.Kind] = cp
+	return nil
+}
+
+func (m *Memory) GetInventory(_ context.Context, deviceID, kind string) (InventorySnapshot, error) {
+	if deviceID == "" {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: device_id required")
+	}
+	if kind == "" {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: inventory kind required")
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.inventory != nil {
+		if snap, ok := m.inventory[deviceID+"\x00"+kind]; ok {
+			cp := InventorySnapshot{
+				DeviceID: snap.DeviceID,
+				Kind:     snap.Kind,
+				TS:       snap.TS,
+				Data:     make(map[string]any, len(snap.Data)),
+			}
+			maps.Copy(cp.Data, snap.Data)
+			return cp, nil
+		}
+	}
+	return InventorySnapshot{DeviceID: deviceID, Kind: kind, Data: map[string]any{}}, nil
 }
 
 func newID() string {

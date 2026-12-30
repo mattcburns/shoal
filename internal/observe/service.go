@@ -96,7 +96,7 @@ func (s *Service) StatusWithPower(ctx context.Context, deviceID string, bmc redf
 
 func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	if s.Telemetry == nil {
-		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
+		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("observe: device_id required")
@@ -106,7 +106,7 @@ func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Ti
 
 func (s *Service) ListFirmware(ctx context.Context, deviceID string, limit int) ([]telemetry.FirmwareComponent, error) {
 	if s.Telemetry == nil {
-		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
+		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("observe: device_id required")
@@ -114,9 +114,24 @@ func (s *Service) ListFirmware(ctx context.Context, deviceID string, limit int) 
 	return s.Telemetry.ListFirmware(ctx, deviceID, limit)
 }
 
+func (s *Service) GetInventory(ctx context.Context, deviceID, kind string) (telemetry.InventorySnapshot, error) {
+	if s.Telemetry == nil {
+		return telemetry.InventorySnapshot{}, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
+	}
+	if deviceID == "" {
+		return telemetry.InventorySnapshot{}, fmt.Errorf("observe: device_id required")
+	}
+	switch kind {
+	case "bios", "storage", "network", "bmc":
+	default:
+		return telemetry.InventorySnapshot{}, fmt.Errorf("observe: unsupported inventory kind %q", kind)
+	}
+	return s.Telemetry.GetInventory(ctx, deviceID, kind)
+}
+
 func (s *Service) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReadingAlias, error) {
 	if s.Telemetry == nil {
-		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_TELEMETRY_DIR or SHOAL_DATA_DIR)")
+		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("observe: device_id required")

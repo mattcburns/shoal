@@ -13,8 +13,6 @@ import (
 
 const (
 	DefaultRingCapacity = 8192
-	DefaultSegmentBytes = 16 << 20
-	DefaultMaxSegments  = 32
 	DefaultQueryLimit   = 200
 	MaxQueryLimit       = 1000
 	maxInlineDataBytes  = 4096

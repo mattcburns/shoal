@@ -89,12 +89,12 @@ func (s *Store) PutPolicy(ctx context.Context, p Policy) (Policy, error) {
 		return Policy{}, fmt.Errorf("%w: policy id %q must match %s", ErrValidation, p.ID, policyIDRe.String())
 	}
 	p.UpdatedAt = time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.persistPolicy(ctx, p); err != nil {
 		return Policy{}, err
 	}
-	s.mu.Lock()
 	s.policies[p.ID] = p
-	s.mu.Unlock()
 	return p, nil
 }
 
@@ -129,9 +129,11 @@ func (s *Store) SaveReceipt(ctx context.Context, r Receipt) (Receipt, error) {
 	if err := s.persistReceipt(ctx, r); err != nil {
 		return Receipt{}, err
 	}
-	s.mu.Lock()
-	s.receipts[r.ReceiptID] = r
-	s.mu.Unlock()
+	if s.db == nil {
+		s.mu.Lock()
+		s.receipts[r.ReceiptID] = r
+		s.mu.Unlock()
+	}
 	return r, nil
 }
 
@@ -201,7 +203,7 @@ func (s *Store) persistPolicy(ctx context.Context, p Policy) error {
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO attest_policies (id, updated_at, data_json) VALUES (?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, data_json = excluded.data_json
-	`, p.ID, p.UpdatedAt.UTC().Format(time.RFC3339Nano), string(raw))
+	`, p.ID, sqlite.FormatTimestamp(p.UpdatedAt), string(raw))
 	return err
 }
 
@@ -216,7 +218,7 @@ func (s *Store) persistReceipt(ctx context.Context, r Receipt) error {
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO attest_receipts (receipt_id, device_id, job_id, issued_at, data_json) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(receipt_id) DO UPDATE SET device_id = excluded.device_id, job_id = excluded.job_id, issued_at = excluded.issued_at, data_json = excluded.data_json
-	`, r.ReceiptID, nullIfEmpty(r.DeviceID), nullIfEmpty(r.JobID), r.IssuedAt.UTC().Format(time.RFC3339Nano), string(raw))
+	`, r.ReceiptID, nullIfEmpty(r.DeviceID), nullIfEmpty(r.JobID), sqlite.FormatTimestamp(r.IssuedAt), string(raw))
 	return err
 }
 
@@ -232,7 +234,11 @@ func (s *Store) loadSQLite(ctx context.Context) error {
 			return err
 		}
 		var p Policy
-		if json.Unmarshal([]byte(raw), &p) == nil && p.ID != "" {
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("attest store: decode policy: %w", err)
+		}
+		if p.ID != "" {
 			s.policies[p.ID] = p
 		}
 	}

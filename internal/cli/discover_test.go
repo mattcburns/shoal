@@ -29,7 +29,6 @@ func TestCmdDiscoverConfirmAndPhotoRemoved(t *testing.T) {
 func TestCmdDiscoverIngestDeterministicAndMissingFields(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("SHOAL_DATA_DIR", dataDir)
-	t.Setenv("SHOAL_DEVICE_STORE_DIR", "")
 	t.Setenv("SHOAL_SECRETS_DIR", "")
 
 	csvFile := filepath.Join(dataDir, "asset.csv")

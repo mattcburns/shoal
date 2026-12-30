@@ -20,6 +20,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 )
@@ -384,6 +385,7 @@ func (k *Kernel) ingestSOLLine(runCtx context.Context, sess *jobSOLSession, rawL
 				}
 				if len(missing) > 0 {
 					sess.mu.Unlock()
+					observability.IncSOLNackRetransmit()
 					_, _ = sess.writeBytes([]byte("SHOAL_NACK|" + reqID + "|" + strings.Join(missing, ",") + "\n"))
 					return
 				}
@@ -436,6 +438,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 	if k.solSessions == nil {
 		k.solSessions = map[string]*jobSOLSession{}
 	}
+	created := false
 	sess := k.solSessions[j.ID]
 	if sess == nil {
 		pace := max(k.solLinePace, 0)
@@ -445,6 +448,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		}
 		sess = newJobSOLSession(j.ID, j.DeviceID, solLogDir, pace)
 		k.solSessions[j.ID] = sess
+		created = true
 	}
 	k.mu.Unlock()
 
@@ -453,7 +457,11 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		sess.mu.Unlock()
 		return sess, nil
 	}
+	reconnecting := sess.trans != nil
 	sess.mu.Unlock()
+	if reconnecting {
+		observability.IncSOLReconnect()
+	}
 
 	transportKind := k.serialTransport
 	if transportKind == "" {
@@ -500,6 +508,14 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 	lineCh, err := tr.Open(runCtx, target)
 	if err != nil {
 		cancel()
+		if created {
+			k.mu.Lock()
+			if k.solSessions[j.ID] == sess {
+				delete(k.solSessions, j.ID)
+			}
+			k.mu.Unlock()
+			sess.close()
+		}
 		return nil, fmt.Errorf("%w: attach SOL (%s %s): %w", ErrHardware, transportKind, target, err)
 	}
 
@@ -523,8 +539,20 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		Summary:  fmt.Sprintf("attached %s SOL stream (%s)", transportKind, target),
 	})
 
+	metricKind := "sol"
+	switch strings.ToLower(transportKind) {
+	case "tcp_sol":
+		metricKind = "tcp"
+	case "redfish_sol":
+		metricKind = "redfish_ws"
+	case "ipmi_sol":
+		metricKind = "ipmi"
+	}
+	observability.AddSOLSession(metricKind, 1)
+
 	go func() {
 		defer func() {
+			observability.AddSOLSession(metricKind, -1)
 			sess.mu.Lock()
 			sess.connected = false
 			sess.broadcastLocked()
@@ -559,7 +587,7 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 }
 
 func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tailLines int, serialTarget string) (ConsoleReadResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleReadResult{}, err
 	}
@@ -600,7 +628,9 @@ func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tai
 	}, nil
 }
 
-func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (ConsoleExpectResult, error) {
+func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (_ ConsoleExpectResult, retErr error) {
+	sp := k.startSpan(jobID, "console.expect", "CLIENT", map[string]string{"shoal.pattern_count": fmt.Sprintf("%d", len(patterns))})
+	defer func() { sp.End(retErr) }()
 	if len(patterns) == 0 {
 		return ConsoleExpectResult{}, fmt.Errorf("%w: at least one pattern regex is required", ErrValidation)
 	}
@@ -621,7 +651,7 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 		errRes = append(errRes, re)
 	}
 
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleExpectResult{}, err
 	}
@@ -718,6 +748,33 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 			}, nil
 		}
 
+		sess.mu.Lock()
+		isConnected := sess.connected
+		sess.mu.Unlock()
+		if !isConnected {
+			reconnected := false
+			for range 3 {
+				select {
+				case <-ctx.Done():
+					return ConsoleExpectResult{
+						TimedOut:   true,
+						TailText:   tail,
+						NextOffset: totalBytes,
+						LatestSeq:  k.events.LatestSeq(),
+					}, nil
+				case <-time.After(500 * time.Millisecond):
+				}
+				if newSess, rerr := k.ensureSOLSession(ctx, j, serialTarget); rerr == nil {
+					sess = newSess
+					reconnected = true
+					break
+				}
+			}
+			if reconnected {
+				continue
+			}
+		}
+
 		var stallTimer <-chan time.Time
 		var timer *time.Timer
 		if stallTimeout > 0 {
@@ -750,6 +807,9 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 }
 
 func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget string) (bytesSent int, latestSeq uint64, err error) {
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return 0, 0, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -797,7 +857,7 @@ func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget
 }
 
 func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfish.ScreenshotKind, inline bool) (ConsoleScreenshotResult, error) {
-	j, err := k.getActiveOrPausedJob(jobID)
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleScreenshotResult{}, err
 	}
@@ -877,6 +937,9 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		"shoal.boot_delivery":   bootDelivery,
 	})
 	defer func() { sp.End(retErr) }()
+	if err := k.AuthorizeJob(ctx, req.JobID); err != nil {
+		return GuestBootLiveResult{}, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(req.JobID)
 	if err != nil {
@@ -887,15 +950,26 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 		k.mu.Unlock()
 		return GuestBootLiveResult{}, fmt.Errorf("%w: guest.boot-live requires allow_disruptive", ErrPolicyBlocked)
 	}
-	if k.maxConcurrentBoots > 0 && k.activeBootCountLocked() >= k.maxConcurrentBoots && len(j.Mounts) == 0 {
+	if k.maxConcurrentBoots > 0 && len(j.Mounts) == 0 && strings.TrimSpace(j.GuestTransport) == "" && k.activeBootCountLocked() >= k.maxConcurrentBoots {
 		k.mu.Unlock()
 		return GuestBootLiveResult{}, fmt.Errorf("%w: concurrent boot limit %d reached", ErrAdmissionLimited, k.maxConcurrentBoots)
 	}
+	prevTransport := j.GuestTransport
+	prevDelivery := j.BootDelivery
 	if strings.TrimSpace(req.SerialTarget) != "" {
 		j.SerialTarget = strings.TrimSpace(req.SerialTarget)
 	}
 	j.GuestTransport = transport
 	j.BootDelivery = bootDelivery
+	rollbackTransport := func() {
+		k.mu.Lock()
+		if cur, ok := k.jobs[req.JobID]; ok && len(cur.Mounts) == 0 {
+			cur.GuestTransport = prevTransport
+			cur.BootDelivery = prevDelivery
+			_ = k.persistJobLocked(cur)
+		}
+		k.mu.Unlock()
+	}
 	roDisks := !j.AllowDestructive
 	var bootstrapToken string
 	if transport == string(agent.TransportDual) || transport == string(agent.TransportHTTPS) {
@@ -962,21 +1036,28 @@ func (k *Kernel) GuestBootLive(ctx context.Context, req GuestBootLiveRequest) (_
 			VolumeLabel: "SHOAL_GUESTD",
 		})
 		if err != nil {
+			rollbackTransport()
 			return GuestBootLiveResult{}, err
 		}
 		mount = comp.Mount
 		if _, err := k.MediaInsert(ctx, req.JobID, comp.Mount.BMCURL, true); err != nil {
+			rollbackTransport()
 			return GuestBootLiveResult{}, err
 		}
 	} else {
 		if k.liveImgDir == "" {
+			rollbackTransport()
 			return GuestBootLiveResult{}, fmt.Errorf("%w: boot_delivery=ipxe requires SHOAL_LIVE_IMAGE_DIR", ErrValidation)
 		}
-		if _, err := os.Stat(filepath.Join(k.liveImgDir, "vmlinuz")); err != nil {
-			return GuestBootLiveResult{}, fmt.Errorf("%w: live image vmlinuz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
-		}
-		if _, err := os.Stat(filepath.Join(k.liveImgDir, "initrd.gz")); err != nil {
-			return GuestBootLiveResult{}, fmt.Errorf("%w: live image initrd.gz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+		if !strings.HasPrefix(k.liveImgDir, "http://") && !strings.HasPrefix(k.liveImgDir, "https://") {
+			if _, err := os.Stat(filepath.Join(k.liveImgDir, "vmlinuz")); err != nil {
+				rollbackTransport()
+				return GuestBootLiveResult{}, fmt.Errorf("%w: live image vmlinuz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+			}
+			if _, err := os.Stat(filepath.Join(k.liveImgDir, "initrd.gz")); err != nil {
+				rollbackTransport()
+				return GuestBootLiveResult{}, fmt.Errorf("%w: live image initrd.gz missing in SHOAL_LIVE_IMAGE_DIR", ErrValidation)
+			}
 		}
 	}
 
@@ -1207,6 +1288,9 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 		"shoal.firmware_flash": fmt.Sprintf("%v", firmwareFlash),
 	})
 	defer func() { sp.End(retErr) }()
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return agent.GuestRPCResponse{}, 0, err
+	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
@@ -1359,6 +1443,11 @@ func (k *Kernel) CallGuestRPC(ctx context.Context, jobID string, req agent.Guest
 			return agent.GuestRPCResponse{}, 0, err
 		}
 		resp, err = k.sendGuestRPCOnSession(ctx, sess, req)
+		if err != nil && !errors.Is(err, ErrTimeout) && !errors.Is(err, ErrValidation) && ctx.Err() == nil {
+			if retrySess, rerr := k.ensureSOLSession(ctx, jobCopy, serialTarget); rerr == nil {
+				resp, err = k.sendGuestRPCOnSession(ctx, retrySess, req)
+			}
+		}
 	}
 	if err != nil {
 		return agent.GuestRPCResponse{}, k.events.LatestSeq(), err

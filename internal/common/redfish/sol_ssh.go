@@ -29,7 +29,7 @@ type sshHint struct {
 	reason   string
 }
 
-func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, prof profiles.Profile, vendor VendorID, add func(CaptureDebugStep)) sshHint {
+func (c *client) sshEligible(ctx context.Context, sys *rfComputerSystem, managers []*rfManager, prof profiles.Profile, vendor VendorID, add func(CaptureDebugStep)) sshHint {
 	h := sshHint{port: 22, entryCmd: strings.TrimSpace(sys.SerialConsole.SSH.ConsoleEntryCommand)}
 	if p := sys.SerialConsole.SSH.Port; p > 0 {
 		h.port = p
@@ -58,7 +58,7 @@ func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, prof 
 		for _, probe := range prof.SOL.SSH.EligibilityProbes {
 			switch probe.Kind {
 			case "network_protocol_ssh":
-				if port, ok := c.managerNetworkProtocolSSH(managers, vendor, add); ok {
+				if port, ok := c.managerNetworkProtocolSSH(ctx, managers, vendor, add); ok {
 					h.eligible = true
 					if h.reason == "" {
 						h.reason = prof.ID + " NetworkProtocol.SSH.ProtocolEnabled"
@@ -68,7 +68,7 @@ func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, prof 
 					}
 				}
 			case "manager_attributes_any":
-				if c.managerAttributesAnyEnabled(sys, managers, probe, vendor, add) {
+				if c.managerAttributesAnyEnabled(ctx, sys, managers, probe, vendor, add) {
 					h.eligible = true
 					if h.reason == "" {
 						h.reason = prof.ID + " OEM serial-redirection attributes matched"
@@ -89,12 +89,12 @@ func (c *client) sshEligible(sys *rfComputerSystem, managers []*rfManager, prof 
 	return h
 }
 
-func (c *client) managerNetworkProtocolSSH(managers []*rfManager, vendor VendorID, add func(CaptureDebugStep)) (port int, ok bool) {
+func (c *client) managerNetworkProtocolSSH(ctx context.Context, managers []*rfManager, vendor VendorID, add func(CaptureDebugStep)) (port int, ok bool) {
 	for _, m := range managers {
 		if m == nil {
 			continue
 		}
-		np, err := c.managerNetworkProtocol(m)
+		np, err := c.managerNetworkProtocol(ctx, m)
 		if err != nil || np == nil {
 			add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "NetworkProtocol: not enabled (" + errString(err) + ")"})
 			continue
@@ -108,7 +108,7 @@ func (c *client) managerNetworkProtocolSSH(managers []*rfManager, vendor VendorI
 	return 0, false
 }
 
-func (c *client) managerAttributesAnyEnabled(sys *rfComputerSystem, managers []*rfManager, probe profiles.SSHEligibilityProbe, vendor VendorID, add func(CaptureDebugStep)) bool {
+func (c *client) managerAttributesAnyEnabled(ctx context.Context, sys *rfComputerSystem, managers []*rfManager, probe profiles.SSHEligibilityProbe, vendor VendorID, add func(CaptureDebugStep)) bool {
 	api, err := c.apiClient()
 	if err != nil {
 		return false
@@ -128,7 +128,7 @@ func (c *client) managerAttributesAnyEnabled(sys *rfComputerSystem, managers []*
 			if !ok {
 				continue
 			}
-			resp, gerr := api.Get(u)
+			resp, gerr := api.Get(ctx, u)
 			if gerr != nil {
 				statusCode := 0
 				if httpErr, ok := errors.AsType[*rfHTTPError](gerr); ok {
@@ -282,9 +282,11 @@ func (c *client) trySSHSOL(ctx context.Context, vendor VendorID, prof profiles.P
 			}
 		}
 	default:
-		_ = cl.Close()
-		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), OK: false, Message: "ssh: no ConsoleEntryCommand; vendor attach not implemented"})
-		return SOLStream{}, fmt.Errorf("redfish: ssh sol: no ConsoleEntryCommand; vendor attach not implemented")
+		add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), Method: "SSH", URL: addr, OK: false, Message: "ssh: no ConsoleEntryCommand; falling back to direct interactive shell"})
+		session, stdout, stdin, err = openSess()
+		if err == nil {
+			err = session.Shell()
+		}
 	}
 	if err != nil {
 		if session != nil {

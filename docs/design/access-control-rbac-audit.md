@@ -47,7 +47,7 @@ Verify external IdP tokens (Okta, Keycloak, GitHub Actions OIDC, Dex, Microsoft 
 | `/healthz`, `/readyz` | Unauthenticated | Minimal liveness/readiness JSON only |
 | `/iso/*` | Unauthenticated (plus capability token for `/iso/blobs/<tok>`) | Consumed directly by BMCs |
 | `/v1/boot/*`, `/v1/guest/*` | Single-use bootstrap token (`gtok_...`) → job-scoped `gsess_...` | Separate from operator RBAC ([Phase 4](./inband-http-transport.md)) |
-| `/v1/*`, `/mcp`, `/metrics`*, `/debug/pprof/*` | RBAC (`auth.Principal` via API key, OIDC JWT, or `SHOAL_API_TOKEN`) | `/metrics` allows unauthenticated scrape only if `SHOAL_METRICS_PUBLIC=true` |
+| `/v1/*`, `/mcp`, `/metrics`*, `/debug/pprof/*` | RBAC (`auth.Principal` via API key, OIDC JWT, or `SHOAL_API_TOKEN`) | `/metrics` allows unauthenticated scrape only if `SHOAL_METRICS_PUBLIC=true`; `/debug/pprof/*` is restricted to loopback when auth is disabled |
 
 ---
 
@@ -56,17 +56,17 @@ Verify external IdP tokens (Okta, Keycloak, GitHub Actions OIDC, Dex, Microsoft 
 ### 3.1 Device Labels
 Add `Labels map[string]string` to `DeviceIdentity` in `internal/common/models/models.go` (e.g., `site=iad1`, `rack=r12`, `env=staging`, `tenant=ml-prod`, `confidential=true`).
 - Update `POST /v1/devices`, `PATCH /v1/devices/{id}/state` (or `PATCH /v1/devices/{id}`), and `GET /v1/devices?label=k=v` to support full label management and filtering.
-- `device_list` (API, CLI, and MCP) automatically filters results to devices matching the caller's `device_selector`.
+- **`device_list` / `device_create` / events / security read scope:** `device_list` (API, CLI, and MCP) automatically filters results to devices matching the caller's `device_selector`. `POST /v1/devices` verifies `device_selector` against both the requested labels and any existing device matching `serial`/`name` (preventing cross-scope hijack). `/v1/events/{since,wait,history}`, `/v1/attest/receipts[/{id}]`, and `/v1/sanitization/certificates[/{id}]` enforce `device_selector` / `AuthorizeDevice` filtering.
 
-### 3.2 Built-In Roles (+ Custom Roles in `$SHOAL_DATA_DIR/auth/roles.json`)
+### 3.2 Built-In Roles (+ Custom Roles in `shoal.db` `auth_roles`)
 
 | Role | Permitted Operations | Max Job Capability Ceiling |
 |---|---|---|
-| `viewer` | Read devices, status, events, jobs, traces, guide, primitives, scripts, guidance, vendors, certs, trust bundles | Read-only (cannot start mutating jobs) |
+| `viewer` | Read devices, status, events, jobs, traces, guide, primitives, scripts, guidance, vendors, certs, attestation receipts, trust bundles (`security:attest:read`, `security:sanitize:read`) | Read-only (cannot start mutating jobs or call mutating security `POST` endpoints) |
 | `operator` | `viewer` + poll, non-destructive power, rescue console/screenshot, non-destructive jobs, guidance feedback | `allow_disruptive` |
 | `provisioner` | `operator` + OS provisioning, disk streaming, VirtualISO, script runs, destructive jobs | `allow_disruptive`, `allow_destructive` |
-| `security-officer` | `viewer` + attestation verify/policies, NIST SP 800-88 sanitization, Secure Boot/CC config, BMC password rotation, Trust Bundle CRUD | `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `allow_sanitize`, `allow_trust_write` |
-| `auditor` | `viewer` + query/export `/v1/audit`, sanitization certificates, attestation receipts | Read-only |
+| `security-officer` | `viewer` + attestation verify/policies (`security:attest`), NIST SP 800-88 sanitization (`security:sanitize`), Secure Boot/CC config, BMC password rotation, Trust Bundle CRUD | `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `allow_sanitize`, `allow_trust_write` |
+| `auditor` | `viewer` + query/export `/v1/audit`, sanitization certificates, attestation receipts (`security:attest:read`, `security:sanitize:read`) | Read-only (no mutating `security:attest` / `security:sanitize`) |
 | `admin` | Full access including API keys, roles, OIDC mappings, `/v1/admin/drain`, vendor profiles, bundles | Uncapped |
 
 ### 3.3 Scopes & Defense-in-Depth Enforcement
@@ -89,7 +89,7 @@ Each API key or OIDC mapping carries one or more `Scope` bindings:
 
 The audit log is intentionally **separate** from operational `eventlog` so security/compliance records have independent retention, strict schemas, and dedicated access (`auditor`/`admin`):
 
-- **Storage:** Append-only `audit_log` rows in `$SHOAL_DATA_DIR/shoal.db`.
+- **Storage:** Append-only `audit_log` rows in `$SHOAL_DATA_DIR/shoal.db`. API key `last_used_at` updates are throttled (at most once per minute per key) and persisted to `auth_keys` in `shoal.db`. Audit `resource` and `reason` values are scrubbed with `internal/common/redact.Text` (including URL userinfo/query redaction), and `trace_id`, `device_id`, and `job_id` are populated on both HTTP and MCP records when known.
 - **Retention:** `SHOAL_AUDIT_RETENTION_DAYS` (default `365`; `0` disables pruning).
 - **Record schema:**
   ```json
@@ -123,7 +123,6 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_AUTH_DIR` | `$SHOAL_DATA_DIR/auth` | Unused after S2B; keys, roles, and OIDC mappings persist in `shoal.db` |
 | `SHOAL_AUTH_REQUIRED` | `false` | Fail closed when no API token, API keys, or OIDC issuer are configured |
 | `SHOAL_OIDC_ISSUER` | *(empty)* | OIDC issuer URL (enables JWT Bearer verification and `.well-known` discovery) |
 | `SHOAL_OIDC_AUDIENCE` | *(empty)* | Expected JWT `aud` claim |
@@ -131,8 +130,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 | `SHOAL_OIDC_ROLES_CLAIM` | `roles` | JWT claim name carrying role/group identifiers |
 | `SHOAL_OIDC_SCOPE_CLAIM` | *(empty)* | Optional JWT claim carrying device scope tags |
 | `SHOAL_OIDC_CA_FILE` | *(empty)* | Custom PEM CA bundle for OIDC issuer/JWKS TLS |
-| `SHOAL_AUDIT_DIR` | `$SHOAL_DATA_DIR/audit` | Unused after S2B; the audit log persists in `shoal.db` |
-| `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit segment retention days (`0` disables pruning) |
+| `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit log row retention days in `shoal.db` (`0` disables pruning) |
 | `SHOAL_AUDIT_WEBHOOK_URL` | *(empty)* | Optional HTTP endpoint for async SIEM audit forwarding |
 | `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token for `SHOAL_AUDIT_WEBHOOK_URL` |
 | `SHOAL_AUDIT_SYSLOG_ADDR` | *(empty)* | Optional RFC 5424 syslog address (`udp://...`, `tcp://...`, `tls://...`) |
@@ -152,17 +150,17 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 | `GET` / `PUT` / `DELETE` | `/v1/auth/roles/{id}` | Inspect, update, or delete custom role |
 | `GET` / `POST` | `/v1/auth/oidc-mappings` | List / create OIDC claim-to-role/scope mappings |
 | `GET` / `PUT` / `DELETE` | `/v1/auth/oidc-mappings/{id}` | Inspect, update, or delete OIDC mapping |
-| `GET` | `/v1/audit` | Query audit log (`?principal=`, `?device=`, `?job=`, `?action=`, `?decision=`, `?since=`, `?until=`, `?limit=`) |
+| `GET` | `/v1/audit` | Query audit log (`?principal=`, `?device=`, `?job=`, `?action=`, `?decision=`, `?since=`, `?until=`, `?limit=`, `?cursor=`) |
 
 ### CLI (`shoal auth ...`, `shoal audit ...`)
 - `shoal auth whoami [-json]`
 - `shoal auth key list | get <id> | create -name <n> -roles <r> [-selector k=v] [-expires <dur>] | update <id> | revoke <id> | delete <id> [-json]`
 - `shoal auth role list | get <id> | put -file <path> | delete <id> [-json]`
 - `shoal auth oidc-mapping list | get <id> | put -file <path> | delete <id> [-json]`
-- `shoal audit query [-principal <p>] [-device <d>] [-action <a>] [-decision allow|deny] [-since <ts>] [-limit <n>] [-json]`
+- `shoal audit query [-principal <p>] [-device <d>] [-action <a>] [-decision allow|deny] [-since <ts>] [-limit <n>] [-cursor <token>] [-json]`
 
 ### MCP & `shoal guide`
-- Add `whoami` tool to `internal/api/mcp_tools.go`.
+- Add `whoami` and `audit_query` tools to `internal/api/mcp_tools.go`.
 - Filter `device_list` and all job/device reads through the authenticated principal's `device_selector`.
 - Register all `auth.*` and `audit.*` specs in `primitives.Catalog()` and update `shoal guide`, `docs/api.md`, `docs/primitives-kernel.md`, and `README.md`.
 
@@ -172,7 +170,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 
 1. Add `Labels` to `DeviceIdentity` and label filtering on `/v1/devices`.
 2. Build `internal/common/auth/` (scoped API key store, pure-Go OIDC/JWKS verifier, role & scope evaluator, HTTP middleware).
-3. Build `internal/common/audit/` (segmented JSONL store, retention pruner, optional webhook/syslog forwarders).
+3. Build `internal/common/audit/` (append-only SQLite `audit_log` store in `shoal.db`, retention pruner, optional webhook/syslog forwarders).
 4. Wire principal enforcement into `primitives.Kernel` (device label scopes + capability ceilings) and `/mcp`.
 5. Expose full CRUD endpoints, CLI verbs, `primitives.Catalog()`, `shoal guide`, and docs.
 6. Test RS256/ES256/EdDSA JWT verification + rotation, `alg:none` rejection, expired/revoked API keys, cross-scope `403` denials, audit log redaction, and pass `go run ./scripts/repoaudit` + full test matrix.

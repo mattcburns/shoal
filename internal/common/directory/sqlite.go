@@ -196,11 +196,26 @@ func (s *SQLiteStore) DeleteDevice(ctx context.Context, id string) error {
 }
 
 func (s *SQLiteStore) persistLocked(ctx context.Context, d models.DeviceIdentity) error {
+	if d.Labels != nil {
+		norm := make(map[string]string, len(d.Labels))
+		for k, v := range d.Labels {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			norm[k] = v
+		}
+		if len(norm) == 0 {
+			d.Labels = nil
+		} else {
+			d.Labels = norm
+		}
+	}
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return fmt.Errorf("directory: encode: %w", err)
 	}
-	updated := time.Now().UTC().Format(time.RFC3339Nano)
+	updated := sqlite.FormatTimestamp(time.Now())
 	var serial any
 	if d.Serial != "" {
 		serial = d.Serial
@@ -249,25 +264,25 @@ func (s *SQLiteStore) resolveLocked(ctx context.Context, key string) (string, er
 	if key == "" {
 		return "", nil
 	}
-	if id, err := s.findIDBySerial(ctx, key); err != nil {
-		return "", err
-	} else if id != "" {
-		return id, nil
-	}
 	var id string
-	err := s.db.Reader().QueryRowContext(ctx, `SELECT id FROM devices WHERE json_extract(data_json, '$.name') = ? LIMIT 1`, key).Scan(&id)
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT id FROM devices WHERE id = ?`, key).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("directory: resolve name: %w", err)
+		return "", fmt.Errorf("directory: resolve id: %w", err)
 	}
-	err = s.db.Reader().QueryRowContext(ctx, `SELECT id FROM devices WHERE id = ?`, key).Scan(&id)
+	if found, err := s.findIDBySerial(ctx, key); err != nil {
+		return "", err
+	} else if found != "" {
+		return found, nil
+	}
+	err = s.db.Reader().QueryRowContext(ctx, `SELECT id FROM devices WHERE json_extract(data_json, '$.name') = ? ORDER BY id ASC LIMIT 1`, key).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("directory: resolve id: %w", err)
+		return "", fmt.Errorf("directory: resolve name: %w", err)
 	}
 	return id, nil
 }

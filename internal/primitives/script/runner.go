@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
+	"github.com/mattcburns/shoal/internal/primitives/attest"
 )
 
 type Runner struct {
@@ -43,6 +45,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	if req.DryRun {
+		observability.ObserveScriptRun(pkg.Script.ID, "dry_run", 0)
 		return RunResult{
 			ScriptID: pkg.Script.ID,
 			Version:  pkg.Script.Version,
@@ -69,13 +72,29 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, err
 	}
 	jobID := startRes.Job.ID
+	if startRes.Reused {
+		status := "reused"
+		if req.Async && (startRes.Job.State == primitives.JobStateActive || startRes.Job.State == primitives.JobStateAwaitingApproval) {
+			status = "accepted"
+		}
+		return RunResult{
+			JobID:    jobID,
+			ScriptID: pkg.Script.ID,
+			Version:  pkg.Script.Version,
+			Status:   status,
+		}, nil
+	}
 	if req.Async {
-		r.Kernel.BeginBackground()
+		bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		r.Kernel.BeginBackgroundJob(jobID, cancel)
 		asyncReq := req
 		asyncReq.Async = false
 		go func() {
-			defer r.Kernel.EndBackground()
-			_, _ = r.executeStarted(context.WithoutCancel(ctx), asyncReq, pkg, params, jobID)
+			defer func() {
+				cancel()
+				r.Kernel.EndBackgroundJob(jobID)
+			}()
+			_, _ = r.executeStarted(bgCtx, asyncReq, pkg, params, jobID)
 		}()
 		return RunResult{
 			JobID:    jobID,
@@ -87,7 +106,15 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return r.executeStarted(ctx, req, pkg, params, jobID)
 }
 
-func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (RunResult, error) {
+func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package, params map[string]string, jobID string) (res RunResult, retErr error) {
+	started := time.Now()
+	defer func() {
+		outcome := res.Status
+		if outcome == "" {
+			outcome = "failed"
+		}
+		observability.ObserveScriptRun(pkg.Script.ID, outcome, time.Since(started))
+	}()
 	planTasks := make([]primitives.PlanTask, 0, len(pkg.Script.Steps))
 	for _, st := range pkg.Script.Steps {
 		planTasks = append(planTasks, primitives.PlanTask{
@@ -126,6 +153,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 				stepErr := fmt.Errorf("%w: step %q requires passing attestation", primitives.ErrPolicyBlocked, st.ID)
 				_, _ = r.Kernel.CheckpointTask(ctx, jobID, st.ID, "failed", stepErr.Error())
 				_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, stepErr.Error())
+				r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 				return RunResult{JobID: jobID, ScriptID: pkg.Script.ID, Version: pkg.Script.Version, Status: "failed", FailedStep: st.ID, Error: stepErr.Error(), StepsRun: stepsRun}, stepErr
 			}
 		}
@@ -149,6 +177,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 				}, nil
 			}
 			_, _ = r.Kernel.CancelJob(context.WithoutCancel(ctx), jobID, fmt.Sprintf("script %s step %s failed: %v", pkg.Script.ID, st.ID, stepErr))
+			r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 			return RunResult{
 				JobID:      jobID,
 				ScriptID:   pkg.Script.ID,
@@ -171,6 +200,7 @@ func (r *Runner) executeStarted(ctx context.Context, req RunRequest, pkg Package
 	}
 
 	if _, err := r.Kernel.CompleteJob(ctx, jobID, fmt.Sprintf("script %s@%s completed (%d steps)", pkg.Script.ID, pkg.Script.Version, stepsRun), false); err != nil {
+		r.Kernel.MarkDeviceFailed(context.WithoutCancel(ctx), req.DeviceID)
 		return RunResult{
 			JobID:    jobID,
 			ScriptID: pkg.Script.ID,
@@ -208,8 +238,10 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 	}
 	durField := func(k string, def time.Duration) time.Duration {
 		if raw, ok := st.With[k].(string); ok && strings.TrimSpace(raw) != "" {
-			if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
-				return d
+			if s, err := interp(raw); err == nil && strings.TrimSpace(s) != "" {
+				if d, perr := time.ParseDuration(strings.TrimSpace(s)); perr == nil && d > 0 {
+					return d
+				}
 			}
 		}
 		return def
@@ -323,6 +355,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		if !rec.Passed {
+			return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), fmt.Errorf("attest.tpm failed (receipt=%s): %s", rec.ReceiptID, failedAttestChecks(rec.Checks))
+		}
 		return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), nil
 
 	case "guest.sanitize":
@@ -414,6 +449,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		if !rec.Passed {
+			return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), fmt.Errorf("cc.attest failed (receipt=%s): %s", rec.ReceiptID, failedAttestChecks(rec.Checks))
+		}
 		return toMap(map[string]any{"receipt": rec, "latest_seq": seq}), nil
 
 	case "verify.confidential-compute":
@@ -428,6 +466,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
+		if !res.Assertion.Passed {
+			return toMap(res), fmt.Errorf("verify.confidential-compute failed: %s", res.Assertion.Summary)
+		}
 		return toMap(res), nil
 
 	case "redfish.wait-task":
@@ -440,6 +481,56 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			return nil, err
 		}
 		return toMap(map[string]any{"task": res}), nil
+
+	case "redfish.push-firmware":
+		blobID, err := strField("blob_id")
+		if err != nil {
+			return nil, err
+		}
+		pushURI, _ := strField("push_uri")
+		applyTime, _ := strField("apply_time")
+		var targets []string
+		if rawTargets, ok := st.With["targets"].([]any); ok {
+			for _, rt := range rawTargets {
+				if s, ok := rt.(string); ok && strings.TrimSpace(s) != "" {
+					targets = append(targets, strings.TrimSpace(s))
+				}
+			}
+		}
+		res, err := r.Kernel.RedfishPushFirmware(ctx, jobID, primitives.RedfishPushFirmwareRequest{
+			BlobID:    blobID,
+			PushURI:   pushURI,
+			Targets:   targets,
+			ApplyTime: applyTime,
+			ForceRaw:  boolField("force_raw", false),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "redfish.rotate-password":
+		acctURI, _ := strField("account_uri")
+		user, _ := strField("username")
+		fromBlob, _ := strField("from_secret_blob")
+		length := 0
+		switch v := st.With["length"].(type) {
+		case float64:
+			length = int(v)
+		case int:
+			length = v
+		}
+		res, err := r.Kernel.RedfishRotatePassword(ctx, jobID, primitives.RedfishRotatePasswordRequest{
+			AccountURI:     acctURI,
+			Username:       user,
+			Generate:       boolField("generate", false),
+			Length:         length,
+			FromSecretBlob: fromBlob,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
 
 	case "blob.put":
 		fn, err := strField("filename")
@@ -486,7 +577,7 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 			return nil, err
 		}
 		fn, _ := strField("filename")
-		u, exp, err := r.Kernel.BlobExpose(jobID, blobID, fn)
+		u, exp, err := r.Kernel.BlobExpose(ctx, jobID, blobID, fn)
 		if err != nil {
 			return nil, err
 		}
@@ -583,15 +674,9 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		}
 		transport, _ := strField("transport")
 		bootDelivery, _ := strField("boot_delivery")
-		var netCfg *agent.GuestNetworkConfig
-		if rawNet, ok := st.With["network"].(map[string]any); ok {
-			nb, merr := json.Marshal(rawNet)
-			if merr == nil {
-				var parsed agent.GuestNetworkConfig
-				if json.Unmarshal(nb, &parsed) == nil {
-					netCfg = &parsed
-				}
-			}
+		netCfg, nerr := r.parseGuestNetworkConfig(ctx, st.With["network"], params, vars)
+		if nerr != nil {
+			return nil, nerr
 		}
 		timeout := durField("timeout", 3*time.Minute)
 		bctx, cancel := context.WithTimeout(ctx, timeout)
@@ -787,6 +872,29 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 	default:
 		return nil, fmt.Errorf("unsupported primitive %q", st.Primitive)
 	}
+}
+
+func (r *Runner) parseGuestNetworkConfig(ctx context.Context, raw any, params, vars map[string]string) (*agent.GuestNetworkConfig, error) {
+	rawNet, ok := raw.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	nb, err := json.Marshal(rawNet)
+	if err != nil {
+		return nil, fmt.Errorf("guest.boot-live network marshal: %w", err)
+	}
+	interpNet, err := r.interpolate(ctx, string(nb), params, vars)
+	if err != nil {
+		return nil, err
+	}
+	var parsed agent.GuestNetworkConfig
+	if err := json.Unmarshal([]byte(interpNet), &parsed); err != nil {
+		return nil, fmt.Errorf("guest.boot-live network unmarshal: %w", err)
+	}
+	if parsed.Mode == "" && parsed.Interface == "" && parsed.Address == "" && parsed.Gateway == "" && parsed.VLAN == 0 {
+		return nil, nil
+	}
+	return &parsed, nil
 }
 
 func (r *Runner) resolveOverlays(ctx context.Context, pkg Package, raw any, params, vars map[string]string) ([]primitives.OverlaySpec, error) {
@@ -987,6 +1095,19 @@ func extractDotPath(m map[string]any, expr string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprint(cur), true
+}
+
+func failedAttestChecks(checks []attest.CheckDetail) string {
+	var failed []string
+	for _, c := range checks {
+		if !c.Passed {
+			failed = append(failed, fmt.Sprintf("%s: %s", c.Name, c.Detail))
+		}
+	}
+	if len(failed) == 0 {
+		return "policy check failed"
+	}
+	return strings.Join(failed, "; ")
 }
 
 func evalWhen(expr string) bool {

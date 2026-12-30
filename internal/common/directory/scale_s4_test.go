@@ -145,19 +145,40 @@ func TestS4ScaleDevicesConcurrentPagination(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 16)
-	for range 8 {
+	for range 6 {
 		wg.Go(func() {
 			cursor := ""
+			count := 0
 			for {
 				page, err := st.ListDevicesPage(ctx, ListPageQuery{Limit: 50, Cursor: cursor, Labels: map[string]string{"rack": "s4"}})
 				if err != nil {
 					errCh <- err
 					return
 				}
+				count += len(page.Devices)
 				if page.NextCursor == "" {
+					if count < 500 {
+						errCh <- fmt.Errorf("expected at least 500 devices, got %d", count)
+					}
 					return
 				}
 				cursor = page.NextCursor
+			}
+		})
+	}
+	for w := range 2 {
+		wg.Go(func() {
+			for i := range 25 {
+				if _, err := st.UpsertDevice(ctx, models.DeviceIdentity{
+					Name:           fmt.Sprintf("s4-race-w%d-%02d", w, i),
+					Serial:         fmt.Sprintf("SN-S4-RACE-W%d-%02d", w, i),
+					BMCIP:          "192.0.2.21",
+					LifecycleState: models.StateDiscovered,
+					Labels:         map[string]string{"rack": "s4"},
+				}); err != nil {
+					errCh <- err
+					return
+				}
 			}
 		})
 	}

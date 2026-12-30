@@ -222,8 +222,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 25 {
-		t.Fatalf("expected 25 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 26 {
+		t.Fatalf("expected 26 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 
@@ -392,7 +392,7 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":10,"method":"resources/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://guide") {
 		t.Fatalf("resources/list failed st=%d body=%s", st, body)
 	}
-	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://scripts/{id}") || !strings.Contains(body, "shoal://vendors/{id}") {
+	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://scripts/{id}") || !strings.Contains(body, "shoal://vendors/{id}") || !strings.Contains(body, "shoal://devices/{id}/inventory/{kind}") {
 		t.Fatalf("resources/templates/list failed st=%d body=%s", st, body)
 	}
 

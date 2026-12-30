@@ -2,9 +2,10 @@
 set -eu
 DISK="$1"
 sgdisk -e "$DISK"
-PART_NUM=$(sgdisk -p "$DISK" | awk '/^ *[0-9]+ /{n=$1} END{print n+1}')
+PART_NUM=$(sgdisk -p "$DISK" | awk '/^ *[0-9]+ /{used[$1]=1} END{for(i=1;i<=128;i++) if(!used[i]){print i; exit}}')
 sgdisk -n "${PART_NUM}:-32M:0" -t "${PART_NUM}:0700" -c "${PART_NUM}:cidata" "$DISK"
-partprobe "$DISK" || blockdev --rereadpt "$DISK" || true
+partprobe "$DISK" 2>/dev/null || blockdev --rereadpt "$DISK" || true
+udevadm settle 2>/dev/null || true
 sleep 1
 case "$DISK" in
   *nvme*|*mmcblk*|*loop*) PART="${DISK}p${PART_NUM}" ;;

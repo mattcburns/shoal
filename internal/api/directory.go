@@ -94,30 +94,40 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			writeUpstreamError(w, s.log, "list devices", err)
 			return
 		}
-		for _, d := range page.Devices {
+		hasMoreOnPage := false
+		for i, d := range page.Devices {
 			if hasPrincipal && !p.MatchesDevice(d.Labels) {
 				continue
 			}
 			filtered = append(filtered, d)
 			if len(filtered) >= limit {
+				for _, rem := range page.Devices[i+1:] {
+					if !hasPrincipal || p.MatchesDevice(rem.Labels) {
+						hasMoreOnPage = true
+						break
+					}
+				}
 				break
 			}
+		}
+		if len(filtered) >= limit {
+			if hasMoreOnPage || page.NextCursor != "" {
+				tok, encErr := sqlite.EncodeCursor(filtered[len(filtered)-1].ID)
+				if encErr != nil {
+					writeUpstreamError(w, s.log, "list devices", encErr)
+					return
+				}
+				next = tok
+			} else {
+				next = ""
+			}
+			break
 		}
 		if page.NextCursor == "" {
 			next = ""
 			break
 		}
 		cursor = page.NextCursor
-		if len(filtered) >= limit {
-			tok, encErr := sqlite.EncodeCursor(filtered[len(filtered)-1].ID)
-			if encErr != nil {
-				writeUpstreamError(w, s.log, "list devices", encErr)
-				return
-			}
-			next = tok
-			break
-		}
-		next = page.NextCursor
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": filtered, "next_cursor": next})
 }
@@ -151,6 +161,26 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	if err := validateLabels(req.Labels); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !p.MatchesDevice(req.Labels) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: device labels outside principal scope", "code": "forbidden"})
+			return
+		}
+		for _, candidate := range []string{strings.TrimSpace(req.Serial), strings.TrimSpace(req.Name)} {
+			if candidate == "" {
+				continue
+			}
+			existingID, rerr := s.directory.ResolveDeviceID(r.Context(), candidate)
+			if rerr != nil {
+				continue
+			}
+			existing, gerr := s.directory.GetDevice(r.Context(), existingID)
+			if gerr == nil && !p.MatchesDevice(existing.Labels) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: existing device outside principal scope", "code": "forbidden"})
+				return
+			}
+		}
 	}
 	d := models.DeviceIdentity{
 		Name:           req.Name,

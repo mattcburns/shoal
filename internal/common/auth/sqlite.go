@@ -7,7 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"time"
+
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 func (s *Store) loadSQLite(ctx context.Context) error {
@@ -68,7 +69,7 @@ func (s *Store) persistTableLocked(ctx context.Context, table string) error {
 			}
 			var exp any
 			if rec.ExpiresAt != nil {
-				exp = rec.ExpiresAt.UTC().Format(time.RFC3339Nano)
+				exp = sqlite.FormatTimestamp(*rec.ExpiresAt)
 			}
 			disabled := 0
 			if rec.Disabled {
@@ -116,4 +117,19 @@ func (s *Store) persistTableLocked(ctx context.Context, table string) error {
 		return fmt.Errorf("auth store: unknown table %s", table)
 	}
 	return tx.Commit()
+}
+
+func (s *Store) persistKeyLastUsed(ctx context.Context, rec APIKeyRecord) {
+	if s.db == nil {
+		return
+	}
+	w := s.db.Writer()
+	if w == nil {
+		return
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	_, _ = w.ExecContext(ctx, `UPDATE auth_keys SET data_json = ? WHERE key_id = ?`, string(raw), rec.KeyID)
 }

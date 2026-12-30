@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,7 +24,7 @@ func TestS4HTTPConcurrentVirtualISOReaders(t *testing.T) {
 	liveDir := t.TempDir()
 	payload := make([]byte, 128<<10)
 	for i := range payload {
-		payload[i] = byte(i)
+		payload[i] = byte(i*17 + 3)
 	}
 	for _, name := range []string{"vmlinuz", "initrd.gz", "efiboot.img"} {
 		if err := os.WriteFile(filepath.Join(liveDir, name), payload, 0o644); err != nil {
@@ -41,16 +42,27 @@ func TestS4HTTPConcurrentVirtualISOReaders(t *testing.T) {
 
 	reg := api.NewVirtualISORegistry()
 	reg.Register("mounts/s4.iso", viso)
-	defer reg.Unregister("mounts/s4.iso")
+	defer reg.Close()
 	ts := httptest.NewServer(http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual("", reg)))
 	defer ts.Close()
+
+	full := make([]byte, viso.Size())
+	if _, err := viso.ReadAt(full, 0); err != nil {
+		t.Fatal(err)
+	}
+	diskOff := bytes.Index(full, payload[:4096])
+	if diskOff < 0 {
+		t.Fatal("failed to locate disk-backed payload offset inside VirtualISO")
+	}
 
 	const readers = 100
 	var wg sync.WaitGroup
 	errCh := make(chan error, readers)
 	client := ts.Client()
 	for i := range readers {
-		off := (i % 16) * 2048
+		rel := (i % 16) * 2048
+		off := diskOff + rel
+		want := payload[rel : rel+4096]
 		wg.Go(func() {
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/iso/mounts/s4.iso", http.NoBody)
 			if err != nil {
@@ -73,8 +85,8 @@ func TestS4HTTPConcurrentVirtualISOReaders(t *testing.T) {
 				errCh <- err
 				return
 			}
-			if len(body) != 4096 {
-				errCh <- fmt.Errorf("body len=%d", len(body))
+			if !bytes.Equal(body, want) {
+				errCh <- fmt.Errorf("body mismatch at off=%d len=%d", off, len(body))
 			}
 		})
 	}

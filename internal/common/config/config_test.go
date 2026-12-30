@@ -16,7 +16,6 @@ func TestLoadDefaults(t *testing.T) {
 		"SHOAL_REDFISH_AUTH_MODE", "SHOAL_REDFISH_TLS_MODE", "SHOAL_REDFISH_CA_FILE",
 		"SHOAL_BMC_USERNAME", "SHOAL_BMC_PASSWORD", "SHOAL_ISO_BASE_URL",
 		"SHOAL_SECRETS_DIR", "SHOAL_JOBS_DIR",
-		"SHOAL_TELEMETRY_DIR", "SHOAL_DEVICE_STORE_DIR",
 		"SHOAL_SERIAL_TRANSPORT",
 		"SHOAL_POLL_IDLE_INTERVAL", "SHOAL_POLL_WATCH_INTERVAL",
 	} {
@@ -70,8 +69,8 @@ func TestLoadCustom(t *testing.T) {
 	if c.LogLevel != "debug" {
 		t.Fatalf("LogLevel=%q", c.LogLevel)
 	}
-	if c.JobsDir != filepath.Join(dataDir, "jobs") || c.TelemetryDir != filepath.Join(dataDir, "telemetry") {
-		t.Fatalf("derived dirs: jobs=%q telemetry=%q", c.JobsDir, c.TelemetryDir)
+	if c.JobsDir != filepath.Join(dataDir, "jobs") {
+		t.Fatalf("derived jobs dir: %q", c.JobsDir)
 	}
 	if c.BackupDir != filepath.Join(dataDir, "backups") {
 		t.Fatalf("BackupDir=%q", c.BackupDir)
@@ -137,12 +136,6 @@ func TestLoadPhase5SecurityConfig(t *testing.T) {
 	}
 	if c.TrustBundlesDir != filepath.Join(dataDir, "trust-bundles") {
 		t.Fatalf("TrustBundlesDir=%q", c.TrustBundlesDir)
-	}
-	if c.AttestPoliciesDir != filepath.Join(dataDir, "attest-policies") {
-		t.Fatalf("AttestPoliciesDir=%q", c.AttestPoliciesDir)
-	}
-	if c.SanitizationDir != filepath.Join(dataDir, "sanitization") {
-		t.Fatalf("SanitizationDir=%q", c.SanitizationDir)
 	}
 	if c.AttestVerifierURL != "https://verifier.example.com/v1/verify" {
 		t.Fatalf("AttestVerifierURL=%q", c.AttestVerifierURL)

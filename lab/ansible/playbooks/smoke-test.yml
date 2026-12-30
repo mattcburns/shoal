@@ -72,6 +72,7 @@
           rm -rf "$BACKUP_DIR"
           shoal db backup -out "$BACKUP_DIR" | jq -e '.shoal_path != ""'
           test -f "${BACKUP_DIR}/shoal.db"
+          rm -rf "$BACKUP_DIR"
           BEFORE="$(shoal device list | jq -r '.devices | length')"
           sudo systemctl restart shoal-lab.service
           for _ in $(seq 1 50); do
@@ -110,7 +111,11 @@
               shoal device delete -id "$id" >/dev/null
             fi
           }
+          ASYNC_JOB=""
           cleanup_s3_devices() {
+            if [[ -n "$ASYNC_JOB" && "$ASYNC_JOB" != "null" ]]; then
+              shoal job cancel -job "$ASYNC_JOB" -reason "s3 smoke cleanup" >/dev/null 2>&1 || true
+            fi
             delete_if_present SN-S3-PAGE-A
             delete_if_present SN-S3-PAGE-B
             delete_if_present s3-page-a
@@ -157,7 +162,7 @@
           test "$STATE" = "completed"
           JOBS="$(shoal job list -limit 1 -json)"
           echo "$JOBS" | jq -e '.jobs | length == 1'
-          echo "$JOBS" | jq -e --arg id "$ASYNC_JOB" '.jobs[0].job_id != ""'
+          echo "$JOBS" | jq -e --arg id "$ASYNC_JOB" '.jobs[0].job_id == $id'
           JOB_CURSOR="$(echo "$JOBS" | jq -r '.next_cursor // empty')"
           if [[ -n "$JOB_CURSOR" ]]; then
             shoal job list -limit 1 -cursor "$JOB_CURSOR" -json | jq -e '.jobs | length == 1'
@@ -418,11 +423,15 @@
           ADMIN_KEY_ID=""
           VIEWER_KEY_ID=""
           PROV_KEY_ID=""
+          AUD_KEY_ID=""
           ADMIN_TOK=""
           VIEWER_TOK=""
           PROV_TOK=""
+          AUD_TOK=""
           LAB_DEV_ID=""
           OTHER_DEV_ID=""
+          OTHER_JOB_ID=""
+          IN_JOB_ID=""
           CLEANED_UP=0
 
           cleanup() {
@@ -431,10 +440,13 @@
             fi
             CLEANED_UP=1
             if [[ -n "$ADMIN_TOK" ]]; then
+              [[ -n "$IN_JOB_ID" ]] && shoal job cancel -job "$IN_JOB_ID" -reason "phase3 cleanup" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+              [[ -n "$OTHER_JOB_ID" ]] && shoal job cancel -job "$OTHER_JOB_ID" -reason "phase3 cleanup" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
               [[ -n "$LAB_DEV_ID" ]] && shoal device delete -id "$LAB_DEV_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
               [[ -n "$OTHER_DEV_ID" ]] && shoal device delete -id "$OTHER_DEV_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
               [[ -n "$VIEWER_KEY_ID" ]] && shoal auth key delete -id "$VIEWER_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
               [[ -n "$PROV_KEY_ID" ]] && shoal auth key delete -id "$PROV_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
+              [[ -n "$AUD_KEY_ID" ]] && shoal auth key delete -id "$AUD_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
               [[ -n "$ADMIN_KEY_ID" ]] && shoal auth key delete -id "$ADMIN_KEY_ID" -token "$ADMIN_TOK" >/dev/null 2>&1 || true
             fi
           }
@@ -462,6 +474,10 @@
           PROV_KEY_ID="$(echo "$PROV_JSON" | jq -r '.key.key_id')"
           PROV_TOK="$(echo "$PROV_JSON" | jq -r '.token')"
 
+          AUD_JSON="$(shoal auth key create -name smoke-auditor -roles auditor -selector '*=*' -token "$ADMIN_TOK")"
+          AUD_KEY_ID="$(echo "$AUD_JSON" | jq -r '.key.key_id')"
+          AUD_TOK="$(echo "$AUD_JSON" | jq -r '.token')"
+
           V_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${VIEWER_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"blocked\",\"allow_disruptive\":true}" \
@@ -470,6 +486,14 @@
             echo "Expected 403 for viewer disruptive job start, got ${V_CODE}" >&2
             exit 1
           fi
+
+          for rpath in /v1/attest/receipts /v1/sanitization/certificates /v1/agent/trust-bundles; do
+            VR_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${VIEWER_TOK}" "${BASE}${rpath}")"
+            if [[ "$VR_CODE" != "200" ]]; then
+              echo "Expected 200 for viewer GET ${rpath}, got ${VR_CODE}" >&2
+              exit 1
+            fi
+          done
 
           shoal device list -token "$PROV_TOK" | jq -e '
             [.devices[].name] as $names |
@@ -496,8 +520,40 @@
 
           IN_SCOPE_JOB="$(shoal job start -device "$LAB_DEV_ID" -system-id "{{ smoke_node }}" -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -intent "Phase 3 scoped RBAC check" -allow-disruptive -token "$PROV_TOK")"
           IN_JOB_ID="$(echo "$IN_SCOPE_JOB" | jq -r '.job.job_id')"
-          shoal job cancel -job "$IN_JOB_ID" -reason "phase3 cleanup" -token "$PROV_TOK" >/dev/null
           echo "$IN_SCOPE_JOB" | jq -e --arg id "key:${PROV_KEY_ID}" '.job.created_by == $id' >/dev/null
+
+          AUD_ATT_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${AUD_TOK}" -H "Content-Type: application/json" \
+            -d '{}' \
+            "${BASE}/v1/agent/jobs/${IN_JOB_ID}/attest/tpm")"
+          if [[ "$AUD_ATT_CODE" != "403" ]]; then
+            echo "Expected 403 for auditor mutating attest/tpm, got ${AUD_ATT_CODE}" >&2
+            exit 1
+          fi
+
+          shoal job cancel -job "$IN_JOB_ID" -reason "phase3 cleanup" -token "$PROV_TOK" >/dev/null
+          IN_JOB_ID=""
+
+          OTHER_JOB_JSON="$(shoal job start -device "$OTHER_DEV_ID" -system-id "{{ smoke_node }}" -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -intent "H1 cross-scope trace check" -token "$ADMIN_TOK")"
+          OTHER_JOB_ID="$(echo "$OTHER_JOB_JSON" | jq -r '.job.job_id')"
+
+          OOS_JOB_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${PROV_TOK}" \
+            "${BASE}/v1/agent/jobs/${OTHER_JOB_ID}")"
+          if [[ "$OOS_JOB_CODE" != "403" ]]; then
+            echo "Expected 403 for cross-scope provisioner GET job, got ${OOS_JOB_CODE}" >&2
+            exit 1
+          fi
+
+          MCP_OOS_TRACE="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://jobs/${OTHER_JOB_ID}/trace\"}}" \
+            "${BASE}/mcp")"
+          echo "$MCP_OOS_TRACE" | jq -e '.error != null and (.error.message | test("outside principal scope|policy_blocked|forbidden"))' >/dev/null
+
+          shoal job cancel -job "$OTHER_JOB_ID" -reason "h1 cleanup" -token "$ADMIN_TOK" >/dev/null
+          OTHER_JOB_ID=""
+
+          shoal audit query -limit 5 -token "$AUD_TOK" | jq -e '(.events | type) == "array"' >/dev/null
 
           MCP_WHOAMI="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' \
@@ -720,6 +776,22 @@
           curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
             -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://sanitization/${CERT_ID}\"}}" \
             | jq -e '.result.contents[0].text | fromjson | .passed == true' >/dev/null
+
+          # 9. Verify D1/D2/D4 and Cloudbase Windows live-image tools (qemu-img, xzcat)
+          shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/agent/jobs/{id}/redfish/push-firmware"' >/dev/null
+          shoal guest exec -job "$JOB_ID" -- qemu-img --version | jq -e '.response.ok == true' >/dev/null
+          shoal guest exec -job "$JOB_ID" -- xzcat --version | jq -e '.response.ok == true' >/dev/null
+          shoal script run -id deploy-windows-cloudbase -device shoal-uefi-1 -dry-run \
+            -param hostname=win-smoke \
+            -param image_src=https://example.invalid/win2022.qcow2.xz \
+            -param admin_password=SmokeTestOnly!123 \
+            -param transport=dual | jq -e '.status == "dry_run"' >/dev/null
+          for kind in firmware bios storage network bmc; do
+            shoal device "$kind" -id shoal-uefi-1 | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and has($k)' >/dev/null
+          done
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"shoal://devices/shoal-uefi-1/inventory/bmc"}}' \
+            | jq -e '.result.contents[0].text | fromjson | .kind == "bmc"' >/dev/null
 
           shoal media eject -job "$JOB_ID" >/dev/null
           shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null

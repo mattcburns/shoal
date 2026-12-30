@@ -5,6 +5,8 @@ package poll_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,8 @@ type slowBMC struct {
 	active  atomic.Int32
 	max     atomic.Int32
 	openErr error
+	selErr  error
+	closed  atomic.Int32
 }
 
 func (s *slowBMC) Open(ctx context.Context) error {
@@ -29,6 +33,11 @@ func (s *slowBMC) Open(ctx context.Context) error {
 		return s.openErr
 	}
 	return s.Fake.Open(ctx)
+}
+
+func (s *slowBMC) Close(ctx context.Context) error {
+	s.closed.Add(1)
+	return s.Fake.Close(ctx)
 }
 
 func (s *slowBMC) ListSEL(ctx context.Context, systemID string, opts redfish.SELOptions) ([]redfish.SELEntry, error) {
@@ -46,12 +55,15 @@ func (s *slowBMC) ListSEL(ctx context.Context, systemID string, opts redfish.SEL
 		return nil, ctx.Err()
 	case <-time.After(s.delay):
 	}
+	if s.selErr != nil {
+		return nil, s.selErr
+	}
 	return s.Fake.ListSEL(ctx, systemID, opts)
 }
 
 func TestPollerFansOutConcurrentTargets(t *testing.T) {
 	store := telemetry.NewMemory()
-	slow := &slowBMC{Fake: redfish.NewFake(), delay: 80 * time.Millisecond}
+	slow := &slowBMC{Fake: redfish.NewFake(), delay: 120 * time.Millisecond}
 	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) { return slow, nil })
 	p.SetMaxConcurrent(2)
 	p.IdleInterval = 20 * time.Millisecond
@@ -63,7 +75,7 @@ func TestPollerFansOutConcurrentTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -71,18 +83,108 @@ func TestPollerFansOutConcurrentTargets(t *testing.T) {
 		close(done)
 	}()
 
-	deadline := time.Now().Add(250 * time.Millisecond)
+	deadline := time.Now().Add(350 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if slow.started.Load() >= 2 {
+		if slow.max.Load() >= 2 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if slow.started.Load() < 2 {
-		t.Fatalf("expected concurrent polls to start, started=%d", slow.started.Load())
+	if slow.max.Load() < 2 {
+		t.Fatalf("expected truly concurrent polls, max=%d started=%d", slow.max.Load(), slow.started.Load())
 	}
 	cancel()
 	<-done
+}
+
+func TestPollerSlowTargetDoesNotBlockFastTicks(t *testing.T) {
+	store := telemetry.NewMemory()
+	slow := &slowBMC{Fake: redfish.NewFake(), delay: 300 * time.Millisecond}
+	fast := &slowBMC{Fake: redfish.NewFake(), delay: 5 * time.Millisecond}
+	p := poll.New(nil, store, func(cfg redfish.Config) (redfish.BMC, error) {
+		if cfg.BaseURL == "http://slow" {
+			return slow, nil
+		}
+		return fast, nil
+	})
+	p.SetMaxConcurrent(2)
+	p.IdleInterval = 25 * time.Millisecond
+	p.WatchInterval = 25 * time.Millisecond
+	_ = p.SetTarget(context.Background(), poll.Target{DeviceID: "slow", BMC: redfish.Config{BaseURL: "http://slow"}})
+	_ = p.SetTarget(context.Background(), poll.Target{DeviceID: "fast", BMC: redfish.Config{BaseURL: "http://fast"}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
+	defer cancel()
+	p.Run(ctx)
+	if fast.started.Load() < 3 {
+		t.Fatalf("expected fast target to tick while slow target runs, fast started=%d", fast.started.Load())
+	}
+}
+
+func TestPollerShortLivedContextDoesNotPoisonCachedClient(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/redfish/v1/":
+			_, _ = w.Write([]byte(`{"Systems":{"@odata.id":"/redfish/v1/Systems"},"Managers":{"@odata.id":"/redfish/v1/Managers"},"Chassis":{"@odata.id":"/redfish/v1/Chassis"}}`))
+		case "/redfish/v1/Systems":
+			_, _ = w.Write([]byte(`{"Members":[{"@odata.id":"/redfish/v1/Systems/1"}]}`))
+		case "/redfish/v1/Systems/1":
+			_, _ = w.Write([]byte(`{"Id":"1","Name":"node1","PowerState":"On"}`))
+		case "/redfish/v1/Managers", "/redfish/v1/Chassis":
+			_, _ = w.Write([]byte(`{"Members":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	store := telemetry.NewMemory()
+	p := poll.New(nil, store, redfish.NewBMC)
+	defer p.Close(context.Background())
+
+	tgt := poll.Target{DeviceID: "ctx-test", SystemID: "1", BMC: redfish.Config{BaseURL: ts.URL, AuthMode: "basic"}}
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	if _, err := p.PollOnce(reqCtx, tgt); err != nil {
+		cancelReq()
+		t.Fatalf("first poll failed: %v", err)
+	}
+	cancelReq()
+
+	res, err := p.PollOnce(context.Background(), tgt)
+	if err != nil {
+		t.Fatalf("second poll poisoned by canceled first ctx: %v", err)
+	}
+	if res.PowerState != "On" {
+		t.Fatalf("power state = %q, want On", res.PowerState)
+	}
+}
+
+func TestPollerEvictsCachedClientOnError(t *testing.T) {
+	store := telemetry.NewMemory()
+	var opens atomic.Int32
+	first := &slowBMC{Fake: redfish.NewFake(), selErr: errors.New("session expired")}
+	second := &slowBMC{Fake: redfish.NewFake()}
+	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) {
+		if opens.Add(1) == 1 {
+			return first, nil
+		}
+		return second, nil
+	})
+	defer p.Close(context.Background())
+	tgt := poll.Target{DeviceID: "sess", BMC: redfish.Config{BaseURL: "http://sess"}}
+	if _, err := p.PollOnce(context.Background(), tgt); err == nil {
+		t.Fatal("expected first poll to fail")
+	}
+	if _, err := p.PollOnce(context.Background(), tgt); err != nil {
+		t.Fatalf("expected second poll to reopen cleanly: %v", err)
+	}
+	if opens.Load() != 2 {
+		t.Fatalf("opens=%d, want 2", opens.Load())
+	}
+	if first.closed.Load() < 1 {
+		t.Fatalf("expected evicted client to be closed")
+	}
 }
 
 func TestPollerBackoffAndRemoveTargetClearsSEL(t *testing.T) {
@@ -129,6 +231,29 @@ func TestPollerBackoffAndRemoveTargetClearsSEL(t *testing.T) {
 	if p2.SeenSELCount("live") != 0 {
 		t.Fatalf("RemoveTarget left seenSEL=%d", p2.SeenSELCount("live"))
 	}
+}
+
+func TestPollerConcurrentSetMaxConcurrentAndRemove(_ *testing.T) {
+	store := telemetry.NewMemory()
+	p := poll.New(nil, store, func(redfish.Config) (redfish.BMC, error) {
+		return &slowBMC{Fake: redfish.NewFake(), delay: 5 * time.Millisecond}, nil
+	})
+	defer p.Close(context.Background())
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		id := "dev-" + string(rune('a'+i))
+		wg.Go(func() {
+			for range 5 {
+				tgt := poll.Target{DeviceID: id, BMC: redfish.Config{BaseURL: "http://" + id}}
+				_ = p.SetTarget(context.Background(), tgt)
+				p.SetMaxConcurrent(2 + (i % 3))
+				_, _ = p.PollOnce(context.Background(), tgt)
+				p.RemoveTarget(context.Background(), id)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestPollOnceDoesNotDoublePollInFlight(t *testing.T) {

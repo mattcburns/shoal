@@ -162,7 +162,7 @@ func doRawOnce(ctx context.Context, api *rfAPI, method, subPath string, headers 
 		req.SetBasicAuth(api.username, api.password)
 	}
 
-	if err := api.acquire(); err != nil {
+	if err := api.acquire(ctx); err != nil {
 		return RawHTTPResponse{}, err
 	}
 	resp, err := api.httpClient.Do(req)
@@ -233,13 +233,13 @@ func sanitizeAny(v any) any {
 	}
 }
 
-func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
+func (c *client) DiscoverMap(ctx context.Context) (ResourceMap, error) {
 	api, err := c.apiClient()
 	if err != nil {
 		return ResourceMap{}, err
 	}
 	var rootRaw map[string]any
-	if err := api.getJSON("/redfish/v1/", &rootRaw); err != nil {
+	if err := api.getJSON(ctx, "/redfish/v1/", &rootRaw); err != nil {
 		return ResourceMap{}, err
 	}
 	rm := ResourceMap{
@@ -256,10 +256,10 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 		rm.TaskServiceURI = ts
 	}
 
-	if sysLinks, err := fetchCollectionLinks(api, c.root.Systems.ODataID); err == nil {
+	if sysLinks, err := fetchCollectionLinks(ctx, api, c.root.Systems.ODataID); err == nil {
 		for _, uri := range sysLinks {
 			var raw map[string]any
-			if api.getJSON(uri, &raw) != nil {
+			if api.getJSON(ctx, uri, &raw) != nil {
 				continue
 			}
 			mfg, _ := raw["Manufacturer"].(string)
@@ -283,14 +283,14 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 				OEMVendors:    oemKeys(raw),
 			}
 			if sm.EthernetURI != "" {
-				if nicLinks, nerr := fetchCollectionLinks(api, sm.EthernetURI); nerr == nil {
+				if nicLinks, nerr := fetchCollectionLinks(ctx, api, sm.EthernetURI); nerr == nil {
 					seen := make(map[string]bool)
 					for idx, nicURI := range nicLinks {
 						if idx >= 16 {
 							break
 						}
 						var nic map[string]any
-						if api.getJSON(nicURI, &nic) != nil {
+						if api.getJSON(ctx, nicURI, &nic) != nil {
 							continue
 						}
 						mac := strings.ToLower(strings.TrimSpace(strField(nic, "MACAddress")))
@@ -304,7 +304,7 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 				}
 			}
 			if vmCol := nestedODataID(raw, "VirtualMedia"); vmCol != "" {
-				sm.VirtualMediaURIs, _ = fetchCollectionLinks(api, vmCol)
+				sm.VirtualMediaURIs, _ = fetchCollectionLinks(ctx, api, vmCol)
 			}
 			if bootMap, ok := raw["Boot"].(map[string]any); ok {
 				sm.BootAllowable = stringSliceField(bootMap, "BootSourceOverrideTarget@Redfish.AllowableValues")
@@ -318,10 +318,10 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 		}
 	}
 
-	if mgrLinks, err := fetchCollectionLinks(api, c.root.Managers.ODataID); err == nil {
+	if mgrLinks, err := fetchCollectionLinks(ctx, api, c.root.Managers.ODataID); err == nil {
 		for _, uri := range mgrLinks {
 			var raw map[string]any
-			if api.getJSON(uri, &raw) != nil {
+			if api.getJSON(ctx, uri, &raw) != nil {
 				continue
 			}
 			mm := ManagerMapSummary{
@@ -333,12 +333,12 @@ func (c *client) DiscoverMap(_ context.Context) (ResourceMap, error) {
 				OEMVendors:      oemKeys(raw),
 			}
 			if vmCol := nestedODataID(raw, "VirtualMedia"); vmCol != "" {
-				mm.VirtualMediaURIs, _ = fetchCollectionLinks(api, vmCol)
+				mm.VirtualMediaURIs, _ = fetchCollectionLinks(ctx, api, vmCol)
 			}
 			rm.Managers = append(rm.Managers, mm)
 		}
 	}
-	if chLinks, err := fetchCollectionLinks(api, c.root.Chassis.ODataID); err == nil {
+	if chLinks, err := fetchCollectionLinks(ctx, api, c.root.Chassis.ODataID); err == nil {
 		rm.ChassisURIs = chLinks
 	}
 	match := c.vendorRegistry().Match(fingerprintFromResourceMap(rm))

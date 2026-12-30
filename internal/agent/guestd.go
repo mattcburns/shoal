@@ -522,7 +522,39 @@ func (d *GuestDaemon) dispatchForTransport(ctx context.Context, req GuestRPCRequ
 		raw, _ := json.Marshal(rep)
 		resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
 	case "cc_attest":
-		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "cc_attest evidence collection must be supplied via hardware TEE tool container or offline evidence bundle"}
+		var attReq cc.AttestRequest
+		if len(req.Payload) > 0 {
+			if err := json.Unmarshal(req.Payload, &attReq); err != nil {
+				resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "invalid cc_attest payload: " + err.Error()}
+				break
+			}
+		}
+		if strings.TrimSpace(attReq.ContainerTar) != "" {
+			cResp := d.execCmd(rctx, GuestRPCRequest{
+				ID:           req.ID,
+				ContainerTar: attReq.ContainerTar,
+				Env:          map[string]string{"SHOAL_CC_NONCE": attReq.NonceHex},
+			}, captureMax)
+			if !cResp.OK {
+				resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: cResp.ExitCode, Stderr: cResp.Stderr, Error: "cc_attest container failed: " + cResp.Error}
+				break
+			}
+			var ev cc.AttestEvidence
+			if err := json.Unmarshal([]byte(strings.TrimSpace(cResp.Stdout)), &ev); err != nil || !ev.HasAny() {
+				resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 1, Stdout: cResp.Stdout, Error: "cc_attest container did not emit valid evidence JSON"}
+				break
+			}
+			raw, _ := json.Marshal(ev)
+			resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
+			break
+		}
+		ev, err := cc.CollectEvidence(rctx, attReq)
+		if err != nil {
+			resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 1, Error: err.Error()}
+			break
+		}
+		raw, _ := json.Marshal(ev)
+		resp = GuestRPCResponse{ID: req.ID, OK: true, ExitCode: 0, Data: raw}
 	default:
 		resp = GuestRPCResponse{ID: req.ID, OK: false, ExitCode: 2, Error: "unknown method " + req.Method}
 	}
@@ -622,6 +654,43 @@ func (d *GuestDaemon) execCmd(ctx context.Context, req GuestRPCRequest, captureM
 	}
 }
 
+var qemuImgConvert = func(ctx context.Context, src, dst string) error {
+	cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-O", "raw", src, dst)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("qemu-img convert: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func detectVirtualDiskFormat(magic []byte, lowerName string) string {
+	switch {
+	case len(magic) >= 4 && magic[0] == 'Q' && magic[1] == 'F' && magic[2] == 'I' && magic[3] == 0xfb:
+		return "qcow2"
+	case len(magic) >= 8 && string(magic[:8]) == "vhdxfile":
+		return "vhdx"
+	case len(magic) >= 8 && string(magic[:8]) == "conectix":
+		return "vhd"
+	case len(magic) >= 4 && string(magic[:4]) == "KDMV":
+		return "vmdk"
+	}
+	trimmed := lowerName
+	for _, comp := range []string{".gz", ".bz2", ".zst", ".zstd", ".xz"} {
+		trimmed = strings.TrimSuffix(trimmed, comp)
+	}
+	switch {
+	case strings.HasSuffix(trimmed, ".qcow2") || strings.HasSuffix(trimmed, ".qcow"):
+		return "qcow2"
+	case strings.HasSuffix(trimmed, ".vhdx"):
+		return "vhdx"
+	case strings.HasSuffix(trimmed, ".vhd"):
+		return "vhd"
+	case strings.HasSuffix(trimmed, ".vmdk"):
+		return "vmdk"
+	default:
+		return ""
+	}
+}
+
 func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) GuestRPCResponse {
 	if d.ReadOnlyDisks {
 		return GuestRPCResponse{OK: false, ExitCode: 3, Error: "blocked: job lease lacks allow_destructive (read-only disk guard active)"}
@@ -672,8 +741,9 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 
 	br := bufio.NewReaderSize(rawCloser, 64<<10)
 	var reader io.Reader = br
-	var zstdCmd *exec.Cmd
-	magic, _ := br.Peek(4)
+	var compCmd *exec.Cmd
+	compressed := false
+	magic, _ := br.Peek(8)
 	lower := strings.ToLower(srcLabel)
 	switch {
 	case (len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b) || strings.HasSuffix(lower, ".gz"):
@@ -684,25 +754,118 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 		defer func() { _ = gz.Close() }()
 		reader = gz
 		totalRaw = 0
+		compressed = true
 	case (len(magic) >= 3 && magic[0] == 0x42 && magic[1] == 0x5a && magic[2] == 0x68) || strings.HasSuffix(lower, ".bz2"):
 		reader = bzip2.NewReader(br)
 		totalRaw = 0
+		compressed = true
 	case (len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) || strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd"):
 		if isRemote {
-			zstdCmd = exec.CommandContext(ctx, "zstdcat")
-			zstdCmd.Stdin = br
+			compCmd = exec.CommandContext(ctx, "zstdcat")
+			compCmd.Stdin = br
 		} else {
-			zstdCmd = exec.CommandContext(ctx, "zstdcat", src)
+			compCmd = exec.CommandContext(ctx, "zstdcat", src)
 		}
-		pipe, perr := zstdCmd.StdoutPipe()
+		pipe, perr := compCmd.StdoutPipe()
 		if perr != nil {
 			return GuestRPCResponse{OK: false, ExitCode: 1, Error: perr.Error()}
 		}
-		if serr := zstdCmd.Start(); serr != nil {
+		if serr := compCmd.Start(); serr != nil {
 			return GuestRPCResponse{OK: false, ExitCode: 1, Error: "zstdcat: " + serr.Error()}
 		}
 		reader = pipe
 		totalRaw = 0
+		compressed = true
+	case (len(magic) >= 6 && magic[0] == 0xfd && magic[1] == 0x37 && magic[2] == 0x7a && magic[3] == 0x58 && magic[4] == 0x5a && magic[5] == 0x00) || strings.HasSuffix(lower, ".xz"):
+		if isRemote {
+			compCmd = exec.CommandContext(ctx, "xzcat")
+			compCmd.Stdin = br
+		} else {
+			compCmd = exec.CommandContext(ctx, "xzcat", src)
+		}
+		pipe, perr := compCmd.StdoutPipe()
+		if perr != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: perr.Error()}
+		}
+		if serr := compCmd.Start(); serr != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: "xzcat: " + serr.Error()}
+		}
+		reader = pipe
+		totalRaw = 0
+		compressed = true
+	}
+
+	var innerMagic []byte
+	if compressed {
+		innerBR := bufio.NewReaderSize(reader, 64<<10)
+		innerMagic, _ = innerBR.Peek(8)
+		reader = innerBR
+	} else {
+		innerMagic = magic
+	}
+
+	if vdiskFmt := detectVirtualDiskFormat(innerMagic, lower); vdiskFmt != "" {
+		convertSrc := src
+		if isRemote || compressed {
+			tmpDir := "/shoal/work"
+			if st, serr := os.Stat(tmpDir); serr != nil || !st.IsDir() {
+				tmpDir = os.TempDir()
+			}
+			tmpFile, terr := os.CreateTemp(tmpDir, "shoal-vdisk-*."+vdiskFmt)
+			if terr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: terr.Error()}
+			}
+			tmpPath := tmpFile.Name()
+			defer func() { _ = os.Remove(tmpPath) }()
+			buf := make([]byte, 1<<20)
+			for {
+				if err := ctx.Err(); err != nil {
+					_ = tmpFile.Close()
+					return GuestRPCResponse{OK: false, ExitCode: 5, Error: err.Error()}
+				}
+				n, rerr := reader.Read(buf)
+				if n > 0 {
+					if _, werr := tmpFile.Write(buf[:n]); werr != nil {
+						_ = tmpFile.Close()
+						return GuestRPCResponse{OK: false, ExitCode: 1, Error: werr.Error()}
+					}
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					_ = tmpFile.Close()
+					return GuestRPCResponse{OK: false, ExitCode: 1, Error: rerr.Error()}
+				}
+			}
+			if cerr := tmpFile.Close(); cerr != nil {
+				return GuestRPCResponse{OK: false, ExitCode: 1, Error: cerr.Error()}
+			}
+			if compCmd != nil {
+				if werr := compCmd.Wait(); werr != nil {
+					return GuestRPCResponse{OK: false, ExitCode: 1, Error: werr.Error()}
+				}
+			}
+			convertSrc = tmpPath
+		}
+		_ = d.Emitter.Emit("IMAGE_WRITE", 0, "OK", fmt.Sprintf("converting %s (%s) -> %s", srcLabel, vdiskFmt, filepath.Base(dst)))
+		if err := qemuImgConvert(ctx, convertSrc, dst); err != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: err.Error()}
+		}
+		if _, err := exec.LookPath("partprobe"); err == nil {
+			_ = exec.CommandContext(ctx, "partprobe", dst).Run()
+		}
+		defaultUdevSettle(ctx)
+		var written int64
+		if st, serr := os.Stat(dst); serr == nil {
+			written = st.Size()
+		}
+		_ = d.Emitter.Emit("IMAGE_WRITE", 100, "OK", fmt.Sprintf("converted %s image to %s", vdiskFmt, filepath.Base(dst)))
+		return GuestRPCResponse{
+			OK:           true,
+			ExitCode:     0,
+			BytesWritten: written,
+		}
 	}
 
 	outFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o600)
@@ -742,9 +905,9 @@ func (d *GuestDaemon) streamImage(ctx context.Context, req GuestRPCRequest) Gues
 			return GuestRPCResponse{OK: false, ExitCode: 1, Error: rerr.Error()}
 		}
 	}
-	if zstdCmd != nil {
-		if werr := zstdCmd.Wait(); werr != nil {
-			return GuestRPCResponse{OK: false, ExitCode: 1, Error: "zstdcat: " + werr.Error()}
+	if compCmd != nil {
+		if werr := compCmd.Wait(); werr != nil {
+			return GuestRPCResponse{OK: false, ExitCode: 1, Error: werr.Error()}
 		}
 	}
 	if err := outFile.Sync(); err != nil {

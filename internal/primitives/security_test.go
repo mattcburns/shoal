@@ -40,6 +40,7 @@ func TestPhase5SecurityGatesAndSecureBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobID := startRes.Job.ID
+	defer func() { _, _ = k.CancelJob(ctx, jobID, "cleanup") }()
 
 	if _, err := k.BlobPut(ctx, jobID, "secret.txt", []byte("top-secret"), true); !errors.Is(err, primitives.ErrPolicyBlocked) {
 		t.Fatalf("expected require_attestation to block secret blob, got %v", err)

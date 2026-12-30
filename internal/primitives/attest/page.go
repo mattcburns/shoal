@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
@@ -29,10 +28,14 @@ func pageReceipts(all []Receipt, q ReceiptListQuery) (ReceiptPage, error) {
 	}
 	filtered := all
 	if issuedAt != "" {
+		cut, err := sqlite.ParseTimestamp(issuedAt)
+		if err != nil {
+			return ReceiptPage{}, fmt.Errorf("attest: invalid cursor")
+		}
 		kept := make([]Receipt, 0, len(all))
 		for _, r := range all {
-			ts := r.IssuedAt.UTC().Format(time.RFC3339Nano)
-			if ts < issuedAt || (ts == issuedAt && r.ReceiptID < id) {
+			ts := r.IssuedAt.UTC()
+			if ts.Before(cut) || (ts.Equal(cut) && r.ReceiptID < id) {
 				kept = append(kept, r)
 			}
 		}
@@ -42,7 +45,7 @@ func pageReceipts(all []Receipt, q ReceiptListQuery) (ReceiptPage, error) {
 	if len(filtered) > limit {
 		page.Receipts = filtered[:limit]
 		last := page.Receipts[len(page.Receipts)-1]
-		next, err := sqlite.NextCursor(true, last.IssuedAt.UTC().Format(time.RFC3339Nano), last.ReceiptID)
+		next, err := sqlite.NextCursor(true, sqlite.FormatTimestamp(last.IssuedAt), last.ReceiptID)
 		if err != nil {
 			return ReceiptPage{}, err
 		}

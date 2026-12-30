@@ -162,3 +162,37 @@ func TestISOHandlerServesPassthroughBlobExposure(t *testing.T) {
 		t.Fatalf("exposure range body=%q want EXPOSED", rr.Body.String())
 	}
 }
+
+func TestH5VirtualISORegistryActiveStreamCount(t *testing.T) {
+	bkDir := t.TempDir()
+	for _, f := range []string{"vmlinuz", "initrd.gz", "efiboot.img", "isolinux.bin", "ldlinux.c32"} {
+		if err := os.WriteFile(filepath.Join(bkDir, f), make([]byte, 2048), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	viso, err := seediso.ComposeVirtualISO(seediso.ComposeOptions{
+		VolumeID:  "SHOAL_STREAM",
+		LiveImage: &seediso.LiveImageConfig{Dir: bkDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := api.NewVirtualISORegistry()
+	reg.Register("jobs/stream.iso", viso)
+	defer reg.Unregister("jobs/stream.iso")
+
+	if got := reg.ActiveStreamCount(); got != 0 {
+		t.Fatalf("idle ActiveStreamCount=%d, want 0", got)
+	}
+	h := http.StripPrefix("/iso/", api.NewISOHandlerWithVirtual("", reg))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/iso/jobs/stream.iso", http.NoBody)
+	req.Header.Set("Range", "bytes=32769-32773")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusPartialContent || rr.Body.String() != "CD001" {
+		t.Fatalf("unexpected response code=%d body=%q", rr.Code, rr.Body.String())
+	}
+	if got := reg.ActiveStreamCount(); got != 0 {
+		t.Fatalf("post-request ActiveStreamCount=%d, want 0", got)
+	}
+}

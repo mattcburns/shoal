@@ -508,13 +508,15 @@ func cmdCC(args []string) int {
 		jobID := fs.String("job", "", "active job ID")
 		tech := fs.String("technology", "", "amd-sev-snp | intel-tdx | pcie-tdisp | nvidia-cc")
 		reboot := fs.Bool("reboot", false, "reboot host after applying BIOS attributes")
+		waitConfirm := fs.Bool("wait-for-confirm", false, "poll active /Bios attributes until requested settings match")
 		asJSON := fs.Bool("json", false, "emit raw JSON")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/cc/configure", map[string]any{
-			"technology": *tech,
-			"reboot":     *reboot,
+			"technology":       *tech,
+			"reboot":           *reboot,
+			"wait_for_confirm": *waitConfirm,
 		})
 		return printAPIResult(code, body, err, *asJSON)
 	case "probe":

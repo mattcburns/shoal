@@ -1,7 +1,7 @@
 ---
 # Day-2 Playbook: Phase S4 scale and stress verification
 # Exercises concurrent mock-BMC polling, staggered inspect/sanitize waves,
-# live shoal db backup, retention pruning, and restart orphan recovery.
+# live shoal db backup, retention pruning, and forced-restart orphan recovery.
 # Dedicated s4-stress-* fixtures stay off shoal-uefi-1 and shoal-secboot-1.
 #
 # Usage:
@@ -86,6 +86,10 @@
           }
 
           cleanup_s4() {
+            if ! systemctl is-active --quiet shoal-lab.service; then
+              sudo systemctl start shoal-lab.service || true
+              wait_healthz || true
+            fi
             local i
             cancel_s4_jobs
             for i in 1 2 3 4; do
@@ -105,6 +109,7 @@
                 esac
               fi
             done
+            rm -rf "$BACKUP_DIR"
           }
 
           trap cleanup_s4 EXIT
@@ -141,25 +146,37 @@
           poll_one() {
             local id="$1"
             local system="$2"
+            local -a auth_args=()
+            if [[ -n "${SHOAL_API_TOKEN:-}" ]]; then
+              auth_args=(-H "Authorization: Bearer ${SHOAL_API_TOKEN}")
+            fi
             curl -fsS --max-time 30 -X POST "${API}/v1/devices/${id}/poll" \
+              "${auth_args[@]}" \
               -H 'Content-Type: application/json' \
               -d "{\"bmc_endpoint\":\"${BMC}\",\"system_id\":\"${system}\"}" | jq -e '.device_id != ""'
           }
-          poll_one s4-stress-1 shoal-uefi-2 &
-          poll_one s4-stress-2 shoal-hw-1 &
-          poll_one s4-stress-3 shoal-bios-1 &
-          poll_one s4-stress-4 shoal-uefi-2 &
-          wait
+          POLL_PIDS=()
+          poll_one s4-stress-1 shoal-uefi-2 & POLL_PIDS+=("$!")
+          poll_one s4-stress-2 shoal-hw-1 & POLL_PIDS+=("$!")
+          poll_one s4-stress-3 shoal-bios-1 & POLL_PIDS+=("$!")
+          poll_one s4-stress-4 shoal-uefi-2 & POLL_PIDS+=("$!")
+          for pid in "${POLL_PIDS[@]}"; do
+            wait "$pid"
+          done
 
-          JOBS=()
-          wave_inspect() {
+          WAVE_JOBS=()
+          launch_inspect() {
             local dev="$1"
             local system="$2"
-            local out job state
+            local out job
             out="$(shoal script run -id inspect-hardware -device "$dev" -bmc "$BMC" -system "$system" -async -json)"
-            echo "$out" | jq -e '.status == "accepted" and .job_id != ""'
+            echo "$out" | jq -e '.status == "accepted" and .job_id != ""' >/dev/null
             job="$(echo "$out" | jq -r '.job_id')"
-            JOBS+=("$job")
+            WAVE_JOBS+=("$job")
+          }
+          wait_inspect() {
+            local job="$1"
+            local state=""
             for _ in $(seq 1 90); do
               state="$(shoal job status -job "$job" -json | jq -r '.state')"
               if [[ "$state" == "completed" || "$state" == "failed" || "$state" == "canceled" || "$state" == "awaiting_approval" ]]; then
@@ -167,17 +184,25 @@
               fi
               sleep 1
             done
-            test "$state" = "completed"
+            if [[ "$state" != "completed" ]]; then
+              echo "error: inspect wave job ${job} ended in state=${state}" >&2
+              return 1
+            fi
           }
-          wave_inspect s4-stress-1 shoal-uefi-2
-          wave_inspect s4-stress-2 shoal-hw-1
-          sleep 1
-          wave_inspect s4-stress-3 shoal-bios-1
+          launch_inspect s4-stress-1 shoal-uefi-2
+          sleep 0.5
+          launch_inspect s4-stress-2 shoal-hw-1
+          sleep 0.5
+          launch_inspect s4-stress-3 shoal-bios-1
+          for job in "${WAVE_JOBS[@]}"; do
+            wait_inspect "$job"
+          done
 
           SAN_JOB="$(shoal job start -device s4-stress-4 -system-id shoal-uefi-2 -intent "s4 sanitize wave" -bmc-url "$BMC" -allow-sanitize -allow-destructive -json | jq -r '.job.job_id')"
           test -n "$SAN_JOB"
           test "$SAN_JOB" != "null"
-          shoal sanitize redfish -job "$SAN_JOB" -level clear -json >/dev/null || true
+          SAN_OUT="$(shoal sanitize redfish -job "$SAN_JOB" -level clear -json 2>&1 || true)"
+          echo "$SAN_OUT" | grep -E 'cert_id|certificate|unsupported|not supported|Not Implemented|not implemented|404|501|hardware_error' >/dev/null
           shoal job cancel -job "$SAN_JOB" -reason "s4 sanitize wave complete" >/dev/null
 
           rm -rf "$BACKUP_DIR"
@@ -186,7 +211,21 @@
           if [[ "$(uname -s)" == "Linux" ]]; then
             test "$(stat -c '%a' "${BACKUP_DIR}/shoal.db")" = "600"
           fi
-          LIVE_COUNT="$(shoal device list -limit 200 -json | jq -r '.devices | length')"
+          LIVE_COUNT=0
+          DEV_CURSOR=""
+          while true; do
+            if [[ -n "$DEV_CURSOR" ]]; then
+              DEV_PAGE="$(shoal device list -limit 200 -cursor "$DEV_CURSOR" -json)"
+            else
+              DEV_PAGE="$(shoal device list -limit 200 -json)"
+            fi
+            PAGE_LEN="$(echo "$DEV_PAGE" | jq -r '.devices | length')"
+            LIVE_COUNT=$((LIVE_COUNT + PAGE_LEN))
+            DEV_CURSOR="$(echo "$DEV_PAGE" | jq -r '.next_cursor // empty')"
+            if [[ -z "$DEV_CURSOR" ]]; then
+              break
+            fi
+          done
           BACKUP_COUNT="$(python3 - "$BACKUP_DIR/shoal.db" <<'PY'
           import sqlite3, sys
           con = sqlite3.connect(sys.argv[1])
@@ -202,9 +241,9 @@
 
           sudo systemctl stop shoal-lab.service
           python3 - "$DATA_DIR" <<'PY'
-          import json, sqlite3, sys, time
+          import json, os, sqlite3, sys
           data = sys.argv[1]
-          old = "2020-01-01T00:00:00Z"
+          old = "2020-01-01T00:00:00.000000000Z"
           shoal = sqlite3.connect(f"{data}/shoal.db")
           shoal.execute(
               "INSERT INTO events (job_id, device_id, ts, data_json) VALUES (?, ?, ?, ?)",
@@ -225,7 +264,7 @@
           shoal.commit()
           shoal.close()
           telem_path = f"{data}/telemetry.db"
-          try:
+          if os.path.exists(telem_path):
               telem = sqlite3.connect(telem_path)
               telem.execute(
                   "INSERT INTO telemetry_sensors_history (device_id, ts, data_json) VALUES (?, ?, ?)",
@@ -233,40 +272,43 @@
               )
               telem.commit()
               telem.close()
-          except sqlite3.Error:
-              pass
           PY
           sudo systemctl start shoal-lab.service
           wait_healthz
           python3 - "$DATA_DIR" <<'PY'
-          import sqlite3, sys
+          import os, sqlite3, sys, time
           data = sys.argv[1]
-          shoal = sqlite3.connect(f"{data}/shoal.db")
-          events = shoal.execute("SELECT COUNT(*) FROM events WHERE data_json LIKE '%s4.retention.marker%'").fetchone()[0]
-          audits = shoal.execute("SELECT COUNT(*) FROM audit_log WHERE id = 's4-retention-marker'").fetchone()[0]
-          shoal.close()
-          if events != 0 or audits != 0:
-              raise SystemExit(f"retention prune missed markers events={events} audits={audits}")
-          try:
-              telem = sqlite3.connect(f"{data}/telemetry.db")
-              left = telem.execute("SELECT COUNT(*) FROM telemetry_sensors_history WHERE data_json LIKE '%s4.retention%'").fetchone()[0]
-              telem.close()
-              if left != 0:
-                  raise SystemExit(f"telemetry retention missed markers left={left}")
-          except sqlite3.Error:
-              pass
+          deadline = time.time() + 15.0
+          while True:
+              shoal = sqlite3.connect(f"{data}/shoal.db")
+              events = shoal.execute("SELECT COUNT(*) FROM events WHERE data_json LIKE '%s4.retention.marker%'").fetchone()[0]
+              audits = shoal.execute("SELECT COUNT(*) FROM audit_log WHERE id = 's4-retention-marker'").fetchone()[0]
+              shoal.close()
+              telem_left = 0
+              telem_path = f"{data}/telemetry.db"
+              if os.path.exists(telem_path):
+                  telem = sqlite3.connect(telem_path)
+                  telem_left = telem.execute("SELECT COUNT(*) FROM telemetry_sensors_history WHERE data_json LIKE '%s4.retention%'").fetchone()[0]
+                  telem.close()
+              if events == 0 and audits == 0 and telem_left == 0:
+                  break
+              if time.time() >= deadline:
+                  raise SystemExit(f"retention prune missed markers events={events} audits={audits} telem={telem_left}")
+              time.sleep(0.25)
           PY
 
           ORPHAN="$(shoal job start -device s4-stress-1 -system-id shoal-uefi-2 -intent "s4 orphan recovery" -bmc-url "$BMC" -json | jq -r '.job.job_id')"
           test -n "$ORPHAN"
           test "$ORPHAN" != "null"
-          sudo systemctl restart shoal-lab.service
+          sudo systemctl kill -s SIGKILL shoal-lab.service
+          sleep 0.5
+          sudo systemctl start shoal-lab.service
           wait_healthz
           ORPHAN_STATE="$(shoal job status -job "$ORPHAN" -json | jq -r '.state')"
           case "$ORPHAN_STATE" in
-            failed|canceled|completed) ;;
+            failed|canceled) ;;
             *)
-              echo "error: orphan job still ${ORPHAN_STATE} after restart" >&2
+              echo "error: orphan job in unexpected state=${ORPHAN_STATE} after forced restart" >&2
               exit 1
               ;;
           esac

@@ -16,10 +16,10 @@
 
 - **`GET /healthz`** → `200 {"status":"ok"}`
 - **`GET /readyz`** → `200 {"status":"ok","store":"local"}` (returns `503 {"status":"draining","active_jobs":N}` while draining)
-- **`GET /metrics`** → Plain-text Prometheus-style metrics (`shoal_http_requests_total`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_draining`, `shoal_agent_jobs_active`, `shoal_blob_cache_bytes`, `go_goroutines`)
+- **`GET /metrics`** → Plain-text Prometheus `0.0.4` metrics (`shoal_http_requests_total{method,route,status_class}`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_agent_jobs_active`, `shoal_agent_jobs_total{outcome}`, `shoal_devices_by_state{state}`, `shoal_devices_maintenance_mode`, `shoal_devices_cleanup_pending`, `shoal_script_runs_total{script,outcome}`, `shoal_script_duration_seconds`, `shoal_virtual_isos_active`, `shoal_iso_bytes_served_total{kind}`, `shoal_iso_requests_total{kind,method,status_class}`, `shoal_blob_cache_bytes`, `shoal_blob_pulls_total{outcome}`, `shoal_oci_pulls_total{outcome}`, `shoal_redfish_requests_total{op,vendor,outcome}`, `shoal_redfish_request_duration_seconds`, `shoal_sol_sessions_active{kind}`, `shoal_sol_reconnects_total`, `shoal_sol_nack_retransmits_total`, `shoal_draining`, `shoal_tls_handshakes_total`, `go_goroutines`, `go_memstats_heap_inuse_bytes`, `process_uptime_seconds`)
 - **`POST /v1/admin/drain`** → Enter graceful drain mode (reject new job leases with `503` + `Retry-After: 30` while allowing active jobs and `/iso/mounts/*` streams to finish)
 - **`POST /v1/admin/db/backup`** → Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` (`{"dest_dir":"<dir>"}`; CLI `shoal db backup -out <dir>`; MCP `db_backup`). `dest_dir` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Requires `admin:drain`.
-- **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`, protected by `SHOAL_API_TOKEN`)
+- **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`; protected by RBAC when auth is enabled and restricted to loopback when auth is disabled)
 
 ---
 
@@ -61,6 +61,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`POST /v1/agent/jobs/{id}/redfish/request`** — Brokered `GET`/`POST`/`PATCH`/`DELETE` pinned to the leased BMC (auto `If-Match` `ETag` retry, secret redaction, `allow_disruptive` & `flash_lock` enforcement).
 - **`POST /v1/agent/jobs/{id}/redfish/wait-task`** — Poll a Redfish `Task` URI to terminal state (with optional `bmc_reboot_expected: true` tolerance).
 - **`POST /v1/agent/jobs/{id}/redfish/rotate-password`** — Rotate a BMC `AccountService` account password (`generate` or `from_secret_blob`) and atomically persist the updated credential to the configured secrets backend (requires `allow_credential_mutation`).
+- **`POST /v1/agent/jobs/{id}/redfish/push-firmware`** — Stream a cached firmware blob (`blob_id`) directly from daemon disk/RAM to the BMC's `UpdateService` `MultipartHttpPushUri` (or raw `HttpPushUri` with `force_raw=true`), engaging `flash_lock` and returning `task_uri`. Requires `allow_disruptive` unless all `targets` are under `/redfish/v1/Managers/`.
 - **`GET /v1/agent/blobs`**, **`POST /v1/agent/blobs/put`** (`secret: true` for RAM-only secrets + `{{secret:name}}` interpolation), **`POST /v1/agent/blobs/fetch`** (`passthrough: true` registers an HTTP Range `io.ReaderAt` with zero disk writes; mandatory for HTTP(S) sources under `SHOAL_STORAGE_PROFILE=switch`), **`POST /v1/agent/blobs/pull-oci`** (surfaces `org.shoal.action.*` OCI labels in `labels`), **`GET /v1/agent/blobs/{id}/inspect-iso[?read_path=...]`**, **`DELETE /v1/agent/blobs/{id}`** (evict unpinned CAS or pass-through blob), **`POST /v1/agent/blobs/expose`**.
 - **`POST /v1/agent/jobs/{id}/media/compose-iso`** (`base: "shoal-live" | "empty" | "<blob_id>"` + `overlays[]`), **`POST /v1/agent/jobs/{id}/media/insert`**, **`POST /v1/agent/jobs/{id}/media/eject`**.
 - **`GET /v1/agent/jobs/{id}/console/read`**, **`POST /v1/agent/jobs/{id}/console/expect`**, **`POST /v1/agent/jobs/{id}/console/send`**, **`POST /v1/agent/jobs/{id}/console/screenshot`** (`inline: true` or `?inline=true` returns `image_base64`).
@@ -116,6 +117,10 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/devices/{id}/jobs?limit=50[&state=active][&cursor=]`** — Primitives Kernel job history for the device (newest first) with `next_cursor` pagination.
 - **`GET /v1/devices/{id}/sensors?limit=100`** — Latest thermal/power sensor poll snapshot (or time-series when `since=<RFC3339>` is set).
 - **`GET /v1/devices/{id}/firmware?limit=200`** — Latest Redfish `UpdateService/FirmwareInventory` snapshot.
+- **`GET /v1/devices/{id}/bios`** — Latest polled Redfish BIOS attributes snapshot (cached in `telemetry.db` without acquiring a lease).
+- **`GET /v1/devices/{id}/storage`** — Latest polled Redfish storage controllers, drives, and volumes snapshot.
+- **`GET /v1/devices/{id}/network`** — Latest polled Redfish system `EthernetInterfaces` snapshot.
+- **`GET /v1/devices/{id}/bmc`** — Latest polled Redfish Manager (BMC) identity, `NetworkProtocol`, and interface snapshot (secret fields redacted).
 - **`POST /v1/devices/{id}/poll`** — Trigger an immediate Redfish poll (SEL, sensors, firmware, power).
   ```json
   { "bmc_endpoint": "https://192.168.1.100", "system_id": "" }
@@ -131,7 +136,7 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 
 - **`GET /v1/auth/whoami`** — Return the authenticated principal identity, roles, device-label scopes, permissions, and capability ceilings.
 - **`GET /v1/auth/keys`**, **`POST /v1/auth/keys`**, **`GET /v1/auth/keys/{id}`**, **`PUT /v1/auth/keys/{id}`**, **`DELETE /v1/auth/keys/{id}`**, **`POST /v1/auth/keys/{id}/revoke`** — Full CRUD and immediate revocation for salted Argon2id scoped API keys (`shoal_ak_<key_id>_<secret>` returned once on creation). Successful verifications are cached briefly by `(key_id, HMAC-SHA256(secret))` with a process-local MAC key and invalidated immediately on update, revoke, or delete.
-- **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins).
+- **`GET /v1/auth/roles`**, **`POST /v1/auth/roles`**, **`GET /v1/auth/roles/{id}`**, **`PUT /v1/auth/roles/{id}`**, **`DELETE /v1/auth/roles/{id}`** — List built-in (`viewer`, `operator`, `provisioner`, `security-officer`, `auditor`, `admin`) and custom roles, and manage custom roles (`403` attempting to modify/delete built-ins). `viewer` and `auditor` carry read-only `security:attest:read` and `security:sanitize:read` permissions (not mutating `security:attest` / `security:sanitize`).
 - **`GET /v1/auth/oidc-mappings`**, **`POST /v1/auth/oidc-mappings`**, **`GET /v1/auth/oidc-mappings/{id}`**, **`PUT /v1/auth/oidc-mappings/{id}`**, **`DELETE /v1/auth/oidc-mappings/{id}`** — Manage declarative OIDC claim-to-role/scope mappings for pure-Go JWT Bearer verification (`RS256/384/512`, `ES256/384`, `EdDSA`).
 - **`GET /v1/audit[?principal=&device=&job=&action=&decision=&since=&until=&limit=&cursor=]`** — Query the dedicated append-only audit log in `shoal.db` (separate from operational `eventlog`) with `next_cursor` pagination.
 
@@ -144,7 +149,7 @@ Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API key
 - **Methods:** `initialize`, `notifications/initialized` (`202`), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`.
 - **25 curated tools:** `whoami`, `device_list`, `device_set_state`, `script_list`, `script_run`, `job_list`, `job_start`, `job_status`, `job_complete`, `job_cancel`, `events_wait`, `redfish_map`, `redfish_request`, `blob_stage`, `media_manage`, `console_screenshot`, `guest_boot_live`, `guest_rpc`, `verify`, `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `audit_query`.
 - **Resources & templates:** `shoal://guide` (`text/markdown`), `shoal://scripts/{id}` (`application/json`), `shoal://guidance/{id}` (`text/markdown`), `shoal://jobs/{id}/trace` (`application/json`), `shoal://primitives/{name}` (`application/json`), `shoal://vendors/{id}` (`application/json`), `shoal://trust-bundles/{id}` (`application/json`), `shoal://sanitization/{id}` (`application/json`), `shoal://attest/receipts/{id}` (`application/json`).
-- **Errors:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`.
+- **Errors & RBAC:** Kernel/policy errors return `CallToolResult{isError: true}` containing `{"code":"...","error":"..."}`; plaintext BMC passwords never cross `/mcp`. All tools and `resources/read` URIs enforce RBAC permissions, `device_selector` / `AuthorizeJob` / `AuthorizeDevice` scoping, and audit logging (`device_id`, `job_id`, `trace_id`). `job_start` supports `allow_sanitize` and `cc_manage` forwards optional `evidence`.
 
 ## Guest Transport (`/v1/guest/*`) & BYO-iPXE Boot (`/v1/boot/*`)
 
@@ -198,5 +203,5 @@ Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FIL
 | `POST` | `/v1/agent/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
 
 ### Phase 5 MCP Additions (`POST /mcp`)
-- **Tools (22 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage`.
+- **Tools (25 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage` (plus `db_backup`, `job_list`, and `audit_query` from S2B/S3).
 - **Resource Templates (9 total):** adds `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, and `shoal://attest/receipts/{id}`.

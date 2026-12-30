@@ -11,15 +11,42 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
+	"unsafe"
 )
+
+const (
+	sevIOCtlCmdPlatform = 0xc0105300
+	sevCmdPlatformStat  = uint32(1)
+)
+
+type sevIssueCmd struct {
+	cmd   uint32
+	data  uint64
+	error uint32
+}
+
+type sevPlatformStatus struct {
+	apiMajor   uint8
+	apiMinor   uint8
+	state      uint8
+	flags      uint8
+	build      uint8
+	reserved1  uint8
+	reserved2  uint16
+	guestCount uint32
+	reserved3  uint32
+}
 
 func Probe(ctx context.Context) ProbeReport {
 	flags := readCPUFlags()
 	amd := probeAMDSEVSNP(flags)
 	tdx := probeIntelTDX(flags)
 	tdisp, nvCount := probePCIeAndGPU()
-	nv := probeNVIDIACC(ctx, nvCount)
+	nv := probeNVIDIACC(ctx, nvCount, tdisp.IDEDevices)
 	summary := fmt.Sprintf("sev_snp=%v tdx=%v pcie_tdisp=%v (doe=%d ide=%d) nvidia_gpus=%d cc_avail=%v",
 		amd.Available, tdx.Available, tdisp.Available, tdisp.DOEDevices, tdisp.IDEDevices, nv.GPUCount, nv.Available)
 	return ProbeReport{
@@ -43,6 +70,25 @@ func probeAMDSEVSNP(cpuFlags map[string]bool) AMDSEVSNPProbe {
 			p.CPUFlags = append(p.CPUFlags, f)
 		}
 	}
+	if p.DevSEVPresent {
+		if st, err := querySEVPlatformStatus(); err == nil {
+			p.APIMajor = st.apiMajor
+			p.APIMinor = st.apiMinor
+			p.PlatformState = st.state
+			p.Build = st.build
+			p.GuestCount = st.guestCount
+		}
+	}
+	if raw := readTrim("/sys/module/kvm_amd/parameters/max_asid"); raw != "" {
+		if v, err := strconv.ParseUint(raw, 10, 32); err == nil {
+			p.MaxASID = uint32(v)
+		}
+	}
+	if iomem, err := os.ReadFile("/proc/iomem"); err == nil {
+		if strings.Contains(strings.ToUpper(string(iomem)), "RMP") {
+			p.RMPInitialized = true
+		}
+	}
 	p.Available = p.DevGuestPresent || p.DevSEVPresent || isTruthyParam(p.KVMSEVSNPParam) || cpuFlags["sev_snp"]
 	if !p.Available {
 		p.Detail = "no AMD SEV-SNP device or CPU flag detected"
@@ -52,14 +98,51 @@ func probeAMDSEVSNP(cpuFlags map[string]bool) AMDSEVSNPProbe {
 	return p
 }
 
+func querySEVPlatformStatus() (sevPlatformStatus, error) {
+	f, err := os.Open("/dev/sev")
+	if err != nil {
+		return sevPlatformStatus{}, err
+	}
+	defer func() { _ = f.Close() }()
+	var status sevPlatformStatus
+	cmd := sevIssueCmd{
+		cmd:  sevCmdPlatformStat,
+		data: uint64(uintptr(unsafe.Pointer(&status))),
+	}
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(sevIOCtlCmdPlatform), uintptr(unsafe.Pointer(&cmd)))
+	runtime.KeepAlive(&status)
+	runtime.KeepAlive(&cmd)
+	if errno != 0 {
+		return sevPlatformStatus{}, errno
+	}
+	if cmd.error != 0 {
+		return sevPlatformStatus{}, fmt.Errorf("sev firmware error %d", cmd.error)
+	}
+	return status, nil
+}
+
 func probeIntelTDX(cpuFlags map[string]bool) IntelTDXProbe {
 	p := IntelTDXProbe{
 		KVMTDXParam:     readTrim("/sys/module/kvm_intel/parameters/tdx"),
 		DevGuestPresent: fileExists("/dev/tdx_guest"),
 	}
-	for _, f := range []string{"tme", "tdx_guest"} {
+	for _, f := range []string{"tme", "mktme", "tdx_guest"} {
 		if cpuFlags[f] {
 			p.CPUFlags = append(p.CPUFlags, f)
+		}
+	}
+	if v := readTrim("/sys/firmware/tdx/tdx_module/version"); v != "" {
+		p.ModuleVersion = v
+	} else if v := readTrim("/sys/firmware/tdx/version"); v != "" {
+		p.ModuleVersion = v
+	}
+	p.TMEMKEnabled = cpuFlags["tme"] || cpuFlags["mktme"] || fileExists("/sys/kernel/mm/mktme")
+	if matches, err := filepath.Glob("/sys/firmware/tdx/tdx_module/seamrr*"); err == nil && len(matches) > 0 {
+		p.SEAMRRConfigured = true
+	} else if iomem, err := os.ReadFile("/proc/iomem"); err == nil {
+		upper := strings.ToUpper(string(iomem))
+		if strings.Contains(upper, "SEAMRR") || strings.Contains(upper, "TDX") {
+			p.SEAMRRConfigured = true
 		}
 	}
 	p.Available = p.DevGuestPresent || isTruthyParam(p.KVMTDXParam) || cpuFlags["tdx_guest"] || fileExists("/sys/firmware/tdx")
@@ -146,8 +229,11 @@ func scanPCIeExtCaps(cfg []byte) (hasDOE, hasIDE, hasACS bool) {
 	return hasDOE, hasIDE, hasACS
 }
 
-func probeNVIDIACC(ctx context.Context, gpuCount int) NVIDIACCProbe {
+func probeNVIDIACC(ctx context.Context, gpuCount, ideDevices int) NVIDIACCProbe {
 	p := NVIDIACCProbe{GPUCount: gpuCount}
+	if ideDevices > 0 {
+		p.IDELinkState = fmt.Sprintf("%d_ide_device(s)_detected", ideDevices)
+	}
 	if gpuCount == 0 {
 		p.Detail = "no NVIDIA PCI devices (0x10de) detected"
 		return p
@@ -161,6 +247,14 @@ func probeNVIDIACC(ctx context.Context, gpuCount int) NVIDIACCProbe {
 		p.CCMode = txt
 		p.Available = strings.Contains(strings.ToUpper(txt), "ON")
 	}
+	if out, err := exec.CommandContext(ctx, "nvidia-smi", "conf-compute", "-gppcie").CombinedOutput(); err == nil {
+		p.PPCIEMode = strings.TrimSpace(string(out))
+	}
+	if out, err := exec.CommandContext(ctx, "nvidia-smi", "conf-compute", "-gs").CombinedOutput(); err == nil {
+		if txt := strings.TrimSpace(string(out)); txt != "" {
+			p.IDELinkState = txt
+		}
+	}
 	if out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=driver_version,vbios_version", "--format=csv,noheader").CombinedOutput(); err == nil {
 		line := strings.TrimSpace(strings.Split(string(out), "\n")[0])
 		parts := strings.Split(line, ",")
@@ -171,7 +265,7 @@ func probeNVIDIACC(ctx context.Context, gpuCount int) NVIDIACCProbe {
 			p.VBIOSVersion = strings.TrimSpace(parts[1])
 		}
 	}
-	p.Detail = fmt.Sprintf("%d NVIDIA GPU(s), cc_mode=%q", gpuCount, p.CCMode)
+	p.Detail = fmt.Sprintf("%d NVIDIA GPU(s), cc_mode=%q ppcie_mode=%q", gpuCount, p.CCMode, p.PPCIEMode)
 	return p
 }
 

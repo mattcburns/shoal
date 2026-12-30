@@ -3,7 +3,7 @@
 package sol
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -12,6 +12,123 @@ import (
 	"sync"
 	"time"
 )
+
+const (
+	defaultSOLIdleFlush = 300 * time.Millisecond
+	maxSOLLineBytes     = 1 << 20
+)
+
+var shoalMarkerPrefix = []byte("SHOAL_")
+
+func isIncompleteShoalMarker(b []byte) bool {
+	trimmed := bytes.TrimLeft(b, "\r ")
+	if len(trimmed) == 0 {
+		return false
+	}
+	return bytes.HasPrefix(trimmed, shoalMarkerPrefix) || bytes.HasPrefix(shoalMarkerPrefix, trimmed)
+}
+
+func sendLine(ctx context.Context, ch chan<- string, line string) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case ch <- line:
+		return true
+	}
+}
+
+func scanLinesWithIdleFlush(ctx context.Context, r io.Reader, ch chan<- string, idleFlush time.Duration) {
+	if idleFlush <= 0 {
+		idleFlush = defaultSOLIdleFlush
+	}
+	chunkCh := make(chan []byte, 32)
+	go func() {
+		defer close(chunkCh)
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				cp := make([]byte, n)
+				copy(cp, buf[:n])
+				select {
+				case <-ctx.Done():
+					return
+				case chunkCh <- cp:
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var pending []byte
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	resetTimer := func() {
+		if len(pending) == 0 || isIncompleteShoalMarker(pending) {
+			if timer != nil {
+				timer.Stop()
+				timerCh = nil
+			}
+			return
+		}
+		if timer == nil {
+			timer = time.NewTimer(idleFlush)
+		} else {
+			timer.Reset(idleFlush)
+		}
+		timerCh = timer.C
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case chunk, ok := <-chunkCh:
+			if !ok {
+				if len(pending) > 0 {
+					_ = sendLine(ctx, ch, strings.TrimRight(string(pending), "\r"))
+				}
+				return
+			}
+			pending = append(pending, chunk...)
+			for {
+				idx := bytes.IndexByte(pending, '\n')
+				if idx < 0 {
+					break
+				}
+				line := strings.TrimRight(string(pending[:idx]), "\r")
+				pending = append(pending[:0], pending[idx+1:]...)
+				if !sendLine(ctx, ch, line) {
+					return
+				}
+			}
+			if len(pending) >= maxSOLLineBytes {
+				line := strings.TrimRight(string(pending), "\r")
+				pending = pending[:0]
+				if !sendLine(ctx, ch, line) {
+					return
+				}
+			}
+			resetTimer()
+		case <-timerCh:
+			timerCh = nil
+			if len(pending) > 0 && !isIncompleteShoalMarker(pending) {
+				line := strings.TrimRight(string(pending), "\r")
+				pending = pending[:0]
+				if !sendLine(ctx, ch, line) {
+					return
+				}
+			}
+		}
+	}
+}
 
 type Transport interface {
 	Open(ctx context.Context, target string) (<-chan string, error)
@@ -129,16 +246,7 @@ func (t *ReaderTransport) Open(ctx context.Context, _ string) (<-chan string, er
 	ch := make(chan string, 32)
 	go func() {
 		defer close(ch)
-		sc := bufio.NewScanner(&activityReader{r: r, activity: t.activity})
-		buf := make([]byte, 0, 64*1024)
-		sc.Buffer(buf, 1024*1024)
-		for sc.Scan() {
-			select {
-			case <-ctx.Done():
-				return
-			case ch <- sc.Text():
-			}
-		}
+		scanLinesWithIdleFlush(ctx, &activityReader{r: r, activity: t.activity}, ch, defaultSOLIdleFlush)
 	}()
 	return ch, nil
 }
