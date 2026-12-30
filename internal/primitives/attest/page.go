@@ -22,7 +22,7 @@ func pageReceipts(all []Receipt, q ReceiptListQuery) (ReceiptPage, error) {
 			return ReceiptPage{}, fmt.Errorf("attest: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return ReceiptPage{}, fmt.Errorf("attest: invalid cursor")
+			return ReceiptPage{}, fmt.Errorf("attest: %w", sqlite.ErrInvalidCursor)
 		}
 		issuedAt, id = cur.Keys[0], cur.Keys[1]
 	}
@@ -30,7 +30,7 @@ func pageReceipts(all []Receipt, q ReceiptListQuery) (ReceiptPage, error) {
 	if issuedAt != "" {
 		cut, err := sqlite.ParseTimestamp(issuedAt)
 		if err != nil {
-			return ReceiptPage{}, fmt.Errorf("attest: invalid cursor")
+			return ReceiptPage{}, fmt.Errorf("attest: %w", sqlite.ErrInvalidCursor)
 		}
 		kept := make([]Receipt, 0, len(all))
 		for _, r := range all {
@@ -75,7 +75,7 @@ func (s *Store) listReceiptsPageSQL(ctx context.Context, q ReceiptListQuery) (Re
 			return ReceiptPage{}, fmt.Errorf("attest: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return ReceiptPage{}, fmt.Errorf("attest: invalid cursor")
+			return ReceiptPage{}, fmt.Errorf("attest: %w", sqlite.ErrInvalidCursor)
 		}
 		pred, err := sqlite.KeysetPredicate([]string{"issued_at", "receipt_id"}, true)
 		if err != nil {

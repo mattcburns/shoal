@@ -54,7 +54,7 @@ func (s *SQLiteStore) ListDevicesPage(ctx context.Context, q ListPageQuery) (Dev
 			return DevicePage{}, fmt.Errorf("directory: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 1 {
-			return DevicePage{}, fmt.Errorf("directory: invalid cursor")
+			return DevicePage{}, fmt.Errorf("directory: %w", sqlite.ErrInvalidCursor)
 		}
 		after = cur.Keys[0]
 	}

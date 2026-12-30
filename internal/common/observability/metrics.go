@@ -83,6 +83,7 @@ type metricsRegistry struct {
 	isoReqs          map[isoReqKey]uint64
 	blobPulls        map[string]uint64
 	ociPulls         map[string]uint64
+	persistErrors    map[string]uint64
 	redfishReqs      map[redfishKey]uint64
 	redfishDur       map[redfishDurKey]*histogram
 	solSessions      map[string]int64
@@ -92,17 +93,18 @@ type metricsRegistry struct {
 
 func newMetricsRegistry() *metricsRegistry {
 	return &metricsRegistry{
-		httpReqs:    make(map[httpReqKey]uint64),
-		agentJobs:   make(map[string]uint64),
-		scriptRuns:  make(map[scriptKey]uint64),
-		scriptDur:   make(map[scriptKey]*histogram),
-		isoBytes:    make(map[string]uint64),
-		isoReqs:     make(map[isoReqKey]uint64),
-		blobPulls:   make(map[string]uint64),
-		ociPulls:    make(map[string]uint64),
-		redfishReqs: make(map[redfishKey]uint64),
-		redfishDur:  make(map[redfishDurKey]*histogram),
-		solSessions: make(map[string]int64),
+		httpReqs:      make(map[httpReqKey]uint64),
+		agentJobs:     make(map[string]uint64),
+		scriptRuns:    make(map[scriptKey]uint64),
+		scriptDur:     make(map[scriptKey]*histogram),
+		isoBytes:      make(map[string]uint64),
+		isoReqs:       make(map[isoReqKey]uint64),
+		blobPulls:     make(map[string]uint64),
+		ociPulls:      make(map[string]uint64),
+		persistErrors: make(map[string]uint64),
+		redfishReqs:   make(map[redfishKey]uint64),
+		redfishDur:    make(map[redfishDurKey]*histogram),
+		solSessions:   make(map[string]int64),
 	}
 }
 
@@ -118,6 +120,7 @@ func ResetMetrics() {
 	clear(defaultMetrics.isoReqs)
 	clear(defaultMetrics.blobPulls)
 	clear(defaultMetrics.ociPulls)
+	clear(defaultMetrics.persistErrors)
 	clear(defaultMetrics.redfishReqs)
 	clear(defaultMetrics.redfishDur)
 	clear(defaultMetrics.solSessions)
@@ -220,6 +223,15 @@ func IncSOLNackRetransmit() {
 	defaultMetrics.solNackRetransmt.Add(1)
 }
 
+func IncPersistenceError(kind string) {
+	if kind == "" {
+		kind = "unknown"
+	}
+	defaultMetrics.mu.Lock()
+	defaultMetrics.persistErrors[kind]++
+	defaultMetrics.mu.Unlock()
+}
+
 func WritePrometheusMetrics(w io.Writer) {
 	defaultMetrics.mu.Lock()
 	httpKeys := make([]httpReqKey, 0, len(defaultMetrics.httpReqs))
@@ -297,6 +309,12 @@ func WritePrometheusMetrics(w io.Writer) {
 	ociVals := make([]uint64, len(ociKeys))
 	for i, k := range ociKeys {
 		ociVals[i] = defaultMetrics.ociPulls[k]
+	}
+
+	persistErrKeys := sortedKeys(defaultMetrics.persistErrors)
+	persistErrVals := make([]uint64, len(persistErrKeys))
+	for i, k := range persistErrKeys {
+		persistErrVals[i] = defaultMetrics.persistErrors[k]
 	}
 
 	rfKeys := make([]redfishKey, 0, len(defaultMetrics.redfishReqs))
@@ -389,6 +407,12 @@ func WritePrometheusMetrics(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "# TYPE shoal_oci_pulls_total counter")
 	for i, k := range ociKeys {
 		_, _ = fmt.Fprintf(w, "shoal_oci_pulls_total{outcome=%q} %d\n", k, ociVals[i])
+	}
+
+	_, _ = fmt.Fprintln(w, "# HELP shoal_internal_persistence_errors_total Total best-effort persistence or event append errors.")
+	_, _ = fmt.Fprintln(w, "# TYPE shoal_internal_persistence_errors_total counter")
+	for i, k := range persistErrKeys {
+		_, _ = fmt.Fprintf(w, "shoal_internal_persistence_errors_total{kind=%q} %d\n", k, persistErrVals[i])
 	}
 
 	_, _ = fmt.Fprintln(w, "# HELP shoal_redfish_requests_total Total Redfish kernel operations by op, vendor, and outcome.")

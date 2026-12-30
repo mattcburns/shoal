@@ -207,3 +207,24 @@ func TestListSensorsPartialChassisFailure(t *testing.T) {
 		t.Fatalf("sensors = %+v, want 1 sensor named Inlet Temp from the Good chassis", sensors)
 	}
 }
+
+func TestHTTPErrorParsesExtendedInfoAndRetryable(t *testing.T) {
+	body := []byte(`{"error":{"code":"Base.1.8.GeneralError","message":"General error","@Message.ExtendedInfo":[{"MessageId":"Base.1.8.ServiceTemporarilyUnavailable","Message":"BMC is busy","Resolution":"Retry in 30s"}]}}`)
+	he := newHTTPError(http.MethodPatch, "https://bmc/redfish/v1/Systems/1", http.StatusServiceUnavailable, body)
+	if he.MessageID != "Base.1.8.ServiceTemporarilyUnavailable" {
+		t.Fatalf("MessageID=%q", he.MessageID)
+	}
+	if he.Message != "BMC is busy" {
+		t.Fatalf("Message=%q", he.Message)
+	}
+	if he.Resolution != "Retry in 30s" {
+		t.Fatalf("Resolution=%q", he.Resolution)
+	}
+	if !he.Retryable() {
+		t.Fatal("expected 503 to be retryable")
+	}
+	he400 := newHTTPError(http.MethodPatch, "https://bmc/redfish/v1/Systems/1", http.StatusBadRequest, []byte(`bad`))
+	if he400.Retryable() {
+		t.Fatal("expected 400 to be non-retryable")
+	}
+}

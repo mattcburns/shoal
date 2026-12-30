@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
@@ -78,12 +80,16 @@ func (s *SQLiteStore) Append(ctx context.Context, e Event) (Event, error) {
 	e.Seq = s.mem.LatestSeq() + 1
 	raw, err := json.Marshal(e)
 	if err != nil {
+		observability.IncPersistenceError("event_append")
+		slog.Warn("eventlog marshal failed", "type", e.Type, "err", err)
 		return Event{}, fmt.Errorf("eventlog: marshal: %w", err)
 	}
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO events (seq, job_id, device_id, ts, data_json) VALUES (?, ?, ?, ?, ?)
 	`, e.Seq, nullIfEmpty(e.JobID), nullIfEmpty(e.DeviceID), sqlite.FormatTimestamp(e.TS), string(raw))
 	if err != nil {
+		observability.IncPersistenceError("event_append")
+		slog.Warn("eventlog insert failed", "type", e.Type, "err", err)
 		return Event{}, fmt.Errorf("eventlog: insert: %w", err)
 	}
 	s.mem.commitPrepared(e)

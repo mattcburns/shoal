@@ -4,7 +4,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -29,10 +28,7 @@ func (s *Server) registerScriptRoutes() {
 
 func (s *Server) requireScriptStore(w http.ResponseWriter) *script.Store {
 	if s.scriptStore == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "script store is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "script store is not enabled on this server")
 		return nil
 	}
 	return s.scriptStore
@@ -136,10 +132,7 @@ func (s *Server) handleScriptDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if s.scriptRunner == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "script runner is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "script runner is not enabled on this server")
 		return
 	}
 	var req script.RunRequest
@@ -168,14 +161,5 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeScriptErr(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, script.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, script.ErrBuiltinReadOnly):
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "policy_blocked"})
-	case errors.Is(err, script.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	default:
-		writePrimitiveErr(w, err)
-	}
+	writeAPIError(w, nil, nil, err)
 }

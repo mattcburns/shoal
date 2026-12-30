@@ -231,7 +231,7 @@ func (c *client) captureWithProfile(
 				if err != nil {
 					statusCode := 0
 					preview := ""
-					if httpErr, ok := errors.AsType[*rfHTTPError](err); ok {
+					if httpErr, ok := errors.AsType[*HTTPError](err); ok {
 						statusCode = httpErr.StatusCode
 						preview = sanitizePreview(httpErr.Body)
 					}
@@ -285,7 +285,7 @@ func (c *client) captureWithProfile(
 				if derr != nil {
 					statusCode := 0
 					dpreview := ""
-					if httpErr, ok := errors.AsType[*rfHTTPError](derr); ok {
+					if httpErr, ok := errors.AsType[*HTTPError](derr); ok {
 						statusCode = httpErr.StatusCode
 						dpreview = sanitizePreview(httpErr.Body)
 					}

@@ -838,10 +838,12 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		}
 	} else if credRef == "" && k.defBMCUser != "" {
 		credRef = "agcred-" + jobID
-		_ = k.secrets.Put(ctx, credRef, secrets.Credential{
+		if err := k.secrets.Put(ctx, credRef, secrets.Credential{
 			Username: k.defBMCUser,
 			Password: k.defBMCPass,
-		})
+		}); err != nil {
+			return StartJobResult{}, fmt.Errorf("store default job credentials: %w", err)
+		}
 	}
 
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
@@ -3209,6 +3211,8 @@ func (k *Kernel) persistJobLocked(j *AgentJob) error {
 	k.touchHotLocked(j.ID)
 	if k.jobStore != nil {
 		if err := k.jobStore.SaveJob(cloneJob(j)); err != nil {
+			observability.IncPersistenceError("job_persist")
+			slog.Warn("persist job state failed", "job_id", j.ID, "err", err)
 			return err
 		}
 	}

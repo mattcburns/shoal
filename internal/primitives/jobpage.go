@@ -21,7 +21,7 @@ func pageJobs(all []AgentJob, q JobListQuery) (JobPage, error) {
 			return JobPage{}, fmt.Errorf("primitives: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return JobPage{}, fmt.Errorf("primitives: invalid cursor")
+			return JobPage{}, fmt.Errorf("primitives: %w", sqlite.ErrInvalidCursor)
 		}
 		createdAt, id = cur.Keys[0], cur.Keys[1]
 	}
@@ -46,7 +46,7 @@ func pageJobs(all []AgentJob, q JobListQuery) (JobPage, error) {
 	if createdAt != "" {
 		cut, err := sqlite.ParseTimestamp(createdAt)
 		if err != nil {
-			return JobPage{}, fmt.Errorf("primitives: invalid cursor")
+			return JobPage{}, fmt.Errorf("primitives: %w", sqlite.ErrInvalidCursor)
 		}
 		kept := filtered[:0]
 		for _, j := range filtered {

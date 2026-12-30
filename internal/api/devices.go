@@ -3,12 +3,14 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -34,14 +36,12 @@ func parseLimit(r *http.Request, def int) int {
 
 func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 	if s.observe == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "observe not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -57,14 +57,12 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 	if s.observe == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "observe not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -79,8 +77,8 @@ func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	evs, err := s.observe.ListEvents(r.Context(), id, since, limit)
 	if err != nil {
-		if isNotConfiguredErr(err) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "observe not configured"})
+		if errors.Is(err, observe.ErrNotConfigured) {
+			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 			return
 		}
 		writeUpstreamError(w, s.log, "device events", err, "device_id", id)
@@ -97,14 +95,12 @@ func (s *Server) handleDeviceEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 	if s.primitives == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "primitives kernel not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "primitives kernel not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -128,7 +124,7 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 		Cursor:   cursor,
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "cursor") {
+		if errors.Is(err, sqlite.ErrInvalidCursor) {
 			writePageError(w, errInvalidCursor)
 			return
 		}
@@ -144,14 +140,12 @@ func (s *Server) handleDeviceJobs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 	if s.observe == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "observe not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -166,8 +160,8 @@ func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 	}
 	readings, err := s.observe.ListSensors(r.Context(), id, since, limit)
 	if err != nil {
-		if isNotConfiguredErr(err) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "observe not configured"})
+		if errors.Is(err, observe.ErrNotConfigured) {
+			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 			return
 		}
 		writeUpstreamError(w, s.log, "device sensors", err, "device_id", id)
@@ -184,14 +178,12 @@ func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 	if s.observe == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "observe not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -200,8 +192,8 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 	limit := parseLimit(r, maxListLimit)
 	comps, err := s.observe.ListFirmware(r.Context(), id, limit)
 	if err != nil {
-		if isNotConfiguredErr(err) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "observe not configured"})
+		if errors.Is(err, observe.ErrNotConfigured) {
+			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 			return
 		}
 		writeUpstreamError(w, s.log, "device firmware", err, "device_id", id)
@@ -224,14 +216,12 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeviceInventory(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.observe == nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"error": "observe not configured",
-			})
+			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 			return
 		}
 		id := r.PathValue("id")
 		if id == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+			writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 			return
 		}
 		if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -239,8 +229,8 @@ func (s *Server) handleDeviceInventory(kind string) http.HandlerFunc {
 		}
 		snap, err := s.observe.GetInventory(r.Context(), id, kind)
 		if err != nil {
-			if isNotConfiguredErr(err) {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "observe not configured"})
+			if errors.Is(err, observe.ErrNotConfigured) {
+				writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 				return
 			}
 			writeUpstreamError(w, s.log, "device "+kind, err, "device_id", id)

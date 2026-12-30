@@ -39,12 +39,12 @@ func (s *Server) WithDeviceCredentials(c DeviceCredentials) *Server {
 
 func (s *Server) handleDeviceCredentialsGet(w http.ResponseWriter, r *http.Request) {
 	if s.creds == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "credentials store not configured"})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "credentials store not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -60,12 +60,12 @@ func (s *Server) handleDeviceCredentialsGet(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Request) {
 	if s.creds == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "credentials store not configured"})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "credentials store not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -73,34 +73,34 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 	}
 	var req DeviceCredentialsPut
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
 		return
 	}
 	if err := validateDeviceCredentials(req.Username, req.Password); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	view, err := s.creds.Put(r.Context(), id, req)
 	if err != nil {
 		if errors.Is(err, secrets.ErrReadOnly) {
 			s.log.Warn("device credentials put", "device_id", id, "err", err.Error())
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "secrets backend is read-only"})
+			writeError(w, http.StatusNotImplemented, "read_only", "secrets backend is read-only")
 			return
 		}
 		msg := err.Error()
 		switch msg {
 		case "username is required", "password is required for new credentials":
 			s.log.Warn("device credentials put", "device_id", id, "err", msg)
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
+			writeError(w, http.StatusBadRequest, "validation_error", msg)
 			return
 		case "secrets backend not configured (set SHOAL_SECRETS_DIR)":
 			s.log.Warn("device credentials put", "device_id", id, "err", msg)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": msg})
+			writeError(w, http.StatusServiceUnavailable, "not_configured", msg)
 			return
 		}
 		if strings.Contains(msg, "not found") || strings.Contains(msg, "status 404") {
 			s.log.Warn("device credentials put", "device_id", id, "err", msg)
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "device credentials put", err, "device_id", id)

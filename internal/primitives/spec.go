@@ -34,6 +34,7 @@ var stdExitCodes = map[int]string{
 	4: "Device lease conflict (409)",
 	5: "Wait / task timeout",
 	6: "Hardware / BMC transport error",
+	7: "Rate / admission limited (429, retryable)",
 }
 
 func Catalog() []PrimitiveSpec {
@@ -60,6 +61,37 @@ func Catalog() []PrimitiveSpec {
 				`shoal guide`,
 				`shoal guide -json -sections overview,safety,primitives`,
 				`shoal guide -job agjob_123 -include-body`,
+			},
+		},
+		{
+			Name:       "openapi.get",
+			Group:      "openapi",
+			CLI:        "shoal openapi export [-out <path>]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/openapi.json",
+			Summary:    "Export the deterministic OpenAPI 3.1.0 specification covering all HTTP endpoints, ErrorEnvelope, and RBAC extensions (x-shoal-permission, x-shoal-capability, x-shoal-primitive).",
+			Flags: []FlagSpec{
+				{Name: "-out", Type: "string", Description: "Write OpenAPI 3.1 JSON to file instead of stdout"},
+			},
+			Examples: []string{
+				`shoal openapi export`,
+				`shoal openapi export -out docs/openapi.json`,
+				`shoal openapi validate -file docs/openapi.json`,
+			},
+		},
+		{
+			Name:       "openapi.validate",
+			Group:      "openapi",
+			CLI:        "shoal openapi validate [-file <path>]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/openapi.json",
+			Summary:    "Validate the built-in or supplied OpenAPI 3.1.0 specification offline (version, unique operationId, path parameters, $ref resolution, and 2xx responses).",
+			Flags: []FlagSpec{
+				{Name: "-file", Type: "string", Description: "Optional OpenAPI JSON file to validate instead of built-in spec"},
+			},
+			Examples: []string{
+				`shoal openapi validate`,
+				`shoal openapi validate -file docs/openapi.json`,
 			},
 		},
 		{

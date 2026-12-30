@@ -107,6 +107,8 @@ func Run(args []string) int {
 		return cmdCC(args[1:])
 	case "db":
 		return cmdDB(args[1:])
+	case "openapi":
+		return cmdOpenAPI(args[1:])
 	case "secrets":
 		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
@@ -157,6 +159,7 @@ Primitives Kernel (CLI -> shoal serve):
   trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
   cc         Confidential computing: configure | probe | attest
   db         SQLite operational stores: backup
+  openapi    OpenAPI 3.1 spec: export | validate
   secrets    Encrypted local secrets maintenance: rekey
 
 Examples:

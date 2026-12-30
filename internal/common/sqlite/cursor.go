@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
+
+var ErrInvalidCursor = errors.New("sqlite: invalid cursor")
 
 const (
 	TimestampFormat   = "2006-01-02T15:04:05.000000000Z"
@@ -56,26 +59,26 @@ func EncodeCursor(keys ...string) (string, error) {
 func DecodeCursor(token string) (Cursor, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return Cursor{}, fmt.Errorf("sqlite: empty cursor token")
+		return Cursor{}, fmt.Errorf("%w: empty cursor token", ErrInvalidCursor)
 	}
 	if len(token) > maxCursorTokenLen {
-		return Cursor{}, fmt.Errorf("sqlite: cursor token too large")
+		return Cursor{}, fmt.Errorf("%w: cursor token too large", ErrInvalidCursor)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return Cursor{}, fmt.Errorf("sqlite: decode cursor: %w", err)
+		return Cursor{}, fmt.Errorf("%w: decode cursor: %w", ErrInvalidCursor, err)
 	}
 	var cur Cursor
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cur); err != nil {
-		return Cursor{}, fmt.Errorf("sqlite: parse cursor: %w", err)
+		return Cursor{}, fmt.Errorf("%w: parse cursor: %w", ErrInvalidCursor, err)
 	}
 	if len(cur.Keys) == 0 {
-		return Cursor{}, fmt.Errorf("sqlite: cursor has no keys")
+		return Cursor{}, fmt.Errorf("%w: cursor has no keys", ErrInvalidCursor)
 	}
 	if slices.Contains(cur.Keys, "") {
-		return Cursor{}, fmt.Errorf("sqlite: empty cursor key")
+		return Cursor{}, fmt.Errorf("%w: empty cursor key", ErrInvalidCursor)
 	}
 	return cur, nil
 }

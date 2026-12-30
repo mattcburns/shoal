@@ -25,35 +25,23 @@ func (s *Server) WithDBBackup(pair *sqlite.Pair) *Server {
 
 func (s *Server) handleDBBackup(w http.ResponseWriter, r *http.Request) {
 	if s.dbPair == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"code":  "unavailable",
-			"error": "sqlite stores are not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "sqlite stores are not configured")
 		return
 	}
 	var req dbBackupRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"code":  "validation_error",
-			"error": "invalid JSON body",
-		})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body")
 		return
 	}
 	dest := strings.TrimSpace(req.DestDir)
 	if dest == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"code":  "validation_error",
-			"error": "dest_dir is required",
-		})
+		writeError(w, http.StatusBadRequest, "validation_error", "dest_dir is required")
 		return
 	}
 	got, err := s.dbPair.Backup(r.Context(), dest)
 	if err != nil {
 		if errors.Is(err, sqlite.ErrBackupValidation) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"code":  "validation_error",
-				"error": err.Error(),
-			})
+			writeAPIError(w, r, s.log, err)
 			return
 		}
 		writeUpstreamError(w, s.log, "db backup", err)

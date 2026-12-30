@@ -103,11 +103,25 @@ func (c *primClient) callJSON(method, path string, reqBody any) (status int, res
 	return resp.StatusCode, respBytes, nil
 }
 
+func writeCLIError(w io.Writer, code, msg string) {
+	if code == "" {
+		code = "error"
+	}
+	b, err := json.Marshal(map[string]string{
+		"code":  code,
+		"error": msg,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintln(w, `{"code":"internal_error","error":"failed to encode error"}`)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "%s\n", b)
+}
+
 func (c *primClient) doJSON(method, path string, reqBody any) int {
 	status, respBytes, err := c.callJSON(method, path, reqBody)
 	if err != nil {
-		_, _ = fmt.Fprintf(c.errOut, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
-			fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
+		writeCLIError(c.errOut, "daemon_unreachable", fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
 		return 6
 	}
 	if status >= 200 && status < 300 {
@@ -136,6 +150,8 @@ func mapStatusToExitCode(status int) int {
 		return 5
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return 6
+	case http.StatusTooManyRequests:
+		return 7
 	default:
 		return 1
 	}
@@ -194,7 +210,7 @@ func cmdPrimitives(args []string) int {
 		}
 		sp, ok := primitives.Describe(target)
 		if !ok {
-			fmt.Fprintf(os.Stderr, `{"error":"unknown primitive %s","code":"not_found"}`+"\n", target)
+			writeCLIError(os.Stderr, "not_found", "unknown primitive "+target)
 			return 2
 		}
 		enc := json.NewEncoder(os.Stdout)

@@ -3,11 +3,13 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/audit"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
 
 func (s *Server) registerAuditRoutes() {
@@ -16,10 +18,7 @@ func (s *Server) registerAuditRoutes() {
 
 func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	if s.auditStore == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "audit store is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "audit store is not enabled on this server")
 		return
 	}
 	q := r.URL.Query()
@@ -60,11 +59,11 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	f.Cursor = cursor
 	page, err := s.auditStore.QueryPage(r.Context(), f)
 	if err != nil {
-		if strings.Contains(err.Error(), "cursor") {
+		if errors.Is(err, sqlite.ErrInvalidCursor) {
 			writePageError(w, errInvalidCursor)
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
+		writeAPIError(w, r, s.log, err)
 		return
 	}
 	if page.Records == nil {

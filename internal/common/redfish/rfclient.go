@@ -70,7 +70,7 @@ func (a *rfAPI) Patch(ctx context.Context, path string, payload any) (*http.Resp
 	if err == nil {
 		return resp, nil
 	}
-	var httpErr *rfHTTPError
+	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) || (httpErr.StatusCode != http.StatusPreconditionFailed && httpErr.StatusCode != http.StatusPreconditionRequired) {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (a *rfAPI) do(ctx context.Context, method, path string, payload any, extraH
 	default:
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
-		return nil, &rfHTTPError{Method: method, URL: req.URL.String(), StatusCode: resp.StatusCode, Body: string(errBody)}
+		return nil, newHTTPError(method, req.URL.String(), resp.StatusCode, errBody)
 	}
 }
 
@@ -192,26 +192,83 @@ func (a *rfAPI) logout(ctx context.Context) {
 	}
 }
 
-type rfHTTPError struct {
+type HTTPError struct {
 	Method     string
 	URL        string
 	StatusCode int
+	MessageID  string
+	Message    string
+	Resolution string
 	Body       string
 }
 
-func (e *rfHTTPError) Error() string {
-	msg := strings.TrimSpace(e.Body)
+func newHTTPError(method, rawURL string, status int, body []byte) *HTTPError {
+	he := &HTTPError{
+		Method:     method,
+		URL:        rawURL,
+		StatusCode: status,
+		Body:       string(body),
+	}
+	var env struct {
+		Error struct {
+			Code         string `json:"code"`
+			Message      string `json:"message"`
+			ExtendedInfo []struct {
+				MessageID  string `json:"MessageId"`
+				Message    string `json:"Message"`
+				Resolution string `json:"Resolution"`
+			} `json:"@Message.ExtendedInfo"`
+		} `json:"error"`
+	}
+	if len(body) > 0 && json.Unmarshal(body, &env) == nil {
+		if len(env.Error.ExtendedInfo) > 0 {
+			info := env.Error.ExtendedInfo[0]
+			he.MessageID = strings.TrimSpace(info.MessageID)
+			he.Message = strings.TrimSpace(info.Message)
+			he.Resolution = strings.TrimSpace(info.Resolution)
+		}
+		if he.MessageID == "" {
+			he.MessageID = strings.TrimSpace(env.Error.Code)
+		}
+		if he.Message == "" {
+			he.Message = strings.TrimSpace(env.Error.Message)
+		}
+	}
+	return he
+}
+
+func (e *HTTPError) Retryable() bool {
+	switch e.StatusCode {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *HTTPError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = strings.TrimSpace(e.Body)
+	}
 	if len(msg) > 300 {
 		msg = msg[:300] + "…"
 	}
 	if msg == "" {
 		return fmt.Sprintf("redfish: %s %s: HTTP %d", e.Method, e.URL, e.StatusCode)
 	}
+	if e.MessageID != "" {
+		return fmt.Sprintf("redfish: %s %s: HTTP %d (%s): %s", e.Method, e.URL, e.StatusCode, e.MessageID, msg)
+	}
 	return fmt.Sprintf("redfish: %s %s: HTTP %d: %s", e.Method, e.URL, e.StatusCode, msg)
 }
 
 func IsUnauthorized(err error) bool {
-	var httpErr *rfHTTPError
+	var httpErr *HTTPError
 	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
 }
 

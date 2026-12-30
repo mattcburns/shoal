@@ -28,10 +28,7 @@ func (s *Server) registerBundleRoutes() {
 
 func (s *Server) requireBundleStore(w http.ResponseWriter) *bundle.Store {
 	if s.bundleStore == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "bundle store is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "bundle store is not enabled on this server")
 		return nil
 	}
 	return s.bundleStore
@@ -139,14 +136,9 @@ func (s *Server) handleBundleRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeBundleErr(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, bundle.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, bundle.ErrIncompatible):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "incompatible"})
-	case errors.Is(err, bundle.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	default:
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "bundle_error"})
+	if errors.Is(err, bundle.ErrNotFound) || errors.Is(err, bundle.ErrIncompatible) || errors.Is(err, bundle.ErrValidation) {
+		writeAPIError(w, nil, nil, err)
+		return
 	}
+	writeError(w, http.StatusBadGateway, "bundle_error", err.Error())
 }

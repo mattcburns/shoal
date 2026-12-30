@@ -103,7 +103,7 @@ func (s *SQLiteStore) QueryPage(ctx context.Context, f QueryFilter) (QueryPage, 
 			return QueryPage{}, fmt.Errorf("audit: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return QueryPage{}, fmt.Errorf("audit: invalid cursor")
+			return QueryPage{}, fmt.Errorf("audit: %w", sqlite.ErrInvalidCursor)
 		}
 		pred, err := sqlite.KeysetPredicate([]string{"ts", "id"}, true)
 		if err != nil {

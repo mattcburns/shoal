@@ -4,7 +4,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -32,10 +31,7 @@ func (s *Server) registerVendorRoutes() {
 
 func (s *Server) requireVendorRegistry(w http.ResponseWriter) *profiles.Registry {
 	if s.vendorProfiles == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "vendor profiles registry is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "vendor profiles registry is not enabled on this server")
 		return nil
 	}
 	return s.vendorProfiles
@@ -123,10 +119,7 @@ func (s *Server) handleVendorPut(w http.ResponseWriter, r *http.Request) {
 	if p.ID == "" {
 		p.ID = pathID
 	} else if p.ID != pathID {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "profile id in body does not match URL path id",
-			"code":  "validation_error",
-		})
+		writeError(w, http.StatusBadRequest, "validation_error", "profile id in body does not match URL path id")
 		return
 	}
 	rec, err := reg.Save(p)
@@ -179,26 +172,12 @@ func (s *Server) handleVendorMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	var fp profiles.Fingerprint
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxVendorProfileBytes)).Decode(&fp); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "invalid json: " + err.Error(),
-			"code":  "validation_error",
-		})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, reg.Match(fp))
 }
 
 func writeVendorErr(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, profiles.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, profiles.ErrBuiltinReadOnly):
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "policy_blocked"})
-	case errors.Is(err, profiles.ErrBundleReadOnly):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "conflict"})
-	case errors.Is(err, profiles.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
-	}
+	writeAPIError(w, nil, nil, err)
 }

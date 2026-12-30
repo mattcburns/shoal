@@ -3,6 +3,7 @@
 package sqlite
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -29,11 +30,11 @@ func TestCursorRejectsInvalidTokens(t *testing.T) {
 	if _, err := EncodeCursor("ok", ""); err == nil {
 		t.Fatal("expected empty key error")
 	}
-	if _, err := DecodeCursor(""); err == nil {
-		t.Fatal("expected empty token error")
+	if _, err := DecodeCursor(""); !errors.Is(err, ErrInvalidCursor) {
+		t.Fatalf("expected ErrInvalidCursor for empty token, got %v", err)
 	}
-	if _, err := DecodeCursor("%%%"); err == nil {
-		t.Fatal("expected decode error")
+	if _, err := DecodeCursor("%%%"); !errors.Is(err, ErrInvalidCursor) {
+		t.Fatalf("expected ErrInvalidCursor for decode error, got %v", err)
 	}
 }
 

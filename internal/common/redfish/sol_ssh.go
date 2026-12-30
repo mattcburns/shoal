@@ -131,7 +131,7 @@ func (c *client) managerAttributesAnyEnabled(ctx context.Context, sys *rfCompute
 			resp, gerr := api.Get(ctx, u)
 			if gerr != nil {
 				statusCode := 0
-				if httpErr, ok := errors.AsType[*rfHTTPError](gerr); ok {
+				if httpErr, ok := errors.AsType[*HTTPError](gerr); ok {
 					statusCode = httpErr.StatusCode
 				}
 				add(CaptureDebugStep{Phase: "probe", Vendor: string(vendor), URL: u, StatusCode: statusCode, OK: false, Message: "oem attributes: " + gerr.Error()})

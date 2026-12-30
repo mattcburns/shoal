@@ -136,10 +136,7 @@ func mcpErrorCode(err error) string {
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !s.mcpEnabled() {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "mcp interface is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "mcp interface is not enabled on this server")
 		return
 	}
 
@@ -207,6 +204,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					Name:        "Shoal Agent Guide",
 					Description: "Consolidated live Shoal agent context (workflow, safety invariants, primitives, scripts, guidance, devices, runtime)",
 					MimeType:    "text/markdown",
+				},
+				{
+					URI:         "shoal://openapi.json",
+					Name:        "Shoal OpenAPI 3.1 Specification",
+					Description: "Complete OpenAPI 3.1.0 specification for all HTTP JSON endpoints and error envelopes",
+					MimeType:    "application/openapi+json",
 				},
 			},
 		}, nil)
@@ -305,10 +308,14 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 		reason := ""
 		status := http.StatusOK
 		if err != nil {
-			decision = audit.DecisionDeny
-			reason = err.Error()
-			if errors.Is(err, primitives.ErrPolicyBlocked) || errors.Is(err, auth.ErrForbidden) {
-				status = http.StatusForbidden
+			mappedStatus, env := mapErrorToHTTP(err)
+			status = mappedStatus
+			reason = env.Error
+			if errors.Is(err, primitives.ErrPolicyBlocked) ||
+				errors.Is(err, primitives.ErrUnauthorized) ||
+				errors.Is(err, auth.ErrForbidden) ||
+				errors.Is(err, auth.ErrUnauthorized) {
+				decision = audit.DecisionDeny
 			}
 		}
 		if err != nil || params.Name != "whoami" {
@@ -321,10 +328,10 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 		}
 	}
 	if err != nil {
-		payload, _ := json.Marshal(map[string]any{
-			"code":  mcpErrorCode(err),
-			"error": err.Error(),
-		})
+		_, env := mapErrorToHTTP(err)
+		env.Code = mcpErrorCode(err)
+		env.TraceID = requestTraceID(r)
+		payload, _ := json.Marshal(env)
 		writeMCPRPC(w, http.StatusOK, req.ID, mcpCallToolResult{
 			Content: []mcpToolContent{{Type: "text", Text: string(payload)}},
 			IsError: true,
@@ -394,6 +401,20 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			URI:      uri,
 			MimeType: "text/markdown",
 			Text:     primitives.RenderGuideMarkdown(doc),
+		}, nil
+
+	case uri == "shoal://openapi.json":
+		if err := requireMCPPermission(ctx, auth.PermDeviceRead); err != nil {
+			return mcpResourceContent{}, err
+		}
+		raw, err := BuildOpenAPISpec()
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{
+			URI:      uri,
+			MimeType: "application/openapi+json",
+			Text:     string(raw),
 		}, nil
 
 	case strings.HasPrefix(uri, "shoal://scripts/"):

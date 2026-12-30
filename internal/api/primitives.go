@@ -17,7 +17,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
-	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/guidance"
@@ -88,41 +87,14 @@ func (s *Server) registerPrimitiveRoutes() {
 
 func (s *Server) requireKernel(w http.ResponseWriter) *primitives.Kernel {
 	if s.primitives == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "primitives kernel is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "primitives kernel is not enabled on this server")
 		return nil
 	}
 	return s.primitives
 }
 
 func writePrimitiveErr(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, primitives.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	case errors.Is(err, primitives.ErrUnauthorized):
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "code": "unauthorized"})
-	case errors.Is(err, primitives.ErrPolicyBlocked):
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "policy_blocked"})
-	case errors.Is(err, primitives.ErrLeaseConflict):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "lease_conflict"})
-	case errors.Is(err, primitives.ErrAdmissionLimited):
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error(), "code": "admission_limited"})
-	case errors.Is(err, primitives.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, primitives.ErrTimeout):
-		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": err.Error(), "code": "timeout"})
-	case errors.Is(err, primitives.ErrHardware):
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "hardware_error"})
-	case errors.Is(err, primitives.ErrDraining):
-		w.Header().Set("Retry-After", "30")
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "draining"})
-	case errors.Is(err, secrets.ErrReadOnly):
-		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": err.Error(), "code": "read_only"})
-	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
-	}
+	writeAPIError(w, nil, nil, err)
 }
 
 func (s *Server) handlePrimitivesList(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +292,7 @@ func (s *Server) handleAgentJobList(w http.ResponseWriter, r *http.Request) {
 			Cursor:   cursor,
 		})
 		if err != nil {
-			if strings.Contains(err.Error(), "cursor") {
+			if errors.Is(err, sqlite.ErrInvalidCursor) {
 				writePageError(w, errInvalidCursor)
 				return
 			}

@@ -40,9 +40,9 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 		}
 		if strings.HasPrefix(p, "/debug/pprof/") && !s.authActive() && !isLoopbackHost(sourceIP(r)) {
 			s.recordAudit(r.Context(), auth.Principal{ID: "anonymous:local", Type: "none"}, sourceIP(r), "http", auth.PermDebugRead, p, "", "", audit.DecisionDeny, http.StatusForbidden, "pprof restricted to loopback when auth is disabled")
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "forbidden: pprof restricted to loopback when auth is disabled",
-				"code":  "forbidden",
+			writeErrorEnvelope(w, r, http.StatusForbidden, ErrorEnvelope{
+				Code:  "forbidden",
+				Error: "forbidden: pprof restricted to loopback when auth is disabled",
 			})
 			return
 		}
@@ -51,9 +51,9 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 		principal, err := s.authenticator.Authenticate(r.Context(), token)
 		if err != nil {
 			s.recordAudit(r.Context(), auth.Principal{ID: "unauthenticated", Type: "none"}, sourceIP(r), "http", r.Method+" "+p, p, "", "", audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"error": "unauthorized",
-				"code":  "unauthorized",
+			writeErrorEnvelope(w, r, http.StatusUnauthorized, ErrorEnvelope{
+				Code:  "unauthorized",
+				Error: "unauthorized",
 			})
 			return
 		}
@@ -62,9 +62,9 @@ func (s *Server) withAPIAuth(next http.Handler) http.Handler {
 		reqPerm := requiredPermission(r.Method, p)
 		if reqPerm != "" && !principal.HasPermission(reqPerm) {
 			s.recordAudit(ctx, principal, sourceIP(r), "http", reqPerm, p, extractDeviceID(p), extractJobID(p), audit.DecisionDeny, http.StatusForbidden, "missing permission "+reqPerm)
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "forbidden: missing permission " + reqPerm,
-				"code":  "forbidden",
+			writeErrorEnvelope(w, r, http.StatusForbidden, ErrorEnvelope{
+				Code:  "forbidden",
+				Error: "forbidden: missing permission " + reqPerm,
 			})
 			return
 		}
@@ -161,7 +161,7 @@ func requiredPermission(method, path string) string {
 		return auth.PermSecurityAttest
 	case path == "/v1/admin/drain" || path == "/v1/admin/db/backup":
 		return auth.PermAdminDrain
-	case path == "/v1/guide" || strings.HasPrefix(path, "/v1/primitives"):
+	case path == "/v1/guide" || path == "/v1/openapi.json" || strings.HasPrefix(path, "/v1/primitives"):
 		return auth.PermDeviceRead
 	case path == "/mcp":
 		return ""
@@ -296,10 +296,7 @@ func (s *Server) authorizeDeviceAccess(ctx context.Context, w http.ResponseWrite
 		return true
 	}
 	s.recordAudit(ctx, p, "", "http", "device.scope_check", "/v1/devices/"+deviceID, deviceID, "", audit.DecisionDeny, http.StatusForbidden, "device outside principal scope")
-	writeJSON(w, http.StatusForbidden, map[string]any{
-		"error": "forbidden: device outside principal scope",
-		"code":  "forbidden",
-	})
+	writeError(w, http.StatusForbidden, "forbidden", "forbidden: device outside principal scope")
 	return false
 }
 

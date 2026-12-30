@@ -4,6 +4,7 @@ package observe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
+
+var ErrNotConfigured = errors.New("observe: telemetry store not configured")
 
 type WatchState interface {
 	HasWatch(deviceID string) bool
@@ -96,7 +99,7 @@ func (s *Service) StatusWithPower(ctx context.Context, deviceID string, bmc redf
 
 func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	if s.Telemetry == nil {
-		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
+		return nil, fmt.Errorf("%w (set SHOAL_DATA_DIR)", ErrNotConfigured)
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("observe: device_id required")
@@ -106,7 +109,7 @@ func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Ti
 
 func (s *Service) ListFirmware(ctx context.Context, deviceID string, limit int) ([]telemetry.FirmwareComponent, error) {
 	if s.Telemetry == nil {
-		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
+		return nil, fmt.Errorf("%w (set SHOAL_DATA_DIR)", ErrNotConfigured)
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("observe: device_id required")
@@ -116,7 +119,7 @@ func (s *Service) ListFirmware(ctx context.Context, deviceID string, limit int) 
 
 func (s *Service) GetInventory(ctx context.Context, deviceID, kind string) (telemetry.InventorySnapshot, error) {
 	if s.Telemetry == nil {
-		return telemetry.InventorySnapshot{}, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
+		return telemetry.InventorySnapshot{}, fmt.Errorf("%w (set SHOAL_DATA_DIR)", ErrNotConfigured)
 	}
 	if deviceID == "" {
 		return telemetry.InventorySnapshot{}, fmt.Errorf("observe: device_id required")
@@ -131,7 +134,7 @@ func (s *Service) GetInventory(ctx context.Context, deviceID, kind string) (tele
 
 func (s *Service) ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReadingAlias, error) {
 	if s.Telemetry == nil {
-		return nil, fmt.Errorf("observe: telemetry store not configured (set SHOAL_DATA_DIR)")
+		return nil, fmt.Errorf("%w (set SHOAL_DATA_DIR)", ErrNotConfigured)
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("observe: device_id required")

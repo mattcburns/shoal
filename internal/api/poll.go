@@ -36,14 +36,12 @@ func (s *Server) WithDevicePoll(p DevicePoll) *Server {
 
 func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	if s.poll == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device poll not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device poll not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -52,7 +50,7 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	var req DevicePollRequest
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
 			return
 		}
 	}
@@ -78,7 +76,7 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := validateDevicePoll(req.BMCEndpoint); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	out, err := s.poll.Poll(r.Context(), id, req)

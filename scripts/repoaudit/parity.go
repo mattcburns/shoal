@@ -52,6 +52,7 @@ var nonCRUDCollections = map[string]bool{
 	"/v1/sanitization": true,
 	"/v1/primitives":   true,
 	"/v1/guide":        true,
+	"/v1/openapi.json": true,
 	"/v1/mcp":          true,
 }
 
@@ -115,6 +116,16 @@ func auditParity(osRoot *os.Root) ([]violation, error) {
 	vs = append(vs, checkEnvVarsInReadme(envUses, readme)...)
 	vs = append(vs, checkResourceCRUD(routes)...)
 	vs = append(vs, checkMCPParity(osRoot, cmds, docsAPI)...)
+	oaVs, err := checkOpenAPIParity(osRoot, routes)
+	if err != nil {
+		return nil, err
+	}
+	vs = append(vs, oaVs...)
+	errVs, err := checkErrorHandlingHygiene(osRoot)
+	if err != nil {
+		return nil, err
+	}
+	vs = append(vs, errVs...)
 	return vs, nil
 }
 

@@ -53,7 +53,7 @@ flowchart TB
         CMD["guide · mcp · primitives · job · plan · events · redfish · blob · media · guest · console · verify · guidance · script · bundle · device · secrets"]
     end
 
-    AGENT <-->|"JSON stdout + exit codes 0..6"| CMD
+    AGENT <-->|"JSON stdout + exit codes 0..7"| CMD
     CMD <-->|"HTTP /v1/* JSON"| KERNEL
 
     subgraph Daemon["`shoal serve` Capability Kernel (`internal/primitives`)"]
