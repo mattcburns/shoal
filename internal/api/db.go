@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -48,10 +49,14 @@ func (s *Server) handleDBBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	got, err := s.dbPair.Backup(r.Context(), dest)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"code":  "validation_error",
-			"error": err.Error(),
-		})
+		if errors.Is(err, sqlite.ErrBackupValidation) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"code":  "validation_error",
+				"error": err.Error(),
+			})
+			return
+		}
+		writeUpstreamError(w, s.log, "db backup", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, got)

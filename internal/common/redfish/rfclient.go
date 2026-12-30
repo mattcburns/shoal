@@ -17,7 +17,6 @@ import (
 const maxCollectionPages = 1000
 
 type rfAPI struct {
-	ctx        context.Context
 	httpClient *http.Client
 	baseURL    string
 	username   string
@@ -30,7 +29,7 @@ type rfAPI struct {
 	sem chan struct{}
 }
 
-func newRFAPI(ctx context.Context, httpClient *http.Client, baseURL, username, password string, basicAuth bool, maxConcurrent int) (*rfAPI, error) {
+func newRFAPI(httpClient *http.Client, baseURL, username, password string, basicAuth bool, maxConcurrent int) (*rfAPI, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("redfish: parse BaseURL: %w", err)
@@ -39,7 +38,6 @@ func newRFAPI(ctx context.Context, httpClient *http.Client, baseURL, username, p
 		maxConcurrent = 1
 	}
 	return &rfAPI{
-		ctx:        ctx,
 		httpClient: httpClient,
 		baseURL:    strings.TrimSuffix(u.String(), "/"),
 		username:   username,
@@ -59,16 +57,16 @@ func (a *rfAPI) resolve(path string) string {
 	return a.baseURL + path
 }
 
-func (a *rfAPI) Get(path string) (*http.Response, error) {
-	return a.do(http.MethodGet, path, nil, nil)
+func (a *rfAPI) Get(ctx context.Context, path string) (*http.Response, error) {
+	return a.do(ctx, http.MethodGet, path, nil, nil)
 }
 
-func (a *rfAPI) Post(path string, payload any) (*http.Response, error) {
-	return a.do(http.MethodPost, path, payload, nil)
+func (a *rfAPI) Post(ctx context.Context, path string, payload any) (*http.Response, error) {
+	return a.do(ctx, http.MethodPost, path, payload, nil)
 }
 
-func (a *rfAPI) Patch(path string, payload any) (*http.Response, error) {
-	resp, err := a.do(http.MethodPatch, path, payload, nil)
+func (a *rfAPI) Patch(ctx context.Context, path string, payload any) (*http.Response, error) {
+	resp, err := a.do(ctx, http.MethodPatch, path, payload, nil)
 	if err == nil {
 		return resp, nil
 	}
@@ -76,7 +74,7 @@ func (a *rfAPI) Patch(path string, payload any) (*http.Response, error) {
 	if !errors.As(err, &httpErr) || (httpErr.StatusCode != http.StatusPreconditionFailed && httpErr.StatusCode != http.StatusPreconditionRequired) {
 		return nil, err
 	}
-	getResp, gerr := a.Get(path)
+	getResp, gerr := a.Get(ctx, path)
 	if gerr != nil {
 		return nil, err
 	}
@@ -85,17 +83,17 @@ func (a *rfAPI) Patch(path string, payload any) (*http.Response, error) {
 	if etag == "" {
 		return nil, err
 	}
-	return a.do(http.MethodPatch, path, payload, map[string]string{"If-Match": etag})
+	return a.do(ctx, http.MethodPatch, path, payload, map[string]string{"If-Match": etag})
 }
 
-func (a *rfAPI) Delete(path string) (*http.Response, error) {
-	return a.do(http.MethodDelete, path, nil, nil)
+func (a *rfAPI) Delete(ctx context.Context, path string) (*http.Response, error) {
+	return a.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
-func (a *rfAPI) acquire() error {
+func (a *rfAPI) acquire(ctx context.Context) error {
 	select {
-	case <-a.ctx.Done():
-		return a.ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
 	case a.sem <- struct{}{}:
 		return nil
 	}
@@ -103,7 +101,7 @@ func (a *rfAPI) acquire() error {
 
 func (a *rfAPI) release() { <-a.sem }
 
-func (a *rfAPI) do(method, path string, payload any, extraHeaders map[string]string) (*http.Response, error) {
+func (a *rfAPI) do(ctx context.Context, method, path string, payload any, extraHeaders map[string]string) (*http.Response, error) {
 	if path == "" {
 		return nil, fmt.Errorf("redfish: unable to execute request, no target provided")
 	}
@@ -115,7 +113,7 @@ func (a *rfAPI) do(method, path string, payload any, extraHeaders map[string]str
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(a.ctx, method, a.resolve(path), body)
+	req, err := http.NewRequestWithContext(ctx, method, a.resolve(path), body)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +130,7 @@ func (a *rfAPI) do(method, path string, payload any, extraHeaders map[string]str
 		req.SetBasicAuth(a.username, a.password)
 	}
 
-	if err := a.acquire(); err != nil {
+	if err := a.acquire(ctx); err != nil {
 		return nil, err
 	}
 	resp, err := a.httpClient.Do(req)
@@ -150,8 +148,8 @@ func (a *rfAPI) do(method, path string, payload any, extraHeaders map[string]str
 	}
 }
 
-func (a *rfAPI) getJSON(path string, out any) error {
-	resp, err := a.Get(path)
+func (a *rfAPI) getJSON(ctx context.Context, path string, out any) error {
+	resp, err := a.Get(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -162,11 +160,11 @@ func (a *rfAPI) getJSON(path string, out any) error {
 	return nil
 }
 
-func (a *rfAPI) createSession(sessionsLink, username, password string) error {
+func (a *rfAPI) createSession(ctx context.Context, sessionsLink, username, password string) error {
 	if sessionsLink == "" {
 		return fmt.Errorf("redfish: service root did not advertise a Sessions link (Links.Sessions)")
 	}
-	resp, err := a.Post(sessionsLink, map[string]string{"UserName": username, "Password": password})
+	resp, err := a.Post(ctx, sessionsLink, map[string]string{"UserName": username, "Password": password})
 	if err != nil {
 		return fmt.Errorf("redfish: create session: %w", err)
 	}
@@ -185,11 +183,11 @@ func (a *rfAPI) createSession(sessionsLink, username, password string) error {
 	return nil
 }
 
-func (a *rfAPI) logout() {
+func (a *rfAPI) logout(ctx context.Context) {
 	if a == nil || a.sessionPath == "" {
 		return
 	}
-	if resp, err := a.Delete(a.sessionPath); err == nil {
+	if resp, err := a.Delete(ctx, a.sessionPath); err == nil {
 		_ = resp.Body.Close()
 	}
 }
@@ -212,18 +210,23 @@ func (e *rfHTTPError) Error() string {
 	return fmt.Sprintf("redfish: %s %s: HTTP %d: %s", e.Method, e.URL, e.StatusCode, msg)
 }
 
-func fetchOne[T any](a *rfAPI, link string) (*T, error) {
+func IsUnauthorized(err error) bool {
+	var httpErr *rfHTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
+}
+
+func fetchOne[T any](ctx context.Context, a *rfAPI, link string) (*T, error) {
 	if link == "" {
 		return nil, nil
 	}
 	var out T
-	if err := a.getJSON(link, &out); err != nil {
+	if err := a.getJSON(ctx, link, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func fetchCollectionLinks(a *rfAPI, link string) ([]string, error) {
+func fetchCollectionLinks(ctx context.Context, a *rfAPI, link string) ([]string, error) {
 	var out []string
 	next := link
 	for pages := 0; next != ""; pages++ {
@@ -231,7 +234,7 @@ func fetchCollectionLinks(a *rfAPI, link string) ([]string, error) {
 			return nil, fmt.Errorf("redfish: collection %q exceeded %d pages (nextLink loop?)", link, maxCollectionPages)
 		}
 		var col rfCollection
-		if err := a.getJSON(next, &col); err != nil {
+		if err := a.getJSON(ctx, next, &col); err != nil {
 			return nil, err
 		}
 		for _, m := range col.Members {
@@ -244,11 +247,11 @@ func fetchCollectionLinks(a *rfAPI, link string) ([]string, error) {
 	return out, nil
 }
 
-func fetchCollection[T any](a *rfAPI, link string) ([]*T, error) {
+func fetchCollection[T any](ctx context.Context, a *rfAPI, link string) ([]*T, error) {
 	if link == "" {
 		return nil, nil
 	}
-	links, err := fetchCollectionLinks(a, link)
+	links, err := fetchCollectionLinks(ctx, a, link)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +259,7 @@ func fetchCollection[T any](a *rfAPI, link string) ([]*T, error) {
 	var firstErr error
 	for _, l := range links {
 		var item T
-		if err := a.getJSON(l, &item); err != nil {
+		if err := a.getJSON(ctx, l, &item); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}

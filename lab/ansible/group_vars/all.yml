@@ -118,8 +118,8 @@ lab_seed_sparse_images: true
 # Upstream open-source bare-metal OS test images (Ubuntu 24.04 LTS + Flatcar):
 lab_seed_upstream_os_images: true
 lab_upstream_images:
-  - name: ubuntu-24.04-minimal-cloudimg-amd64.img
-    url: "https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img"
+  - name: ubuntu-24.04-server-cloudimg-amd64.img
+    url: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img"
     convert_to_raw_gz: ubuntu-24.04-cloudimg-amd64.raw.gz
   - name: flatcar_production_image.bin.bz2
     url: "https://stable.release.flatcar-linux.net/amd64-usr/current/flatcar_production_image.bin.bz2"

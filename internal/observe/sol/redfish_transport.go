@@ -3,7 +3,6 @@
 package sol
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
@@ -100,16 +99,7 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 	go func() {
 		defer close(ch)
 		defer closeIfSet(dbg)
-		sc := bufio.NewScanner(&activityReader{r: stream, activity: t.activity, tee: dbg})
-		buf := make([]byte, 0, 64*1024)
-		sc.Buffer(buf, 1024*1024)
-		for sc.Scan() {
-			select {
-			case <-scanCtx.Done():
-				return
-			case ch <- sc.Text():
-			}
-		}
+		scanLinesWithIdleFlush(scanCtx, &activityReader{r: stream, activity: t.activity, tee: dbg}, ch, defaultSOLIdleFlush)
 	}()
 	return ch, nil
 }

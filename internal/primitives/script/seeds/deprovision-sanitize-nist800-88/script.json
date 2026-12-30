@@ -32,6 +32,11 @@
       "type": "integer",
       "default": 8,
       "description": "Number of sector-aligned readback verification samples per drive."
+    },
+    "redfish_fallback": {
+      "type": "boolean",
+      "default": false,
+      "description": "Run OOB redfish.sanitize after ejecting media as a fallback/supplementary purge."
     }
   },
   "steps": [
@@ -60,6 +65,16 @@
       "title": "Eject VirtualMedia and clear boot override",
       "primitive": "media.eject",
       "with": {}
+    },
+    {
+      "id": "sanitize-oob-redfish",
+      "title": "Run optional OOB Redfish sanitization fallback",
+      "when": "{{param.redfish_fallback}}",
+      "primitive": "redfish.sanitize",
+      "with": {
+        "level": "{{param.level}}",
+        "include_platform": "{{param.include_platform}}"
+      }
     },
     {
       "id": "verify-hygiene",

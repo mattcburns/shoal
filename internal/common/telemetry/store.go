@@ -39,13 +39,22 @@ type FirmwareComponent struct {
 	ReleaseDate  string    `json:"release_date,omitempty"`
 }
 
+type InventorySnapshot struct {
+	DeviceID string         `json:"device_id"`
+	Kind     string         `json:"kind"`
+	TS       time.Time      `json:"ts"`
+	Data     map[string]any `json:"data"`
+}
+
 type Store interface {
 	WriteEvent(ctx context.Context, e models.NormalizedEvent) error
 	WriteSensor(ctx context.Context, r SensorReading) error
 	WritePower(ctx context.Context, r PowerReading) error
 	WriteFirmware(ctx context.Context, c FirmwareComponent) error
+	WriteInventory(ctx context.Context, s InventorySnapshot) error
 	LatestPower(ctx context.Context, deviceID string) (PowerReading, error)
 	ListFirmware(ctx context.Context, deviceID string, limit int) ([]FirmwareComponent, error)
+	GetInventory(ctx context.Context, deviceID, kind string) (InventorySnapshot, error)
 	ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error)
 	ListSensors(ctx context.Context, deviceID string, since time.Time, limit int) ([]SensorReading, error)
 }

@@ -144,6 +144,7 @@ type AgentJob struct {
 	IdempotencyKey          string                  `json:"idempotency_key,omitempty"`
 	TraceID                 string                  `json:"trace_id,omitempty"`
 	RootSpanID              string                  `json:"root_span_id,omitempty"`
+	ParentSpanID            string                  `json:"parent_span_id,omitempty"`
 	FlashLock               bool                    `json:"flash_lock"`
 	FlashTaskURI            string                  `json:"flash_task_uri,omitempty"`
 	FingerprintTags         []string                `json:"fingerprint_tags,omitempty"`
@@ -177,6 +178,8 @@ type StartJobInput struct {
 	RequireAttestation      bool             `json:"require_attestation,omitempty"`
 	MaintenanceOverride     bool             `json:"maintenance_override,omitempty"`
 	IdempotencyKey          string           `json:"idempotency_key,omitempty"`
+	TraceID                 string           `json:"trace_id,omitempty"`
+	ParentSpanID            string           `json:"parent_span_id,omitempty"`
 }
 
 type StartJobResult struct {
@@ -184,6 +187,7 @@ type StartJobResult struct {
 	MatchedGuidance      []guidance.Entry       `json:"matched_guidance"`
 	MatchedVendorProfile *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
 	LatestSeq            uint64                 `json:"latest_seq"`
+	Reused               bool                   `json:"reused,omitempty"`
 }
 
 type RedfishRotatePasswordRequest struct {

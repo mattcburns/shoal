@@ -29,6 +29,7 @@ const (
 )
 
 type verifiedCacheEntry struct {
+	cacheKey  string
 	keyID     string
 	principal Principal
 	expires   time.Time
@@ -93,6 +94,7 @@ func (c *verifiedCache) put(key, keyID string, p Principal, now time.Time) {
 		return
 	}
 	ent := &verifiedCacheEntry{
+		cacheKey:  key,
 		keyID:     keyID,
 		principal: clonePrincipal(p),
 		expires:   now.Add(verifiedCacheTTL),
@@ -108,12 +110,20 @@ func (c *verifiedCache) invalidateKey(keyID string) {
 	if c == nil || keyID == "" {
 		return
 	}
-	for key, ent := range c.items {
+	for _, ent := range c.items {
 		if ent.keyID == keyID {
 			c.remove(ent)
-			delete(c.items, key)
 		}
 	}
+}
+
+func (c *verifiedCache) clear() {
+	if c == nil {
+		return
+	}
+	clear(c.items)
+	c.head = nil
+	c.tail = nil
 }
 
 func (c *verifiedCache) pushFront(ent *verifiedCacheEntry) {
@@ -153,12 +163,7 @@ func (c *verifiedCache) unlink(ent *verifiedCacheEntry) {
 
 func (c *verifiedCache) remove(ent *verifiedCacheEntry) {
 	c.unlink(ent)
-	for key, cur := range c.items {
-		if cur == ent {
-			delete(c.items, key)
-			break
-		}
-	}
+	delete(c.items, ent.cacheKey)
 }
 
 type Store struct {
@@ -380,6 +385,10 @@ func (s *Store) DeleteKey(ctx context.Context, id string) error {
 }
 
 func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) {
+	return s.authenticateKey(context.Background(), token, now)
+}
+
+func (s *Store) authenticateKey(ctx context.Context, token string, now time.Time) (Principal, error) {
 	keyID, secret, ok := parseAPIKey(token)
 	if !ok {
 		return Principal{}, ErrUnauthorized
@@ -394,10 +403,19 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 			s.mu.Unlock()
 			return Principal{}, ErrUnauthorized
 		}
+		prev := rec.LastUsedAt
 		t := now.UTC()
 		rec.LastUsedAt = &t
 		s.keys[keyID] = rec
+		shouldPersist := prev == nil || t.Sub(*prev) >= time.Minute
+		var persistRec APIKeyRecord
+		if shouldPersist {
+			persistRec = rec
+		}
 		s.mu.Unlock()
+		if shouldPersist {
+			s.persistKeyLastUsed(ctx, persistRec)
+		}
 		return p, nil
 	}
 	rec, exists := s.keys[keyID]
@@ -428,13 +446,22 @@ func (s *Store) AuthenticateKey(token string, now time.Time) (Principal, error) 
 		s.mu.Unlock()
 		return Principal{}, ErrUnauthorized
 	}
+	prev := rec.LastUsedAt
 	t := now.UTC()
 	rec.LastUsedAt = &t
 	s.keys[keyID] = rec
+	shouldPersist := prev == nil || t.Sub(*prev) >= time.Minute
+	var persistRec APIKeyRecord
+	if shouldPersist {
+		persistRec = rec
+	}
 	roles := s.resolveRolesLocked(rec.Roles)
 	p := buildPrincipal("key:"+rec.KeyID, "api_key", rec.Name, "api_key", roles, rec.Scopes)
 	s.verified.put(cacheKey, keyID, p, now)
 	s.mu.Unlock()
+	if shouldPersist {
+		s.persistKeyLastUsed(ctx, persistRec)
+	}
 	return p, nil
 }
 
@@ -486,6 +513,7 @@ func (s *Store) PutRole(ctx context.Context, r Role) (Role, error) {
 		}
 		return Role{}, err
 	}
+	s.verified.clear()
 	return cloneRole(r), nil
 }
 
@@ -505,6 +533,7 @@ func (s *Store) DeleteRole(ctx context.Context, id string) error {
 		s.roles[id] = prev
 		return err
 	}
+	s.verified.clear()
 	return nil
 }
 
@@ -616,16 +645,25 @@ func (s *Store) resolveRolesLocked(names []string) []Role {
 }
 
 func toKeyView(rec APIKeyRecord) APIKeyView {
+	var expiresAt, lastUsedAt *time.Time
+	if rec.ExpiresAt != nil {
+		t := *rec.ExpiresAt
+		expiresAt = &t
+	}
+	if rec.LastUsedAt != nil {
+		t := *rec.LastUsedAt
+		lastUsedAt = &t
+	}
 	return APIKeyView{
 		KeyID:      rec.KeyID,
 		Name:       rec.Name,
 		Roles:      slices.Clone(rec.Roles),
 		Scopes:     cloneScopes(rec.Scopes),
-		ExpiresAt:  rec.ExpiresAt,
+		ExpiresAt:  expiresAt,
 		Disabled:   rec.Disabled,
 		CreatedAt:  rec.CreatedAt,
 		CreatedBy:  rec.CreatedBy,
-		LastUsedAt: rec.LastUsedAt,
+		LastUsedAt: lastUsedAt,
 	}
 }
 

@@ -318,6 +318,20 @@ Runs 9 layers sequentially across unit/integration tests, live KVM provisioning 
 ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
 ```
 
+### Run Full OS Provisioning Tests (`os-provision-test.yml`)
+Tests real upstream bare-metal OS installs across both the OOB-only SOL path (`transport=sol`) and the in-band HTTPS/dual guest transport paths (`transport=https` and `transport=dual`), including enforcing UEFI Secure Boot, `dm-verity`, and `swtpm` TPM 2.0 measured-boot attestation gating (`attest.tpm` before streaming OS):
+- `ubuntu_sol` / `ubuntu_https` on `shoal-uefi-1` (SATA/`e1000e`)
+- `ubuntu_secboot_sol` / `ubuntu_secboot_https` on `shoal-secboot-1` (enforcing OVMF Secure Boot + `swtpm`, `secure_boot=true`, `attest_policy=os-prov-secboot-tpm`)
+- `flatcar_sol` / `flatcar_dual` on `shoal-uefi-2` (VirtIO + `swtpm`, `attest_policy=os-prov-tpm-measured`)
+
+Each scenario factory-resets the target VM, runs the Layer 0 Operator Script with configurable `transport` / `net_*` / `secure_boot` / `attest_policy` parameters, verifies attestation receipts and RPC transport routing in `guest.rpc_completed`, reboots from local disk, and confirms the OS login prompt over SOL:
+
+```bash
+ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/os-provision-test.yml
+```
+
+Run a subset with `-e os_provision_scenarios=ubuntu_secboot_sol,ubuntu_secboot_https` (available: `ubuntu_sol`, `ubuntu_https`, `ubuntu_secboot_sol`, `ubuntu_secboot_https`, `flatcar_sol`, `flatcar_dual`).
+
 ### Run S4 Scale Stress (`scale-stress.yml`)
 Exercises concurrent mock-BMC polling, staggered inspect/sanitize waves on dedicated `s4-stress-*` devices, live `shoal db backup`, retention pruning, and restart `ReconcileOrphans` recovery. The playbook leaves `shoal-uefi-1` and `shoal-secboot-1` in place.
 

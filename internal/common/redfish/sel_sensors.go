@@ -56,21 +56,21 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 	var firstReadErr error
 	var sysErr error
 
-	sys, sysErr := c.computerSystem(systemID)
+	sys, sysErr := c.computerSystem(ctx, systemID)
 	if sysErr != nil {
 		firstReadErr = sysErr
 	} else if sys != nil {
-		if services, err := fetchCollection[rfLogService](api, sys.LogServices.ODataID); err == nil {
+		if services, err := fetchCollection[rfLogService](ctx, api, sys.LogServices.ODataID); err == nil {
 			discovered = append(discovered, services...)
 		}
 	}
 
-	if managers, err := c.managers(); err == nil {
+	if managers, err := c.managers(ctx); err == nil {
 		for _, m := range managers {
 			if m == nil {
 				continue
 			}
-			if services, err := fetchCollection[rfLogService](api, m.LogServices.ODataID); err == nil {
+			if services, err := fetchCollection[rfLogService](ctx, api, m.LogServices.ODataID); err == nil {
 				discovered = append(discovered, services...)
 			}
 		}
@@ -78,12 +78,12 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 		firstReadErr = fmt.Errorf("redfish: managers: %w", err)
 	}
 
-	if chassis, err := c.chassisList(); err == nil {
+	if chassis, err := c.chassisList(ctx); err == nil {
 		for _, ch := range chassis {
 			if ch == nil {
 				continue
 			}
-			if services, err := fetchCollection[rfLogService](api, ch.LogServices.ODataID); err == nil {
+			if services, err := fetchCollection[rfLogService](ctx, api, ch.LogServices.ODataID); err == nil {
 				discovered = append(discovered, services...)
 			}
 		}
@@ -146,9 +146,9 @@ func (c *client) ListSEL(ctx context.Context, systemID string, opts SELOptions) 
 			}
 			filtered = link + sep + "$top=" + strconv.Itoa(remain)
 		}
-		entries, err := fetchCollection[rfLogEntry](api, filtered)
+		entries, err := fetchCollection[rfLogEntry](ctx, api, filtered)
 		if err != nil && allowUnfiltered {
-			entries, err = fetchCollection[rfLogEntry](api, link)
+			entries, err = fetchCollection[rfLogEntry](ctx, api, link)
 		}
 		if err != nil {
 			entryReadFail++
@@ -259,7 +259,7 @@ func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSamp
 	if err != nil {
 		return nil, err
 	}
-	chassis, chErr := c.chassisList()
+	chassis, chErr := c.chassisList(ctx)
 	if len(chassis) == 0 {
 		if chErr != nil {
 			return nil, fmt.Errorf("redfish: chassis for sensors: %w", chErr)
@@ -267,7 +267,7 @@ func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSamp
 		return nil, nil
 	}
 	hostOff := false
-	if sys, err := c.computerSystem(systemID); err == nil && sys != nil {
+	if sys, err := c.computerSystem(ctx, systemID); err == nil && sys != nil {
 		hostOff = strings.EqualFold(sys.PowerState, "Off")
 	}
 
@@ -297,7 +297,7 @@ func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSamp
 			continue
 		}
 		fromSensors := false
-		if list, err := fetchCollection[rfSensor](api, ch.Sensors.ODataID); err == nil {
+		if list, err := fetchCollection[rfSensor](ctx, api, ch.Sensors.ODataID); err == nil {
 			for _, s := range list {
 				if s == nil {
 					continue
@@ -325,7 +325,7 @@ func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSamp
 		if fromSensors {
 			continue
 		}
-		if thermal, err := fetchOne[rfThermal](api, ch.Thermal.ODataID); err == nil && thermal != nil {
+		if thermal, err := fetchOne[rfThermal](ctx, api, ch.Thermal.ODataID); err == nil && thermal != nil {
 			for _, t := range thermal.Temperatures {
 				add(SensorSample{
 					Name:            firstNonEmpty(t.Name, t.MemberID, t.ID),
@@ -351,7 +351,7 @@ func (c *client) ListSensors(ctx context.Context, systemID string) ([]SensorSamp
 				})
 			}
 		}
-		if power, err := fetchOne[rfPower](api, ch.Power.ODataID); err == nil && power != nil {
+		if power, err := fetchOne[rfPower](ctx, api, ch.Power.ODataID); err == nil && power != nil {
 			for _, v := range power.Voltages {
 				name := firstNonEmpty(v.Name, v.MemberID, v.ID)
 				if discretePowerGood(name) {

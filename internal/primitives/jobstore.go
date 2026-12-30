@@ -153,7 +153,7 @@ func (s *SQLiteJobStore) ListJobsPage(q JobListQuery) (JobPage, error) {
 		args = append(args, deviceID)
 	}
 	if state := strings.TrimSpace(q.State); state != "" {
-		query += ` AND state = ?`
+		query += ` AND LOWER(state) = LOWER(?)`
 		args = append(args, state)
 	}
 	if createdAt != "" {
@@ -238,7 +238,13 @@ func (s *SQLiteJobStore) GetJobByIdempotency(deviceID, key string) (AgentJob, bo
 	if key == "" {
 		return AgentJob{}, false, nil
 	}
-	row := s.db.Reader().QueryRowContext(context.Background(), `SELECT data_json FROM jobs WHERE idempotency_key = ? AND device_id = ?`, key, strings.TrimSpace(deviceID))
+	deviceID = strings.TrimSpace(deviceID)
+	var row *sql.Row
+	if deviceID != "" {
+		row = s.db.Reader().QueryRowContext(context.Background(), `SELECT data_json FROM jobs WHERE idempotency_key = ? AND device_id = ?`, key, deviceID)
+	} else {
+		row = s.db.Reader().QueryRowContext(context.Background(), `SELECT data_json FROM jobs WHERE idempotency_key = ? ORDER BY created_at DESC, id DESC LIMIT 1`, key)
+	}
 	j, err := scanJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentJob{}, false, nil
@@ -283,7 +289,7 @@ func (s *SQLiteJobStore) SaveJob(job AgentJob) error {
 			created_at = excluded.created_at,
 			idempotency_key = excluded.idempotency_key,
 			data_json = excluded.data_json
-	`, job.ID, job.DeviceID, job.State, created.Format(time.RFC3339Nano), idem, string(raw))
+	`, job.ID, job.DeviceID, job.State, sqlite.FormatTimestamp(created), idem, string(raw))
 	if err != nil {
 		return fmt.Errorf("primitives: save job: %w", err)
 	}

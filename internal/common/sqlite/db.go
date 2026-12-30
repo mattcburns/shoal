@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	sqliteDriver "modernc.org/sqlite"
 )
@@ -25,6 +26,8 @@ const (
 	minReaderConns     = 4
 	memoryTelemetryDSN = "file::memory:?cache=shared"
 )
+
+var nextMemDBID atomic.Uint64
 
 type Kind int
 
@@ -45,7 +48,7 @@ type DB struct {
 	path   string
 	memory bool
 	kind   Kind
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	closed bool
 }
 
@@ -57,8 +60,8 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	if !opts.Memory && path == "" {
 		return nil, fmt.Errorf("sqlite: empty database path")
 	}
-	if opts.Memory && path == "" {
-		path = memoryTelemetryDSN
+	if opts.Memory && (path == "" || path == memoryTelemetryDSN) {
+		path = fmt.Sprintf("file:shoal_mem_%d?mode=memory&cache=shared", nextMemDBID.Add(1))
 	}
 	if !opts.Memory {
 		abs, err := filepath.Abs(path)
@@ -133,6 +136,8 @@ func (d *DB) Writer() *sql.DB {
 	if d == nil {
 		return nil
 	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	return d.writer
 }
 
@@ -140,6 +145,8 @@ func (d *DB) Reader() *sql.DB {
 	if d == nil {
 		return nil
 	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	return d.reader
 }
 
@@ -165,11 +172,15 @@ func (d *DB) Memory() bool {
 }
 
 func (d *DB) UserVersion(ctx context.Context) (int, error) {
-	if d == nil || d.reader == nil {
+	if d == nil {
+		return 0, fmt.Errorf("sqlite: database is closed")
+	}
+	r := d.Reader()
+	if r == nil {
 		return 0, fmt.Errorf("sqlite: database is closed")
 	}
 	var version int
-	if err := d.reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	if err := r.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return 0, fmt.Errorf("sqlite: user_version: %w", err)
 	}
 	return version, nil
@@ -223,6 +234,7 @@ func buildWriterDSN(path string, memory bool) string {
 		}
 	} else {
 		q.Set("_journal_mode", "WAL")
+		q.Set("_txlock", "immediate")
 	}
 	return uri + "?" + q.Encode()
 }
@@ -235,9 +247,7 @@ func buildReaderDSN(path string, memory bool) string {
 	uri := fileURI(path, memory)
 	if memory {
 		q.Set("cache", "shared")
-		if uri == "file::memory:" {
-			q.Set("mode", "ro")
-		}
+		q.Set("mode", "memory")
 		return uri + "?" + q.Encode()
 	}
 	q.Set("mode", "ro")

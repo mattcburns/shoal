@@ -17,38 +17,40 @@ var (
 )
 
 const (
-	PermDeviceRead         = "device:read"
-	PermDeviceWrite        = "device:write"
-	PermDeviceDelete       = "device:delete"
-	PermDevicePower        = "device:power"
-	PermDeviceAuthRead     = "device:credentials:read"
-	PermDeviceAuthWrite    = "device:credentials:write"
-	PermJobRead            = "job:read"
-	PermJobStart           = "job:start"
-	PermJobManage          = "job:manage"
-	PermEventRead          = "event:read"
-	PermDiscoverWrite      = "discover:write"
-	PermObserveRead        = "observe:read"
-	PermObservePoll        = "observe:poll"
-	PermScriptRead         = "script:read"
-	PermScriptWrite        = "script:write"
-	PermScriptRun          = "script:run"
-	PermGuidanceRead       = "guidance:read"
-	PermGuidanceWrite      = "guidance:write"
-	PermGuidanceFeedback   = "guidance:feedback"
-	PermVendorRead         = "vendor:read"
-	PermVendorWrite        = "vendor:write"
-	PermBundleRead         = "bundle:read"
-	PermBundleWrite        = "bundle:write"
-	PermAuditRead          = "audit:read"
-	PermAuthRead           = "auth:read"
-	PermAuthManage         = "auth:manage"
-	PermAdminDrain         = "admin:drain"
-	PermMetricsRead        = "metrics:read"
-	PermDebugRead          = "debug:read"
-	PermSecuritySanitize   = "security:sanitize"
-	PermSecurityAttest     = "security:attest"
-	PermSecurityTrustWrite = "security:trust:write"
+	PermDeviceRead           = "device:read"
+	PermDeviceWrite          = "device:write"
+	PermDeviceDelete         = "device:delete"
+	PermDevicePower          = "device:power"
+	PermDeviceAuthRead       = "device:credentials:read"
+	PermDeviceAuthWrite      = "device:credentials:write"
+	PermJobRead              = "job:read"
+	PermJobStart             = "job:start"
+	PermJobManage            = "job:manage"
+	PermEventRead            = "event:read"
+	PermDiscoverWrite        = "discover:write"
+	PermObserveRead          = "observe:read"
+	PermObservePoll          = "observe:poll"
+	PermScriptRead           = "script:read"
+	PermScriptWrite          = "script:write"
+	PermScriptRun            = "script:run"
+	PermGuidanceRead         = "guidance:read"
+	PermGuidanceWrite        = "guidance:write"
+	PermGuidanceFeedback     = "guidance:feedback"
+	PermVendorRead           = "vendor:read"
+	PermVendorWrite          = "vendor:write"
+	PermBundleRead           = "bundle:read"
+	PermBundleWrite          = "bundle:write"
+	PermAuditRead            = "audit:read"
+	PermAuthRead             = "auth:read"
+	PermAuthManage           = "auth:manage"
+	PermAdminDrain           = "admin:drain"
+	PermMetricsRead          = "metrics:read"
+	PermDebugRead            = "debug:read"
+	PermSecuritySanitize     = "security:sanitize"
+	PermSecuritySanitizeRead = "security:sanitize:read"
+	PermSecurityAttest       = "security:attest"
+	PermSecurityAttestRead   = "security:attest:read"
+	PermSecurityTrustWrite   = "security:trust:write"
 )
 
 const (
@@ -100,7 +102,9 @@ func AllPermissions() []string {
 		PermMetricsRead,
 		PermDebugRead,
 		PermSecuritySanitize,
+		PermSecuritySanitizeRead,
 		PermSecurityAttest,
+		PermSecurityAttestRead,
 		PermSecurityTrustWrite,
 	}
 }

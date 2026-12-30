@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
@@ -29,10 +28,14 @@ func pageCerts(all []Certificate, q CertListQuery) (CertPage, error) {
 	}
 	filtered := all
 	if completedAt != "" {
+		cut, err := sqlite.ParseTimestamp(completedAt)
+		if err != nil {
+			return CertPage{}, fmt.Errorf("sanitize: invalid cursor")
+		}
 		kept := make([]Certificate, 0, len(all))
 		for _, c := range all {
-			ts := c.CompletedAt.UTC().Format(time.RFC3339Nano)
-			if ts < completedAt || (ts == completedAt && c.CertID < id) {
+			ts := c.CompletedAt.UTC()
+			if ts.Before(cut) || (ts.Equal(cut) && c.CertID < id) {
 				kept = append(kept, c)
 			}
 		}
@@ -42,7 +45,7 @@ func pageCerts(all []Certificate, q CertListQuery) (CertPage, error) {
 	if len(filtered) > limit {
 		page.Certificates = filtered[:limit]
 		last := page.Certificates[len(page.Certificates)-1]
-		next, err := sqlite.NextCursor(true, last.CompletedAt.UTC().Format(time.RFC3339Nano), last.CertID)
+		next, err := sqlite.NextCursor(true, sqlite.FormatTimestamp(last.CompletedAt), last.CertID)
 		if err != nil {
 			return CertPage{}, err
 		}

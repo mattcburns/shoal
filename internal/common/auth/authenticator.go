@@ -56,7 +56,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (Princi
 		return a.staticAdmin(), nil
 	}
 	if strings.HasPrefix(bearer, apiKeyPrefix) && a.store != nil {
-		return a.store.AuthenticateKey(bearer, a.nowFunc())
+		return a.store.authenticateKey(ctx, bearer, a.nowFunc())
 	}
 	if a.oidc != nil && strings.Count(bearer, ".") == 2 {
 		claims, err := a.oidc.VerifyToken(ctx, bearer, a.nowFunc())

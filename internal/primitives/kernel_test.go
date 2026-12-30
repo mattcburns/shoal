@@ -49,6 +49,13 @@ func (r *testVisoReg) Unregister(name string) {
 	}
 }
 
+func (r *testVisoReg) ActiveCount() int {
+	r.mu.Lock()
+	n := len(r.isos)
+	r.mu.Unlock()
+	return n
+}
+
 func (r *testVisoReg) simulateBMCRead(t *testing.T, name string) {
 	t.Helper()
 	r.mu.Lock()
@@ -109,8 +116,8 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartJob ro: %v", err)
 	}
-	if len(roStart.MatchedGuidance) != 1 || roStart.MatchedGuidance[0].ID != "dell-r750-vcd" {
-		t.Fatalf("expected auto-matched Dell R750 guidance, got %+v", roStart.MatchedGuidance)
+	if len(roStart.MatchedGuidance) < 1 || roStart.MatchedGuidance[0].ID != "dell-r750-vcd" {
+		t.Fatalf("expected auto-matched Dell R750 guidance first, got %+v", roStart.MatchedGuidance)
 	}
 
 	if _, err := kern.StartJob(ctx, StartJobInput{

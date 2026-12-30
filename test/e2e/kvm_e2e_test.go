@@ -187,6 +187,56 @@ func (p *shoalProc) killHard() {
 	}
 }
 
+func dumpJobTraces(t *testing.T, apiURL, token, dstDir string) {
+	t.Helper()
+	if dstDir == "" || apiURL == "" {
+		return
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	get := func(url string) ([]byte, int) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
+		if err != nil {
+			return nil, 0
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, 0
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return raw, resp.StatusCode
+	}
+	rawList, code := get(strings.TrimRight(apiURL, "/") + "/v1/agent/jobs?limit=50")
+	if code != http.StatusOK {
+		return
+	}
+	var listResp struct {
+		Jobs []struct {
+			ID string `json:"job_id"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(rawList, &listResp); err != nil {
+		return
+	}
+	traceDir := filepath.Join(dstDir, "traces")
+	if err := os.MkdirAll(traceDir, 0o750); err != nil {
+		t.Logf("mkdir traces %s: %v", traceDir, err)
+		return
+	}
+	for _, j := range listResp.Jobs {
+		if j.ID == "" {
+			continue
+		}
+		rawTrace, tcode := get(strings.TrimRight(apiURL, "/") + "/v1/agent/jobs/" + j.ID + "/trace")
+		if tcode == http.StatusOK {
+			_ = os.WriteFile(filepath.Join(traceDir, j.ID+".json"), rawTrace, 0o600)
+		}
+	}
+}
+
 func copyArtifacts(t *testing.T, dataDir, dstDir string) {
 	t.Helper()
 	if dstDir == "" {
@@ -400,6 +450,9 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 	token := "e2e-" + randomHex(12)
 	daemon := startShoalDaemon(t, cfg, dataDir, "", token)
 	defer func() {
+		if t.Failed() {
+			dumpJobTraces(t, daemon.apiURL, daemon.token, cfg.artifactDir)
+		}
 		daemon.stop()
 		copyArtifacts(t, dataDir, cfg.artifactDir)
 	}()
@@ -779,6 +832,7 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		sbDaemon := startShoalDaemon(t, cfg, sbDataDir, "", sbToken)
 		t.Cleanup(func() {
 			if t.Failed() {
+				dumpJobTraces(t, sbDaemon.apiURL, sbDaemon.token, filepath.Join(cfg.artifactDir, "scenario5"))
 				copyArtifacts(t, sbDataDir, filepath.Join(cfg.artifactDir, "scenario5"))
 			}
 			sbDaemon.stop()

@@ -146,3 +146,23 @@ func TestPutReaderStreamingAndMaxBytes(t *testing.T) {
 		t.Fatalf("expected ErrBlobTooLarge, got %v", err)
 	}
 }
+
+func TestH5MinFreeBytesReserve(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("small-payload"))
+	}))
+	defer srv.Close()
+
+	st, err := New(Options{
+		Dir:          t.TempDir(),
+		MinFreeBytes: 1 << 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Fetch(t.Context(), FetchRequest{
+		Source: srv.URL + "/reserve-test.bin",
+	}); !errors.Is(err, ErrInsufficientSpace) {
+		t.Fatalf("expected ErrInsufficientSpace, got %v", err)
+	}
+}

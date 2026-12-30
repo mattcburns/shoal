@@ -49,7 +49,7 @@ func cmdObserveStatus(args []string) int {
 	fs := flag.NewFlagSet("observe status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	deviceID := fs.String("device-id", "", "device id (required)")
-	events := fs.Int("events", 0, "include last N telemetry events (from SHOAL_TELEMETRY_DIR)")
+	events := fs.Int("events", 0, "include last N telemetry events (from telemetry.db)")
 	bmcURL := fs.String("bmc-url", "", "optional Redfish base URL for power state")
 	bmcUser := fs.String("bmc-user", cfg.BMCUsername, "BMC username")
 	bmcPass := fs.String("bmc-pass", cfg.BMCPassword, "BMC password")

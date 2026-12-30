@@ -24,6 +24,10 @@ type Backend interface {
 	Delete(ctx context.Context, ref string) error
 }
 
+type Invalidator interface {
+	Invalidate(ref string)
+}
+
 func ValidateRef(ref string) error {
 	if ref == "" {
 		return fmt.Errorf("secrets: empty credential_ref")

@@ -75,6 +75,7 @@ type Server struct {
 	etagRejections int
 	taskPolls      int
 	taskExists     bool
+	dellJobPolls   int
 	resetCount     int
 	critSELCount   int
 }
@@ -371,6 +372,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Id":         "1",
 			"TaskState":  state,
 			"TaskStatus": status,
+		})
+
+	case p == "/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/Jobs/JID_123456789" && r.Method == http.MethodGet:
+		s.dellJobPolls++
+		jobState := "Running"
+		pct := 25
+		if s.dellJobPolls >= 2 {
+			jobState = "Completed"
+			pct = 100
+		}
+		writeMockJSON(w, http.StatusOK, map[string]any{
+			"@odata.id":       "/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/Jobs/JID_123456789",
+			"Id":              "JID_123456789",
+			"JobState":        jobState,
+			"PercentComplete": pct,
 		})
 
 	case p == "/redfish/v1/Chassis" && r.Method == http.MethodGet:

@@ -24,6 +24,7 @@ func TestSQLiteStoreRecoveryQueryAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	st, err := audit.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +87,28 @@ func TestSQLiteStoreRecoveryQueryAndPrune(t *testing.T) {
 	}
 	if strings.Contains(all[0].Reason, "supersecret") {
 		t.Fatalf("expected secret redacted in audit reason, got %q", all[0].Reason)
+	}
+
+	if _, err := st2.Append(t.Context(), audit.Record{
+		TS:            nowTS,
+		PrincipalID:   "key:ak_url",
+		PrincipalType: "api_key",
+		Surface:       "http",
+		Action:        "blob.fetch",
+		Resource:      "https://user:pw@s3.example.com/a.iso?X-Amz-Signature=sig123",
+		Decision:      audit.DecisionAllow,
+		Reason:        "source=https://example.com/b.iso?token=tok456",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	urlRecs, err := st2.Query(t.Context(), audit.QueryFilter{Principal: "key:ak_url", Limit: 5})
+	if err != nil || len(urlRecs) != 1 {
+		t.Fatalf("expected 1 url audit record, got err=%v recs=%+v", err, urlRecs)
+	}
+	for _, leak := range []string{"pw@", "sig123", "tok456"} {
+		if strings.Contains(urlRecs[0].Resource, leak) || strings.Contains(urlRecs[0].Reason, leak) {
+			t.Fatalf("audit record leaked %q: %+v", leak, urlRecs[0])
+		}
 	}
 
 	pruned, err := st2.PruneOlderThan(t.Context(), time.Now().UTC().Add(-24*time.Hour))

@@ -37,7 +37,7 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 		dbg = append(dbg, step)
 	}
 
-	sys, err := c.computerSystem(systemID)
+	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "get system: " + err.Error()})
 		return SOLStream{}, err
@@ -47,7 +47,7 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 		Message: fmt.Sprintf("system id=%s name=%s manufacturer=%s model=%s", sys.ID, sys.Name, sys.Manufacturer, sys.Model),
 	})
 
-	managers, mErr := c.managers()
+	managers, mErr := c.managers(ctx)
 	if mErr != nil {
 		add(CaptureDebugStep{Phase: "detect", OK: false, Message: "list managers: " + mErr.Error()})
 	} else {
@@ -80,7 +80,7 @@ func (c *client) OpenSOL(ctx context.Context, systemID string) (SOLStream, error
 				return stream, nil
 			}
 		case string(SOLConnectSSH):
-			hint := c.sshEligible(sys, managers, match.Profile, vendor, add)
+			hint := c.sshEligible(ctx, sys, managers, match.Profile, vendor, add)
 			if !hint.eligible {
 				continue
 			}
@@ -166,10 +166,13 @@ func observedConnectTypes(host rfHostSerialConsole, managers []*rfManager) []str
 }
 
 func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, prof profiles.Profile, sys *rfComputerSystem, managers []*rfManager, add func(CaptureDebugStep)) (SOLStream, error) {
-	if !strings.EqualFold(c.cfg.AuthMode, "basic") && c.cfg.AuthMode != "" {
+	authMode := strings.ToLower(strings.TrimSpace(c.cfg.AuthMode))
+	switch authMode {
+	case "", "basic", "session":
+	default:
 		add(CaptureDebugStep{
 			Phase: "probe", Vendor: string(vendor), OK: false,
-			Message: fmt.Sprintf("websocket SOL auth for redfish_auth_mode=%q not implemented (only basic); skipping WS candidates", c.cfg.AuthMode),
+			Message: fmt.Sprintf("websocket SOL auth for redfish_auth_mode=%q not supported; skipping WS candidates", c.cfg.AuthMode),
 		})
 		return SOLStream{}, fmt.Errorf("redfish: websocket sol: unsupported auth mode %q", c.cfg.AuthMode)
 	}
@@ -179,13 +182,30 @@ func (c *client) tryWebSocketSOL(ctx context.Context, vendor VendorID, prof prof
 		return SOLStream{}, fmt.Errorf("redfish: no websocket SOL candidates for profile %q", prof.ID)
 	}
 
+	api, err := c.apiClient()
+	if err != nil {
+		return SOLStream{}, err
+	}
 	httpClient, err := c.httpClient()
 	if err != nil {
 		return SOLStream{}, err
 	}
 	header := http.Header{}
-	if c.cfg.Username != "" || c.cfg.Password != "" {
-		header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.cfg.Username+":"+c.cfg.Password)))
+	if authMode == "session" {
+		if api.sessionToken == "" {
+			add(CaptureDebugStep{
+				Phase: "probe", Vendor: string(vendor), OK: false,
+				Message: "websocket SOL session auth requires an active X-Auth-Token session",
+			})
+			return SOLStream{}, fmt.Errorf("redfish: websocket sol: session token unavailable")
+		}
+		header.Set("X-Auth-Token", api.sessionToken)
+	} else {
+		if api.sessionToken != "" {
+			header.Set("X-Auth-Token", api.sessionToken)
+		} else if c.cfg.Username != "" || c.cfg.Password != "" {
+			header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.cfg.Username+":"+c.cfg.Password)))
+		}
 	}
 
 	var lastErr error

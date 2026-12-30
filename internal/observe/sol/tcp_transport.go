@@ -3,7 +3,6 @@
 package sol
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"net"
@@ -58,15 +57,7 @@ func (t *TCPTransport) Open(ctx context.Context, target string) (<-chan string, 
 		defer close(ch)
 		defer closeIfSet(dbg)
 		defer func() { _ = conn.Close() }()
-		sc := bufio.NewScanner(&activityReader{r: conn, activity: t.activity, tee: dbg})
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			select {
-			case <-runCtx.Done():
-				return
-			case ch <- sc.Text():
-			}
-		}
+		scanLinesWithIdleFlush(runCtx, &activityReader{r: conn, activity: t.activity, tee: dbg}, ch, defaultSOLIdleFlush)
 	}()
 	return ch, nil
 }

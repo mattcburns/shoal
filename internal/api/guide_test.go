@@ -140,7 +140,7 @@ func TestGuideEndpointFormatsFiltersAndRedaction(t *testing.T) {
 	if doc.Mode != "online" || doc.ShoalVersion != "0.9.9" || doc.Runtime == nil || !doc.Runtime.LiveImageConfigured || !doc.Runtime.AuthEnabled {
 		t.Fatalf("unexpected doc metadata/runtime: %+v", doc)
 	}
-	if len(doc.Devices) != 1 || !doc.Devices[0].HasBMCIP || len(doc.Scripts) == 0 || len(doc.Guidance) != 1 {
+	if len(doc.Devices) != 1 || !doc.Devices[0].HasBMCIP || len(doc.Scripts) == 0 || len(doc.Guidance) != 4 {
 		t.Fatalf("unexpected doc contents: devices=%d scripts=%d guidance=%d", len(doc.Devices), len(doc.Scripts), len(doc.Guidance))
 	}
 	if doc.Guidance[0].Body != "" {

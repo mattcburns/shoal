@@ -4,6 +4,7 @@ package poll
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -47,6 +48,14 @@ func newSELWindow(limit int) *selWindow {
 	return &selWindow{cap: limit, set: make(map[string]struct{})}
 }
 
+func (w *selWindow) has(key string) bool {
+	if w == nil {
+		return false
+	}
+	_, ok := w.set[key]
+	return ok
+}
+
 func (w *selWindow) add(key string) bool {
 	if w == nil {
 		return true
@@ -66,8 +75,10 @@ func (w *selWindow) add(key string) bool {
 }
 
 type cachedBMC struct {
-	cfg redfish.Config
-	bmc redfish.BMC
+	cfg     redfish.Config
+	bmc     redfish.BMC
+	inUse   int
+	evicted bool
 }
 
 type Poller struct {
@@ -85,14 +96,18 @@ type Poller struct {
 	BackoffCap    time.Duration
 
 	mu         sync.Mutex
+	closed     bool
 	targets    map[string]Target
 	seenSEL    map[string]*selWindow
 	lastPower  map[string]string
 	lastPoll   map[string]time.Time
+	alertState map[string]string
 	failStreak map[string]int
+	removedGen map[string]uint64
 	inFlight   map[string]bool
+	queued     map[string]bool
 	flightDone map[string]chan struct{}
-	clients    map[string]cachedBMC
+	clients    map[string]*cachedBMC
 	sem        chan struct{}
 }
 
@@ -118,9 +133,11 @@ func New(log *slog.Logger, store telemetry.Store, newBMC redfish.Factory) *Polle
 		lastPower:     make(map[string]string),
 		lastPoll:      make(map[string]time.Time),
 		failStreak:    make(map[string]int),
+		removedGen:    make(map[string]uint64),
 		inFlight:      make(map[string]bool),
+		queued:        make(map[string]bool),
 		flightDone:    make(map[string]chan struct{}),
-		clients:       make(map[string]cachedBMC),
+		clients:       make(map[string]*cachedBMC),
 	}
 	p.sem = make(chan struct{}, p.MaxConcurrent)
 	return p
@@ -149,16 +166,27 @@ func (p *Poller) SetTarget(ctx context.Context, t Target) error {
 	if p.seenSEL[t.DeviceID] == nil {
 		p.seenSEL[t.DeviceID] = newSELWindow(p.SELSeenCap)
 	}
-	var stale redfish.BMC
+	var toClose redfish.BMC
 	if existed && !sameBMCConfig(prev.BMC, t.BMC) {
 		if c, ok := p.clients[t.DeviceID]; ok {
-			stale = c.bmc
 			delete(p.clients, t.DeviceID)
+			toClose = markEvictedLocked(c)
 		}
 	}
 	p.mu.Unlock()
-	if stale != nil {
-		_ = stale.Close(context.WithoutCancel(ctx))
+	if toClose != nil {
+		_ = toClose.Close(context.WithoutCancel(ctx))
+	}
+	return nil
+}
+
+func markEvictedLocked(c *cachedBMC) redfish.BMC {
+	if c == nil {
+		return nil
+	}
+	c.evicted = true
+	if c.inUse == 0 {
+		return c.bmc
 	}
 	return nil
 }
@@ -171,35 +199,50 @@ func sameBMCConfig(a, b redfish.Config) bool {
 		a.TLSMode == b.TLSMode &&
 		a.TLSPQCMode == b.TLSPQCMode &&
 		a.CAFile == b.CAFile &&
-		a.VRF == b.VRF
+		a.VRF == b.VRF &&
+		a.RequestTimeout == b.RequestTimeout &&
+		a.MaxConcurrent == b.MaxConcurrent &&
+		a.SSHHostKeyFingerprint == b.SSHHostKeyFingerprint &&
+		a.SSHStrictHostKey == b.SSHStrictHostKey &&
+		a.SSHRequirePQKEX == b.SSHRequirePQKEX &&
+		a.VendorProfiles == b.VendorProfiles
 }
 
 func (p *Poller) RemoveTarget(ctx context.Context, deviceID string) {
 	p.mu.Lock()
+	p.removedGen[deviceID]++
 	delete(p.targets, deviceID)
 	delete(p.seenSEL, deviceID)
 	delete(p.lastPower, deviceID)
 	delete(p.lastPoll, deviceID)
 	delete(p.failStreak, deviceID)
-	cached, ok := p.clients[deviceID]
-	if ok {
+	delete(p.queued, deviceID)
+	var toClose redfish.BMC
+	if c, ok := p.clients[deviceID]; ok {
 		delete(p.clients, deviceID)
+		toClose = markEvictedLocked(c)
 	}
 	p.mu.Unlock()
-	if ok && cached.bmc != nil {
-		_ = cached.bmc.Close(context.WithoutCancel(ctx))
+	if toClose != nil {
+		_ = toClose.Close(context.WithoutCancel(ctx))
 	}
 }
 
 func (p *Poller) Close(ctx context.Context) {
 	p.mu.Lock()
+	p.closed = true
 	clients := p.clients
-	p.clients = make(map[string]cachedBMC)
-	p.mu.Unlock()
+	p.clients = make(map[string]*cachedBMC)
+	var toClose []redfish.BMC
 	for _, c := range clients {
-		if c.bmc != nil {
-			_ = c.bmc.Close(context.WithoutCancel(ctx))
+		if b := markEvictedLocked(c); b != nil {
+			toClose = append(toClose, b)
 		}
+	}
+	p.mu.Unlock()
+	bg := context.WithoutCancel(ctx)
+	for _, b := range toClose {
+		_ = b.Close(bg)
 	}
 }
 
@@ -214,10 +257,11 @@ func (p *Poller) Targets() []Target {
 }
 
 type Result struct {
-	SELNew          int
-	SensorsWritten  int
-	FirmwareWritten int
-	PowerState      string
+	SELNew           int
+	SensorsWritten   int
+	FirmwareWritten  int
+	InventoryWritten int
+	PowerState       string
 }
 
 func (p *Poller) beginFlight(ctx context.Context, deviceID string) error {
@@ -252,22 +296,42 @@ func (p *Poller) endFlight(deviceID string) {
 	p.mu.Unlock()
 }
 
-func (p *Poller) acquireBMC(ctx context.Context, t Target) (redfish.BMC, error) {
+func (p *Poller) acquireSem(ctx context.Context) (chan struct{}, error) {
 	p.mu.Lock()
-	if c, ok := p.clients[t.DeviceID]; ok && c.bmc != nil && sameBMCConfig(c.cfg, t.BMC) {
-		bmc := c.bmc
+	if p.MaxConcurrent <= 0 {
+		p.MaxConcurrent = DefaultMaxConcurrent
+	}
+	if p.sem == nil {
+		p.sem = make(chan struct{}, p.MaxConcurrent)
+	}
+	sem := p.sem
+	p.mu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return sem, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *Poller) acquireBMC(ctx context.Context, t Target, gen uint64) (*cachedBMC, error) {
+	p.mu.Lock()
+	if c, ok := p.clients[t.DeviceID]; ok && c != nil && !c.evicted && sameBMCConfig(c.cfg, t.BMC) {
+		c.inUse++
 		p.mu.Unlock()
-		return bmc, nil
+		return c, nil
 	}
 	var stale redfish.BMC
 	if c, ok := p.clients[t.DeviceID]; ok {
-		stale = c.bmc
 		delete(p.clients, t.DeviceID)
+		stale = markEvictedLocked(c)
 	}
 	p.mu.Unlock()
 	if stale != nil {
 		_ = stale.Close(context.WithoutCancel(ctx))
 	}
+
 	bmc, err := p.NewBMC(t.BMC)
 	if err != nil {
 		return nil, fmt.Errorf("poll: bmc: %w", err)
@@ -276,15 +340,54 @@ func (p *Poller) acquireBMC(ctx context.Context, t Target) (redfish.BMC, error) 
 		_ = bmc.Close(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("poll: open: %w", err)
 	}
+
 	p.mu.Lock()
-	if existing, ok := p.clients[t.DeviceID]; ok && existing.bmc != nil && sameBMCConfig(existing.cfg, t.BMC) {
+	if p.closed || p.removedGen[t.DeviceID] != gen {
 		p.mu.Unlock()
-		_ = bmc.Close(context.WithoutCancel(ctx))
-		return existing.bmc, nil
+		entry := &cachedBMC{cfg: t.BMC, bmc: bmc, inUse: 1, evicted: true}
+		return entry, nil
 	}
-	p.clients[t.DeviceID] = cachedBMC{cfg: t.BMC, bmc: bmc}
+	if existing, ok := p.clients[t.DeviceID]; ok && existing != nil && !existing.evicted {
+		if sameBMCConfig(existing.cfg, t.BMC) {
+			existing.inUse++
+			p.mu.Unlock()
+			_ = bmc.Close(context.WithoutCancel(ctx))
+			return existing, nil
+		}
+		delete(p.clients, t.DeviceID)
+		stale = markEvictedLocked(existing)
+	}
+	entry := &cachedBMC{cfg: t.BMC, bmc: bmc, inUse: 1}
+	p.clients[t.DeviceID] = entry
 	p.mu.Unlock()
-	return bmc, nil
+	if stale != nil {
+		_ = stale.Close(context.WithoutCancel(ctx))
+	}
+	return entry, nil
+}
+
+func (p *Poller) releaseBMC(ctx context.Context, deviceID string, c *cachedBMC, evict bool) {
+	if c == nil {
+		return
+	}
+	p.mu.Lock()
+	if c.inUse > 0 {
+		c.inUse--
+	}
+	if evict {
+		c.evicted = true
+		if p.clients[deviceID] == c {
+			delete(p.clients, deviceID)
+		}
+	}
+	var toClose redfish.BMC
+	if c.evicted && c.inUse == 0 {
+		toClose = c.bmc
+	}
+	p.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close(context.WithoutCancel(ctx))
+	}
 }
 
 func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
@@ -294,30 +397,32 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 	if t.DeviceID == "" || t.BMC.BaseURL == "" {
 		return Result{}, fmt.Errorf("poll: incomplete target")
 	}
-	if p.MaxConcurrent <= 0 {
-		p.MaxConcurrent = DefaultMaxConcurrent
-	}
-	if p.sem == nil {
-		p.sem = make(chan struct{}, p.MaxConcurrent)
-	}
 
 	if err := p.beginFlight(ctx, t.DeviceID); err != nil {
 		return Result{}, err
 	}
 	defer p.endFlight(t.DeviceID)
 
-	select {
-	case p.sem <- struct{}{}:
-		defer func() { <-p.sem }()
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
-	}
-
-	bmc, err := p.acquireBMC(ctx, t)
+	sem, err := p.acquireSem(ctx)
 	if err != nil {
-		p.recordPoll(t.DeviceID, err)
 		return Result{}, err
 	}
+	defer func() { <-sem }()
+
+	p.mu.Lock()
+	gen := p.removedGen[t.DeviceID]
+	p.mu.Unlock()
+
+	entry, err := p.acquireBMC(ctx, t, gen)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			p.recordPoll(t.DeviceID, gen, err)
+		}
+		return Result{}, err
+	}
+	evictClient := false
+	defer func() { p.releaseBMC(ctx, t.DeviceID, entry, evictClient) }()
+	bmc := entry.bmc
 
 	maxSEL := p.SELMaxEntries
 	if maxSEL <= 0 {
@@ -337,11 +442,18 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 	}
 	sys, sysErr := bmc.GetSystem(ctx, t.SystemID)
 
-	p.mu.Lock()
-	if p.seenSEL[t.DeviceID] == nil {
-		p.seenSEL[t.DeviceID] = newSELWindow(p.SELSeenCap)
+	if selErr != nil || sensErr != nil || fwErr != nil || sysErr != nil {
+		evictClient = true
 	}
-	seen := p.seenSEL[t.DeviceID]
+
+	p.mu.Lock()
+	var seen *selWindow
+	if p.removedGen[t.DeviceID] == gen {
+		if p.seenSEL[t.DeviceID] == nil {
+			p.seenSEL[t.DeviceID] = newSELWindow(p.SELSeenCap)
+		}
+		seen = p.seenSEL[t.DeviceID]
+	}
 	p.mu.Unlock()
 
 	var failN int
@@ -355,9 +467,9 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			key = e.ID + "|" + e.Message + "|" + e.Created.UTC().Format(time.RFC3339Nano)
 		}
 		p.mu.Lock()
-		fresh := seen.add(key)
+		alreadySeen := seen != nil && seen.has(key)
 		p.mu.Unlock()
-		if !fresh {
+		if alreadySeen {
 			continue
 		}
 		ev := normalizeSELEntry(t.DeviceID, e)
@@ -369,6 +481,11 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			p.Log.Warn("poll write event", "device_id", t.DeviceID, "err", err.Error())
 			continue
 		}
+		p.mu.Lock()
+		if p.removedGen[t.DeviceID] == gen && seen != nil {
+			seen.add(key)
+		}
+		p.mu.Unlock()
 		if p.EventLog != nil {
 			sev := eventlog.SeverityInfo
 			switch strings.ToLower(ev.Severity) {
@@ -425,6 +542,7 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 			continue
 		}
 		out.SensorsWritten++
+		p.checkSensorThreshold(ctx, t.DeviceID, name, s)
 	}
 
 	for _, fw := range fwItems {
@@ -462,14 +580,34 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 		out.FirmwareWritten++
 	}
 
+	if ic, ok := bmc.(redfish.InventoryClient); ok {
+		if inv, ierr := ic.CollectInventory(ctx, t.SystemID); ierr == nil {
+			for kind, data := range inv {
+				if werr := p.Store.WriteInventory(ctx, telemetry.InventorySnapshot{
+					DeviceID: t.DeviceID,
+					Kind:     kind,
+					TS:       now,
+					Data:     data,
+				}); werr != nil {
+					p.Log.Warn("poll write inventory", "device_id", t.DeviceID, "kind", kind, "err", werr.Error())
+					continue
+				}
+				out.InventoryWritten++
+			}
+		}
+	}
+
 	if sysErr == nil && strings.TrimSpace(sys.PowerState) != "" {
 		out.PowerState = sys.PowerState
+		prevPower := ""
 		p.mu.Lock()
-		if p.lastPower == nil {
-			p.lastPower = make(map[string]string)
+		if p.removedGen[t.DeviceID] == gen {
+			if p.lastPower == nil {
+				p.lastPower = make(map[string]string)
+			}
+			prevPower = p.lastPower[t.DeviceID]
+			p.lastPower[t.DeviceID] = sys.PowerState
 		}
-		prevPower := p.lastPower[t.DeviceID]
-		p.lastPower[t.DeviceID] = sys.PowerState
 		p.mu.Unlock()
 		if p.EventLog != nil && prevPower != "" && !strings.EqualFold(prevPower, sys.PowerState) {
 			_, _ = p.EventLog.Append(ctx, eventlog.Event{
@@ -517,13 +655,18 @@ func (p *Poller) PollOnce(ctx context.Context, t Target) (Result, error) {
 		pollErr = fmt.Errorf("poll: %d item failure(s) after sel_new=%d sensors=%d firmware=%d: %w",
 			failN, out.SELNew, out.SensorsWritten, out.FirmwareWritten, firstFail)
 	}
-	p.recordPoll(t.DeviceID, pollErr)
+	if ctx.Err() == nil && !errors.Is(pollErr, context.Canceled) {
+		p.recordPoll(t.DeviceID, gen, pollErr)
+	}
 	return out, pollErr
 }
 
-func (p *Poller) recordPoll(deviceID string, err error) {
+func (p *Poller) recordPoll(deviceID string, gen uint64, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.removedGen[deviceID] != gen {
+		return
+	}
 	if p.lastPoll == nil {
 		p.lastPoll = make(map[string]time.Time)
 	}
@@ -536,25 +679,6 @@ func (p *Poller) recordPoll(deviceID string, err error) {
 		return
 	}
 	p.failStreak[deviceID] = 0
-}
-
-func (p *Poller) isDue(t Target, now time.Time) bool {
-	interval := p.IntervalFor(t.DeviceID)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.inFlight[t.DeviceID] {
-		return false
-	}
-	if streak := p.failStreak[t.DeviceID]; streak > 0 {
-		backoff := p.backoffLocked(streak)
-		if backoff > interval {
-			interval = backoff
-		}
-	}
-	if t0, ok := p.lastPoll[t.DeviceID]; ok && now.Sub(t0) < interval {
-		return false
-	}
-	return true
 }
 
 func (p *Poller) backoffLocked(streak int) time.Duration {
@@ -593,50 +717,101 @@ func (p *Poller) intervalForLocked(deviceID string) time.Duration {
 }
 
 func (p *Poller) Run(ctx context.Context) {
+	p.mu.Lock()
 	if p.IdleInterval <= 0 {
 		p.IdleInterval = DefaultIdleInterval
 	}
 	if p.WatchInterval <= 0 {
 		p.WatchInterval = DefaultWatchInterval
 	}
+	watchInterval := p.WatchInterval
+	workers := p.MaxConcurrent
+	if workers <= 0 {
+		workers = DefaultMaxConcurrent
+	}
+	p.closed = false
+	p.mu.Unlock()
+
 	defer p.Close(ctx)
-	ticker := time.NewTicker(p.WatchInterval)
-	defer ticker.Stop()
 
-	pollAll := func() {
-		now := time.Now()
-		var due []Target
-		for _, t := range p.Targets() {
-			if p.isDue(t, now) {
-				due = append(due, t)
-			}
-		}
-
-		var wg sync.WaitGroup
-		for _, t := range due {
-			if ctx.Err() != nil {
-				break
-			}
-			wg.Add(1)
-			go func(t Target) {
-				defer wg.Done()
-				if _, err := p.PollOnce(ctx, t); err != nil && ctx.Err() == nil {
+	queue := make(chan Target, max(workers*4, 64))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for t := range queue {
+				if ctx.Err() != nil {
+					p.clearQueued(t.DeviceID)
+					continue
+				}
+				_, err := p.PollOnce(ctx, t)
+				p.clearQueued(t.DeviceID)
+				if err != nil && ctx.Err() == nil {
 					p.Log.Warn("poll once failed", "device_id", t.DeviceID, "err", err.Error())
 				}
-			}(t)
-		}
-		wg.Wait()
+			}
+		})
 	}
 
-	pollAll()
+	dispatch := func() {
+		now := time.Now()
+		for _, t := range p.Targets() {
+			if ctx.Err() != nil {
+				return
+			}
+			if !p.tryReserveQueue(t, now) {
+				continue
+			}
+			select {
+			case queue <- t:
+			default:
+				p.clearQueued(t.DeviceID)
+			}
+		}
+	}
+
+	ticker := time.NewTicker(watchInterval)
+	defer ticker.Stop()
+
+	dispatch()
 	for {
 		select {
 		case <-ctx.Done():
+			close(queue)
+			wg.Wait()
 			return
 		case <-ticker.C:
-			pollAll()
+			dispatch()
 		}
 	}
+}
+
+func (p *Poller) tryReserveQueue(t Target, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inFlight[t.DeviceID] || p.queued[t.DeviceID] {
+		return false
+	}
+	interval := p.intervalForLocked(t.DeviceID)
+	if streak := p.failStreak[t.DeviceID]; streak > 0 {
+		backoff := p.backoffLocked(streak)
+		if backoff > interval {
+			interval = backoff
+		}
+	}
+	if t0, ok := p.lastPoll[t.DeviceID]; ok && now.Sub(t0) < interval {
+		return false
+	}
+	if p.queued == nil {
+		p.queued = make(map[string]bool)
+	}
+	p.queued[t.DeviceID] = true
+	return true
+}
+
+func (p *Poller) clearQueued(deviceID string) {
+	p.mu.Lock()
+	delete(p.queued, deviceID)
+	p.mu.Unlock()
 }
 
 func (p *Poller) IntervalFor(deviceID string) time.Duration {
@@ -649,6 +824,70 @@ func (p *Poller) FailStreak(deviceID string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.failStreak[deviceID]
+}
+
+func (p *Poller) checkSensorThreshold(ctx context.Context, deviceID, sensorName string, s redfish.SensorSample) {
+	if p.EventLog == nil {
+		return
+	}
+	sev := ""
+	reason := ""
+	switch strings.ToLower(strings.TrimSpace(s.Status)) {
+	case "critical":
+		sev = eventlog.SeverityCritical
+		reason = "status=Critical"
+	case "warning", "warn":
+		sev = eventlog.SeverityWarn
+		reason = "status=Warning"
+	}
+	unit := strings.ToLower(strings.TrimSpace(s.Units))
+	if sev == "" && s.HasReading && (unit == "cel" || unit == "c" || unit == "°c" || strings.EqualFold(s.Kind, "temperature")) {
+		if s.Reading > 85 {
+			sev = eventlog.SeverityCritical
+			reason = fmt.Sprintf("temperature %.1f exceeds critical threshold 85C", s.Reading)
+		}
+	}
+	if sev == "" && strings.EqualFold(s.Kind, "power") && s.Status != "" && !strings.EqualFold(s.Status, "ok") {
+		sev = eventlog.SeverityWarn
+		reason = "power sensor status=" + s.Status
+	}
+
+	key := deviceID + "/" + sensorName
+	p.mu.Lock()
+	if p.alertState == nil {
+		p.alertState = make(map[string]string)
+	}
+	prev := p.alertState[key]
+	if sev == "" {
+		delete(p.alertState, key)
+		p.mu.Unlock()
+		return
+	}
+	if prev == sev {
+		p.mu.Unlock()
+		return
+	}
+	p.alertState[key] = sev
+	p.mu.Unlock()
+
+	data := map[string]any{
+		"sensor": sensorName,
+		"kind":   s.Kind,
+		"status": s.Status,
+		"unit":   s.Units,
+		"reason": reason,
+	}
+	if s.HasReading {
+		data["value"] = s.Reading
+	}
+	_, _ = p.EventLog.Append(ctx, eventlog.Event{
+		DeviceID: deviceID,
+		Source:   "bmc",
+		Type:     "bmc.sensor_threshold",
+		Severity: sev,
+		Summary:  fmt.Sprintf("sensor %s threshold alert: %s", sensorName, reason),
+		Data:     data,
+	})
 }
 
 func (p *Poller) SeenSELCount(deviceID string) int {

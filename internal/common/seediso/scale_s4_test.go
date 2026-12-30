@@ -3,6 +3,8 @@
 package seediso
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,7 +20,7 @@ func TestS4VirtualISOConcurrentReaders(t *testing.T) {
 	}
 	payload := make([]byte, 256<<10)
 	for i := range payload {
-		payload[i] = byte(i)
+		payload[i] = byte(i*13 + 7)
 	}
 	for name, body := range map[string][]byte{
 		"vmlinuz":     payload,
@@ -38,23 +40,42 @@ func TestS4VirtualISOConcurrentReaders(t *testing.T) {
 	}
 	defer func() { _ = viso.Close() }()
 
+	var kernelExt isoExtent
+	for _, ext := range viso.extents {
+		if filepath.Base(ext.path) == "vmlinuz" {
+			kernelExt = ext
+			break
+		}
+	}
+	if kernelExt.path == "" {
+		t.Fatal("missing disk-backed vmlinuz extent")
+	}
+
 	const readers = 100
 	var wg sync.WaitGroup
 	errCh := make(chan error, readers)
 	start := time.Now()
 	for i := range readers {
-		off := int64((i % 32) * 2048)
+		rel := int64((i % 8) * 16384)
+		off := kernelExt.start + rel
+		want := payload[rel : rel+(32<<10)]
 		wg.Go(func() {
 			buf := make([]byte, 32<<10)
-			if _, err := viso.ReadAt(buf, off); err != nil {
-				errCh <- err
+			n, err := viso.ReadAt(buf, off)
+			if err != nil || n != len(buf) || !bytes.Equal(buf, want) {
+				errCh <- os.ErrInvalid
 				return
 			}
 			rd := viso.NewReader()
 			defer rd.Close()
-			out := make([]byte, 64<<10)
-			if _, err := rd.Read(out); err != nil {
+			if _, err := rd.Seek(off, io.SeekStart); err != nil {
 				errCh <- err
+				return
+			}
+			out := make([]byte, 32<<10)
+			n2, err := io.ReadFull(rd, out)
+			if err != nil || n2 != len(out) || !bytes.Equal(out, want) {
+				errCh <- os.ErrInvalid
 			}
 		})
 	}
@@ -75,6 +96,12 @@ func TestS4VirtualISOConcurrentReaders(t *testing.T) {
 	for err := range errCh {
 		t.Fatal(err)
 	}
+	viso.mu.RLock()
+	cachedFDs := len(viso.files)
+	viso.mu.RUnlock()
+	if cachedFDs == 0 {
+		t.Fatal("expected disk-backed FD to be cached")
+	}
 }
 
 func BenchmarkS4VirtualISOConcurrentRead(b *testing.B) {
@@ -84,6 +111,9 @@ func BenchmarkS4VirtualISOConcurrentRead(b *testing.B) {
 		b.Fatal(err)
 	}
 	payload := make([]byte, 256<<10)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
 	if err := os.WriteFile(filepath.Join(liveDir, "vmlinuz"), payload, 0o644); err != nil {
 		b.Fatal(err)
 	}
@@ -101,15 +131,29 @@ func BenchmarkS4VirtualISOConcurrentRead(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer func() { _ = viso.Close() }()
+	var readOff int64
+	for _, ext := range viso.extents {
+		if filepath.Base(ext.path) == "vmlinuz" {
+			readOff = ext.start
+			break
+		}
+	}
 	b.ResetTimer()
 	for range b.N {
 		var wg sync.WaitGroup
+		errCh := make(chan error, 100)
 		for range 100 {
 			wg.Go(func() {
 				buf := make([]byte, 32<<10)
-				_, _ = viso.ReadAt(buf, 16*sectorSize)
+				if _, err := viso.ReadAt(buf, readOff); err != nil {
+					errCh <- err
+				}
 			})
 		}
 		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			b.Fatal(err)
+		}
 	}
 }

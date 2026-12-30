@@ -1,0 +1,594 @@
+---
+# Day-2 Playbook: End-to-End Live OS Provisioning Test Suite
+# Exercises real upstream bare-metal OS installs + local-disk reboot + SOL login verification
+# across both guest transport paths, enforcing UEFI Secure Boot, dm-verity, and swtpm TPM 2.0
+# measured-boot attestation gating:
+#   1. ubuntu_sol:           deploy-ubuntu-cloud on shoal-uefi-1    (SATA + e1000e), transport=sol
+#   2. ubuntu_https:         deploy-ubuntu-cloud on shoal-uefi-1    (SATA + e1000e), transport=https
+#   3. ubuntu_secboot_sol:   deploy-ubuntu-cloud on shoal-secboot-1 (Secure Boot + swtpm), transport=sol, secure_boot=true, attest.tpm
+#   4. ubuntu_secboot_https: deploy-ubuntu-cloud on shoal-secboot-1 (Secure Boot + swtpm), transport=https, secure_boot=true, attest.tpm
+#   5. flatcar_sol:          deploy-flatcar      on shoal-uefi-2    (VirtIO + swtpm), transport=sol, attest.tpm
+#   6. flatcar_dual:         deploy-flatcar      on shoal-uefi-2    (VirtIO + swtpm), transport=dual, attest.tpm
+#
+# Usage:
+#   # Run all 6 scenarios:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml \
+#     lab/ansible/playbooks/os-provision-test.yml
+#
+#   # Run a subset of scenarios:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml \
+#     lab/ansible/playbooks/os-provision-test.yml -e os_provision_scenarios=ubuntu_secboot_sol,ubuntu_secboot_https
+
+- name: Preflight checks for OS provisioning test suite
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  vars:
+    selected_os_scenarios: >-
+      {{ (os_provision_scenarios | default('ubuntu_sol,ubuntu_https,ubuntu_secboot_sol,ubuntu_secboot_https,flatcar_sol,flatcar_dual')).split(',')
+         | map('trim') | reject('equalto', '') | list }}
+  tasks:
+    - name: Verify shoal-lab.service healthz readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: Check Ubuntu 24.04 cloud image is seeded
+      ansible.builtin.stat:
+        path: "{{ lab_iso_dir }}/ubuntu-24.04-cloudimg-amd64.raw.gz"
+      register: ubuntu_img_stat
+      when: >-
+        'ubuntu_sol' in selected_os_scenarios or
+        'ubuntu_https' in selected_os_scenarios or
+        'ubuntu_secboot_sol' in selected_os_scenarios or
+        'ubuntu_secboot_https' in selected_os_scenarios
+
+    - name: Fail with guidance if Ubuntu 24.04 cloud image is missing
+      ansible.builtin.fail:
+        msg: >-
+          Missing {{ lab_iso_dir }}/ubuntu-24.04-cloudimg-amd64.raw.gz.
+          Seed upstream OS images first with:
+          sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml --tags media
+      when:
+        - >-
+          'ubuntu_sol' in selected_os_scenarios or
+          'ubuntu_https' in selected_os_scenarios or
+          'ubuntu_secboot_sol' in selected_os_scenarios or
+          'ubuntu_secboot_https' in selected_os_scenarios
+        - not (ubuntu_img_stat.stat.exists | default(false))
+
+    - name: Check Flatcar image is seeded
+      ansible.builtin.stat:
+        path: "{{ lab_iso_dir }}/flatcar_production_image.bin.bz2"
+      register: flatcar_img_stat
+      when: "'flatcar_sol' in selected_os_scenarios or 'flatcar_dual' in selected_os_scenarios"
+
+    - name: Fail with guidance if Flatcar image is missing
+      ansible.builtin.fail:
+        msg: >-
+          Missing {{ lab_iso_dir }}/flatcar_production_image.bin.bz2.
+          Seed upstream OS images first with:
+          sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/site.yml --tags media
+      when:
+        - "'flatcar_sol' in selected_os_scenarios or 'flatcar_dual' in selected_os_scenarios"
+        - not (flatcar_img_stat.stat.exists | default(false))
+
+    - name: Ensure ephemeral SSH keypair for cloud-init and Ignition testing
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          KEY_DIR="$(mktemp -d /tmp/shoal-os-prov-XXXXXX)"
+          ssh-keygen -q -t ed25519 -N "" -C "shoal-lab-os-provision" -f "${KEY_DIR}/id_ed25519"
+          cat "${KEY_DIR}/id_ed25519.pub"
+          rm -rf "$KEY_DIR"
+      register: ephemeral_pubkey_cmd
+      changed_when: false
+
+    - name: Seed temporary TPM 2.0 attestation policies for measured-boot scenarios
+      when: >-
+        'ubuntu_secboot_sol' in selected_os_scenarios or
+        'ubuntu_secboot_https' in selected_os_scenarios or
+        'flatcar_sol' in selected_os_scenarios or
+        'flatcar_dual' in selected_os_scenarios
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          TMP_DIR="$(mktemp -d /tmp/shoal-os-prov-pol-XXXXXX)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          cat >"${TMP_DIR}/secboot.json" <<'EOF'
+          {"id":"os-prov-secboot-tpm","description":"Enforcing Secure Boot + swtpm measured boot for OS provisioning","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}
+          EOF
+          cat >"${TMP_DIR}/measured.json" <<'EOF'
+          {"id":"os-prov-tpm-measured","description":"swtpm measured boot (non-Secure-Boot VM) for OS provisioning","pcr_bank":"sha256","require_secure_boot":false,"require_ek_cert":false}
+          EOF
+          shoal attest policy put -id os-prov-secboot-tpm -file "${TMP_DIR}/secboot.json" | jq -e '.id == "os-prov-secboot-tpm"' >/dev/null
+          shoal attest policy put -id os-prov-tpm-measured -file "${TMP_DIR}/measured.json" | jq -e '.id == "os-prov-tpm-measured"' >/dev/null
+      changed_when: false
+
+    - name: Publish selected scenarios and ephemeral SSH public key
+      ansible.builtin.set_fact:
+        os_prov_selected: "{{ selected_os_scenarios }}"
+        os_prov_pubkey: "{{ ephemeral_pubkey_cmd.stdout | trim }}"
+
+- name: Reset shoal-uefi-1 before Ubuntu SOL scenario
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+  when: "'ubuntu_sol' in (hostvars[groups['all'][0]]['os_prov_selected'] | default([]))"
+
+- name: "Scenario 1: Ubuntu 24.04 Cloud via OOB-only SOL path on shoal-uefi-1"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Provision ubuntu-sol via deploy-ubuntu-cloud (transport=sol)
+      when: "'ubuntu_sol' in os_prov_selected"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          NODE="shoal-uefi-1"
+          HOST="ubuntu-sol"
+          if shoal device get -id "$NODE" >/dev/null 2>&1; then
+            shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
+          fi
+          RUN_JSON="$(shoal script run \
+            -id deploy-ubuntu-cloud \
+            -device "$NODE" \
+            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -system "$NODE" \
+            -serial "{{ lab_serial_bind_ip }}:4401" \
+            -param "hostname=${HOST}" \
+            -param "transport=sol" \
+            -param "ssh_pubkey={{ os_prov_pubkey }}" \
+            -param "boot_timeout=3m" \
+            -param "login_timeout=5m")"
+          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
+          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+
+          STATUS_JSON="$(shoal job status -job "$JOB_ID")"
+          echo "$STATUS_JSON" | jq -e '
+            .state == "completed" and
+            .guest_transport == "sol" and
+            .receipt != null
+          ' >/dev/null
+
+          RPC_JSON="$(shoal events since -job "$JOB_ID" -types guest.rpc_completed)"
+          echo "$RPC_JSON" | jq -e '
+            (.events | length) >= 1 and
+            all(.events[]; .data.transport == "sol") and
+            any(.events[]; .data.method == "stream_image" and .data.transport == "sol")
+          ' >/dev/null
+
+          PAT_JSON="$(shoal events since -job "$JOB_ID" -types sol.pattern_matched)"
+          echo "$PAT_JSON" | jq -e --arg pat "${HOST} login:" '
+            any(.events[]; .data.pattern == $pat)
+          ' >/dev/null
+
+          RPC_COUNT="$(echo "$RPC_JSON" | jq -r '.events | length')"
+          echo "ubuntu_sol PASSED (job=${JOB_ID}, rpcs=${RPC_COUNT}, transport=sol)"
+      register: ubuntu_sol_res
+      changed_when: false
+
+    - name: Print ubuntu_sol result
+      when: "'ubuntu_sol' in os_prov_selected"
+      ansible.builtin.debug:
+        var: ubuntu_sol_res.stdout_lines
+
+- name: Reset shoal-uefi-1 before Ubuntu HTTPS scenario
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+  when: "'ubuntu_https' in (hostvars[groups['all'][0]]['os_prov_selected'] | default([]))"
+
+- name: "Scenario 2: Ubuntu 24.04 Cloud via in-band HTTPS-only path on shoal-uefi-1"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Provision ubuntu-https via deploy-ubuntu-cloud (transport=https)
+      when: "'ubuntu_https' in os_prov_selected"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          NODE="shoal-uefi-1"
+          HOST="ubuntu-https"
+          if shoal device get -id "$NODE" >/dev/null 2>&1; then
+            shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
+          fi
+          RUN_JSON="$(shoal script run \
+            -id deploy-ubuntu-cloud \
+            -device "$NODE" \
+            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -system "$NODE" \
+            -serial "{{ lab_serial_bind_ip }}:4401" \
+            -param "hostname=${HOST}" \
+            -param "transport=https" \
+            -param "net_mode=static" \
+            -param "net_addr=192.168.124.51/24" \
+            -param "net_gw=192.168.124.1" \
+            -param "ssh_pubkey={{ os_prov_pubkey }}" \
+            -param "boot_timeout=3m" \
+            -param "login_timeout=5m")"
+          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
+          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+
+          STATUS_JSON="$(shoal job status -job "$JOB_ID")"
+          echo "$STATUS_JSON" | jq -e '
+            .state == "completed" and
+            .guest_transport == "https" and
+            .receipt != null
+          ' >/dev/null
+
+          RPC_JSON="$(shoal events since -job "$JOB_ID" -types guest.rpc_completed)"
+          echo "$RPC_JSON" | jq -e '
+            (.events | length) >= 1 and
+            all(.events[]; .data.transport == "https") and
+            any(.events[]; .data.method == "stream_image" and .data.transport == "https")
+          ' >/dev/null
+
+          PAT_JSON="$(shoal events since -job "$JOB_ID" -types sol.pattern_matched)"
+          echo "$PAT_JSON" | jq -e --arg pat "${HOST} login:" '
+            any(.events[]; .data.pattern == $pat)
+          ' >/dev/null
+
+          RPC_COUNT="$(echo "$RPC_JSON" | jq -r '.events | length')"
+          echo "ubuntu_https PASSED (job=${JOB_ID}, rpcs=${RPC_COUNT}, transport=https)"
+      register: ubuntu_https_res
+      changed_when: false
+
+    - name: Print ubuntu_https result
+      when: "'ubuntu_https' in os_prov_selected"
+      ansible.builtin.debug:
+        var: ubuntu_https_res.stdout_lines
+
+- name: Reset shoal-secboot-1 before Ubuntu Secure Boot + measured boot SOL scenario
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-secboot-1
+  when: "'ubuntu_secboot_sol' in (hostvars[groups['all'][0]]['os_prov_selected'] | default([]))"
+
+- name: "Scenario 3: Ubuntu 24.04 Cloud with enforcing Secure Boot + TPM 2.0 measured boot via SOL on shoal-secboot-1"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Provision ubuntu-sb-sol via deploy-ubuntu-cloud (secure_boot=true, attest_policy=os-prov-secboot-tpm, transport=sol)
+      when: "'ubuntu_secboot_sol' in os_prov_selected"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          NODE="shoal-secboot-1"
+          HOST="ubuntu-sb-sol"
+          if shoal device get -id "$NODE" >/dev/null 2>&1; then
+            shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
+          fi
+          RUN_JSON="$(shoal script run \
+            -id deploy-ubuntu-cloud \
+            -device "$NODE" \
+            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -system "$NODE" \
+            -serial "{{ lab_serial_bind_ip }}:4403" \
+            -param "hostname=${HOST}" \
+            -param "transport=sol" \
+            -param "secure_boot=true" \
+            -param "attest_policy=os-prov-secboot-tpm" \
+            -param "ssh_pubkey={{ os_prov_pubkey }}" \
+            -param "boot_timeout=3m" \
+            -param "login_timeout=5m")"
+          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
+          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+
+          STATUS_JSON="$(shoal job status -job "$JOB_ID")"
+          echo "$STATUS_JSON" | jq -e '
+            .state == "completed" and
+            .guest_transport == "sol" and
+            .attested == true and
+            ((.attestation_receipt_id // "") | length > 0) and
+            .receipt != null
+          ' >/dev/null
+          RCPT_ID="$(echo "$STATUS_JSON" | jq -r '.attestation_receipt_id')"
+
+          shoal attest receipt get -id "$RCPT_ID" | jq -e '
+            .passed == true and
+            .secure_boot_verified == true and
+            .event_log_replayed == true and
+            (.event_log_count // 0) > 0
+          ' >/dev/null
+
+          RPC_JSON="$(shoal events since -job "$JOB_ID" -types guest.rpc_completed)"
+          echo "$RPC_JSON" | jq -e '
+            (.events | length) >= 1 and
+            all(.events[]; .data.transport == "sol") and
+            any(.events[]; .data.method == "tpm_attest" and .data.transport == "sol") and
+            any(.events[]; .data.method == "stream_image" and .data.transport == "sol")
+          ' >/dev/null
+
+          PAT_JSON="$(shoal events since -job "$JOB_ID" -types sol.pattern_matched)"
+          echo "$PAT_JSON" | jq -e --arg pat "${HOST} login:" '
+            any(.events[]; .data.pattern == $pat)
+          ' >/dev/null
+
+          RPC_COUNT="$(echo "$RPC_JSON" | jq -r '.events | length')"
+          echo "ubuntu_secboot_sol PASSED (job=${JOB_ID}, rpcs=${RPC_COUNT}, rcpt=${RCPT_ID}, secure_boot=true, transport=sol)"
+      register: ubuntu_secboot_sol_res
+      changed_when: false
+
+    - name: Print ubuntu_secboot_sol result
+      when: "'ubuntu_secboot_sol' in os_prov_selected"
+      ansible.builtin.debug:
+        var: ubuntu_secboot_sol_res.stdout_lines
+
+- name: Reset shoal-secboot-1 before Ubuntu Secure Boot + measured boot HTTPS scenario
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-secboot-1
+  when: "'ubuntu_secboot_https' in (hostvars[groups['all'][0]]['os_prov_selected'] | default([]))"
+
+- name: "Scenario 4: Ubuntu 24.04 Cloud with enforcing Secure Boot + TPM 2.0 measured boot via HTTPS on shoal-secboot-1"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Provision ubuntu-sb-https via deploy-ubuntu-cloud (secure_boot=true, attest_policy=os-prov-secboot-tpm, transport=https)
+      when: "'ubuntu_secboot_https' in os_prov_selected"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          NODE="shoal-secboot-1"
+          HOST="ubuntu-sb-https"
+          if shoal device get -id "$NODE" >/dev/null 2>&1; then
+            shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
+          fi
+          RUN_JSON="$(shoal script run \
+            -id deploy-ubuntu-cloud \
+            -device "$NODE" \
+            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -system "$NODE" \
+            -serial "{{ lab_serial_bind_ip }}:4403" \
+            -param "hostname=${HOST}" \
+            -param "transport=https" \
+            -param "net_mode=static" \
+            -param "net_addr=192.168.124.53/24" \
+            -param "net_gw=192.168.124.1" \
+            -param "secure_boot=true" \
+            -param "attest_policy=os-prov-secboot-tpm" \
+            -param "ssh_pubkey={{ os_prov_pubkey }}" \
+            -param "boot_timeout=3m" \
+            -param "login_timeout=5m")"
+          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
+          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+
+          STATUS_JSON="$(shoal job status -job "$JOB_ID")"
+          echo "$STATUS_JSON" | jq -e '
+            .state == "completed" and
+            .guest_transport == "https" and
+            .attested == true and
+            ((.attestation_receipt_id // "") | length > 0) and
+            .receipt != null
+          ' >/dev/null
+          RCPT_ID="$(echo "$STATUS_JSON" | jq -r '.attestation_receipt_id')"
+
+          shoal attest receipt get -id "$RCPT_ID" | jq -e '
+            .passed == true and
+            .secure_boot_verified == true and
+            .event_log_replayed == true and
+            (.event_log_count // 0) > 0
+          ' >/dev/null
+
+          RPC_JSON="$(shoal events since -job "$JOB_ID" -types guest.rpc_completed)"
+          echo "$RPC_JSON" | jq -e '
+            (.events | length) >= 1 and
+            all(.events[]; .data.transport == "https") and
+            any(.events[]; .data.method == "tpm_attest" and .data.transport == "https") and
+            any(.events[]; .data.method == "stream_image" and .data.transport == "https") and
+            any(.events[]; .data.method == "inband_check" and .data.transport == "https")
+          ' >/dev/null
+
+          PAT_JSON="$(shoal events since -job "$JOB_ID" -types sol.pattern_matched)"
+          echo "$PAT_JSON" | jq -e --arg pat "${HOST} login:" '
+            any(.events[]; .data.pattern == $pat)
+          ' >/dev/null
+
+          RPC_COUNT="$(echo "$RPC_JSON" | jq -r '.events | length')"
+          echo "ubuntu_secboot_https PASSED (job=${JOB_ID}, rpcs=${RPC_COUNT}, rcpt=${RCPT_ID}, secure_boot=true, transport=https)"
+      register: ubuntu_secboot_https_res
+      changed_when: false
+
+    - name: Print ubuntu_secboot_https result
+      when: "'ubuntu_secboot_https' in os_prov_selected"
+      ansible.builtin.debug:
+        var: ubuntu_secboot_https_res.stdout_lines
+
+- name: Reset shoal-uefi-2 before Flatcar SOL scenario
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-2
+  when: "'flatcar_sol' in (hostvars[groups['all'][0]]['os_prov_selected'] | default([]))"
+
+- name: "Scenario 5: Flatcar Container Linux with TPM 2.0 measured boot via OOB-only SOL path on shoal-uefi-2"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Provision flatcar-sol via deploy-flatcar (transport=sol, attest_policy=os-prov-tpm-measured)
+      when: "'flatcar_sol' in os_prov_selected"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          NODE="shoal-uefi-2"
+          HOST="flatcar-sol"
+          if shoal device get -id "$NODE" >/dev/null 2>&1; then
+            shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
+          fi
+          RUN_JSON="$(shoal script run \
+            -id deploy-flatcar \
+            -device "$NODE" \
+            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -system "$NODE" \
+            -serial "{{ lab_serial_bind_ip }}:4402" \
+            -param "hostname=${HOST}" \
+            -param "transport=sol" \
+            -param "attest_policy=os-prov-tpm-measured" \
+            -param "ssh_pubkey={{ os_prov_pubkey }}" \
+            -param "boot_timeout=3m" \
+            -param "login_timeout=5m")"
+          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
+          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+
+          STATUS_JSON="$(shoal job status -job "$JOB_ID")"
+          echo "$STATUS_JSON" | jq -e '
+            .state == "completed" and
+            .guest_transport == "sol" and
+            .attested == true and
+            ((.attestation_receipt_id // "") | length > 0) and
+            .receipt != null
+          ' >/dev/null
+          RCPT_ID="$(echo "$STATUS_JSON" | jq -r '.attestation_receipt_id')"
+
+          shoal attest receipt get -id "$RCPT_ID" | jq -e '
+            .passed == true and
+            (.pcrs | length) > 0
+          ' >/dev/null
+
+          RPC_JSON="$(shoal events since -job "$JOB_ID" -types guest.rpc_completed)"
+          echo "$RPC_JSON" | jq -e '
+            (.events | length) >= 1 and
+            all(.events[]; .data.transport == "sol") and
+            any(.events[]; .data.method == "tpm_attest" and .data.transport == "sol") and
+            any(.events[]; .data.method == "stream_image" and .data.transport == "sol")
+          ' >/dev/null
+
+          PAT_JSON="$(shoal events since -job "$JOB_ID" -types sol.pattern_matched)"
+          echo "$PAT_JSON" | jq -e '
+            any(.events[]; (.data.pattern // "") | contains("login:"))
+          ' >/dev/null
+
+          RPC_COUNT="$(echo "$RPC_JSON" | jq -r '.events | length')"
+          echo "flatcar_sol PASSED (job=${JOB_ID}, rpcs=${RPC_COUNT}, rcpt=${RCPT_ID}, transport=sol)"
+      register: flatcar_sol_res
+      changed_when: false
+
+    - name: Print flatcar_sol result
+      when: "'flatcar_sol' in os_prov_selected"
+      ansible.builtin.debug:
+        var: flatcar_sol_res.stdout_lines
+
+- name: Reset shoal-uefi-2 before Flatcar Dual scenario
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-2
+  when: "'flatcar_dual' in (hostvars[groups['all'][0]]['os_prov_selected'] | default([]))"
+
+- name: "Scenario 6: Flatcar Container Linux with TPM 2.0 measured boot via in-band Dual path on shoal-uefi-2"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+    - name: Provision flatcar-dual via deploy-flatcar (transport=dual, attest_policy=os-prov-tpm-measured)
+      when: "'flatcar_dual' in os_prov_selected"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          NODE="shoal-uefi-2"
+          HOST="flatcar-dual"
+          if shoal device get -id "$NODE" >/dev/null 2>&1; then
+            shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
+          fi
+          RUN_JSON="$(shoal script run \
+            -id deploy-flatcar \
+            -device "$NODE" \
+            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
+            -system "$NODE" \
+            -serial "{{ lab_serial_bind_ip }}:4402" \
+            -param "hostname=${HOST}" \
+            -param "transport=dual" \
+            -param "net_mode=static" \
+            -param "net_addr=192.168.124.52/24" \
+            -param "net_gw=192.168.124.1" \
+            -param "attest_policy=os-prov-tpm-measured" \
+            -param "ssh_pubkey={{ os_prov_pubkey }}" \
+            -param "boot_timeout=3m" \
+            -param "login_timeout=5m")"
+          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
+          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+
+          STATUS_JSON="$(shoal job status -job "$JOB_ID")"
+          echo "$STATUS_JSON" | jq -e '
+            .state == "completed" and
+            .guest_transport == "dual" and
+            .attested == true and
+            ((.attestation_receipt_id // "") | length > 0) and
+            .receipt != null
+          ' >/dev/null
+          RCPT_ID="$(echo "$STATUS_JSON" | jq -r '.attestation_receipt_id')"
+
+          shoal attest receipt get -id "$RCPT_ID" | jq -e '
+            .passed == true and
+            (.pcrs | length) > 0
+          ' >/dev/null
+
+          RPC_JSON="$(shoal events since -job "$JOB_ID" -types guest.rpc_completed)"
+          echo "$RPC_JSON" | jq -e '
+            (.events | length) >= 1 and
+            any(.events[]; .data.method == "tpm_attest" and .data.transport == "https") and
+            any(.events[]; .data.method == "stream_image" and .data.transport == "https")
+          ' >/dev/null
+
+          PAT_JSON="$(shoal events since -job "$JOB_ID" -types sol.pattern_matched)"
+          echo "$PAT_JSON" | jq -e '
+            any(.events[]; (.data.pattern // "") | contains("login:"))
+          ' >/dev/null
+
+          RPC_COUNT="$(echo "$RPC_JSON" | jq -r '.events | length')"
+          echo "flatcar_dual PASSED (job=${JOB_ID}, rpcs=${RPC_COUNT}, rcpt=${RCPT_ID}, stream=https, transport=dual)"
+      register: flatcar_dual_res
+      changed_when: false
+
+    - name: Print flatcar_dual result
+      when: "'flatcar_dual' in os_prov_selected"
+      ansible.builtin.debug:
+        var: flatcar_dual_res.stdout_lines
+
+- name: Clean up temporary OS provisioning attestation policies
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete temporary attestation policies
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          shoal attest policy delete -id os-prov-secboot-tpm >/dev/null 2>&1 || true
+          shoal attest policy delete -id os-prov-tpm-measured >/dev/null 2>&1 || true
+      changed_when: false

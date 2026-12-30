@@ -43,7 +43,7 @@ Recommended switch defaults automatically applied when `SHOAL_STORAGE_PROFILE=sw
 - `SHOAL_MAX_CONCURRENT_POLLS=8`
 - `SHOAL_TRACE_RING_SIZE=50`
 - `SHOAL_PASSTHROUGH_BUFFER_MB=4`
-- Recommended runtime env: `GOMEMLIMIT=512MiB`
+- Recommended runtime env: `GOMEMLIMIT=448MiB` (within container `--memory 512m`)
 
 ---
 

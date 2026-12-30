@@ -28,6 +28,10 @@ type Entry struct {
 	Title           string    `json:"title,omitempty"`
 	Tags            []string  `json:"tags"`
 	VerifiedCount   int       `json:"verified_count"`
+	HelpedCount     int       `json:"helped_count"`
+	OutdatedCount   int       `json:"outdated_count"`
+	BMCFWMin        string    `json:"bmc_fw_min,omitempty"`
+	BMCFWMax        string    `json:"bmc_fw_max,omitempty"`
 	LastVerifiedJob string    `json:"last_verified_job,omitempty"`
 	Outdated        bool      `json:"outdated,omitempty"`
 	OutdatedNote    string    `json:"outdated_note,omitempty"`
@@ -44,6 +48,8 @@ var (
 
 type feedbackOverride struct {
 	VerifiedCount   int       `json:"verified_count"`
+	HelpedCount     int       `json:"helped_count"`
+	OutdatedCount   int       `json:"outdated_count"`
 	LastVerifiedJob string    `json:"last_verified_job,omitempty"`
 	Outdated        bool      `json:"outdated,omitempty"`
 	OutdatedNote    string    `json:"outdated_note,omitempty"`
@@ -53,6 +59,7 @@ type feedbackOverride struct {
 type Store struct {
 	dir      string
 	mu       sync.RWMutex
+	builtins map[string]Entry
 	entries  map[string]Entry
 	feedback map[string]feedbackOverride
 	overlay  func() map[string]Entry
@@ -69,6 +76,7 @@ func New(dir string) (*Store, error) {
 	}
 	s := &Store{
 		dir:      dir,
+		builtins: builtinFirmwareQuirks(),
 		entries:  make(map[string]Entry),
 		feedback: make(map[string]feedbackOverride),
 	}
@@ -77,6 +85,41 @@ func New(dir string) (*Store, error) {
 		s.loadFeedback()
 	}
 	return s, nil
+}
+
+func builtinFirmwareQuirks() map[string]Entry {
+	baseTS := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	items := []Entry{
+		{
+			ID:        "dell-idrac-bios-jobs",
+			Kind:      KindQuirk,
+			Title:     "Dell iDRAC Bios/Settings requires a targeted /Oem/Dell/Jobs entry",
+			Tags:      []string{"vendor:dell", "manufacturer:dell inc.", "firmware", "bios"},
+			UpdatedAt: baseTS,
+			Body:      "PATCHing `/redfish/v1/Systems/System.Embedded.1/Bios/Settings` stages attributes only. Create a targeted job in `/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/Jobs` with `TargetSettingsURI: \"/redfish/v1/Systems/System.Embedded.1/Bios/Settings\"`, poll the returned `JID_*` URI to `Completed`, and reboot the host.",
+		},
+		{
+			ID:        "hpe-ilo-fwpkg",
+			Kind:      KindQuirk,
+			Title:     "HPE iLO SimpleUpdate expects .fwpkg bundles and If-Match ETag",
+			Tags:      []string{"vendor:hpe", "firmware", "ilo"},
+			UpdatedAt: baseTS,
+			Body:      "HPE iLO `UpdateService.SimpleUpdate` expects signed `.fwpkg` packages rather than raw `.bin` files. Mutating Redfish PATCH requests commonly require `If-Match` `ETag` headers (`428 Precondition Required` if omitted).",
+		},
+		{
+			ID:        "supermicro-sft-oob-lic",
+			Kind:      KindQuirk,
+			Title:     "Supermicro BIOS/firmware Redfish mutations require SFT-OOB-LIC",
+			Tags:      []string{"vendor:supermicro", "firmware", "license"},
+			UpdatedAt: baseTS,
+			Body:      "Supermicro BMCs return HTTP `403` on Redfish BIOS and firmware mutations when an `SFT-OOB-LIC` or `SFT-DCMS-SINGLE` license key is not installed. Verify license status before retrying `Bios/Settings` or `SimpleUpdate`.",
+		},
+	}
+	out := make(map[string]Entry, len(items))
+	for _, it := range items {
+		out[it.ID] = it
+	}
+	return out
 }
 
 func (s *Store) SetOverlay(fn func() map[string]Entry) {
@@ -131,20 +174,29 @@ func (s *Store) saveFeedbackLocked() error {
 	return os.Rename(tmpName, dst)
 }
 
+func (s *Store) applyFeedbackLocked(e Entry) Entry {
+	if fb, ok := s.feedback[e.ID]; ok {
+		e.VerifiedCount = fb.VerifiedCount
+		e.HelpedCount = fb.HelpedCount
+		e.OutdatedCount = fb.OutdatedCount
+		e.LastVerifiedJob = fb.LastVerifiedJob
+		e.Outdated = fb.Outdated
+		e.OutdatedNote = fb.OutdatedNote
+		if !fb.UpdatedAt.IsZero() {
+			e.UpdatedAt = fb.UpdatedAt
+		}
+	}
+	return e
+}
+
 func (s *Store) mergedLocked() map[string]Entry {
-	out := make(map[string]Entry, len(s.entries))
+	out := make(map[string]Entry, len(s.builtins)+len(s.entries))
+	for id, e := range s.builtins {
+		out[id] = s.applyFeedbackLocked(e)
+	}
 	if s.overlay != nil {
 		for id, e := range s.overlay() {
-			if fb, ok := s.feedback[id]; ok {
-				e.VerifiedCount = fb.VerifiedCount
-				e.LastVerifiedJob = fb.LastVerifiedJob
-				e.Outdated = fb.Outdated
-				e.OutdatedNote = fb.OutdatedNote
-				if !fb.UpdatedAt.IsZero() {
-					e.UpdatedAt = fb.UpdatedAt
-				}
-			}
-			out[id] = e
+			out[id] = s.applyFeedbackLocked(e)
 		}
 	}
 	maps.Copy(out, s.entries)
@@ -156,6 +208,24 @@ func (s *Store) ListAll() []Entry {
 	merged := s.mergedLocked()
 	s.mu.RUnlock()
 	out := make([]Entry, 0, len(merged))
+	for _, e := range merged {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *Store) ListExportable() []Entry {
+	s.mu.RLock()
+	out := make([]Entry, 0, len(s.entries))
+	merged := make(map[string]Entry, len(s.entries))
+	if s.overlay != nil {
+		for id, e := range s.overlay() {
+			merged[id] = s.applyFeedbackLocked(e)
+		}
+	}
+	maps.Copy(merged, s.entries)
+	s.mu.RUnlock()
 	for _, e := range merged {
 		out = append(out, e)
 	}
@@ -303,12 +373,14 @@ func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 	}
 	if outcome == "helped" {
 		e.VerifiedCount++
+		e.HelpedCount++
 		e.Outdated = false
 		e.OutdatedNote = ""
 		if jobID != "" {
 			e.LastVerifiedJob = jobID
 		}
 	} else {
+		e.OutdatedCount++
 		e.Outdated = true
 		e.OutdatedNote = strings.TrimSpace(note)
 	}
@@ -322,6 +394,8 @@ func (s *Store) Feedback(id, jobID, outcome, note string) (Entry, error) {
 	}
 	s.feedback[id] = feedbackOverride{
 		VerifiedCount:   e.VerifiedCount,
+		HelpedCount:     e.HelpedCount,
+		OutdatedCount:   e.OutdatedCount,
 		LastVerifiedJob: e.LastVerifiedJob,
 		Outdated:        e.Outdated,
 		OutdatedNote:    e.OutdatedNote,
@@ -413,6 +487,13 @@ func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Entr
 	}
 	wantTags := normalizeTags(fingerprintTags)
 	intentWords := significantWords(intent)
+	currentFW := ""
+	for _, ft := range wantTags {
+		if v, ok := strings.CutPrefix(ft, "bmc_fw:"); ok && strings.TrimSpace(v) != "" {
+			currentFW = strings.TrimSpace(v)
+			break
+		}
+	}
 
 	s.mu.RLock()
 	type scored struct {
@@ -422,6 +503,9 @@ func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Entr
 	var hits []scored
 	for _, e := range s.mergedLocked() {
 		if e.Outdated {
+			continue
+		}
+		if currentFW != "" && IsStaleForBMCFW(e, currentFW) {
 			continue
 		}
 		score := 0
@@ -457,6 +541,62 @@ func (s *Store) Match(fingerprintTags []string, intent string, limit int) []Entr
 	out := make([]Entry, len(hits))
 	for i, h := range hits {
 		out[i] = h.entry
+	}
+	return out
+}
+
+func IsStaleForBMCFW(e Entry, currentFW string) bool {
+	cur := strings.TrimSpace(currentFW)
+	if cur == "" {
+		return false
+	}
+	if minFW := strings.TrimSpace(e.BMCFWMin); minFW != "" && compareDottedVersion(cur, minFW) < 0 {
+		return true
+	}
+	if maxFW := strings.TrimSpace(e.BMCFWMax); maxFW != "" && compareDottedVersion(cur, maxFW) > 0 {
+		return true
+	}
+	return false
+}
+
+func compareDottedVersion(a, b string) int {
+	pa := parseDottedInts(a)
+	pb := parseDottedInts(b)
+	n := max(len(pa), len(pb))
+	for i := range n {
+		var va, vb int
+		if i < len(pa) {
+			va = pa[i]
+		}
+		if i < len(pb) {
+			vb = pb[i]
+		}
+		if va < vb {
+			return -1
+		}
+		if va > vb {
+			return 1
+		}
+	}
+	return 0
+}
+
+func parseDottedInts(s string) []int {
+	var out []int
+	for part := range strings.FieldsFuncSeq(s, func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
+		var numStr strings.Builder
+		for _, r := range part {
+			if r >= '0' && r <= '9' {
+				numStr.WriteRune(r)
+			} else if numStr.Len() > 0 {
+				break
+			}
+		}
+		if numStr.Len() > 0 {
+			if v, err := strconv.Atoi(numStr.String()); err == nil {
+				out = append(out, v)
+			}
+		}
 	}
 	return out
 }
@@ -528,6 +668,18 @@ func formatMarkdown(e Entry) string {
 	}
 	fmt.Fprintf(&b, "tags: [%s]\n", strings.Join(e.Tags, ", "))
 	fmt.Fprintf(&b, "verified_count: %d\n", e.VerifiedCount)
+	if e.HelpedCount > 0 {
+		fmt.Fprintf(&b, "helped_count: %d\n", e.HelpedCount)
+	}
+	if e.OutdatedCount > 0 {
+		fmt.Fprintf(&b, "outdated_count: %d\n", e.OutdatedCount)
+	}
+	if e.BMCFWMin != "" {
+		fmt.Fprintf(&b, "bmc_fw_min: %s\n", e.BMCFWMin)
+	}
+	if e.BMCFWMax != "" {
+		fmt.Fprintf(&b, "bmc_fw_max: %s\n", e.BMCFWMax)
+	}
 	if e.LastVerifiedJob != "" {
 		fmt.Fprintf(&b, "last_verified_job: %s\n", e.LastVerifiedJob)
 	}
@@ -588,6 +740,14 @@ func parseMarkdown(raw string) (Entry, error) {
 			e.Tags = normalizeTags(strings.Split(v, ","))
 		case "verified_count":
 			e.VerifiedCount, _ = strconv.Atoi(v)
+		case "helped_count":
+			e.HelpedCount, _ = strconv.Atoi(v)
+		case "outdated_count":
+			e.OutdatedCount, _ = strconv.Atoi(v)
+		case "bmc_fw_min":
+			e.BMCFWMin = v
+		case "bmc_fw_max":
+			e.BMCFWMax = v
 		case "last_verified_job":
 			e.LastVerifiedJob = v
 		case "outdated":

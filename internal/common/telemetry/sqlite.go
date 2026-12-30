@@ -46,7 +46,7 @@ func (s *SQLiteStore) WriteEvent(ctx context.Context, e models.NormalizedEvent) 
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO telemetry_sel (device_id, entry_key, ts, data_json) VALUES (?, ?, ?, ?)
 		ON CONFLICT(device_id, entry_key) DO UPDATE SET ts = excluded.ts, data_json = excluded.data_json
-	`, e.DeviceID, e.ID, e.Timestamp.Format(time.RFC3339Nano), string(raw))
+	`, e.DeviceID, e.ID, sqlite.FormatTimestamp(e.Timestamp), string(raw))
 	if err != nil {
 		return fmt.Errorf("telemetry: write event: %w", err)
 	}
@@ -69,7 +69,7 @@ func (s *SQLiteStore) WriteSensor(ctx context.Context, r SensorReading) error {
 	if err != nil {
 		return fmt.Errorf("telemetry: encode sensor: %w", err)
 	}
-	ts := r.TS.Format(time.RFC3339Nano)
+	ts := sqlite.FormatTimestamp(r.TS)
 	tx, err := s.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("telemetry: begin sensor: %w", err)
@@ -112,7 +112,7 @@ func (s *SQLiteStore) WritePower(ctx context.Context, r PowerReading) error {
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO telemetry_power (device_id, ts, data_json) VALUES (?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET ts = excluded.ts, data_json = excluded.data_json
-	`, r.DeviceID, r.TS.Format(time.RFC3339Nano), string(raw))
+	`, r.DeviceID, sqlite.FormatTimestamp(r.TS), string(raw))
 	if err != nil {
 		return fmt.Errorf("telemetry: write power: %w", err)
 	}
@@ -142,11 +142,65 @@ func (s *SQLiteStore) WriteFirmware(ctx context.Context, c FirmwareComponent) er
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO telemetry_firmware_latest (device_id, component_id, ts, data_json) VALUES (?, ?, ?, ?)
 		ON CONFLICT(device_id, component_id) DO UPDATE SET ts = excluded.ts, data_json = excluded.data_json
-	`, c.DeviceID, id, c.TS.Format(time.RFC3339Nano), string(raw))
+	`, c.DeviceID, id, sqlite.FormatTimestamp(c.TS), string(raw))
 	if err != nil {
 		return fmt.Errorf("telemetry: write firmware: %w", err)
 	}
 	return nil
+}
+
+func (s *SQLiteStore) WriteInventory(ctx context.Context, snap InventorySnapshot) error {
+	if snap.DeviceID == "" {
+		return fmt.Errorf("telemetry: inventory device_id required")
+	}
+	if snap.Kind == "" {
+		return fmt.Errorf("telemetry: inventory kind required")
+	}
+	if snap.TS.IsZero() {
+		snap.TS = time.Now().UTC()
+	} else {
+		snap.TS = snap.TS.UTC()
+	}
+	if snap.Data == nil {
+		snap.Data = map[string]any{}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("telemetry: encode inventory: %w", err)
+	}
+	_, err = s.db.Writer().ExecContext(ctx, `
+		INSERT INTO telemetry_inventory_latest (device_id, kind, ts, data_json) VALUES (?, ?, ?, ?)
+		ON CONFLICT(device_id, kind) DO UPDATE SET ts = excluded.ts, data_json = excluded.data_json
+	`, snap.DeviceID, snap.Kind, sqlite.FormatTimestamp(snap.TS), string(raw))
+	if err != nil {
+		return fmt.Errorf("telemetry: write inventory: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) GetInventory(ctx context.Context, deviceID, kind string) (InventorySnapshot, error) {
+	if deviceID == "" {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: device_id required")
+	}
+	if kind == "" {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: inventory kind required")
+	}
+	var raw string
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT data_json FROM telemetry_inventory_latest WHERE device_id = ? AND kind = ?`, deviceID, kind).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return InventorySnapshot{DeviceID: deviceID, Kind: kind, Data: map[string]any{}}, nil
+	}
+	if err != nil {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: get inventory: %w", err)
+	}
+	var snap InventorySnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return InventorySnapshot{}, fmt.Errorf("telemetry: decode inventory: %w", err)
+	}
+	if snap.Data == nil {
+		snap.Data = map[string]any{}
+	}
+	return snap, nil
 }
 
 func (s *SQLiteStore) LatestPower(ctx context.Context, deviceID string) (PowerReading, error) {
@@ -218,7 +272,7 @@ func (s *SQLiteStore) ListEvents(ctx context.Context, deviceID string, since tim
 	args := []any{deviceID}
 	if !since.IsZero() {
 		q += ` AND ts >= ?`
-		args = append(args, since.UTC().Format(time.RFC3339Nano))
+		args = append(args, sqlite.FormatTimestamp(since))
 	}
 	q += ` ORDER BY ts DESC LIMIT ?`
 	args = append(args, limit)
@@ -250,7 +304,7 @@ func (s *SQLiteStore) ListSensors(ctx context.Context, deviceID string, since ti
 		limit = 100
 	}
 	if since.IsZero() {
-		rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM telemetry_sensors_latest WHERE device_id = ?`, deviceID)
+		rows, err := s.db.Reader().QueryContext(ctx, `SELECT data_json FROM telemetry_sensors_latest WHERE device_id = ? ORDER BY sensor ASC LIMIT ?`, deviceID, limit)
 		if err != nil {
 			return nil, fmt.Errorf("telemetry: list latest sensors: %w", err)
 		}
@@ -271,14 +325,11 @@ func (s *SQLiteStore) ListSensors(ctx context.Context, deviceID string, since ti
 			return nil, err
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Sensor < out[j].Sensor })
-		if len(out) > limit {
-			out = out[:limit]
-		}
 		return out, nil
 	}
 	rows, err := s.db.Reader().QueryContext(ctx, `
 		SELECT data_json FROM telemetry_sensors_history WHERE device_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?
-	`, deviceID, since.UTC().Format(time.RFC3339Nano), limit)
+	`, deviceID, sqlite.FormatTimestamp(since), limit)
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: list sensor history: %w", err)
 	}
@@ -299,18 +350,26 @@ func (s *SQLiteStore) ListSensors(ctx context.Context, deviceID string, since ti
 }
 
 func (s *SQLiteStore) PruneOlderThan(ctx context.Context, cutoff time.Time) (int, error) {
-	ts := cutoff.UTC().Format(time.RFC3339Nano)
+	ts := sqlite.FormatTimestamp(cutoff)
 	total := 0
 	for _, q := range []string{
-		`DELETE FROM telemetry_sel WHERE ts < ?`,
-		`DELETE FROM telemetry_sensors_history WHERE ts < ?`,
+		`DELETE FROM telemetry_sel WHERE rowid IN (SELECT rowid FROM telemetry_sel WHERE ts < ? LIMIT 5000)`,
+		`DELETE FROM telemetry_sensors_history WHERE rowid IN (SELECT rowid FROM telemetry_sensors_history WHERE ts < ? LIMIT 5000)`,
 	} {
-		res, err := s.db.Writer().ExecContext(ctx, q, ts)
-		if err != nil {
-			return total, fmt.Errorf("telemetry: prune: %w", err)
+		for {
+			res, err := s.db.Writer().ExecContext(ctx, q, ts)
+			if err != nil {
+				return total, fmt.Errorf("telemetry: prune: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return total, fmt.Errorf("telemetry: prune rows: %w", err)
+			}
+			total += int(n)
+			if n < 5000 {
+				break
+			}
 		}
-		n, _ := res.RowsAffected()
-		total += int(n)
 	}
 	if err := s.db.Compact(ctx); err != nil {
 		return total, err

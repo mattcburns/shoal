@@ -42,7 +42,7 @@ func (s *SQLiteStore) Append(ctx context.Context, rec Record) (Record, error) {
 	_, err = s.db.Writer().ExecContext(ctx, `
 		INSERT INTO audit_log (id, ts, device_id, principal_id, action, data_json)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, rec.AuditID, rec.TS.UTC().Format(time.RFC3339Nano), nullIfEmpty(rec.DeviceID), nullIfEmpty(rec.PrincipalID), rec.Action, string(raw))
+	`, rec.AuditID, sqlite.FormatTimestamp(rec.TS), nullIfEmpty(rec.DeviceID), nullIfEmpty(rec.PrincipalID), rec.Action, string(raw))
 	if err != nil {
 		return Record{}, fmt.Errorf("audit: insert: %w", err)
 	}
@@ -70,32 +70,32 @@ func (s *SQLiteStore) QueryPage(ctx context.Context, f QueryFilter) (QueryPage, 
 	q := `SELECT ts, id, data_json FROM audit_log WHERE 1=1`
 	args := make([]any, 0, 12)
 	if f.Principal != "" {
-		q += ` AND principal_id = ?`
+		q += ` AND LOWER(principal_id) = LOWER(?)`
 		args = append(args, f.Principal)
 	}
 	if f.DeviceID != "" {
-		q += ` AND device_id = ?`
+		q += ` AND LOWER(device_id) = LOWER(?)`
 		args = append(args, f.DeviceID)
 	}
 	if f.Action != "" {
-		q += ` AND action LIKE ?`
-		args = append(args, "%"+f.Action+"%")
+		q += ` AND LOWER(action) LIKE LOWER(?) ESCAPE '\'`
+		args = append(args, "%"+escapeLike(f.Action)+"%")
 	}
 	if f.JobID != "" {
-		q += ` AND json_extract(data_json, '$.job_id') = ?`
+		q += ` AND LOWER(json_extract(data_json, '$.job_id')) = LOWER(?)`
 		args = append(args, f.JobID)
 	}
 	if f.Decision != "" {
-		q += ` AND json_extract(data_json, '$.decision') = ?`
+		q += ` AND LOWER(json_extract(data_json, '$.decision')) = LOWER(?)`
 		args = append(args, f.Decision)
 	}
 	if !f.Since.IsZero() {
 		q += ` AND ts >= ?`
-		args = append(args, f.Since.UTC().Format(time.RFC3339Nano))
+		args = append(args, sqlite.FormatTimestamp(f.Since))
 	}
 	if !f.Until.IsZero() {
 		q += ` AND ts <= ?`
-		args = append(args, f.Until.UTC().Format(time.RFC3339Nano))
+		args = append(args, sqlite.FormatTimestamp(f.Until))
 	}
 	if strings.TrimSpace(f.Cursor) != "" {
 		cur, err := sqlite.DecodeCursor(f.Cursor)
@@ -152,15 +152,31 @@ func (s *SQLiteStore) QueryPage(ctx context.Context, f QueryFilter) (QueryPage, 
 }
 
 func (s *SQLiteStore) PruneOlderThan(ctx context.Context, cutoff time.Time) (int, error) {
-	res, err := s.db.Writer().ExecContext(ctx, `DELETE FROM audit_log WHERE ts < ?`, cutoff.UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return 0, fmt.Errorf("audit: prune: %w", err)
+	ts := sqlite.FormatTimestamp(cutoff)
+	total := 0
+	for {
+		res, err := s.db.Writer().ExecContext(ctx, `DELETE FROM audit_log WHERE rowid IN (SELECT rowid FROM audit_log WHERE ts < ? LIMIT 5000)`, ts)
+		if err != nil {
+			return total, fmt.Errorf("audit: prune: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("audit: prune rows: %w", err)
+		}
+		total += int(n)
+		if n < 5000 {
+			break
+		}
 	}
-	n, _ := res.RowsAffected()
 	if err := s.db.Compact(ctx); err != nil {
-		return int(n), err
+		return total, err
 	}
-	return int(n), nil
+	return total, nil
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }
 
 func (s *SQLiteStore) Close() error {

@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/auth"
+	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
@@ -165,6 +167,122 @@ func (s *Server) handleAttestPolicyDelete(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
+func (s *Server) listAuthorizedAttestReceipts(ctx context.Context, deviceID, jobID string, limit int, cursor string) (attest.ReceiptPage, error) {
+	if s.primitives == nil {
+		return attest.ReceiptPage{Receipts: []attest.Receipt{}}, nil
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	jobID = strings.TrimSpace(jobID)
+	if err := authorizeEventQuery(ctx, s.primitives, jobID, deviceID); err != nil {
+		return attest.ReceiptPage{}, err
+	}
+	limit = sqlite.ClampPageLimit(limit, sqlite.DefaultPageLimit)
+	out := make([]attest.Receipt, 0, limit)
+	cur := strings.TrimSpace(cursor)
+	next := ""
+	for len(out) < limit {
+		page, err := s.primitives.AttestStore().ListReceiptsPage(ctx, attest.ReceiptListQuery{
+			DeviceID: deviceID,
+			JobID:    jobID,
+			Limit:    limit,
+			Cursor:   cur,
+		})
+		if err != nil {
+			return attest.ReceiptPage{}, err
+		}
+		hasMore := false
+		for i, rec := range page.Receipts {
+			if rec.DeviceID != "" && s.primitives.AuthorizeDevice(ctx, rec.DeviceID) != nil {
+				continue
+			}
+			out = append(out, rec)
+			if len(out) >= limit {
+				for _, rem := range page.Receipts[i+1:] {
+					if rem.DeviceID == "" || s.primitives.AuthorizeDevice(ctx, rem.DeviceID) == nil {
+						hasMore = true
+						break
+					}
+				}
+				break
+			}
+		}
+		if len(out) >= limit {
+			if hasMore || page.NextCursor != "" {
+				last := out[len(out)-1]
+				tok, encErr := sqlite.EncodeCursor(sqlite.FormatTimestamp(last.IssuedAt), last.ReceiptID)
+				if encErr != nil {
+					return attest.ReceiptPage{}, encErr
+				}
+				next = tok
+			}
+			break
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cur = page.NextCursor
+	}
+	return attest.ReceiptPage{Receipts: out, NextCursor: next}, nil
+}
+
+func (s *Server) listAuthorizedSanitizeCerts(ctx context.Context, deviceID, jobID string, limit int, cursor string) (sanitize.CertPage, error) {
+	if s.primitives == nil {
+		return sanitize.CertPage{Certificates: []sanitize.Certificate{}}, nil
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	jobID = strings.TrimSpace(jobID)
+	if err := authorizeEventQuery(ctx, s.primitives, jobID, deviceID); err != nil {
+		return sanitize.CertPage{}, err
+	}
+	limit = sqlite.ClampPageLimit(limit, sqlite.DefaultPageLimit)
+	out := make([]sanitize.Certificate, 0, limit)
+	cur := strings.TrimSpace(cursor)
+	next := ""
+	for len(out) < limit {
+		page, err := s.primitives.SanitizeStore().ListPage(ctx, sanitize.CertListQuery{
+			DeviceID: deviceID,
+			JobID:    jobID,
+			Limit:    limit,
+			Cursor:   cur,
+		})
+		if err != nil {
+			return sanitize.CertPage{}, err
+		}
+		hasMore := false
+		for i, cert := range page.Certificates {
+			if cert.Device.DeviceID != "" && s.primitives.AuthorizeDevice(ctx, cert.Device.DeviceID) != nil {
+				continue
+			}
+			out = append(out, cert)
+			if len(out) >= limit {
+				for _, rem := range page.Certificates[i+1:] {
+					if rem.Device.DeviceID == "" || s.primitives.AuthorizeDevice(ctx, rem.Device.DeviceID) == nil {
+						hasMore = true
+						break
+					}
+				}
+				break
+			}
+		}
+		if len(out) >= limit {
+			if hasMore || page.NextCursor != "" {
+				last := out[len(out)-1]
+				tok, encErr := sqlite.EncodeCursor(sqlite.FormatTimestamp(last.CompletedAt), last.CertID)
+				if encErr != nil {
+					return sanitize.CertPage{}, encErr
+				}
+				next = tok
+			}
+			break
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cur = page.NextCursor
+	}
+	return sanitize.CertPage{Certificates: out, NextCursor: next}, nil
+}
+
 func (s *Server) handleAttestReceiptsList(w http.ResponseWriter, r *http.Request) {
 	if s.primitives == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"receipts": []attest.Receipt{}})
@@ -180,14 +298,17 @@ func (s *Server) handleAttestReceiptsList(w http.ResponseWriter, r *http.Request
 		writePageError(w, err)
 		return
 	}
-	page, err := s.primitives.AttestStore().ListReceiptsPage(r.Context(), attest.ReceiptListQuery{
-		DeviceID: r.URL.Query().Get("device_id"),
-		JobID:    r.URL.Query().Get("job_id"),
-		Limit:    limit,
-		Cursor:   cursor,
-	})
+	page, err := s.listAuthorizedAttestReceipts(r.Context(), r.URL.Query().Get("device_id"), r.URL.Query().Get("job_id"), limit, cursor)
 	if err != nil {
-		writePageError(w, errInvalidCursor)
+		if errors.Is(err, primitives.ErrPolicyBlocked) || errors.Is(err, primitives.ErrNotFound) {
+			writePrimitiveErr(w, err)
+			return
+		}
+		if strings.Contains(err.Error(), "cursor") {
+			writePageError(w, errInvalidCursor)
+			return
+		}
+		writeUpstreamError(w, s.log, "list attest receipts", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"receipts": page.Receipts, "next_cursor": page.NextCursor})
@@ -202,6 +323,12 @@ func (s *Server) handleAttestReceiptGet(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeAttestError(w, err)
 		return
+	}
+	if rec.DeviceID != "" {
+		if err := s.primitives.AuthorizeDevice(r.Context(), rec.DeviceID); err != nil {
+			writePrimitiveErr(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, rec)
 }
@@ -261,14 +388,17 @@ func (s *Server) handleSanitizeCertsList(w http.ResponseWriter, r *http.Request)
 		writePageError(w, err)
 		return
 	}
-	page, err := s.primitives.SanitizeStore().ListPage(r.Context(), sanitize.CertListQuery{
-		DeviceID: r.URL.Query().Get("device_id"),
-		JobID:    r.URL.Query().Get("job_id"),
-		Limit:    limit,
-		Cursor:   cursor,
-	})
+	page, err := s.listAuthorizedSanitizeCerts(r.Context(), r.URL.Query().Get("device_id"), r.URL.Query().Get("job_id"), limit, cursor)
 	if err != nil {
-		writePageError(w, errInvalidCursor)
+		if errors.Is(err, primitives.ErrPolicyBlocked) || errors.Is(err, primitives.ErrNotFound) {
+			writePrimitiveErr(w, err)
+			return
+		}
+		if strings.Contains(err.Error(), "cursor") {
+			writePageError(w, errInvalidCursor)
+			return
+		}
+		writeUpstreamError(w, s.log, "list sanitize certificates", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"certificates": page.Certificates, "next_cursor": page.NextCursor})
@@ -283,6 +413,12 @@ func (s *Server) handleSanitizeCertGet(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
 		return
+	}
+	if cert.Device.DeviceID != "" {
+		if err := s.primitives.AuthorizeDevice(r.Context(), cert.Device.DeviceID); err != nil {
+			writePrimitiveErr(w, err)
+			return
+		}
 	}
 	if strings.EqualFold(r.URL.Query().Get("format"), "markdown") {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

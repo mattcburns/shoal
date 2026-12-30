@@ -383,6 +383,7 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	st, err := auth.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatal(err)
@@ -405,5 +406,112 @@ func TestSQLiteStoreReload(t *testing.T) {
 	}
 	if _, err := st2.AuthenticateKey(created.Token, time.Now().UTC()); err != nil {
 		t.Fatalf("reload authenticate: %v", err)
+	}
+}
+
+func TestAPIKeyLastUsedPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shoal.db")
+	db, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, err := auth.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "last-used", Roles: []string{auth.RoleViewer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	if _, err := st.AuthenticateKey(created.Token, t1); err != nil {
+		t.Fatal(err)
+	}
+	t2 := t1.Add(20 * time.Second)
+	if _, err := st.AuthenticateKey(created.Token, t2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	st2, err := auth.NewSQLiteStore(db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st2.GetKey(created.Key.KeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.LastUsedAt == nil || !rec.LastUsedAt.Equal(t1) {
+		t.Fatalf("expected persisted LastUsedAt=%v (throttled within 1m), got %v", t1, rec.LastUsedAt)
+	}
+
+	t3 := t1.Add(2 * time.Minute)
+	if _, err := st2.AuthenticateKey(created.Token, t3); err != nil {
+		t.Fatal(err)
+	}
+	if err := db2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db3, err := sqlite.Open(t.Context(), sqlite.Options{Path: path, Kind: sqlite.KindShoal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db3.Close()
+	st3, err := auth.NewSQLiteStore(db3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := st3.GetKey(created.Key.KeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec2.LastUsedAt == nil || !rec2.LastUsedAt.Equal(t3) {
+		t.Fatalf("expected persisted LastUsedAt=%v after >1m, got %v", t3, rec2.LastUsedAt)
+	}
+}
+
+func TestSecurityReadWritePermissionSplit(t *testing.T) {
+	st, err := auth.NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewerKey, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "v", Roles: []string{auth.RoleViewer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vp, err := st.AuthenticateKey(viewerKey.Token, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vp.HasPermission(auth.PermSecurityAttestRead) || !vp.HasPermission(auth.PermSecuritySanitizeRead) {
+		t.Fatalf("viewer missing read-only security permissions: %+v", vp.Permissions)
+	}
+	if vp.HasPermission(auth.PermSecurityAttest) || vp.HasPermission(auth.PermSecuritySanitize) {
+		t.Fatalf("viewer must not have mutating security permissions: %+v", vp.Permissions)
+	}
+
+	auditorKey, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "a", Roles: []string{auth.RoleAuditor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := st.AuthenticateKey(auditorKey.Token, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ap.HasPermission(auth.PermSecurityAttestRead) || !ap.HasPermission(auth.PermSecuritySanitizeRead) || !ap.HasPermission(auth.PermAuditRead) {
+		t.Fatalf("auditor missing read permissions: %+v", ap.Permissions)
+	}
+	if ap.HasPermission(auth.PermSecurityAttest) || ap.HasPermission(auth.PermSecuritySanitize) {
+		t.Fatalf("auditor must not have mutating security permissions: %+v", ap.Permissions)
 	}
 }
