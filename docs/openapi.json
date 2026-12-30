@@ -399,6 +399,41 @@
         ],
         "type": "object"
       },
+      "CertificateConfig": {
+        "properties": {
+          "cert_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "certificate_service_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "generate_csr_action": {
+            "type": "string"
+          },
+          "https_cert_collection_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "replace_certificate_action": {
+            "type": "string"
+          },
+          "requires_bmc_reset": {
+            "type": "boolean"
+          },
+          "restart_grace_seconds": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "CheckDetail": {
         "properties": {
           "detail": {
@@ -1497,6 +1532,9 @@
           "boot": {
             "$ref": "#/components/schemas/BootConfig"
           },
+          "certificate": {
+            "$ref": "#/components/schemas/CertificateConfig"
+          },
           "description": {
             "type": "string"
           },
@@ -1799,6 +1837,214 @@
         ],
         "type": "object"
       },
+      "RedfishCertCSRRequest": {
+        "properties": {
+          "alternative_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auto_sign": {
+            "type": "boolean"
+          },
+          "city": {
+            "type": "string"
+          },
+          "collection_uri": {
+            "type": "string"
+          },
+          "common_name": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "key_bit_length": {
+            "type": "integer"
+          },
+          "key_pair_algorithm": {
+            "type": "string"
+          },
+          "organization": {
+            "type": "string"
+          },
+          "organizational_unit": {
+            "type": "string"
+          },
+          "sign_profile": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "common_name"
+        ],
+        "type": "object"
+      },
+      "RedfishCertCSRResult": {
+        "properties": {
+          "action_uri": {
+            "type": "string"
+          },
+          "cert_pem": {
+            "type": "string"
+          },
+          "certificate_collection_uri": {
+            "type": "string"
+          },
+          "chain_pem": {
+            "type": "string"
+          },
+          "csr_pem": {
+            "type": "string"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "status_code": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "csr_pem",
+          "latest_seq",
+          "status_code"
+        ],
+        "type": "object"
+      },
+      "RedfishCertInspectResult": {
+        "properties": {
+          "certificate_uri": {
+            "type": "string"
+          },
+          "chain_valid": {
+            "type": "boolean"
+          },
+          "collection_uri": {
+            "type": "string"
+          },
+          "days_remaining": {
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "not_after": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "not_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "redfish_cert_count": {
+            "type": "integer"
+          },
+          "sans": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "self_signed": {
+            "type": "boolean"
+          },
+          "sha256_fingerprint": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chain_valid",
+          "days_remaining",
+          "device_id",
+          "latest_seq"
+        ],
+        "type": "object"
+      },
+      "RedfishCertInstallRequest": {
+        "properties": {
+          "cert_blob_id": {
+            "type": "string"
+          },
+          "cert_pem": {
+            "type": "string"
+          },
+          "certificate_type": {
+            "type": "string"
+          },
+          "certificate_uri": {
+            "type": "string"
+          },
+          "chain_pem": {
+            "type": "string"
+          },
+          "collection_uri": {
+            "type": "string"
+          },
+          "private_key_secret_blob": {
+            "type": "string"
+          },
+          "verify_tls": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ready_timeout": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RedfishCertInstallResult": {
+        "properties": {
+          "action_uri": {
+            "type": "string"
+          },
+          "certificate_uri": {
+            "type": "string"
+          },
+          "collection_uri": {
+            "type": "string"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "sha256_fingerprint": {
+            "type": "string"
+          },
+          "status_code": {
+            "type": "integer"
+          },
+          "task_uri": {
+            "type": "string"
+          },
+          "verified_tls": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "latest_seq",
+          "method",
+          "status_code"
+        ],
+        "type": "object"
+      },
       "RedfishPushFirmwareRequest": {
         "properties": {
           "apply_time": {
@@ -1872,8 +2118,20 @@
           "length": {
             "type": "integer"
           },
+          "new_credential_ref": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
           "username": {
             "type": "string"
+          },
+          "verify_login": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1889,17 +2147,28 @@
           "latest_seq": {
             "type": "integer"
           },
+          "previous_credential_ref": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "status_code": {
             "type": "integer"
           },
           "username": {
             "type": "string"
+          },
+          "verified_login": {
+            "type": "boolean"
           }
         },
         "required": [
           "account_uri",
           "credential_ref",
           "latest_seq",
+          "rotated_at",
           "status_code",
           "username"
         ],
@@ -5766,6 +6035,252 @@
           "jobs"
         ],
         "x-shoal-permission": "job:manage"
+      }
+    },
+    "/v1/agent/jobs/{id}/redfish/cert": {
+      "get": {
+        "operationId": "redfishCertInspect",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedfishCertInspectResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Inspect BMC HTTPS TLS certificate and Redfish cert collection",
+        "tags": [
+          "redfish"
+        ],
+        "x-shoal-permission": "job:read",
+        "x-shoal-primitive": "redfish.cert.inspect"
+      }
+    },
+    "/v1/agent/jobs/{id}/redfish/cert/csr": {
+      "post": {
+        "operationId": "redfishCertCSR",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedfishCertCSRRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedfishCertCSRResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Generate BMC HTTPS TLS CSR via Redfish CertificateService",
+        "tags": [
+          "redfish"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "redfish.cert.csr"
+      }
+    },
+    "/v1/agent/jobs/{id}/redfish/cert/install": {
+      "post": {
+        "operationId": "redfishCertInstall",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedfishCertInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedfishCertInstallResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Install signed BMC HTTPS TLS certificate",
+        "tags": [
+          "redfish"
+        ],
+        "x-shoal-capability": "allow_credential_mutation",
+        "x-shoal-permission": "device:credentials:write",
+        "x-shoal-primitive": "redfish.cert.install"
       }
     },
     "/v1/agent/jobs/{id}/redfish/map": {

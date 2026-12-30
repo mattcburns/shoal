@@ -81,6 +81,8 @@ type KernelOptions struct {
 	GuestBaseURL          string
 	GuestRPCMaxBytes      int64
 	TLSCertSHA256         string
+	CertSignerCmd         string
+	CertSignerTimeout     time.Duration
 	GuestPollTimeout      time.Duration
 	GuestHeartbeatTimeout time.Duration
 	DualHTTPSGrace        time.Duration
@@ -174,6 +176,8 @@ type Kernel struct {
 	sshRequirePQKEX          bool
 	defBMCUser               string
 	defBMCPass               string
+	certSignerCmd            string
+	certSignerTimeout        time.Duration
 	tracer                   *observability.Tracer
 	receiptSigner            *security.ReceiptSigner
 	trustBundles             *trustbundle.Store
@@ -310,6 +314,8 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		sshRequirePQKEX:          opts.SSHRequirePQKEX,
 		defBMCUser:               opts.DefaultBMCUsername,
 		defBMCPass:               opts.DefaultBMCPassword,
+		certSignerCmd:            strings.TrimSpace(opts.CertSignerCmd),
+		certSignerTimeout:        opts.CertSignerTimeout,
 		tracer:                   tracer,
 		receiptSigner:            signer,
 		trustBundles:             tbStore,
@@ -1841,8 +1847,29 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		return RedfishRotatePasswordResult{}, err
 	}
 
+	finalRef := credRef
+	if nr := strings.TrimSpace(req.NewCredentialRef); nr != "" {
+		if err := secrets.ValidateRef(nr); err != nil {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: new_credential_ref: %w", ErrValidation, err)
+		}
+		finalRef = nr
+	}
+	suffix := strings.TrimSpace(req.RunID)
+	if suffix == "" {
+		suffix = jobID
+	}
+	pendingRef := finalRef + ".pending." + suffix
+	if err := secrets.ValidateRef(pendingRef); err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: pending credential ref: %w", ErrValidation, err)
+	}
+
+	if err := k.secrets.Put(ctx, pendingRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("stage rotated credential: %w", err)
+	}
+
 	payload, err := json.Marshal(map[string]string{"Password": newPass})
 	if err != nil {
+		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
 		return RedfishRotatePasswordResult{}, fmt.Errorf("marshal password payload: %w", err)
 	}
 	patchReq := redfish.RawHTTPRequest{
@@ -1855,16 +1882,71 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 	}
 	resp, err := rc.RawRequest(ctx, patchReq)
 	if err != nil {
+		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
 		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: patch account %s: %w", ErrHardware, accountURI, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
 		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: patch account %s returned HTTP %d", ErrHardware, accountURI, resp.StatusCode)
 	}
 
-	if err := k.secrets.Put(ctx, credRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
-		return RedfishRotatePasswordResult{}, fmt.Errorf("persist rotated credential: %w", err)
+	verifyLogin := true
+	if req.VerifyLogin != nil {
+		verifyLogin = *req.VerifyLogin
+	}
+	verifiedLogin := false
+	if verifyLogin && k.newBMC != nil && strings.TrimSpace(j.BMCEndpoint) != "" {
+		vBMC, verr := k.openBMCOnce(ctx, j.BMCEndpoint, targetUser, newPass)
+		if verr != nil {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: verify login with rotated password failed (recovery ref %s preserved): %w", ErrHardware, pendingRef, verr)
+		}
+		_ = vBMC.Close(context.WithoutCancel(ctx))
+		verifiedLogin = true
 	}
 
+	if err := k.secrets.Put(ctx, finalRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("persist rotated credential (recovery ref %s preserved): %w", pendingRef, err)
+	}
+	if inv, ok := k.secrets.(secrets.Invalidator); ok {
+		inv.Invalidate(credRef)
+		if finalRef != credRef {
+			inv.Invalidate(finalRef)
+		}
+	}
+	if k.dir != nil {
+		if dev, found, derr := k.lookupDevice(ctx, j.DeviceID); derr == nil && found {
+			changed := false
+			if finalRef != credRef && dev.CredentialRef != finalRef {
+				dev.CredentialRef = finalRef
+				changed = true
+			}
+			if _, hasComp := dev.Labels["credential_compromised"]; hasComp {
+				delete(dev.Labels, "credential_compromised")
+				changed = true
+			}
+			if changed {
+				if _, uerr := k.dir.UpsertDevice(ctx, dev); uerr != nil {
+					observability.IncPersistenceError("device_cred_ref_update")
+					slog.Warn("update device credential_ref after rotation failed", "device_id", j.DeviceID, "err", uerr)
+				}
+			}
+		}
+	}
+	if finalRef != credRef {
+		k.mu.Lock()
+		if live, ok := k.jobs[jobID]; ok {
+			live.CredentialRef = finalRef
+			_ = k.persistJobLocked(live)
+		}
+		k.mu.Unlock()
+	}
+	_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+
+	rotatedAt := time.Now().UTC()
+	prevRef := ""
+	if finalRef != credRef {
+		prevRef = credRef
+	}
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: j.DeviceID,
 		JobID:    jobID,
@@ -1873,17 +1955,22 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		Severity: eventlog.SeverityInfo,
 		Summary:  fmt.Sprintf("rotated BMC password for account %s", targetUser),
 		Data: map[string]any{
-			"account_uri":    accountURI,
-			"username":       targetUser,
-			"credential_ref": credRef,
+			"account_uri":             accountURI,
+			"username":                targetUser,
+			"credential_ref":          finalRef,
+			"previous_credential_ref": prevRef,
+			"verified_login":          verifiedLogin,
 		},
 	})
 	return RedfishRotatePasswordResult{
-		AccountURI:    accountURI,
-		Username:      targetUser,
-		CredentialRef: credRef,
-		StatusCode:    resp.StatusCode,
-		LatestSeq:     ev.Seq,
+		AccountURI:            accountURI,
+		Username:              targetUser,
+		CredentialRef:         finalRef,
+		PreviousCredentialRef: prevRef,
+		VerifiedLogin:         verifiedLogin,
+		StatusCode:            resp.StatusCode,
+		RotatedAt:             rotatedAt,
+		LatestSeq:             ev.Seq,
 	}, nil
 }
 

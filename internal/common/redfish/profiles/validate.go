@@ -84,6 +84,25 @@ func Validate(p Profile) []string {
 	if p.SecureBoot.ResetKeysAction != "" && !isValidTemplatePath(p.SecureBoot.ResetKeysAction) {
 		errs = append(errs, fmt.Sprintf("secure_boot.reset_keys_action invalid path %q", p.SecureBoot.ResetKeysAction))
 	}
+	for i, cp := range p.Certificate.CertificateServicePaths {
+		if !isValidTemplatePath(cp) {
+			errs = append(errs, fmt.Sprintf("certificate.certificate_service_paths[%d] invalid path %q", i, cp))
+		}
+	}
+	for i, cp := range p.Certificate.HTTPSCertCollectionPaths {
+		if !isValidTemplatePath(cp) {
+			errs = append(errs, fmt.Sprintf("certificate.https_cert_collection_paths[%d] invalid path %q", i, cp))
+		}
+	}
+	if p.Certificate.GenerateCSRAction != "" && !isValidTemplatePath(p.Certificate.GenerateCSRAction) {
+		errs = append(errs, fmt.Sprintf("certificate.generate_csr_action invalid path %q", p.Certificate.GenerateCSRAction))
+	}
+	if p.Certificate.ReplaceCertificateAction != "" && !isValidTemplatePath(p.Certificate.ReplaceCertificateAction) {
+		errs = append(errs, fmt.Sprintf("certificate.replace_certificate_action invalid path %q", p.Certificate.ReplaceCertificateAction))
+	}
+	if p.Certificate.RestartGraceSeconds < 0 {
+		errs = append(errs, fmt.Sprintf("certificate.restart_grace_seconds must be >= 0, got %d", p.Certificate.RestartGraceSeconds))
+	}
 	for i, sp := range p.Sanitize.DriveSecureEraseActions {
 		if !isValidTemplatePath(sp) {
 			errs = append(errs, fmt.Sprintf("sanitize.drive_secure_erase_actions[%d] invalid path %q", i, sp))

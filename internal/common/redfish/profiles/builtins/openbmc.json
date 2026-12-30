@@ -46,6 +46,13 @@
     "databases_paths": ["{system}/SecureBoot/SecureBootDatabases"],
     "reset_keys_action": "{system}/SecureBoot/Actions/SecureBoot.ResetKeys"
   },
+  "certificate": {
+    "certificate_service_paths": ["/redfish/v1/CertificateService"],
+    "https_cert_collection_paths": ["/redfish/v1/Managers/bmc/NetworkProtocol/HTTPS/Certificates"],
+    "generate_csr_action": "/redfish/v1/CertificateService/Actions/CertificateService.GenerateCSR",
+    "replace_certificate_action": "/redfish/v1/CertificateService/Actions/CertificateService.ReplaceCertificate",
+    "cert_types": ["PEM"]
+  },
   "bios_profiles": {
     "tpm_clear": { "TpmClear": "Enabled" }
   },

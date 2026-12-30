@@ -604,17 +604,24 @@ func cmdRedfish(args []string) int {
 		username := fs.String("username", "", "optional BMC account username override")
 		accountURI := fs.String("account-uri", "", "optional explicit Redfish Account URI")
 		length := fs.Int("length", 24, "generated password length (16-64)")
+		verifyLogin := fs.Bool("verify-login", true, "verify Redfish login with the rotated password before committing")
+		newCredRef := fs.String("new-credential-ref", "", "optional new credential_ref (splits shared refs)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/rotate-password", map[string]any{
-			"generate":         *generate,
-			"from_secret_blob": *fromSecret,
-			"username":         *username,
-			"account_uri":      *accountURI,
-			"length":           *length,
+			"generate":           *generate,
+			"from_secret_blob":   *fromSecret,
+			"username":           *username,
+			"account_uri":        *accountURI,
+			"length":             *length,
+			"verify_login":       *verifyLogin,
+			"new_credential_ref": *newCredRef,
 		})
+
+	case "cert":
+		return cmdRedfishCert(args[1:])
 
 	case "push-firmware":
 		fs := flag.NewFlagSet("redfish push-firmware", flag.ContinueOnError)
@@ -676,7 +683,110 @@ func cmdRedfish(args []string) int {
 		return cmdSanitize(append([]string{"redfish"}, args[1:]...))
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password|secure-boot|sanitize> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password|cert|secure-boot|sanitize> [flags]\n")
+		return 2
+	}
+}
+
+func cmdRedfishCert(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish cert <inspect|csr|install> [flags]\n")
+		return 2
+	}
+	switch args[0] {
+	case "inspect":
+		fs := flag.NewFlagSet("redfish cert inspect", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/cert", nil)
+
+	case "csr":
+		fs := flag.NewFlagSet("redfish cert csr", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		cn := fs.String("cn", "", "certificate CommonName")
+		sans := fs.String("sans", "", "comma-separated Subject Alternative Names")
+		org := fs.String("org", "", "Organization")
+		country := fs.String("country", "", "two-letter Country code")
+		colURI := fs.String("collection-uri", "", "optional explicit certificate collection URI")
+		autoSign := fs.Bool("auto-sign", false, "sign generated CSR via SHOAL_CERT_SIGNER_CMD")
+		signProfile := fs.String("sign-profile", "", "optional CA signer profile name")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		var altNames []string
+		for s := range strings.SplitSeq(*sans, ",") {
+			if t := strings.TrimSpace(s); t != "" {
+				altNames = append(altNames, t)
+			}
+		}
+		c := newPrimClient(*apiURL, *tok, 60*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/cert/csr", map[string]any{
+			"common_name":       *cn,
+			"alternative_names": altNames,
+			"organization":      *org,
+			"country":           *country,
+			"collection_uri":    *colURI,
+			"auto_sign":         *autoSign,
+			"sign_profile":      *signProfile,
+		})
+
+	case "install":
+		fs := flag.NewFlagSet("redfish cert install", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		certFile := fs.String("cert-file", "", "path to signed certificate PEM file")
+		certBlob := fs.String("cert-blob", "", "blob ID containing signed certificate PEM")
+		chainFile := fs.String("chain-file", "", "optional path to CA chain PEM file")
+		privKeyBlob := fs.String("private-key-secret-blob", "", "optional RAM secret blob ID containing private key PEM")
+		certURI := fs.String("certificate-uri", "", "optional explicit Redfish Certificate URI")
+		colURI := fs.String("collection-uri", "", "optional explicit Redfish CertificateCollection URI")
+		certType := fs.String("cert-type", "", "certificate type (default PEM)")
+		waitReady := fs.String("wait-ready-timeout", "30s", "wait duration for TLS verification")
+		verifyTLS := fs.Bool("verify-tls", true, "verify live TLS fingerprint after install")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		certPEM := ""
+		if strings.TrimSpace(*certFile) != "" {
+			raw, err := os.ReadFile(*certFile)
+			if err != nil {
+				writeCLIError(os.Stderr, "validation_error", "read cert file: "+err.Error())
+				return 2
+			}
+			certPEM = string(raw)
+		}
+		chainPEM := ""
+		if strings.TrimSpace(*chainFile) != "" {
+			raw, err := os.ReadFile(*chainFile)
+			if err != nil {
+				writeCLIError(os.Stderr, "validation_error", "read chain file: "+err.Error())
+				return 2
+			}
+			chainPEM = string(raw)
+		}
+		c := newPrimClient(*apiURL, *tok, 90*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/cert/install", map[string]any{
+			"cert_pem":                certPEM,
+			"cert_blob_id":            *certBlob,
+			"chain_pem":               chainPEM,
+			"private_key_secret_blob": *privKeyBlob,
+			"certificate_uri":         *certURI,
+			"collection_uri":          *colURI,
+			"certificate_type":        *certType,
+			"wait_ready_timeout":      *waitReady,
+			"verify_tls":              *verifyTLS,
+		})
+
+	default:
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish cert <inspect|csr|install> [flags]\n")
 		return 2
 	}
 }

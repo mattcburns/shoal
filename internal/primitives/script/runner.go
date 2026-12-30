@@ -551,12 +551,66 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		case int:
 			length = v
 		}
+		newRef, _ := strField("new_credential_ref")
 		res, err := r.Kernel.RedfishRotatePassword(ctx, jobID, primitives.RedfishRotatePasswordRequest{
-			AccountURI:     acctURI,
-			Username:       user,
-			Generate:       boolField("generate", false),
-			Length:         length,
-			FromSecretBlob: fromBlob,
+			AccountURI:       acctURI,
+			Username:         user,
+			Generate:         boolField("generate", false),
+			Length:           length,
+			FromSecretBlob:   fromBlob,
+			NewCredentialRef: newRef,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "redfish.cert.inspect":
+		res, err := r.Kernel.RedfishCertInspect(ctx, jobID)
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "redfish.cert.csr":
+		cn, _ := strField("common_name")
+		altNames, _ := r.resolveStringSlice(ctx, st.With["alternative_names"], params, vars)
+		org, _ := strField("organization")
+		country, _ := strField("country")
+		colURI, _ := strField("collection_uri")
+		signProfile, _ := strField("sign_profile")
+		res, err := r.Kernel.RedfishCertCSR(ctx, jobID, primitives.RedfishCertCSRRequest{
+			CommonName:       cn,
+			AlternativeNames: altNames,
+			Organization:     org,
+			Country:          country,
+			CollectionURI:    colURI,
+			AutoSign:         boolField("auto_sign", false),
+			SignProfile:      signProfile,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return toMap(res), nil
+
+	case "redfish.cert.install":
+		certPEM, _ := strField("cert_pem")
+		certBlobID, _ := strField("cert_blob_id")
+		chainPEM, _ := strField("chain_pem")
+		privBlob, _ := strField("private_key_secret_blob")
+		certURI, _ := strField("certificate_uri")
+		colURI, _ := strField("collection_uri")
+		certType, _ := strField("certificate_type")
+		waitReady, _ := strField("wait_ready_timeout")
+		res, err := r.Kernel.RedfishCertInstall(ctx, jobID, primitives.RedfishCertInstallRequest{
+			CertPEM:              certPEM,
+			CertBlobID:           certBlobID,
+			ChainPEM:             chainPEM,
+			PrivateKeySecretBlob: privBlob,
+			CertificateURI:       certURI,
+			CollectionURI:        colURI,
+			CertificateType:      certType,
+			WaitReadyTimeout:     waitReady,
 		})
 		if err != nil {
 			return nil, err

@@ -178,7 +178,7 @@ func defaultGuideWorkflow() []string {
 func defaultGuideSafetyRules() []string {
 	return []string{
 		"Exclusive device lease: only one active or awaiting_approval job may hold a device at a time (exit 4 / HTTP 409 on conflict).",
-		"Least-privilege capability gates: allow_disruptive permits power/boot/BIOS/storage/VirtualMedia writes; allow_destructive permits wipes/volume deletes/stream_image; allow_credential_mutation permits AccountService writes.",
+		"Least-privilege capability gates: allow_disruptive permits power/boot/BIOS/storage/VirtualMedia writes; allow_destructive permits wipes/volume deletes/stream_image; allow_credential_mutation permits AccountService and CertificateService (BMC TLS certificate CSR/install) writes.",
 		"Maintenance gate: disruptive or destructive leases on active devices are blocked unless maintenance_mode=true or -maintenance-override is explicitly supplied.",
 		"Anti-bricking flash_lock: power-off, reset, and media eject actions are blocked while a firmware flash or UpdateService task is in progress (including on job cancel).",
 		"Zero-trust secrets: BMC passwords never cross the API/CLI/guide in plaintext; ephemeral customer secrets use shoal blob put -secret (RAM-only) and {{secret:name}} server-side interpolation.",
@@ -222,6 +222,8 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_TRUST_BUNDLES_DIR", Default: "$SHOAL_DATA_DIR/trust-bundles", Purpose: "Directory for offline HW Trust Bundle .tar.gz archives"},
 		{Name: "SHOAL_ATTEST_VERIFIER_URL", Purpose: "Optional external attestation verifier endpoint"},
 		{Name: "SHOAL_ATTEST_VERIFIER_CMD", Purpose: "Optional external attestation verifier exec helper"},
+		{Name: "SHOAL_CERT_SIGNER_CMD", Purpose: "Optional external exec hook for signing BMC CSRs during redfish.cert.csr -auto-sign"},
+		{Name: "SHOAL_CERT_SIGNER_TIMEOUT", Default: "30s", Purpose: "Timeout for the external BMC certificate signer command"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
 		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},

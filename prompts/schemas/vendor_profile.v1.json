@@ -170,6 +170,37 @@
         }
       }
     },
+    "certificate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "certificate_service_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "https_cert_collection_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "generate_csr_action": {
+          "type": "string"
+        },
+        "replace_certificate_action": {
+          "type": "string"
+        },
+        "cert_types": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "requires_bmc_reset": {
+          "type": "boolean"
+        },
+        "restart_grace_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "bios_profiles": {
       "type": "object",
       "additionalProperties": {

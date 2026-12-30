@@ -205,6 +205,8 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives. |
 | `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier HTTP endpoint (Keylime / Trustee / Intel Trust Authority). |
 | `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external attestation verifier exec helper. |
+| `SHOAL_CERT_SIGNER_CMD` | *(empty)* | Optional external CA signer exec helper for `redfish.cert.csr` `auto_sign`. |
+| `SHOAL_CERT_SIGNER_TIMEOUT` | `30s` | Execution timeout for `SHOAL_CERT_SIGNER_CMD`. |
 
 ---
 

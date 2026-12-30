@@ -155,6 +155,8 @@ func requiredPermission(method, path string) string {
 			return auth.PermSecurityAttestRead
 		}
 		return auth.PermSecurityTrustWrite
+	case strings.HasSuffix(path, "/redfish/cert/csr") || strings.HasSuffix(path, "/redfish/cert/install"):
+		return auth.PermDeviceAuthWrite
 	case strings.HasSuffix(path, "/guest/sanitize") || strings.HasSuffix(path, "/redfish/sanitize"):
 		return auth.PermSecuritySanitize
 	case strings.HasSuffix(path, "/attest/tpm") || strings.HasSuffix(path, "/cc/probe") || strings.HasSuffix(path, "/cc/attest") || strings.HasSuffix(path, "/verify/confidential-compute"):

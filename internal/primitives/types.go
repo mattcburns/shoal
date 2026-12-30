@@ -191,17 +191,89 @@ type StartJobResult struct {
 }
 
 type RedfishRotatePasswordRequest struct {
-	Username       string `json:"username,omitempty"`
-	AccountURI     string `json:"account_uri,omitempty"`
-	FromSecretBlob string `json:"from_secret_blob,omitempty"`
-	Generate       bool   `json:"generate,omitempty"`
-	Length         int    `json:"length,omitempty"`
+	Username         string `json:"username,omitempty"`
+	AccountURI       string `json:"account_uri,omitempty"`
+	FromSecretBlob   string `json:"from_secret_blob,omitempty"`
+	Generate         bool   `json:"generate,omitempty"`
+	Length           int    `json:"length,omitempty"`
+	VerifyLogin      *bool  `json:"verify_login,omitempty"`
+	NewCredentialRef string `json:"new_credential_ref,omitempty"`
+	RunID            string `json:"run_id,omitempty"`
 }
 
 type RedfishRotatePasswordResult struct {
-	AccountURI    string `json:"account_uri"`
-	Username      string `json:"username"`
-	CredentialRef string `json:"credential_ref"`
-	StatusCode    int    `json:"status_code"`
-	LatestSeq     uint64 `json:"latest_seq"`
+	AccountURI            string    `json:"account_uri"`
+	Username              string    `json:"username"`
+	CredentialRef         string    `json:"credential_ref"`
+	PreviousCredentialRef string    `json:"previous_credential_ref,omitempty"`
+	VerifiedLogin         bool      `json:"verified_login,omitempty"`
+	StatusCode            int       `json:"status_code"`
+	RotatedAt             time.Time `json:"rotated_at"`
+	LatestSeq             uint64    `json:"latest_seq"`
+}
+
+type RedfishCertInspectResult struct {
+	DeviceID          string    `json:"device_id"`
+	Subject           string    `json:"subject,omitempty"`
+	SANs              []string  `json:"sans,omitempty"`
+	Issuer            string    `json:"issuer,omitempty"`
+	SHA256Fingerprint string    `json:"sha256_fingerprint,omitempty"`
+	NotBefore         time.Time `json:"not_before,omitzero"`
+	NotAfter          time.Time `json:"not_after,omitzero"`
+	DaysRemaining     int       `json:"days_remaining"`
+	ChainValid        bool      `json:"chain_valid"`
+	SelfSigned        bool      `json:"self_signed,omitempty"`
+	CertificateURI    string    `json:"certificate_uri,omitempty"`
+	CollectionURI     string    `json:"collection_uri,omitempty"`
+	RedfishCertCount  int       `json:"redfish_cert_count,omitempty"`
+	LatestSeq         uint64    `json:"latest_seq"`
+}
+
+type RedfishCertCSRRequest struct {
+	CommonName         string   `json:"common_name"`
+	AlternativeNames   []string `json:"alternative_names,omitempty"`
+	Organization       string   `json:"organization,omitempty"`
+	OrganizationalUnit string   `json:"organizational_unit,omitempty"`
+	City               string   `json:"city,omitempty"`
+	State              string   `json:"state,omitempty"`
+	Country            string   `json:"country,omitempty"`
+	KeyPairAlgorithm   string   `json:"key_pair_algorithm,omitempty"`
+	KeyBitLength       int      `json:"key_bit_length,omitempty"`
+	CollectionURI      string   `json:"collection_uri,omitempty"`
+	AutoSign           bool     `json:"auto_sign,omitempty"`
+	SignProfile        string   `json:"sign_profile,omitempty"`
+}
+
+type RedfishCertCSRResult struct {
+	CSRPEM                   string `json:"csr_pem"`
+	CertificateCollectionURI string `json:"certificate_collection_uri,omitempty"`
+	ActionURI                string `json:"action_uri,omitempty"`
+	CertPEM                  string `json:"cert_pem,omitempty"`
+	ChainPEM                 string `json:"chain_pem,omitempty"`
+	StatusCode               int    `json:"status_code"`
+	LatestSeq                uint64 `json:"latest_seq"`
+}
+
+type RedfishCertInstallRequest struct {
+	CertPEM              string `json:"cert_pem,omitempty"`
+	CertBlobID           string `json:"cert_blob_id,omitempty"`
+	ChainPEM             string `json:"chain_pem,omitempty"`
+	PrivateKeySecretBlob string `json:"private_key_secret_blob,omitempty"`
+	CertificateURI       string `json:"certificate_uri,omitempty"`
+	CollectionURI        string `json:"collection_uri,omitempty"`
+	CertificateType      string `json:"certificate_type,omitempty"`
+	WaitReadyTimeout     string `json:"wait_ready_timeout,omitempty"`
+	VerifyTLS            *bool  `json:"verify_tls,omitempty"`
+}
+
+type RedfishCertInstallResult struct {
+	CertificateURI    string `json:"certificate_uri,omitempty"`
+	CollectionURI     string `json:"collection_uri,omitempty"`
+	ActionURI         string `json:"action_uri,omitempty"`
+	Method            string `json:"method"`
+	SHA256Fingerprint string `json:"sha256_fingerprint,omitempty"`
+	VerifiedTLS       bool   `json:"verified_tls,omitempty"`
+	StatusCode        int    `json:"status_code"`
+	TaskURI           string `json:"task_uri,omitempty"`
+	LatestSeq         uint64 `json:"latest_seq"`
 }

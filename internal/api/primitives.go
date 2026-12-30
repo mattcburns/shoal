@@ -51,6 +51,9 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
+	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/cert", s.handleAgentRedfishCertInspect)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/cert/csr", s.handleAgentRedfishCertCSR)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/cert/install", s.handleAgentRedfishCertInstall)
 
 	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
 	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
@@ -594,6 +597,55 @@ func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http
 	res, err := k.RedfishRotatePassword(r.Context(), r.PathValue("id"), req)
 	if err != nil {
 		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishCertInspect(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	res, err := k.RedfishCertInspect(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeAPIError(w, r, s.log, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishCertCSR(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishCertCSRRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorEnvelope(w, r, http.StatusBadRequest, ErrorEnvelope{Code: "validation_error", Error: "invalid json: " + err.Error()})
+		return
+	}
+	res, err := k.RedfishCertCSR(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeAPIError(w, r, s.log, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishCertInstall(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishCertInstallRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorEnvelope(w, r, http.StatusBadRequest, ErrorEnvelope{Code: "validation_error", Error: "invalid json: " + err.Error()})
+		return
+	}
+	res, err := k.RedfishCertInstall(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeAPIError(w, r, s.log, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
