@@ -159,6 +159,8 @@ func requiredPermission(method, path string) string {
 		return auth.PermSecuritySanitize
 	case strings.HasSuffix(path, "/attest/tpm") || strings.HasSuffix(path, "/cc/probe") || strings.HasSuffix(path, "/cc/attest") || strings.HasSuffix(path, "/verify/confidential-compute"):
 		return auth.PermSecurityAttest
+	case path == "/v1/admin/doctor":
+		return auth.PermObserveRead
 	case path == "/v1/admin/drain" || path == "/v1/admin/db/backup":
 		return auth.PermAdminDrain
 	case path == "/v1/guide" || path == "/v1/openapi.json" || strings.HasPrefix(path, "/v1/primitives"):

@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func freeDiskBytes(dir string) int64 {
+func FreeDiskBytes(dir string) int64 {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0
@@ -23,4 +23,8 @@ func freeDiskBytes(dir string) int64 {
 		return math.MaxInt64
 	}
 	return int64(freeAvail)
+}
+
+func freeDiskBytes(dir string) int64 {
+	return FreeDiskBytes(dir)
 }

@@ -129,6 +129,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/devices/{id}/poll", s.handleDevicePoll)
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
+	s.mux.HandleFunc("GET /v1/admin/doctor", s.handleAdminDoctor)
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.mux.HandleFunc("POST /v1/admin/db/backup", s.handleDBBackup)
 	s.registerPrimitiveRoutes()

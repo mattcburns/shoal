@@ -348,6 +348,14 @@ func mcpToolCatalog() []mcpToolSpec {
 				"dest_dir": strProp("Destination directory for the backup files; must resolve inside SHOAL_BACKUP_DIR"),
 			}, []string{"dest_dir"}),
 		},
+		{
+			Name:        "doctor_check",
+			Description: "Run operational preflight and live diagnostics (config, storage, security, media, runtime, network) without exposing secrets.",
+			InputSchema: objSchema(map[string]any{
+				"categories": strArrayProp("Optional category filter (config, storage, security, media, runtime, network)"),
+				"probe_bmcs": boolProp("When true (requires observe:poll), probe live BMC reachability and TLS cert expiry"),
+			}, nil),
+		},
 	}
 }
 
@@ -432,6 +440,8 @@ func mcpToolPermission(name string) string {
 		return auth.PermSecurityAttest
 	case "db_backup":
 		return auth.PermAdminDrain
+	case "doctor_check":
+		return auth.PermObserveRead
 	case "audit_query":
 		return auth.PermAuditRead
 	default:
@@ -500,6 +510,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpCCManage(ctx, rawArgs)
 	case "db_backup":
 		res, err = s.mcpDBBackup(ctx, rawArgs)
+	case "doctor_check":
+		res, err = s.mcpDoctorCheck(ctx, rawArgs)
 	case "audit_query":
 		res, err = s.mcpAuditQuery(ctx, rawArgs)
 	default:

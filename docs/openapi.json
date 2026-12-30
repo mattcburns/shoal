@@ -418,6 +418,40 @@
         ],
         "type": "object"
       },
+      "CheckResult": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "remediation": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "duration_ms",
+          "id",
+          "status",
+          "summary"
+        ],
+        "type": "object"
+      },
       "CreateKeyInput": {
         "properties": {
           "created_by": {
@@ -1891,6 +1925,43 @@
         ],
         "type": "object"
       },
+      "Report": {
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            },
+            "type": "array"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checked_at",
+          "checks",
+          "counts",
+          "mode",
+          "status"
+        ],
+        "type": "object"
+      },
       "Role": {
         "properties": {
           "builtin": {
@@ -2626,6 +2697,74 @@
           "admin"
         ],
         "x-shoal-permission": "admin:drain"
+      }
+    },
+    "/v1/admin/doctor": {
+      "get": {
+        "operationId": "adminDoctor",
+        "parameters": [
+          {
+            "description": "Comma-separated categories",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "probe_bmcs",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Run preflight and live operational diagnostics",
+        "tags": [
+          "admin"
+        ],
+        "x-shoal-permission": "observe:read",
+        "x-shoal-primitive": "doctor.check"
       }
     },
     "/v1/admin/drain": {

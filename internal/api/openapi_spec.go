@@ -10,6 +10,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
+	"github.com/mattcburns/shoal/internal/doctor"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
@@ -26,6 +27,7 @@ func openAPIOperations() []OperationSpec {
 		{Method: http.MethodGet, Path: "/v1/primitives", OperationID: "primitivesList", Summary: "List kernel primitives", Tags: []string{"meta"}, QueryParams: []ParamSpec{{Name: "group"}}},
 		{Method: http.MethodGet, Path: "/v1/primitives/{name}", OperationID: "primitivesDescribe", Summary: "Describe kernel primitive", Tags: []string{"meta"}, ResponseType: primitives.PrimitiveSpec{}},
 
+		{Method: http.MethodGet, Path: "/v1/admin/doctor", OperationID: "adminDoctor", Summary: "Run preflight and live operational diagnostics", Tags: []string{"admin"}, Primitive: "doctor.check", ResponseType: doctor.Report{}, QueryParams: []ParamSpec{{Name: "category", Description: "Comma-separated categories"}, {Name: "probe_bmcs", SchemaType: "boolean"}}},
 		{Method: http.MethodPost, Path: "/v1/admin/drain", OperationID: "adminDrain", Summary: "Enter graceful drain mode", Tags: []string{"admin"}, Actionless: true},
 		{Method: http.MethodPost, Path: "/v1/admin/db/backup", OperationID: "adminDBBackup", Summary: "Online SQLite backup inside SHOAL_BACKUP_DIR", Tags: []string{"admin"}, RequestType: dbBackupRequest{}},
 

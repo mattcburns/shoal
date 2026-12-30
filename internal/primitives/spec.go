@@ -95,6 +95,26 @@ func Catalog() []PrimitiveSpec {
 			},
 		},
 		{
+			Name:       "doctor.check",
+			Group:      "doctor",
+			CLI:        "shoal doctor [-local] [-category <csv>] [-probe-bmcs] [-strict] [-json]",
+			HTTPMethod: "GET",
+			HTTPPath:   "/v1/admin/doctor",
+			Summary:    "Run preflight and live operational diagnostics across config, storage, security, media, runtime, and network (never exposes secrets).",
+			Flags: []FlagSpec{
+				{Name: "-local", Type: "bool", Description: "Run checks locally without calling shoal serve"},
+				{Name: "-category", Type: "string", Description: "Comma-separated categories (config,storage,security,media,runtime,network)"},
+				{Name: "-probe-bmcs", Type: "bool", Description: "Probe live BMC reachability and TLS cert expiry (requires observe:poll)"},
+				{Name: "-strict", Type: "bool", Description: "Exit 2 when warnings are present"},
+				{Name: "-json", Type: "bool", Description: "Emit structured JSON report"},
+			},
+			Examples: []string{
+				`shoal doctor -local`,
+				`shoal doctor -category storage,security -json`,
+				`shoal doctor -probe-bmcs -strict`,
+			},
+		},
+		{
 			Name:       "primitives.list",
 			Group:      "primitives",
 			CLI:        "shoal primitives list [-group <group>] [-json]",

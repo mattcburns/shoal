@@ -792,6 +792,9 @@
           curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
             -d '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"shoal://devices/shoal-uefi-1/inventory/bmc"}}' \
             | jq -e '.result.contents[0].text | fromjson | .kind == "bmc"' >/dev/null
+          shoal openapi validate | jq -e '.openapi == "3.1.0"' >/dev/null
+          curl -sfS "${SHOAL_API_URL}/v1/openapi.json" | jq -e '.openapi == "3.1.0"' >/dev/null
+          shoal doctor -json -category config,storage,runtime | jq -e '.mode == "server" and (.checks | length > 0)' >/dev/null
 
           shoal media eject -job "$JOB_ID" >/dev/null
           shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null
