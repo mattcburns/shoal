@@ -31,22 +31,25 @@
           set -euo pipefail
           set -a && source /etc/shoal/lab.env && set +a
 
-          DEVICES_JSON="$(shoal device list -json)"
-          DEV_A="$(echo "$DEVICES_JSON" | jq -r '.devices[0].id // empty')"
-          DEV_B="$(echo "$DEVICES_JSON" | jq -r '.devices[1].id // empty')"
-          if [[ -z "$DEV_A" || -z "$DEV_B" ]]; then
-            echo "error: expected at least 2 lab devices for rotation test" >&2
-            exit 1
-          fi
+          DEV_A=""
+          DEV_B=""
+          cleanup() {
+            if [[ -n "$DEV_A" ]]; then shoal device delete -id "$DEV_A" >/dev/null 2>&1 || true; fi
+            if [[ -n "$DEV_B" ]]; then shoal device delete -id "$DEV_B" >/dev/null 2>&1 || true; fi
+          }
+          trap cleanup EXIT
 
-          JOB_ID="$(shoal job start -device "$DEV_A" -intent "rotation-lab-cert-inspect" -allow-credential-mutation -json | jq -r '.job.id')"
-          trap 'shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true' EXIT
-          shoal redfish cert inspect -job "$JOB_ID" -json | jq -e '.device_id != ""'
+          DEV_A="$(shoal device upsert -name "rot-lab-1" -serial "SN-ROT-LAB-1" -bmc-ip "http://127.0.0.1:8001" -credential-ref "rot-lab-shared" -label env=rotlab | jq -r '.device.id // .id')"
+          DEV_B="$(shoal device upsert -name "rot-lab-2" -serial "SN-ROT-LAB-2" -bmc-ip "http://127.0.0.1:8002" -credential-ref "rot-lab-shared" -label env=rotlab | jq -r '.device.id // .id')"
+
+          JOB_ID="$(shoal job start -device "$DEV_A" -system-id "shoal-uefi-1" -bmc-url "http://127.0.0.1:8001" -intent "rotation-lab-cert-inspect" -allow-credential-mutation | jq -r '.job.job_id')"
+          trap 'shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true; cleanup' EXIT
+          shoal redfish cert inspect -job "$JOB_ID" | jq -e --arg d "$DEV_A" '.device_id == $d'
           shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true
-          trap - EXIT
+          trap cleanup EXIT
 
-          DRY_RUN="$(shoal rotate passwords -devices "${DEV_A},${DEV_B}" -mode emergency -split-shared-refs -dry-run -reason "lab-rotation-dry-run" -json)"
-          echo "$DRY_RUN" | jq -e '.dry_run == true and .split_plan.total_devices == 2'
+          DRY_RUN="$(shoal rotate passwords -selector env=rotlab -mode emergency -split-shared-refs -dry-run -reason "lab-rotation-dry-run")"
+          echo "$DRY_RUN" | jq -e '.dry_run == true and .split_plan.total_devices == 2 and .split_plan.shared_ref_groups[0].will_split == true'
 
           echo "rotation-test.yml dry-run & cert inspect passed for ${DEV_A}, ${DEV_B}"
       changed_when: false

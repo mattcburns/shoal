@@ -120,8 +120,8 @@ func cmdRotate(args []string) int {
 func cmdRotateCreate(args []string, kind string) int {
 	fs := flag.NewFlagSet("rotate "+kind, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	apiURL := fs.String("api-url", "", "Shoal API base URL")
-	token := fs.String("api-token", "", "Shoal API bearer token")
+	apiURL := fs.String("api-url", defaultAPIURL(), "Shoal API base URL")
+	token := fs.String("api-token", os.Getenv("SHOAL_API_TOKEN"), "Shoal API bearer token")
 	var selector selectorFlag
 	fs.Var(&selector, "selector", "Device label selector key=value (repeatable)")
 	devicesCSV := fs.String("devices", "", "Comma-separated device IDs")
@@ -206,8 +206,8 @@ func cmdRotateCreate(args []string, kind string) int {
 func cmdRotateList(args []string) int {
 	fs := flag.NewFlagSet("rotate list", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	apiURL := fs.String("api-url", "", "Shoal API base URL")
-	token := fs.String("api-token", "", "Shoal API bearer token")
+	apiURL := fs.String("api-url", defaultAPIURL(), "Shoal API base URL")
+	token := fs.String("api-token", os.Getenv("SHOAL_API_TOKEN"), "Shoal API bearer token")
 	state := fs.String("state", "", "Optional run state filter")
 	kind := fs.String("kind", "", "Optional kind filter")
 	mode := fs.String("mode", "", "Optional mode filter")
@@ -245,8 +245,8 @@ func cmdRotateList(args []string) int {
 func cmdRotateGet(args []string) int {
 	fs := flag.NewFlagSet("rotate get", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	apiURL := fs.String("api-url", "", "Shoal API base URL")
-	token := fs.String("api-token", "", "Shoal API bearer token")
+	apiURL := fs.String("api-url", defaultAPIURL(), "Shoal API base URL")
+	token := fs.String("api-token", os.Getenv("SHOAL_API_TOKEN"), "Shoal API bearer token")
 	id := fs.String("id", "", "Rotation run ID")
 	_ = fs.Bool("json", true, "Emit JSON output")
 	if err := fs.Parse(args); err != nil {
@@ -268,8 +268,8 @@ func cmdRotateGet(args []string) int {
 func cmdRotateItems(args []string) int {
 	fs := flag.NewFlagSet("rotate items", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	apiURL := fs.String("api-url", "", "Shoal API base URL")
-	token := fs.String("api-token", "", "Shoal API bearer token")
+	apiURL := fs.String("api-url", defaultAPIURL(), "Shoal API base URL")
+	token := fs.String("api-token", os.Getenv("SHOAL_API_TOKEN"), "Shoal API bearer token")
 	id := fs.String("id", "", "Rotation run ID")
 	state := fs.String("state", "", "Optional item state filter")
 	limit := fs.Int("limit", 0, "Optional page size")
@@ -308,8 +308,8 @@ func cmdRotateItems(args []string) int {
 func cmdRotateAction(args []string, verb, method string) int {
 	fs := flag.NewFlagSet("rotate "+verb, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	apiURL := fs.String("api-url", "", "Shoal API base URL")
-	token := fs.String("api-token", "", "Shoal API bearer token")
+	apiURL := fs.String("api-url", defaultAPIURL(), "Shoal API base URL")
+	token := fs.String("api-token", os.Getenv("SHOAL_API_TOKEN"), "Shoal API bearer token")
 	id := fs.String("id", "", "Rotation run ID")
 	_ = fs.Bool("json", true, "Emit JSON output")
 	if err := fs.Parse(args); err != nil {
@@ -335,8 +335,8 @@ func cmdRotateAction(args []string, verb, method string) int {
 func cmdRotateRetry(args []string) int {
 	fs := flag.NewFlagSet("rotate retry", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	apiURL := fs.String("api-url", "", "Shoal API base URL")
-	token := fs.String("api-token", "", "Shoal API bearer token")
+	apiURL := fs.String("api-url", defaultAPIURL(), "Shoal API base URL")
+	token := fs.String("api-token", os.Getenv("SHOAL_API_TOKEN"), "Shoal API bearer token")
 	id := fs.String("id", "", "Rotation run ID")
 	devicesCSV := fs.String("devices", "", "Optional comma-separated device IDs to retry")
 	_ = fs.Bool("json", true, "Emit JSON output")

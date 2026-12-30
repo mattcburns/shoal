@@ -51,4 +51,9 @@ func TestCmdRotateFlagsAndRouting(t *testing.T) {
 	if code := cmdRotate([]string{"delete", "-api-url", ts.URL, "rot-123", "-json"}); code != 0 || gotMethod != http.MethodDelete || gotPath != "/v1/security/rotations/rot-123" {
 		t.Fatalf("rotate delete: code=%d %s %s", code, gotMethod, gotPath)
 	}
+
+	t.Setenv("SHOAL_API_URL", ts.URL)
+	if code := cmdRotate([]string{"list", "-json"}); code != 0 || gotMethod != http.MethodGet || gotPath != "/v1/security/rotations" {
+		t.Fatalf("rotate list via SHOAL_API_URL: code=%d %s %s", code, gotMethod, gotPath)
+	}
 }

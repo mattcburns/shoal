@@ -30,8 +30,8 @@ func runDoctor(args []string, out, errOut io.Writer) int {
 	probeBMCs := fs.Bool("probe-bmcs", false, "probe BMC reachability and TLS certificate expiry")
 	strict := fs.Bool("strict", false, "exit 2 when warnings are present")
 	asJSON := fs.Bool("json", false, "emit structured JSON report")
-	server := fs.String("server", "", "shoal serve base URL")
-	token := fs.String("token", "", "API bearer token")
+	server := fs.String("server", defaultAPIURL(), "shoal serve base URL")
+	token := fs.String("token", os.Getenv("SHOAL_API_TOKEN"), "API bearer token")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

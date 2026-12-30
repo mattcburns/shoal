@@ -644,9 +644,11 @@
           ' >/dev/null
 
           shoal guest exec -job "$JOB_ID" -timeout 30s -- sh -c \
-            'nohup sh -c "sleep 1; ss -K dport = 8088 >/dev/null 2>&1 || true; for n in /sys/class/net/*; do b=\$(basename \"\$n\"); [ \"\$b\" = lo ] && continue; ip link set \"\$b\" down; done" </dev/null >/dev/null 2>&1 &' >/dev/null
+            'nohup sh -c "sleep 1; for n in /sys/class/net/*; do b=\$(basename \"\$n\"); [ \"\$b\" = lo ] && continue; ip link set \"\$b\" down; done" </dev/null >/dev/null 2>&1 &' >/dev/null
 
           sleep 2
+          ss -K dst 192.168.124.50 sport = 8088 >/dev/null 2>&1 || true
+          sleep 1
           FB_JSON="$(shoal guest exec -job "$JOB_ID" -timeout 30s -- uname -a)"
           echo "$FB_JSON" | jq -e '.response.ok == true and (.response.stdout | contains("Linux"))' >/dev/null
 
