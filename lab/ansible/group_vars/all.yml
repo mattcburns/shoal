@@ -27,7 +27,7 @@ lab_debug_iso_dir: "{{ lab_root_dir }}/debug/iso"
 lab_debug_sol_dir: "{{ lab_root_dir }}/debug/sol"
 
 # --- 2. Host Toolchain Versions -----------------------------------------------
-go_version: "1.26.0"
+go_version: "1.27.5"
 go_arch: "amd64"
 go_tarball_url: "https://go.dev/dl/go{{ go_version }}.linux-{{ go_arch }}.tar.gz"
 go_install_dir: /usr/local/go

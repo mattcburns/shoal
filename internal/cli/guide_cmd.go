@@ -97,7 +97,7 @@ func cmdGuide(args []string) int {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := newCLIHTTPClient(5 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		if *online || strings.TrimSpace(*device) != "" || strings.TrimSpace(*job) != "" {

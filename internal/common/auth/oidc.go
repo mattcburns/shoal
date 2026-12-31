@@ -25,6 +25,28 @@ import (
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
+var supportedJWTAlgs = map[string]bool{
+	"RS256": true,
+	"RS384": true,
+	"RS512": true,
+	"PS256": true,
+	"PS384": true,
+	"PS512": true,
+	"ES256": true,
+	"ES384": true,
+	"ES512": true,
+	"EdDSA": true,
+}
+
+var cnsa2JWTAlgs = map[string]bool{
+	"ES384": true,
+	"ES512": true,
+	"PS384": true,
+	"PS512": true,
+	"RS384": true,
+	"RS512": true,
+}
+
 type OIDCConfig struct {
 	Issuer             string
 	Audience           string
@@ -33,6 +55,7 @@ type OIDCConfig struct {
 	ScopeClaim         string
 	CAFile             string
 	TLSPQCMode         string
+	AllowedAlgs        []string
 	ClockSkew          time.Duration
 	RefreshMinInterval time.Duration
 	HTTPClient         *http.Client
@@ -44,13 +67,44 @@ type jwkKey struct {
 }
 
 type OIDCVerifier struct {
-	cfg        OIDCConfig
-	httpClient *http.Client
+	cfg         OIDCConfig
+	httpClient  *http.Client
+	allowedAlgs map[string]bool
+	minRSABits  int
 
 	mu          sync.RWMutex
 	jwksURL     string
 	keys        []jwkKey
 	lastRefresh time.Time
+}
+
+func resolveJWTAlgPolicy(pqcMode string, requested []string) (allowed map[string]bool, minRSABits int, err error) {
+	cnsa2 := strings.EqualFold(strings.TrimSpace(pqcMode), string(tlsutil.PQCModeCNSA2))
+	minRSABits = 2048
+	if cnsa2 {
+		minRSABits = 3072
+	}
+	if len(requested) > 0 {
+		allowed = make(map[string]bool, len(requested))
+		for _, raw := range requested {
+			alg := strings.TrimSpace(raw)
+			if alg == "" {
+				continue
+			}
+			if !supportedJWTAlgs[alg] {
+				return nil, 0, fmt.Errorf("%w: unsupported OIDC allowed algorithm %q", ErrValidation, alg)
+			}
+			allowed[alg] = true
+		}
+		if len(allowed) == 0 {
+			return nil, 0, fmt.Errorf("%w: OIDC allowed algorithms list is empty", ErrValidation)
+		}
+		return allowed, minRSABits, nil
+	}
+	if cnsa2 {
+		return cnsa2JWTAlgs, minRSABits, nil
+	}
+	return supportedJWTAlgs, minRSABits, nil
 }
 
 func NewOIDCVerifier(cfg OIDCConfig) (*OIDCVerifier, error) {
@@ -68,6 +122,10 @@ func NewOIDCVerifier(cfg OIDCConfig) (*OIDCVerifier, error) {
 	}
 	if cfg.RefreshMinInterval <= 0 {
 		cfg.RefreshMinInterval = 30 * time.Second
+	}
+	allowedAlgs, minRSABits, err := resolveJWTAlgPolicy(cfg.TLSPQCMode, cfg.AllowedAlgs)
+	if err != nil {
+		return nil, err
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
@@ -92,9 +150,11 @@ func NewOIDCVerifier(cfg OIDCConfig) (*OIDCVerifier, error) {
 		hc = &http.Client{Transport: tr, Timeout: 10 * time.Second}
 	}
 	return &OIDCVerifier{
-		cfg:        cfg,
-		jwksURL:    cfg.JWKSURL,
-		httpClient: hc,
+		cfg:         cfg,
+		jwksURL:     cfg.JWKSURL,
+		httpClient:  hc,
+		allowedAlgs: allowedAlgs,
+		minRSABits:  minRSABits,
 	}, nil
 }
 
@@ -114,10 +174,8 @@ func (v *OIDCVerifier) VerifyToken(ctx context.Context, rawJWT string, now time.
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
 		return nil, ErrUnauthorized
 	}
-	switch hdr.Alg {
-	case "RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA":
-	default:
-		return nil, fmt.Errorf("%w: unsupported JWT alg %q", ErrUnauthorized, hdr.Alg)
+	if !v.allowedAlgs[hdr.Alg] {
+		return nil, fmt.Errorf("%w: unsupported or disallowed JWT alg %q", ErrUnauthorized, hdr.Alg)
 	}
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
@@ -133,7 +191,7 @@ func (v *OIDCVerifier) VerifyToken(ctx context.Context, rawJWT string, now time.
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnauthorized, err)
 	}
-	if !verifySignature(hdr.Alg, pub, signingInput, sigBytes) {
+	if !verifySignature(hdr.Alg, pub, signingInput, sigBytes, v.minRSABits) {
 		return nil, fmt.Errorf("%w: invalid JWT signature", ErrUnauthorized)
 	}
 
@@ -315,6 +373,9 @@ func parseJWKS(raw []byte) ([]jwkKey, error) {
 				continue
 			}
 			n := new(big.Int).SetBytes(nb)
+			if n.BitLen() < 2048 {
+				continue
+			}
 			e := int(new(big.Int).SetBytes(eb).Int64())
 			if e <= 0 {
 				continue
@@ -333,6 +394,10 @@ func parseJWKS(raw []byte) ([]jwkKey, error) {
 				curve = elliptic.P384()
 				coordLen = 48
 				uncompressed = make([]byte, 97)
+			case "P-521":
+				curve = elliptic.P521()
+				coordLen = 66
+				uncompressed = make([]byte, 133)
 			default:
 				continue
 			}
@@ -363,47 +428,73 @@ func parseJWKS(raw []byte) ([]jwkKey, error) {
 	return out, nil
 }
 
-func verifySignature(alg string, pub crypto.PublicKey, input, sig []byte) bool {
+func rsaHashAndDigest(alg string, input []byte) (crypto.Hash, []byte, bool) {
+	switch alg {
+	case "RS256", "PS256":
+		s := sha256.Sum256(input)
+		return crypto.SHA256, s[:], true
+	case "RS384", "PS384":
+		s := sha512.Sum384(input)
+		return crypto.SHA384, s[:], true
+	case "RS512", "PS512":
+		s := sha512.Sum512(input)
+		return crypto.SHA512, s[:], true
+	default:
+		return 0, nil, false
+	}
+}
+
+func verifySignature(alg string, pub crypto.PublicKey, input, sig []byte, minRSABits int) bool {
+	if minRSABits < 2048 {
+		minRSABits = 2048
+	}
 	switch alg {
 	case "RS256", "RS384", "RS512":
 		rpub, ok := pub.(*rsa.PublicKey)
+		if !ok || rpub.N == nil || rpub.N.BitLen() < minRSABits {
+			return false
+		}
+		h, sum, ok := rsaHashAndDigest(alg, input)
 		if !ok {
 			return false
 		}
-		var h crypto.Hash
-		var sum []byte
-		switch alg {
-		case "RS256":
-			h = crypto.SHA256
-			s := sha256.Sum256(input)
-			sum = s[:]
-		case "RS384":
-			h = crypto.SHA384
-			s := sha512.Sum384(input)
-			sum = s[:]
-		case "RS512":
-			h = crypto.SHA512
-			s := sha512.Sum512(input)
-			sum = s[:]
-		}
 		return rsa.VerifyPKCS1v15(rpub, h, sum, sig) == nil
-	case "ES256", "ES384":
+	case "PS256", "PS384", "PS512":
+		rpub, ok := pub.(*rsa.PublicKey)
+		if !ok || rpub.N == nil || rpub.N.BitLen() < minRSABits {
+			return false
+		}
+		h, sum, ok := rsaHashAndDigest(alg, input)
+		if !ok {
+			return false
+		}
+		return rsa.VerifyPSS(rpub, h, sum, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: h}) == nil
+	case "ES256", "ES384", "ES512":
 		epub, ok := pub.(*ecdsa.PublicKey)
 		if !ok {
 			return false
 		}
 		var size int
 		var sum []byte
-		if alg == "ES256" {
+		var wantCurve elliptic.Curve
+		switch alg {
+		case "ES256":
+			wantCurve = elliptic.P256()
 			size = 32
 			s := sha256.Sum256(input)
 			sum = s[:]
-		} else {
+		case "ES384":
+			wantCurve = elliptic.P384()
 			size = 48
 			s := sha512.Sum384(input)
 			sum = s[:]
+		case "ES512":
+			wantCurve = elliptic.P521()
+			size = 66
+			s := sha512.Sum512(input)
+			sum = s[:]
 		}
-		if len(sig) != size*2 {
+		if epub.Curve != wantCurve || len(sig) != size*2 {
 			return false
 		}
 		r := new(big.Int).SetBytes(sig[:size])

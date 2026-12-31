@@ -181,16 +181,38 @@ func TestAuditGoSecurity(t *testing.T) {
 		t.Fatalf("expected allowlisted crypto/sha1 in ws.go, got %v", vs)
 	}
 
+	badBN256 := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport _ \"golang.org/x/crypto/bn256\"\n"
+	if vs := auditGoSecurity("internal/foo/pair.go", []byte(badBN256)); len(vs) != 1 || !strings.Contains(vs[0].reason, "bn256") {
+		t.Fatalf("expected bn256 violation, got %v", vs)
+	}
+
+	badEd25519 := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport _ \"crypto/ed25519\"\n"
+	if vs := auditGoSecurity("internal/common/security/signer.go", []byte(badEd25519)); len(vs) != 1 || !strings.Contains(vs[0].reason, "crypto/ed25519") {
+		t.Fatalf("expected crypto/ed25519 violation outside oidc.go, got %v", vs)
+	}
+	if vs := auditGoSecurity("internal/common/auth/oidc.go", []byte(badEd25519)); len(vs) != 0 {
+		t.Fatalf("expected allowlisted crypto/ed25519 in oidc.go, got %v", vs)
+	}
+
+	hasReason := func(vs []violation, substr string) bool {
+		for _, v := range vs {
+			if strings.Contains(v.reason, substr) {
+				return true
+			}
+		}
+		return false
+	}
+
 	badTLS := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport \"crypto/tls\"\n\nvar _ = tls.Config{MinVersion: tls.VersionTLS10}\n"
-	if vs := auditGoSecurity("internal/foo/tls.go", []byte(badTLS)); len(vs) != 1 || !strings.Contains(vs[0].reason, "VersionTLS10") {
-		t.Fatalf("expected VersionTLS10 violation, got %v", vs)
+	if vs := auditGoSecurity("internal/foo/tls.go", []byte(badTLS)); !hasReason(vs, "VersionTLS10") || !hasReason(vs, "tls.Config literal") {
+		t.Fatalf("expected VersionTLS10 and tls.Config literal violations, got %v", vs)
 	}
 
 	badCurve := "// SPDX-License-Identifier: AGPL-3.0-or-later\n\npackage foo\n\nimport \"crypto/tls\"\n\nvar _ = tls.Config{CurvePreferences: []tls.CurveID{tls.CurveP256}}\n"
-	if vs := auditGoSecurity("internal/foo/tls.go", []byte(badCurve)); len(vs) != 1 || !strings.Contains(vs[0].reason, "CurvePreferences") {
-		t.Fatalf("expected CurvePreferences violation outside tlsutil, got %v", vs)
+	if vs := auditGoSecurity("internal/foo/tls.go", []byte(badCurve)); !hasReason(vs, "CurvePreferences") || !hasReason(vs, "tls.Config literal") {
+		t.Fatalf("expected CurvePreferences and tls.Config literal violations outside tlsutil, got %v", vs)
 	}
 	if vs := auditGoSecurity("internal/common/tlsutil/tlsutil.go", []byte(badCurve)); len(vs) != 0 {
-		t.Fatalf("expected CurvePreferences allowed inside tlsutil, got %v", vs)
+		t.Fatalf("expected CurvePreferences and tls.Config allowed inside tlsutil, got %v", vs)
 	}
 }

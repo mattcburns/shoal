@@ -31,7 +31,7 @@ This design introduces:
 ### 2.2 Pure-Go OIDC / JWT Bearer Tokens
 Verify external IdP tokens (Okta, Keycloak, GitHub Actions OIDC, Dex, Microsoft Entra ID) using Go stdlib only:
 - **JWKS discovery & caching:** Fetch `SHOAL_OIDC_JWKS_URL` (or auto-discover via `<SHOAL_OIDC_ISSUER>/.well-known/openid-configuration`). Cache keys in memory; on an unknown `kid`, trigger a rate-limited background/inline refresh (at most once per `30s`) to handle seamless key rotation.
-- **Supported algorithms:** `RS256`, `RS384`, `RS512` (`crypto/rsa`), `ES256`, `ES384` (`crypto/ecdsa`), `EdDSA` (`crypto/ed25519`). Explicitly reject `alg: "none"` and HMAC symmetric tokens.
+- **Supported algorithms:** `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512` (`crypto/rsa`, >=2048 bits or >=3072 bits under `cnsa2`), `ES256`, `ES384`, `ES512` (`crypto/ecdsa`), `EdDSA` (`crypto/ed25519`). Explicitly reject `alg: "none"` and HMAC symmetric tokens. `SHOAL_OIDC_ALLOWED_ALGS` restricts accepted algorithms; `SHOAL_TLS_PQC_MODE=cnsa2` defaults to `ES384`/`ES512`/`PS384`/`PS512`/`RS384`/`RS512` (RSA >= 3072).
 - **Claim validation:** Strict verification of `iss`, `aud`, `exp`, `nbf` (with small clock skew leeway, default `30s`).
 - **Declarative Claim Mapping (`auth_oidc_mappings` in `shoal.db`):** Map OIDC claims (`roles`, `groups`, `sub`, `repository`, `environment`, etc.) to Shoal roles, `device_selector`, and optional capability ceilings.
 
@@ -130,6 +130,7 @@ The audit log is intentionally **separate** from operational `eventlog` so secur
 | `SHOAL_OIDC_ROLES_CLAIM` | `roles` | JWT claim name carrying role/group identifiers |
 | `SHOAL_OIDC_SCOPE_CLAIM` | *(empty)* | Optional JWT claim carrying device scope tags |
 | `SHOAL_OIDC_CA_FILE` | *(empty)* | Custom PEM CA bundle for OIDC issuer/JWKS TLS |
+| `SHOAL_OIDC_ALLOWED_ALGS` | *(auto)* | Optional comma-separated allowlist of accepted JWT signing algorithms |
 | `SHOAL_AUDIT_RETENTION_DAYS` | `365` | Audit log row retention days in `shoal.db` (`0` disables pruning) |
 | `SHOAL_AUDIT_WEBHOOK_URL` | *(empty)* | Optional HTTP endpoint for async SIEM audit forwarding |
 | `SHOAL_AUDIT_WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token for `SHOAL_AUDIT_WEBHOOK_URL` |

@@ -3,6 +3,10 @@
 package tlsutil
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -22,6 +26,7 @@ type PQCMode string
 const (
 	PQCModeHybrid PQCMode = "hybrid"
 	PQCModeStrict PQCMode = "strict_pq"
+	PQCModeCNSA2  PQCMode = "cnsa2"
 )
 
 func ParsePQCMode(raw string) (PQCMode, error) {
@@ -30,17 +35,134 @@ func ParsePQCMode(raw string) (PQCMode, error) {
 		return PQCModeHybrid, nil
 	case string(PQCModeStrict):
 		return PQCModeStrict, nil
+	case string(PQCModeCNSA2):
+		return PQCModeCNSA2, nil
 	default:
-		return "", fmt.Errorf("tlsutil: invalid PQC mode %q (want hybrid or strict_pq)", raw)
+		return "", fmt.Errorf("tlsutil: invalid PQC mode %q (want hybrid, strict_pq, or cnsa2)", raw)
 	}
 }
 
 func HybridCurves() []tls.CurveID {
 	return []tls.CurveID{
+		tls.MLKEM1024,
+		tls.SecP384r1MLKEM1024,
 		tls.X25519MLKEM768,
 		tls.SecP256r1MLKEM768,
+	}
+}
+
+func CNSA2Curves() []tls.CurveID {
+	return []tls.CurveID{
+		tls.MLKEM1024,
 		tls.SecP384r1MLKEM1024,
 	}
+}
+
+type CertCryptoAssessment struct {
+	PublicKeyAlgorithm string   `json:"public_key_algorithm,omitempty"`
+	SignatureAlgorithm string   `json:"signature_algorithm,omitempty"`
+	Severity           string   `json:"severity"`
+	Warnings           []string `json:"warnings,omitempty"`
+}
+
+func escalateSeverity(cur, next string) string {
+	switch next {
+	case "fail":
+		return "fail"
+	case "warn":
+		if cur == "fail" {
+			return cur
+		}
+		return "warn"
+	default:
+		if cur == "" {
+			return "ok"
+		}
+		return cur
+	}
+}
+
+func AnalyzeCertCrypto(cert *x509.Certificate) CertCryptoAssessment {
+	out := CertCryptoAssessment{Severity: "ok"}
+	if cert == nil {
+		return out
+	}
+	out.SignatureAlgorithm = cert.SignatureAlgorithm.String()
+	switch pub := cert.PublicKey.(type) {
+	case *mldsa.PublicKey:
+		out.PublicKeyAlgorithm = pub.Parameters().String()
+	case *ecdsa.PublicKey:
+		curveName := "unknown"
+		if pub.Curve != nil {
+			curveName = pub.Curve.Params().Name
+		}
+		out.PublicKeyAlgorithm = "ECDSA-" + curveName
+		switch pub.Curve {
+		case elliptic.P384(), elliptic.P521():
+		default:
+			out.Severity = escalateSeverity(out.Severity, "warn")
+			out.Warnings = append(out.Warnings, fmt.Sprintf("deprecated_ecc_curve: %s (migrate to ML-DSA or P-384/P-521)", curveName))
+		}
+	case *rsa.PublicKey:
+		bits := pub.N.BitLen()
+		out.PublicKeyAlgorithm = fmt.Sprintf("RSA-%d", bits)
+		switch {
+		case bits < 2048:
+			out.Severity = escalateSeverity(out.Severity, "fail")
+			out.Warnings = append(out.Warnings, fmt.Sprintf("weak_rsa_key: RSA-%d (<2048 bits)", bits))
+		case bits < 3072:
+			out.Severity = escalateSeverity(out.Severity, "warn")
+			out.Warnings = append(out.Warnings, fmt.Sprintf("rsa_key_below_3072: RSA-%d (migrate to ML-DSA, P-384/P-521, or RSA>=3072)", bits))
+		}
+	default:
+		out.PublicKeyAlgorithm = cert.PublicKeyAlgorithm.String()
+		switch cert.PublicKeyAlgorithm {
+		case x509.DSA:
+			out.Severity = escalateSeverity(out.Severity, "fail")
+			out.Warnings = append(out.Warnings, "banned_dsa_key: DSA is deprecated for immediate mitigation")
+		case x509.Ed25519:
+			out.Severity = escalateSeverity(out.Severity, "warn")
+			out.Warnings = append(out.Warnings, "deprecated_ed25519: Ed25519 flagged for accelerated migration (migrate to ML-DSA or P-384/P-521)")
+		default:
+		}
+	}
+
+	switch cert.SignatureAlgorithm {
+	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA, x509.DSAWithSHA1, x509.DSAWithSHA256, x509.ECDSAWithSHA1:
+		out.Severity = escalateSeverity(out.Severity, "fail")
+		out.Warnings = append(out.Warnings, fmt.Sprintf("weak_signature_algorithm: %s", cert.SignatureAlgorithm.String()))
+	case x509.PureEd25519:
+		out.Severity = escalateSeverity(out.Severity, "warn")
+		out.Warnings = append(out.Warnings, "deprecated_ed25519_signature: PureEd25519 certificate signature flagged for accelerated migration")
+	default:
+	}
+	return out
+}
+
+func IsPQCCurve(id tls.CurveID) bool {
+	switch id {
+	case tls.MLKEM1024, tls.SecP384r1MLKEM1024, tls.X25519MLKEM768, tls.SecP256r1MLKEM768:
+		return true
+	default:
+		return false
+	}
+}
+
+func AssessHandshakeCrypto(version uint16, curve tls.CurveID) (tlsVersion, curveName string, warnings []string) {
+	tlsVersion = formatTLSVersion(version)
+	curveName = formatCurveID(curve)
+	if version != 0 && version != tls.VersionTLS13 {
+		warnings = append(warnings, fmt.Sprintf("non_tls13: negotiated %s", tlsVersion))
+	}
+	if curve != 0 {
+		if !IsPQCCurve(curve) {
+			warnings = append(warnings, fmt.Sprintf("non_pqc_kex: negotiated classical %s", curveName))
+		}
+		if curve == tls.CurveP256 || curve == tls.X25519 {
+			warnings = append(warnings, fmt.Sprintf("deprecated_ecc_kex: %s flagged for accelerated migration", curveName))
+		}
+	}
+	return tlsVersion, curveName, warnings
 }
 
 type ClientOptions struct {
@@ -163,9 +285,14 @@ func ClientConfig(opts ClientOptions) (*tls.Config, error) {
 			return nil
 		},
 	}
-	if mode == PQCModeStrict {
+	switch mode {
+	case PQCModeStrict:
 		cfg.MinVersion = tls.VersionTLS13
 		cfg.CurvePreferences = HybridCurves()
+	case PQCModeCNSA2:
+		cfg.MinVersion = tls.VersionTLS13
+		cfg.CurvePreferences = CNSA2Curves()
+	case PQCModeHybrid:
 	}
 	if len(wantPin) == 0 {
 		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
@@ -211,8 +338,12 @@ func ServerConfig(opts ServerOptions) (*tls.Config, error) {
 			return nil
 		},
 	}
-	if mode == PQCModeStrict {
+	switch mode {
+	case PQCModeStrict:
 		cfg.CurvePreferences = HybridCurves()
+	case PQCModeCNSA2:
+		cfg.CurvePreferences = CNSA2Curves()
+	case PQCModeHybrid:
 	}
 	if caFile := strings.TrimSpace(opts.ClientCAFile); caFile != "" {
 		pool, err := loadCAPool(caFile, false)

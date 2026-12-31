@@ -2066,6 +2066,12 @@
           "collection_uri": {
             "type": "string"
           },
+          "crypto_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "days_remaining": {
             "type": "integer"
           },
@@ -2086,6 +2092,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "public_key_algorithm": {
+            "type": "string"
+          },
           "redfish_cert_count": {
             "type": "integer"
           },
@@ -2101,7 +2110,16 @@
           "sha256_fingerprint": {
             "type": "string"
           },
+          "signature_algorithm": {
+            "type": "string"
+          },
           "subject": {
+            "type": "string"
+          },
+          "tls_curve_id": {
+            "type": "string"
+          },
+          "tls_version": {
             "type": "string"
           }
         },
@@ -14134,7 +14152,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "Get Ed25519 receipt signing public key",
+        "summary": "Get ML-DSA receipt signing public key",
         "tags": [
           "security"
         ],

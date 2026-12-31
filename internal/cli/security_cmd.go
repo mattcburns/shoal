@@ -6,20 +6,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/security"
 )
 
 func cmdSecurity(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal security signing-key [-json]")
+		fmt.Fprintln(os.Stderr, "usage: shoal security signing-key | keygen")
 		return 2
 	}
 	switch args[0] {
@@ -30,6 +34,67 @@ func cmdSecurity(args []string) int {
 			return 2
 		}
 		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/security/signing-key", nil)
+	case "keygen":
+		fs := flag.NewFlagSet("security keygen", flag.ContinueOnError)
+		alg := fs.String("alg", "ml-dsa-87", "signing algorithm: ml-dsa-87 (CNSA 2.0 default) or ml-dsa-65")
+		outPath := fs.String("out", "", "optional output path for PKCS#8 private key PEM (mode 0600)")
+		force := fs.Bool("force", false, "overwrite existing output file")
+		asJSON := fs.Bool("json", false, "emit structured JSON output")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		privPEM, pubPEM, info, err := security.GenerateSigningKeyPEM(*alg)
+		if err != nil {
+			writeCLIError(os.Stderr, "validation_error", err.Error())
+			return 2
+		}
+		target := strings.TrimSpace(*outPath)
+		if target != "" {
+			if !*force {
+				if _, statErr := os.Stat(target); statErr == nil {
+					writeCLIError(os.Stderr, "conflict", fmt.Sprintf("output file %q already exists (pass -force to overwrite)", target))
+					return 4
+				} else if !errors.Is(statErr, os.ErrNotExist) {
+					writeCLIError(os.Stderr, "internal_error", fmt.Sprintf("stat %s: %v", target, statErr))
+					return 1
+				}
+			}
+			dir := filepath.Dir(target)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				writeCLIError(os.Stderr, "internal_error", fmt.Sprintf("mkdir %s: %v", dir, err))
+				return 1
+			}
+			if err := os.WriteFile(target, privPEM, 0o600); err != nil {
+				writeCLIError(os.Stderr, "internal_error", fmt.Sprintf("write %s: %v", target, err))
+				return 1
+			}
+			payload := map[string]any{
+				"alg":               info.Alg,
+				"key_id":            info.KeyID,
+				"path":              target,
+				"public_key_pem":    string(pubPEM),
+				"public_key_base64": info.PublicKeyBase64,
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(payload)
+			return 0
+		}
+		if *asJSON {
+			payload := map[string]any{
+				"alg":               info.Alg,
+				"key_id":            info.KeyID,
+				"private_key_pem":   string(privPEM),
+				"public_key_pem":    string(pubPEM),
+				"public_key_base64": info.PublicKeyBase64,
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(payload)
+			return 0
+		}
+		_, _ = os.Stdout.Write(privPEM)
+		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown security subcommand %q\n", args[0])
 		return 2
@@ -586,7 +651,7 @@ func apiDoBytes(method, baseURL, token, path, contentType string, raw []byte) (s
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := newCLIHTTPClient(2 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err

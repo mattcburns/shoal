@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 type WebhookForwarder struct {
@@ -27,14 +29,27 @@ type WebhookForwarder struct {
 	once sync.Once
 }
 
-func NewWebhookForwarder(endpoint, bearerToken string, log *slog.Logger) *WebhookForwarder {
+func NewWebhookForwarder(endpoint, bearerToken string, pqcMode tlsutil.PQCMode, log *slog.Logger) *WebhookForwarder {
 	if log == nil {
 		log = slog.Default()
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	if baseTr, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := baseTr.Clone()
+		if tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface: "audit_webhook",
+			Mode:    pqcMode,
+		}); err == nil {
+			tr.TLSClientConfig = tlsCfg
+			client.Transport = tr
+		} else {
+			log.Warn("audit webhook tlsutil config failed; using default transport", "err", err.Error())
+		}
 	}
 	f := &WebhookForwarder{
 		url:    strings.TrimSpace(endpoint),
 		token:  strings.TrimSpace(bearerToken),
-		client: &http.Client{Timeout: 5 * time.Second},
+		client: client,
 		log:    log,
 		ch:     make(chan Record, 512),
 		done:   make(chan struct{}),
@@ -118,6 +133,7 @@ type SyslogForwarder struct {
 	network string
 	addr    string
 	useTLS  bool
+	pqcMode tlsutil.PQCMode
 	log     *slog.Logger
 
 	ch   chan Record
@@ -125,9 +141,13 @@ type SyslogForwarder struct {
 	once sync.Once
 }
 
-func NewSyslogForwarder(rawAddr string, log *slog.Logger) (*SyslogForwarder, error) {
+func NewSyslogForwarder(rawAddr string, pqcMode tlsutil.PQCMode, log *slog.Logger) (*SyslogForwarder, error) {
 	if log == nil {
 		log = slog.Default()
+	}
+	parsedMode, err := tlsutil.ParsePQCMode(string(pqcMode))
+	if err != nil {
+		return nil, fmt.Errorf("audit: %w", err)
 	}
 	rawAddr = strings.TrimSpace(rawAddr)
 	var network, addr string
@@ -153,6 +173,7 @@ func NewSyslogForwarder(rawAddr string, log *slog.Logger) (*SyslogForwarder, err
 		network: network,
 		addr:    addr,
 		useTLS:  useTLS,
+		pqcMode: parsedMode,
 		log:     log,
 		ch:      make(chan Record, 512),
 		done:    make(chan struct{}),
@@ -194,7 +215,16 @@ func (f *SyslogForwarder) send(msg string) {
 	var err error
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	if f.useTLS {
-		td := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{MinVersion: tls.VersionTLS12}}
+		tlsCfg, terr := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface: "audit_syslog",
+			Mode:    f.pqcMode,
+			Logger:  f.log,
+		})
+		if terr != nil {
+			f.log.Warn("audit syslog tls config failed", "err", terr.Error())
+			return
+		}
+		td := &tls.Dialer{NetDialer: dialer, Config: tlsCfg}
 		conn, err = td.DialContext(context.Background(), f.network, f.addr)
 	} else {
 		conn, err = dialer.DialContext(context.Background(), f.network, f.addr)

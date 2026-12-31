@@ -33,7 +33,7 @@ func runMCPBridge(ctx context.Context, in io.Reader, out, errOut io.Writer, apiU
 		timeout = 5 * time.Minute
 	}
 	endpoint := strings.TrimRight(strings.TrimSpace(apiURL), "/") + "/mcp"
-	client := &http.Client{Timeout: timeout}
+	client := newCLIHTTPClient(timeout)
 	sessionID := ""
 	tok := strings.TrimSpace(token)
 

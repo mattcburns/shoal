@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -58,8 +59,10 @@ func NewGuestHTTPClient(apiURL, caSHA256 string, override *http.Client) (*GuestH
 	}
 	hc := override
 	if hc == nil {
+		mode, _ := tlsutil.ParsePQCMode(os.Getenv("SHOAL_TLS_PQC_MODE"))
 		tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
 			Surface:            "guest_https",
+			Mode:               mode,
 			PinnedCertSHA256:   pin,
 			IncludeSystemRoots: pin == "",
 		})

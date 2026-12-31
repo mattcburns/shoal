@@ -157,7 +157,7 @@ Primitives Kernel (CLI -> shoal serve):
   device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | firmware | bios | storage | network | bmc
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
-  security   Security signing metadata: signing-key
+  security   Security signing keys & metadata: signing-key | keygen
   attest     TPM 2.0 attestation: tpm | policy | receipt
   sanitize   NIST SP 800-88 sanitization: run | redfish | cert
   trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
@@ -250,13 +250,14 @@ func cmdServe(args []string) int {
 	var oidcVerifier *auth.OIDCVerifier
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
 		ov, oErr := auth.NewOIDCVerifier(auth.OIDCConfig{
-			Issuer:     cfg.OIDCIssuer,
-			Audience:   cfg.OIDCAudience,
-			JWKSURL:    cfg.OIDCJWKSURL,
-			RolesClaim: cfg.OIDCRolesClaim,
-			ScopeClaim: cfg.OIDCScopeClaim,
-			CAFile:     cfg.OIDCCAFile,
-			TLSPQCMode: cfg.TLSPQCMode,
+			Issuer:      cfg.OIDCIssuer,
+			Audience:    cfg.OIDCAudience,
+			JWKSURL:     cfg.OIDCJWKSURL,
+			RolesClaim:  cfg.OIDCRolesClaim,
+			ScopeClaim:  cfg.OIDCScopeClaim,
+			CAFile:      cfg.OIDCCAFile,
+			TLSPQCMode:  cfg.TLSPQCMode,
+			AllowedAlgs: cfg.OIDCAllowedAlgs,
 		})
 		if oErr != nil {
 			log.Error("OIDC verifier configuration invalid", "err", oErr.Error())
@@ -281,10 +282,10 @@ func cmdServe(args []string) int {
 	if st, ok := auditStore.(*audit.SQLiteStore); ok {
 		var fwds []audit.Forwarder
 		if cfg.AuditWebhookURL != "" {
-			fwds = append(fwds, audit.NewWebhookForwarder(cfg.AuditWebhookURL, cfg.AuditWebhookToken, log))
+			fwds = append(fwds, audit.NewWebhookForwarder(cfg.AuditWebhookURL, cfg.AuditWebhookToken, tlsutil.PQCMode(cfg.TLSPQCMode), log))
 		}
 		if cfg.AuditSyslogAddr != "" {
-			if sf, serr := audit.NewSyslogForwarder(cfg.AuditSyslogAddr, log); serr == nil {
+			if sf, serr := audit.NewSyslogForwarder(cfg.AuditSyslogAddr, tlsutil.PQCMode(cfg.TLSPQCMode), log); serr == nil {
 				fwds = append(fwds, sf)
 			} else {
 				log.Warn("audit syslog forwarder disabled", "err", serr.Error())
@@ -325,6 +326,9 @@ func cmdServe(args []string) int {
 		log.Warn("guidance store unavailable", "err", gErr.Error())
 	}
 	tracer := observability.NewTracer(cfg.OTLPEndpoint, cfg.TraceRingSize, Version, log)
+	if err := tracer.SetTLSPQCMode(tlsutil.PQCMode(cfg.TLSPQCMode)); err != nil {
+		log.Warn("OTLP TLS PQC mode configuration failed", "err", err.Error())
+	}
 	defer func() {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

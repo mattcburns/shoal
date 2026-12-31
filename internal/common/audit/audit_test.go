@@ -135,8 +135,8 @@ func TestWebhookAndSyslogForwarders(t *testing.T) {
 	}
 	defer func() { _ = pc.Close() }()
 
-	wh := audit.NewWebhookForwarder(ts.URL, "siem-tok", nil)
-	sl, err := audit.NewSyslogForwarder("udp://"+pc.LocalAddr().String(), nil)
+	wh := audit.NewWebhookForwarder(ts.URL, "siem-tok", "", nil)
+	sl, err := audit.NewSyslogForwarder("udp://"+pc.LocalAddr().String(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

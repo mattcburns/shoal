@@ -993,9 +993,31 @@ func TestSSHClientConfigRequirePQKEX(t *testing.T) {
 	if len(def.KeyExchanges) != 0 {
 		t.Fatalf("expected default KeyExchanges when SSHRequirePQKEX is false, got %v", def.KeyExchanges)
 	}
+	if len(def.HostKeyAlgorithms) == 0 || def.HostKeyAlgorithms[0] != ssh.KeyAlgoMLDSA87 {
+		t.Fatalf("expected ML-DSA-87 first in HostKeyAlgorithms, got %v", def.HostKeyAlgorithms)
+	}
+	for _, alg := range def.HostKeyAlgorithms {
+		if alg == ssh.KeyAlgoRSA {
+			t.Fatalf("legacy SHA-1 %s must not be in HostKeyAlgorithms: %v", ssh.KeyAlgoRSA, def.HostKeyAlgorithms)
+		}
+	}
 	strict := (&client{cfg: Config{SSHRequirePQKEX: true}}).sshClientConfig(noopAdd)
 	if len(strict.KeyExchanges) != 1 || strict.KeyExchanges[0] != ssh.KeyExchangeMLKEM768X25519 {
 		t.Fatalf("expected [%s], got %v", ssh.KeyExchangeMLKEM768X25519, strict.KeyExchanges)
+	}
+	for _, alg := range strict.HostKeyAlgorithms {
+		if alg == ssh.KeyAlgoECDSA256 || alg == ssh.KeyAlgoED25519 || alg == ssh.KeyAlgoRSA {
+			t.Fatalf("strict HostKeyAlgorithms must exclude %s, got %v", alg, strict.HostKeyAlgorithms)
+		}
+	}
+	cnsa := (&client{cfg: Config{TLSPQCMode: "cnsa2"}}).sshClientConfig(noopAdd)
+	if len(cnsa.KeyExchanges) != 3 || cnsa.KeyExchanges[0] != ssh.KeyExchangeMLKEM768X25519 {
+		t.Fatalf("expected CNSA2 KEX [mlkem768x25519, p384, p521], got %v", cnsa.KeyExchanges)
+	}
+	for _, alg := range cnsa.HostKeyAlgorithms {
+		if alg == ssh.KeyAlgoECDSA256 || alg == ssh.KeyAlgoED25519 || alg == ssh.KeyAlgoRSA {
+			t.Fatalf("cnsa2 HostKeyAlgorithms must exclude %s, got %v", alg, cnsa.HostKeyAlgorithms)
+		}
 	}
 }
 

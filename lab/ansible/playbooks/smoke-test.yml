@@ -676,11 +676,14 @@
           SEC_NODE="shoal-secboot-1"
           SEC_SERIAL_PORT="4403"
 
-          # 1. Verify receipt signing disabled warning
+          # 1. Verify receipt signing disabled warning and ML-DSA-87 keygen
           shoal security signing-key | jq -e '
             .enabled == false and
             ((.warnings // []) | any(contains("receipt_signing_disabled")))
           ' >/dev/null
+          TMP_SIGN_KEY="$(mktemp -u /tmp/shoal-mldsa-XXXXXX.pem)"
+          shoal security keygen -alg ml-dsa-87 -out "$TMP_SIGN_KEY" -json | jq -e '.alg == "ML-DSA-87" and (.key_id | length) == 16' >/dev/null
+          rm -f "$TMP_SIGN_KEY"
 
           # 2. Create & verify an offline HW trust bundle + check MCP resource
           TB_JSON="$(mktemp /tmp/shoal-tb-XXXXXX.json)"
@@ -796,7 +799,7 @@
             | jq -e '.result.contents[0].text | fromjson | .kind == "bmc"' >/dev/null
           shoal openapi validate | jq -e '.openapi == "3.1.0"' >/dev/null
           curl -sfS "${SHOAL_API_URL}/v1/openapi.json" | jq -e '.openapi == "3.1.0"' >/dev/null
-          shoal doctor -json -category config,storage,runtime | jq -e '.mode == "server" and (.checks | length > 0)' >/dev/null
+          shoal doctor -json -category config,storage,security,runtime | jq -e '.mode == "server" and (.checks | any(.id == "crypto_policy" and .status == "pass"))' >/dev/null
 
           shoal media eject -job "$JOB_ID" >/dev/null
           shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null

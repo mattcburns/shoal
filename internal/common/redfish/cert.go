@@ -20,21 +20,27 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 type CertInspectResult struct {
-	Subject           string    `json:"subject,omitempty"`
-	SANs              []string  `json:"sans,omitempty"`
-	Issuer            string    `json:"issuer,omitempty"`
-	SHA256Fingerprint string    `json:"sha256_fingerprint,omitempty"`
-	NotBefore         time.Time `json:"not_before,omitzero"`
-	NotAfter          time.Time `json:"not_after,omitzero"`
-	DaysRemaining     int       `json:"days_remaining"`
-	ChainValid        bool      `json:"chain_valid"`
-	SelfSigned        bool      `json:"self_signed,omitempty"`
-	CertificateURI    string    `json:"certificate_uri,omitempty"`
-	CollectionURI     string    `json:"collection_uri,omitempty"`
-	RedfishCertCount  int       `json:"redfish_cert_count,omitempty"`
+	Subject            string    `json:"subject,omitempty"`
+	SANs               []string  `json:"sans,omitempty"`
+	Issuer             string    `json:"issuer,omitempty"`
+	SHA256Fingerprint  string    `json:"sha256_fingerprint,omitempty"`
+	NotBefore          time.Time `json:"not_before,omitzero"`
+	NotAfter           time.Time `json:"not_after,omitzero"`
+	DaysRemaining      int       `json:"days_remaining"`
+	ChainValid         bool      `json:"chain_valid"`
+	SelfSigned         bool      `json:"self_signed,omitempty"`
+	PublicKeyAlgorithm string    `json:"public_key_algorithm,omitempty"`
+	SignatureAlgorithm string    `json:"signature_algorithm,omitempty"`
+	TLSVersion         string    `json:"tls_version,omitempty"`
+	TLSCurveID         string    `json:"tls_curve_id,omitempty"`
+	CryptoWarnings     []string  `json:"crypto_warnings,omitempty"`
+	CertificateURI     string    `json:"certificate_uri,omitempty"`
+	CollectionURI      string    `json:"collection_uri,omitempty"`
+	RedfishCertCount   int       `json:"redfish_cert_count,omitempty"`
 }
 
 type CertCSRRequest struct {
@@ -89,7 +95,11 @@ func InspectLiveTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, ti
 	}
 	cfg := tlsCfg
 	if cfg == nil {
-		cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		var cerr error
+		cfg, cerr = tlsutil.ClientConfig(tlsutil.ClientOptions{Surface: "bmc_cert_inspect"})
+		if cerr != nil {
+			return CertInspectResult{}, cerr
+		}
 	} else {
 		cfg = cfg.Clone()
 	}
@@ -116,6 +126,10 @@ func InspectLiveTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, ti
 	}
 	res := certInspectFromX509(state.PeerCertificates[0], now)
 	res.ChainValid = len(state.VerifiedChains) > 0
+	tlsVer, curveName, hsWarnings := tlsutil.AssessHandshakeCrypto(state.Version, state.CurveID)
+	res.TLSVersion = tlsVer
+	res.TLSCurveID = curveName
+	res.CryptoWarnings = append(res.CryptoWarnings, hsWarnings...)
 	return res, nil
 }
 
@@ -142,15 +156,19 @@ func certInspectFromX509(cert *x509.Certificate, now time.Time) CertInspectResul
 		sans = append(sans, ip.String())
 	}
 	selfSigned := cert.CheckSignatureFrom(cert) == nil || (bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil)
+	cryptoInfo := tlsutil.AnalyzeCertCrypto(cert)
 	return CertInspectResult{
-		Subject:           cert.Subject.String(),
-		SANs:              sans,
-		Issuer:            cert.Issuer.String(),
-		SHA256Fingerprint: hex.EncodeToString(sum[:]),
-		NotBefore:         cert.NotBefore.UTC(),
-		NotAfter:          cert.NotAfter.UTC(),
-		DaysRemaining:     int(cert.NotAfter.Sub(now).Hours() / 24),
-		SelfSigned:        selfSigned,
+		Subject:            cert.Subject.String(),
+		SANs:               sans,
+		Issuer:             cert.Issuer.String(),
+		SHA256Fingerprint:  hex.EncodeToString(sum[:]),
+		NotBefore:          cert.NotBefore.UTC(),
+		NotAfter:           cert.NotAfter.UTC(),
+		DaysRemaining:      int(cert.NotAfter.Sub(now).Hours() / 24),
+		SelfSigned:         selfSigned,
+		PublicKeyAlgorithm: cryptoInfo.PublicKeyAlgorithm,
+		SignatureAlgorithm: cryptoInfo.SignatureAlgorithm,
+		CryptoWarnings:     cryptoInfo.Warnings,
 	}
 }
 

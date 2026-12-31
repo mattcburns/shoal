@@ -1180,7 +1180,15 @@ func Catalog() []PrimitiveSpec {
 			CLI:        "shoal security signing-key [-json]",
 			HTTPMethod: "GET",
 			HTTPPath:   "/v1/security/signing-key",
-			Summary:    "Return public Ed25519 receipt signing key metadata (or explicit receipt_signing_disabled warning when unset).",
+			Summary:    "Return public ML-DSA-87 or ML-DSA-65 receipt signing key metadata (or explicit receipt_signing_disabled warning when unset).",
+		},
+		{
+			Name:       "security.keygen",
+			Group:      "security",
+			CLI:        "shoal security keygen [-alg ml-dsa-87|ml-dsa-65] [-out <path>] [-force] [-json]",
+			HTTPMethod: "CLI",
+			HTTPPath:   "local:receipt_signing_key",
+			Summary:    "Generate a FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 receipt signing key.",
 		},
 		{
 			Name:         "rotate.passwords",

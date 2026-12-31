@@ -70,7 +70,7 @@ func cmdBundle(args []string) int {
 		if strings.TrimSpace(*token) != "" {
 			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*token))
 		}
-		resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+		resp, err := newCLIHTTPClient(60 * time.Second).Do(req)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 6
@@ -129,7 +129,7 @@ func cmdBundle(args []string) int {
 		if strings.TrimSpace(*token) != "" {
 			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*token))
 		}
-		resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+		resp, err := newCLIHTTPClient(60 * time.Second).Do(req)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 6
