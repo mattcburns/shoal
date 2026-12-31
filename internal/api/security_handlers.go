@@ -304,7 +304,7 @@ func (s *Server) handleAttestReceiptsList(w http.ResponseWriter, r *http.Request
 			writePrimitiveErr(w, err)
 			return
 		}
-		if strings.Contains(err.Error(), "cursor") {
+		if errors.Is(err, sqlite.ErrInvalidCursor) {
 			writePageError(w, errInvalidCursor)
 			return
 		}
@@ -394,7 +394,7 @@ func (s *Server) handleSanitizeCertsList(w http.ResponseWriter, r *http.Request)
 			writePrimitiveErr(w, err)
 			return
 		}
-		if strings.Contains(err.Error(), "cursor") {
+		if errors.Is(err, sqlite.ErrInvalidCursor) {
 			writePageError(w, errInvalidCursor)
 			return
 		}
@@ -675,23 +675,9 @@ func (s *Server) allowTrustWrite(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func writeAttestError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, attest.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, attest.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
-	}
+	writeAPIError(w, nil, nil, err)
 }
 
 func writeTrustBundleError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, trustbundle.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, trustbundle.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
-	}
+	writeAPIError(w, nil, nil, err)
 }

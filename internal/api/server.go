@@ -108,6 +108,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /v1/guide", s.handleGuide)
+	s.mux.HandleFunc("GET /v1/openapi.json", s.handleOpenAPI)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 	s.mux.HandleFunc("POST /v1/discover/ingest", s.handleDiscoverIngest)
 	s.mux.HandleFunc("GET /v1/devices", s.handleListDevices)
@@ -128,6 +129,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/devices/{id}/poll", s.handleDevicePoll)
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
+	s.mux.HandleFunc("GET /v1/admin/doctor", s.handleAdminDoctor)
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.mux.HandleFunc("POST /v1/admin/db/backup", s.handleDBBackup)
 	s.registerPrimitiveRoutes()
@@ -139,6 +141,7 @@ func (s *Server) routes() {
 	s.registerGuestRoutes()
 	s.registerBootRoutes()
 	s.registerSecurityRoutes()
+	s.registerRotationRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

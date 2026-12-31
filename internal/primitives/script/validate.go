@@ -46,8 +46,11 @@ var excludedCatalogPrimitives = map[string]bool{
 }
 
 var extraRunnerPrimitives = map[string]bool{
-	"redfish.power":  true,
-	"verify.all-oob": true,
+	"redfish.power":        true,
+	"redfish.cert.inspect": true,
+	"redfish.cert.csr":     true,
+	"redfish.cert.install": true,
+	"verify.all-oob":       true,
 }
 
 func buildAllowedPrimitives() map[string]bool {
@@ -91,6 +94,8 @@ var requiredWithFields = map[string][]string{
 
 var credentialMutationPrimitives = map[string]bool{
 	"redfish.rotate-password": true,
+	"redfish.cert.csr":        true,
+	"redfish.cert.install":    true,
 }
 
 var disruptivePrimitives = map[string]bool{

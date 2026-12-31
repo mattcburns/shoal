@@ -16,7 +16,8 @@
 
 - **`GET /healthz`** → `200 {"status":"ok"}`
 - **`GET /readyz`** → `200 {"status":"ok","store":"local"}` (returns `503 {"status":"draining","active_jobs":N}` while draining)
-- **`GET /metrics`** → Plain-text Prometheus `0.0.4` metrics (`shoal_http_requests_total{method,route,status_class}`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_agent_jobs_active`, `shoal_agent_jobs_total{outcome}`, `shoal_devices_by_state{state}`, `shoal_devices_maintenance_mode`, `shoal_devices_cleanup_pending`, `shoal_script_runs_total{script,outcome}`, `shoal_script_duration_seconds`, `shoal_virtual_isos_active`, `shoal_iso_bytes_served_total{kind}`, `shoal_iso_requests_total{kind,method,status_class}`, `shoal_blob_cache_bytes`, `shoal_blob_pulls_total{outcome}`, `shoal_oci_pulls_total{outcome}`, `shoal_redfish_requests_total{op,vendor,outcome}`, `shoal_redfish_request_duration_seconds`, `shoal_sol_sessions_active{kind}`, `shoal_sol_reconnects_total`, `shoal_sol_nack_retransmits_total`, `shoal_draining`, `shoal_tls_handshakes_total`, `go_goroutines`, `go_memstats_heap_inuse_bytes`, `process_uptime_seconds`)
+- **`GET /metrics`** → Plain-text Prometheus `0.0.4` metrics (`shoal_http_requests_total{method,route,status_class}`, `shoal_jobs_started_total`, `shoal_jobs_cancel_total`, `shoal_agent_jobs_active`, `shoal_agent_jobs_total{outcome}`, `shoal_devices_by_state{state}`, `shoal_devices_maintenance_mode`, `shoal_devices_cleanup_pending`, `shoal_script_runs_total{script,outcome}`, `shoal_script_duration_seconds`, `shoal_virtual_isos_active`, `shoal_iso_bytes_served_total{kind}`, `shoal_iso_requests_total{kind,method,status_class}`, `shoal_blob_cache_bytes`, `shoal_blob_pulls_total{outcome}`, `shoal_oci_pulls_total{outcome}`, `shoal_internal_persistence_errors_total{kind}`, `shoal_redfish_requests_total{op,vendor,outcome}`, `shoal_redfish_request_duration_seconds`, `shoal_sol_sessions_active{kind}`, `shoal_sol_reconnects_total`, `shoal_sol_nack_retransmits_total`, `shoal_draining`, `shoal_tls_handshakes_total`, `go_goroutines`, `go_memstats_heap_inuse_bytes`, `process_uptime_seconds`)
+- **`GET /v1/admin/doctor[?category=<csv>&probe_bmcs=true]`** → Preflight and live operational diagnostics (`config`, `storage`, `security`, `media`, `runtime`, `network`; CLI `shoal doctor`; MCP `doctor_check`). Never exposes secrets. Requires `observe:read` (plus `observe:poll` when `probe_bmcs=true`).
 - **`POST /v1/admin/drain`** → Enter graceful drain mode (reject new job leases with `503` + `Retry-After: 30` while allowing active jobs and `/iso/mounts/*` streams to finish)
 - **`POST /v1/admin/db/backup`** → Online `VACUUM INTO` backup of `shoal.db` and durable `telemetry.db` (`{"dest_dir":"<dir>"}`; CLI `shoal db backup -out <dir>`; MCP `db_backup`). `dest_dir` must resolve inside `SHOAL_BACKUP_DIR` (default `$SHOAL_DATA_DIR/backups`). Requires `admin:drain`.
 - **`GET /debug/pprof/*`** → Optional Go pprof profiling endpoints (only mounted when `SHOAL_PPROF_ENABLED=true`; protected by RBAC when auth is enabled and restricted to loopback when auth is disabled)
@@ -34,9 +35,10 @@ Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_LIVE_IMAGE_DIR` is configure
 
 ## Primitives Kernel, Causal Event Stream & Guidance (`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`)
 
-See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture, safety invariants, and CLI usage (`shoal <group> <verb>`). Error responses return structured JSON (`{"code":"...","error":"..."}`) mapped deterministically to HTTP status codes (`400`/`404` → CLI exit `2`, `401`/`403` → exit `3`, `409` → exit `4`, `408`/`504` → exit `5`, `502`/`503` → exit `6`).
+See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture, safety invariants, and CLI usage (`shoal <group> <verb>`). Error responses return a unified JSON `ErrorEnvelope` (`{"code":"...","error":"...","retryable":true|false,"trace_id":"...","details":{...},"hint":"..."}`; HTTP `500` responses sanitize raw details and emit a correlated `trace_id`, and `502` responses pass through secret redaction) mapped deterministically to CLI exit codes (`400`/`404` → exit `2`, `401`/`403` → exit `3`, `409` → exit `4`, `408`/`504` → exit `5`, `502`/`503` → exit `6`, `429` → exit `7`).
 
 ### Self-Discovery & Agent Context
+- **`GET /v1/openapi.json`** — Deterministic OpenAPI `3.1.0` specification (`application/openapi+json`, weak `ETag` + `304 Not Modified`, vendor extensions `x-shoal-permission`, `x-shoal-capability`, `x-shoal-primitive`). Also committed at [`docs/openapi.json`](openapi.json) and exportable/validatable offline via `shoal openapi export|validate`.
 - **`GET /v1/guide[?format=json|markdown&sections=<csv>&group=<group>&device=<id>&job=<id>&include_body=true]`** — Single-command AI agent context loader aggregating overview, workflow, safety invariants, exit codes, key `SHOAL_*` configuration, `primitives.Catalog()`, operator scripts, guidance memory, devices, active job summary, and runtime status (including `storage_profile`, `telemetry_store`, `split_iso_listener`, `http_vrf`, `iso_http_vrf`, `bmc_vrf`, and `artifact_vrf`). Honors `Accept: text/markdown` and omits secrets/`credential_ref`.
 - **`GET /v1/primitives[?group=<group>]`** — Machine-readable catalog of all primitives, CLI flags, capability gates, and examples.
 - **`GET /v1/primitives/{name}`** — Detailed specification for a single primitive (e.g. `guest.boot-live`, `verify.inband`).
@@ -60,7 +62,10 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/agent/jobs/{id}/redfish/map`** — Fast Redfish topology discovery (`Systems`, `Managers`, `Chassis`, `UpdateService`, `VirtualMedia`, `AllowableValues`).
 - **`POST /v1/agent/jobs/{id}/redfish/request`** — Brokered `GET`/`POST`/`PATCH`/`DELETE` pinned to the leased BMC (auto `If-Match` `ETag` retry, secret redaction, `allow_disruptive` & `flash_lock` enforcement).
 - **`POST /v1/agent/jobs/{id}/redfish/wait-task`** — Poll a Redfish `Task` URI to terminal state (with optional `bmc_reboot_expected: true` tolerance).
-- **`POST /v1/agent/jobs/{id}/redfish/rotate-password`** — Rotate a BMC `AccountService` account password (`generate` or `from_secret_blob`) and atomically persist the updated credential to the configured secrets backend (requires `allow_credential_mutation`).
+- **`POST /v1/agent/jobs/{id}/redfish/rotate-password`** — Two-phase rotate of a BMC `AccountService` account password (`generate` or `from_secret_blob`, optional `verify_login` default `true`, optional `new_credential_ref` for splitting shared refs): stages `<ref>.pending.<suffix>`, patches BMC, verifies login, commits to secrets backend, clears `credential_compromised`, and invalidates cache (requires `allow_credential_mutation`).
+- **`GET /v1/agent/jobs/{id}/redfish/cert`** — Inspect live BMC HTTPS TLS certificate (`subject`, `sans`, `issuer`, `sha256_fingerprint`, `not_before`/`not_after`, `days_remaining`, `chain_valid`, `self_signed`) and Redfish `CertificateService` collection.
+- **`POST /v1/agent/jobs/{id}/redfish/cert/csr`** — Generate a CSR via Redfish `CertificateService.GenerateCSR` (optionally signing via `SHOAL_CERT_SIGNER_CMD` when `auto_sign: true`). Requires `allow_credential_mutation` + `device:credentials:write`.
+- **`POST /v1/agent/jobs/{id}/redfish/cert/install`** — Install a signed PEM certificate (`cert_pem` / `cert_blob_id`, optional `chain_pem` and RAM-only `private_key_secret_blob`) with `flash_lock` when `requires_bmc_reset` is set and optional post-install TLS fingerprint check. Requires `allow_credential_mutation` + `device:credentials:write`.
 - **`POST /v1/agent/jobs/{id}/redfish/push-firmware`** — Stream a cached firmware blob (`blob_id`) directly from daemon disk/RAM to the BMC's `UpdateService` `MultipartHttpPushUri` (or raw `HttpPushUri` with `force_raw=true`), engaging `flash_lock` and returning `task_uri`. Requires `allow_disruptive` unless all `targets` are under `/redfish/v1/Managers/`.
 - **`GET /v1/agent/blobs`**, **`POST /v1/agent/blobs/put`** (`secret: true` for RAM-only secrets + `{{secret:name}}` interpolation), **`POST /v1/agent/blobs/fetch`** (`passthrough: true` registers an HTTP Range `io.ReaderAt` with zero disk writes; mandatory for HTTP(S) sources under `SHOAL_STORAGE_PROFILE=switch`), **`POST /v1/agent/blobs/pull-oci`** (surfaces `org.shoal.action.*` OCI labels in `labels`), **`GET /v1/agent/blobs/{id}/inspect-iso[?read_path=...]`**, **`DELETE /v1/agent/blobs/{id}`** (evict unpinned CAS or pass-through blob), **`POST /v1/agent/blobs/expose`**.
 - **`POST /v1/agent/jobs/{id}/media/compose-iso`** (`base: "shoal-live" | "empty" | "<blob_id>"` + `overlays[]`), **`POST /v1/agent/jobs/{id}/media/insert`**, **`POST /v1/agent/jobs/{id}/media/eject`**.
@@ -202,6 +207,20 @@ Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FIL
 | `POST` | `/v1/agent/jobs/{id}/cc/attest` | Verify SEV-SNP, TDX, PCIe TDISP, and NVIDIA CC evidence against an offline HW Trust Bundle |
 | `POST` | `/v1/agent/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
 
-### Phase 5 MCP Additions (`POST /mcp`)
-- **Tools (25 total):** adds `secure_boot`, `attest_verify`, `sanitize`, and `cc_manage` (plus `db_backup`, `job_list`, and `audit_query` from S2B/S3).
-- **Resource Templates (9 total):** adds `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, and `shoal://attest/receipts/{id}`.
+### Bulk BMC Rotation & Emergency Breach Mode (`/v1/security/rotations*`)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/security/rotations` | Create & start a bulk `password`, `cert`, or `both` rotation run (`mode`: `canary` \| `emergency`; `dry_run: true` previews shared `credential_ref` split plan). Requires `device:credentials:write`, `allow_credential_mutation`, and full device-label scope (fail-closed `403`). |
+| `GET` | `/v1/security/rotations` | List bulk rotation runs (`?state=&kind=&mode=&limit=&cursor=`). Requires `device:credentials:read` or `audit:read`. |
+| `GET` | `/v1/security/rotations/{id}` | Run summary with `counts_by_state`, `retryable_count`, `retry_hint`, and `retired_refs` readiness (`remaining_devices`, `ready_to_retire`). |
+| `GET` | `/v1/security/rotations/{id}/items` | Cursor-paginated per-device statuses, `error`, `error_code`, `retryable`, ref names, and cert fingerprints (never secrets). |
+| `POST` | `/v1/security/rotations/{id}/pause` | Pause scheduling new items in a running rotation run. |
+| `POST` | `/v1/security/rotations/{id}/resume` | Resume a paused rotation run. |
+| `POST` | `/v1/security/rotations/{id}/cancel` | Cancel pending items in a rotation run. |
+| `POST` | `/v1/security/rotations/{id}/retry` | Explicitly retry `failed`, `skipped_offline`, and `deferred_busy` items (optional `device_ids` filter). |
+| `DELETE` | `/v1/security/rotations/{id}` | Delete a terminal rotation run (`409` if active). |
+
+### MCP Additions (`POST /mcp`)
+- **Tools (28 total):** adds `secure_boot`, `attest_verify`, `sanitize`, `cc_manage`, `db_backup`, `job_list`, `audit_query`, `doctor_check`, and `bmc_rotate`.
+- **Resource Templates (12 total):** adds `shoal://openapi.json`, `shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, `shoal://attest/receipts/{id}`, and `shoal://security/rotations/{id}`.

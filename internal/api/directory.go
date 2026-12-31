@@ -57,14 +57,12 @@ func (s *Server) WithDirectory(store directory.Store) *Server {
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device directory not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device directory not configured")
 		return
 	}
 	labelFilters, err := parseLabelFilters(r.URL.Query()["label"])
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	limit, err := parsePageLimit(r)
@@ -87,7 +85,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			Labels: labelFilters,
 		})
 		if err != nil {
-			if strings.Contains(err.Error(), "invalid cursor") {
+			if errors.Is(err, sqlite.ErrInvalidCursor) {
 				writePageError(w, errInvalidCursor)
 				return
 			}
@@ -144,22 +142,20 @@ type createDeviceRequest struct {
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device directory not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device directory not configured")
 		return
 	}
 	var req createDeviceRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
 		return
 	}
 	if err := validateCreateDevice(req.Name, req.Serial); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	if err := validateLabels(req.Labels); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
@@ -203,20 +199,18 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device directory not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device directory not configured")
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	resolved, err := s.directory.ResolveDeviceID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
@@ -225,7 +219,7 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	dev, err := s.directory.GetDevice(r.Context(), resolved)
 	if err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "get device", err, "device_id", id)
@@ -239,20 +233,18 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device directory not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device directory not configured")
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	resolved, err := s.directory.ResolveDeviceID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
@@ -263,7 +255,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.directory.DeleteDevice(r.Context(), resolved); err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "delete device", err, "device_id", id)
@@ -285,25 +277,23 @@ type patchDeviceStateRequest struct {
 
 func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) {
 	if s.directory == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device directory not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device directory not configured")
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	var req patchDeviceStateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
 		return
 	}
 	resolved, err := s.directory.ResolveDeviceID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "resolve device", err, "device_id", id)
@@ -312,7 +302,7 @@ func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) 
 	dev, err := s.directory.GetDevice(r.Context(), resolved)
 	if err != nil {
 		if errors.Is(err, directory.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "device not found"})
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
 		writeUpstreamError(w, s.log, "get device", err, "device_id", id)
@@ -322,13 +312,13 @@ func (s *Server) handlePatchDeviceState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := validateLabels(req.Labels); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	if st := strings.TrimSpace(req.State); st != "" {
 		ls := models.LifecycleState(strings.ToLower(st))
 		if !models.IsValidRestingState(ls) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid lifecycle state: " + st})
+			writeError(w, http.StatusBadRequest, "validation_error", "invalid lifecycle state: "+st)
 			return
 		}
 		dev.LifecycleState = ls

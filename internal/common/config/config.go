@@ -99,6 +99,8 @@ type Config struct {
 	TrustBundlesDir           string
 	AttestVerifierURL         string
 	AttestVerifierCmd         string
+	CertSignerCmd             string
+	CertSignerTimeout         time.Duration
 	APIToken                  string
 	DrainTimeout              time.Duration
 	OTLPEndpoint              string
@@ -199,6 +201,8 @@ func Load() (Config, error) {
 		TrustBundlesDir:          sub("SHOAL_TRUST_BUNDLES_DIR", "trust-bundles"),
 		AttestVerifierURL:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_URL")),
 		AttestVerifierCmd:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_CMD")),
+		CertSignerCmd:            strings.TrimSpace(os.Getenv("SHOAL_CERT_SIGNER_CMD")),
+		CertSignerTimeout:        30 * time.Second,
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,
@@ -374,6 +378,16 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_SECRETS_CACHE_TTL must be >= 0")
 		}
 		c.SecretsCacheTTL = d
+	}
+	if raw := strings.TrimSpace(os.Getenv("SHOAL_CERT_SIGNER_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: invalid SHOAL_CERT_SIGNER_TIMEOUT %q: %w", raw, err)
+		}
+		if d <= 0 {
+			return Config{}, fmt.Errorf("config: SHOAL_CERT_SIGNER_TIMEOUT must be > 0")
+		}
+		c.CertSignerTimeout = d
 	}
 
 	if err := c.Validate(); err != nil {

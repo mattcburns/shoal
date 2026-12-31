@@ -272,10 +272,7 @@ func (s *Server) buildGuideDocument(ctx context.Context, sections []string, grou
 func (s *Server) handleGuide(w http.ResponseWriter, r *http.Request) {
 	format, ok := s.resolveGuideFormat(r)
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "invalid format (want json or markdown)",
-			"code":  "validation_error",
-		})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid format (want json or markdown)")
 		return
 	}
 	q := r.URL.Query()

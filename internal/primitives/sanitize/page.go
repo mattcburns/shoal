@@ -22,7 +22,7 @@ func pageCerts(all []Certificate, q CertListQuery) (CertPage, error) {
 			return CertPage{}, fmt.Errorf("sanitize: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return CertPage{}, fmt.Errorf("sanitize: invalid cursor")
+			return CertPage{}, fmt.Errorf("sanitize: %w", sqlite.ErrInvalidCursor)
 		}
 		completedAt, id = cur.Keys[0], cur.Keys[1]
 	}
@@ -30,7 +30,7 @@ func pageCerts(all []Certificate, q CertListQuery) (CertPage, error) {
 	if completedAt != "" {
 		cut, err := sqlite.ParseTimestamp(completedAt)
 		if err != nil {
-			return CertPage{}, fmt.Errorf("sanitize: invalid cursor")
+			return CertPage{}, fmt.Errorf("sanitize: %w", sqlite.ErrInvalidCursor)
 		}
 		kept := make([]Certificate, 0, len(all))
 		for _, c := range all {
@@ -75,7 +75,7 @@ func (s *Store) listPageSQL(ctx context.Context, q CertListQuery) (CertPage, err
 			return CertPage{}, fmt.Errorf("sanitize: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return CertPage{}, fmt.Errorf("sanitize: invalid cursor")
+			return CertPage{}, fmt.Errorf("sanitize: %w", sqlite.ErrInvalidCursor)
 		}
 		pred, err := sqlite.KeysetPredicate([]string{"completed_at", "cert_id"}, true)
 		if err != nil {

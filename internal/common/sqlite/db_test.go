@@ -28,12 +28,14 @@ func TestOpenAppliesWALPragmasAndMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 1 {
-		t.Fatalf("user_version=%d, want 1", version)
+	if version != 2 {
+		t.Fatalf("user_version=%d, want 2", version)
 	}
 	assertTable(t, db.Reader(), "devices")
 	assertTable(t, db.Reader(), "jobs")
 	assertTable(t, db.Reader(), "events")
+	assertTable(t, db.Reader(), "rotation_runs")
+	assertTable(t, db.Reader(), "rotation_items")
 }
 
 func TestOpenTelemetrySchema(t *testing.T) {
@@ -143,8 +145,8 @@ func TestReopenKeepsSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 1 {
-		t.Fatalf("user_version=%d, want 1", version)
+	if version != 2 {
+		t.Fatalf("user_version=%d, want 2", version)
 	}
 }
 

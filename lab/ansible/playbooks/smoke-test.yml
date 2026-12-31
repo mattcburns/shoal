@@ -644,9 +644,11 @@
           ' >/dev/null
 
           shoal guest exec -job "$JOB_ID" -timeout 30s -- sh -c \
-            'nohup sh -c "sleep 1; ss -K dport = 8088 >/dev/null 2>&1 || true; for n in /sys/class/net/*; do b=\$(basename \"\$n\"); [ \"\$b\" = lo ] && continue; ip link set \"\$b\" down; done" </dev/null >/dev/null 2>&1 &' >/dev/null
+            'nohup sh -c "sleep 1; for n in /sys/class/net/*; do b=\$(basename \"\$n\"); [ \"\$b\" = lo ] && continue; ip link set \"\$b\" down; done" </dev/null >/dev/null 2>&1 &' >/dev/null
 
           sleep 2
+          ss -K dst 192.168.124.50 sport = 8088 >/dev/null 2>&1 || true
+          sleep 1
           FB_JSON="$(shoal guest exec -job "$JOB_ID" -timeout 30s -- uname -a)"
           echo "$FB_JSON" | jq -e '.response.ok == true and (.response.stdout | contains("Linux"))' >/dev/null
 
@@ -792,6 +794,9 @@
           curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
             -d '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"shoal://devices/shoal-uefi-1/inventory/bmc"}}' \
             | jq -e '.result.contents[0].text | fromjson | .kind == "bmc"' >/dev/null
+          shoal openapi validate | jq -e '.openapi == "3.1.0"' >/dev/null
+          curl -sfS "${SHOAL_API_URL}/v1/openapi.json" | jq -e '.openapi == "3.1.0"' >/dev/null
+          shoal doctor -json -category config,storage,runtime | jq -e '.mode == "server" and (.checks | length > 0)' >/dev/null
 
           shoal media eject -job "$JOB_ID" >/dev/null
           shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null

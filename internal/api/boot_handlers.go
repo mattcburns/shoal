@@ -83,12 +83,20 @@ func (s *Server) serveLiveBootAsset(w http.ResponseWriter, r *http.Request, name
 			Passthrough: true,
 		})
 		if err != nil {
-			http.Error(w, "upstream boot asset unavailable: "+err.Error(), http.StatusBadGateway)
+			writeErrorEnvelope(w, r, http.StatusBadGateway, ErrorEnvelope{
+				Code:      "upstream_error",
+				Error:     "upstream boot asset unavailable: " + err.Error(),
+				Retryable: true,
+			})
 			return
 		}
 		res, err := s.primitives.Blobs().Resolve(meta.ID)
 		if err != nil || res.ReaderAt == nil {
-			http.Error(w, "resolve upstream boot asset failed", http.StatusBadGateway)
+			writeErrorEnvelope(w, r, http.StatusBadGateway, ErrorEnvelope{
+				Code:      "upstream_error",
+				Error:     "resolve upstream boot asset failed",
+				Retryable: true,
+			})
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")

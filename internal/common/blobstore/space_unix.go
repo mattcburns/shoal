@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func freeDiskBytes(dir string) int64 {
+func FreeDiskBytes(dir string) int64 {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
 		return 0
@@ -27,4 +27,8 @@ func freeDiskBytes(dir string) int64 {
 		return math.MaxInt64
 	}
 	return int64(avail)
+}
+
+func freeDiskBytes(dir string) int64 {
+	return FreeDiskBytes(dir)
 }

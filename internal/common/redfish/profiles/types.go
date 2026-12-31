@@ -40,6 +40,7 @@ type Profile struct {
 	SOL           SOLConfig                 `json:"sol,omitzero"`
 	Screenshot    ScreenshotConfig          `json:"screenshot,omitzero"`
 	SecureBoot    SecureBootConfig          `json:"secure_boot,omitzero"`
+	Certificate   CertificateConfig         `json:"certificate,omitzero"`
 	BIOSProfiles  map[string]map[string]any `json:"bios_profiles,omitempty"`
 	Sanitize      SanitizeConfig            `json:"sanitize,omitzero"`
 }
@@ -108,6 +109,16 @@ type SecureBootConfig struct {
 	ResourcePaths   []string `json:"resource_paths,omitempty"`
 	DatabasesPaths  []string `json:"databases_paths,omitempty"`
 	ResetKeysAction string   `json:"reset_keys_action,omitempty"`
+}
+
+type CertificateConfig struct {
+	CertificateServicePaths  []string `json:"certificate_service_paths,omitempty"`
+	HTTPSCertCollectionPaths []string `json:"https_cert_collection_paths,omitempty"`
+	GenerateCSRAction        string   `json:"generate_csr_action,omitempty"`
+	ReplaceCertificateAction string   `json:"replace_certificate_action,omitempty"`
+	CertTypes                []string `json:"cert_types,omitempty"`
+	RequiresBMCReset         bool     `json:"requires_bmc_reset,omitempty"`
+	RestartGraceSeconds      int      `json:"restart_grace_seconds,omitempty"`
 }
 
 type SanitizeConfig struct {

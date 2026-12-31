@@ -18,24 +18,23 @@ func (s *Server) WithDiscover(svc *discover.Service) *Server {
 
 func (s *Server) handleDiscoverIngest(w http.ResponseWriter, r *http.Request) {
 	if s.discover == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "discover not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "discover not configured")
 		return
 	}
 	var in models.RawAssetInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json: "+err.Error())
 		return
 	}
 	if err := discover.RawAssetInput(in); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	got, err := s.discover.Ingest(r.Context(), in)
 	if err != nil {
 		if mfErr, ok := errors.AsType[*discover.MissingFieldsError](err); ok {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"code":           "missing_fields",
 				"error":          mfErr.Error(),
 				"missing_fields": mfErr.MissingFields,
 				"partial":        mfErr.Partial,
@@ -44,7 +43,7 @@ func (s *Server) handleDiscoverIngest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.log.Error("discover ingest failed", "err", err.Error())
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, got)

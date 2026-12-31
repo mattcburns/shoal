@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/directory"
@@ -204,5 +205,71 @@ func TestRedfishRotatePasswordReadOnlyBackend(t *testing.T) {
 	_, err = k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{Generate: true})
 	if !errors.Is(err, secrets.ErrReadOnly) {
 		t.Fatalf("expected secrets.ErrReadOnly, got %v", err)
+	}
+}
+
+func TestRedfishRotatePasswordTwoPhaseSplitAndCacheInvalidate(t *testing.T) {
+	ctx := context.Background()
+	mem := secrets.NewMemory()
+	_ = mem.Put(ctx, "bmc-node-rot-1", secrets.Credential{Username: "root", Password: "old-password"})
+	cached := secrets.NewCached(mem, time.Minute)
+	_, _ = cached.Get(ctx, "bmc-node-rot-1")
+	fake := redfish.NewFake()
+	ev := eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
+	dir := directory.NewMemory()
+	if _, err := dir.UpsertDevice(ctx, models.DeviceIdentity{
+		ID:            "node-rot-1",
+		BMCIP:         "10.0.0.50",
+		CredentialRef: "bmc-node-rot-1",
+		Labels:        map[string]string{"credential_compromised": "true"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir:   t.TempDir(),
+		Events:    ev,
+		Blobs:     blobs,
+		Secrets:   cached,
+		Directory: dir,
+		NewBMC:    func(redfish.Config) (redfish.BMC, error) { return fake, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jobRes, err := k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:                "node-rot-1",
+		Intent:                  "split shared ref",
+		AllowCredentialMutation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{
+		Generate:         true,
+		NewCredentialRef: "bmc-unique-node-rot-1",
+	})
+	if err != nil {
+		t.Fatalf("RedfishRotatePassword split: %v", err)
+	}
+	if res.CredentialRef != "bmc-unique-node-rot-1" || res.PreviousCredentialRef != "bmc-node-rot-1" || !res.VerifiedLogin {
+		t.Fatalf("unexpected rotate result: %+v", res)
+	}
+	updatedDev, err := dir.GetDevice(ctx, "node-rot-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedDev.CredentialRef != "bmc-unique-node-rot-1" {
+		t.Fatalf("device credential_ref=%q want bmc-unique-node-rot-1", updatedDev.CredentialRef)
+	}
+	if _, stillFlagged := updatedDev.Labels["credential_compromised"]; stillFlagged {
+		t.Fatalf("expected credential_compromised label cleared, got %+v", updatedDev.Labels)
+	}
+	if _, err := mem.Get(ctx, "bmc-unique-node-rot-1.pending."+jobRes.Job.ID); !errors.Is(err, secrets.ErrNotFound) {
+		t.Fatalf("expected pending recovery ref deleted after commit, got %v", err)
 	}
 }

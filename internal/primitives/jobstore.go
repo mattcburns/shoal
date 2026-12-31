@@ -142,7 +142,7 @@ func (s *SQLiteJobStore) ListJobsPage(q JobListQuery) (JobPage, error) {
 			return JobPage{}, fmt.Errorf("primitives: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 2 {
-			return JobPage{}, fmt.Errorf("primitives: invalid cursor")
+			return JobPage{}, fmt.Errorf("primitives: %w", sqlite.ErrInvalidCursor)
 		}
 		createdAt, id = cur.Keys[0], cur.Keys[1]
 	}

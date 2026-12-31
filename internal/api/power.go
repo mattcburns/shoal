@@ -35,14 +35,12 @@ func (s *Server) WithDevicePower(p DevicePower) *Server {
 
 func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request) {
 	if s.power == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "device power not configured",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "device power not configured")
 		return
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing device id"})
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
 		return
 	}
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
@@ -50,7 +48,7 @@ func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request) {
 	}
 	var req DevicePowerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
 		return
 	}
 	if (strings.TrimSpace(req.BMCUsername) == "" || req.BMCPassword == "") && s.creds != nil {
@@ -75,7 +73,7 @@ func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := validateDevicePower(req.ResetType, req.BMCEndpoint); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 	out, err := s.power.Power(r.Context(), id, req)

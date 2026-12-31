@@ -35,7 +35,7 @@ func parseCursor(r *http.Request) (string, error) {
 
 var (
 	errInvalidLimit  = errString("limit must be > 0")
-	errInvalidCursor = errString("invalid cursor")
+	errInvalidCursor = sqlite.ErrInvalidCursor
 )
 
 type errString string
@@ -43,5 +43,5 @@ type errString string
 func (e errString) Error() string { return string(e) }
 
 func writePageError(w http.ResponseWriter, err error) {
-	writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
+	writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 }

@@ -107,6 +107,12 @@ func Run(args []string) int {
 		return cmdCC(args[1:])
 	case "db":
 		return cmdDB(args[1:])
+	case "rotate":
+		return cmdRotate(args[1:])
+	case "openapi":
+		return cmdOpenAPI(args[1:])
+	case "doctor":
+		return cmdDoctor(args[1:])
 	case "secrets":
 		return cmdSecrets(args[1:])
 	case "help", "-h", "--help":
@@ -138,7 +144,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password | secure-boot | sanitize
+  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
@@ -156,7 +162,10 @@ Primitives Kernel (CLI -> shoal serve):
   sanitize   NIST SP 800-88 sanitization: run | redfish | cert
   trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
   cc         Confidential computing: configure | probe | attest
+  rotate     Bulk BMC rotation: passwords | certs | list | get | items | pause | resume | cancel | retry | delete
   db         SQLite operational stores: backup
+  openapi    OpenAPI 3.1 spec: export | validate
+  doctor     Preflight & live operational diagnostics (-local, -probe-bmcs, -strict, -json)
   secrets    Encrypted local secrets maintenance: rekey
 
 Examples:
@@ -376,6 +385,8 @@ func cmdServe(args []string) int {
 		GuestBaseURL:          cfg.GuestBaseURL,
 		GuestRPCMaxBytes:      cfg.GuestRPCMaxBytes,
 		TLSCertSHA256:         tlsCertSHA256,
+		CertSignerCmd:         cfg.CertSignerCmd,
+		CertSignerTimeout:     cfg.CertSignerTimeout,
 		SOLLinePace:           5 * time.Millisecond,
 		AuthMode:              cfg.RedfishAuthMode,
 		TLSMode:               cfg.RedfishTLSMode,
@@ -393,6 +404,8 @@ func cmdServe(args []string) int {
 		AttestVerifier:        attVer,
 		SanitizeStore:         sanStore,
 		AuditStore:            auditStore,
+		RotationStore:         stores.rotations,
+		APIKeyRevoker:         authKeyRevokerAdapter{store: authStore},
 		HotTerminalJobs:       cfg.HotJobCache,
 		MaxConcurrentJobs:     cfg.MaxConcurrentJobs,
 		MaxConcurrentBoots:    cfg.MaxConcurrentBoots,
@@ -400,6 +413,7 @@ func cmdServe(args []string) int {
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
+		defer primKernel.StopRotations()
 		reconciled := primKernel.ReconcileOrphans(ctx)
 		if reconciled > 0 {
 			log.Info("reconciled orphaned agent leases on startup", "count", reconciled)

@@ -348,6 +348,34 @@ func mcpToolCatalog() []mcpToolSpec {
 				"dest_dir": strProp("Destination directory for the backup files; must resolve inside SHOAL_BACKUP_DIR"),
 			}, []string{"dest_dir"}),
 		},
+		{
+			Name:        "doctor_check",
+			Description: "Run operational preflight and live diagnostics (config, storage, security, media, runtime, network) without exposing secrets.",
+			InputSchema: objSchema(map[string]any{
+				"categories": strArrayProp("Optional category filter (config, storage, security, media, runtime, network)"),
+				"probe_bmcs": boolProp("When true (requires observe:poll), probe live BMC reachability and TLS cert expiry"),
+			}, nil),
+		},
+		{
+			Name:        "bmc_rotate",
+			Description: "Inspect/generate/install BMC TLS certificates on a leased job or create, inspect, retry, and cancel bulk password/TLS rotation runs (including emergency breach mode).",
+			InputSchema: objSchema(map[string]any{
+				"action":            strProp("cert_inspect | cert_csr | cert_install | run_create | run_get | run_retry | run_cancel"),
+				"job_id":            strProp("Active job ID (for cert_* actions)"),
+				"run_id":            strProp("Rotation run ID (for run_get | run_retry | run_cancel)"),
+				"kind":              strProp("password | cert | both (for run_create)"),
+				"mode":              strProp("canary | emergency (for run_create)"),
+				"device_ids":        strArrayProp("Optional explicit device IDs (for run_create | run_retry)"),
+				"selector":          objProp("Optional device label selector map (for run_create)"),
+				"split_shared_refs": boolProp("Split shared credential_ref entries into per-device unique refs"),
+				"dry_run":           boolProp("Preview shared-ref split plan without mutating BMCs"),
+				"reason":            strProp("Audit reason for the rotation run"),
+				"common_name":       strProp("Certificate CN (for cert_csr)"),
+				"auto_sign":         boolProp("Sign CSR via SHOAL_CERT_SIGNER_CMD (for cert_csr)"),
+				"cert_pem":          strProp("Signed PEM certificate (for cert_install)"),
+				"cert_blob_id":      strProp("Blob ID containing signed PEM cert (for cert_install)"),
+			}, []string{"action"}),
+		},
 	}
 }
 
@@ -432,6 +460,10 @@ func mcpToolPermission(name string) string {
 		return auth.PermSecurityAttest
 	case "db_backup":
 		return auth.PermAdminDrain
+	case "doctor_check":
+		return auth.PermObserveRead
+	case "bmc_rotate":
+		return ""
 	case "audit_query":
 		return auth.PermAuditRead
 	default:
@@ -500,6 +532,10 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpCCManage(ctx, rawArgs)
 	case "db_backup":
 		res, err = s.mcpDBBackup(ctx, rawArgs)
+	case "doctor_check":
+		res, err = s.mcpDoctorCheck(ctx, rawArgs)
+	case "bmc_rotate":
+		res, err = s.mcpBMCRotate(ctx, rawArgs)
 	case "audit_query":
 		res, err = s.mcpAuditQuery(ctx, rawArgs)
 	default:
@@ -1487,4 +1523,126 @@ func (s *Server) mcpAuditQuery(ctx context.Context, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	return map[string]any{"events": page.Records, "next_cursor": page.NextCursor}, nil
+}
+
+func (s *Server) mcpBMCRotate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("%w: primitives kernel not configured", primitives.ErrDraining)
+	}
+	var args struct {
+		Action          string            `json:"action"`
+		JobID           string            `json:"job_id"`
+		RunID           string            `json:"run_id"`
+		Kind            string            `json:"kind"`
+		Mode            string            `json:"mode"`
+		DeviceIDs       []string          `json:"device_ids"`
+		Selector        map[string]string `json:"selector"`
+		SplitSharedRefs *bool             `json:"split_shared_refs"`
+		DryRun          bool              `json:"dry_run"`
+		Reason          string            `json:"reason"`
+		CommonName      string            `json:"common_name"`
+		AutoSign        bool              `json:"auto_sign"`
+		CertPEM         string            `json:"cert_pem"`
+		CertBlobID      string            `json:"cert_blob_id"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "cert_inspect":
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		return s.primitives.RedfishCertInspect(ctx, strings.TrimSpace(args.JobID))
+	case "cert_csr":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+			return nil, err
+		}
+		return s.primitives.RedfishCertCSR(ctx, strings.TrimSpace(args.JobID), primitives.RedfishCertCSRRequest{
+			CommonName: args.CommonName,
+			AutoSign:   args.AutoSign,
+		})
+	case "cert_install":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+			return nil, err
+		}
+		return s.primitives.RedfishCertInstall(ctx, strings.TrimSpace(args.JobID), primitives.RedfishCertInstallRequest{
+			CertPEM:    args.CertPEM,
+			CertBlobID: args.CertBlobID,
+		})
+	case "run_create":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+			return nil, err
+		}
+		req := primitives.CreateRotationRequest{
+			Kind:            args.Kind,
+			Mode:            args.Mode,
+			DeviceIDs:       args.DeviceIDs,
+			Selector:        args.Selector,
+			SplitSharedRefs: args.SplitSharedRefs,
+			DryRun:          args.DryRun,
+			Reason:          args.Reason,
+		}
+		targets, err := s.primitives.ResolveRotationTargets(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if p, ok := auth.PrincipalFromContext(ctx); ok {
+			for _, dev := range targets {
+				if !p.MatchesDevice(dev.Labels) {
+					return nil, fmt.Errorf("%w: principal scope excludes one or more target devices", primitives.ErrPolicyBlocked)
+				}
+				if ok, reason := p.AllowsCapabilities(dev.Labels, []string{auth.CapBMCAuthMutation}); !ok {
+					return nil, fmt.Errorf("%w: %s", primitives.ErrPolicyBlocked, reason)
+				}
+			}
+		}
+		return s.primitives.CreateRotationRun(ctx, req)
+	case "run_get":
+		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermDeviceAuthRead) && !p.HasPermission(auth.PermAuditRead) {
+			return nil, fmt.Errorf("%w: missing permission device:credentials:read or audit:read", primitives.ErrPolicyBlocked)
+		}
+		return s.primitives.GetRotationRun(ctx, strings.TrimSpace(args.RunID))
+	case "run_retry":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+			return nil, err
+		}
+		if err := s.authorizeMCPRotationRun(ctx, strings.TrimSpace(args.RunID)); err != nil {
+			return nil, err
+		}
+		return s.primitives.RetryRotationRun(ctx, strings.TrimSpace(args.RunID), args.DeviceIDs)
+	case "run_cancel":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+			return nil, err
+		}
+		if err := s.authorizeMCPRotationRun(ctx, strings.TrimSpace(args.RunID)); err != nil {
+			return nil, err
+		}
+		return s.primitives.CancelRotationRun(ctx, strings.TrimSpace(args.RunID))
+	default:
+		return nil, fmt.Errorf("%w: unknown bmc_rotate action %q", primitives.ErrValidation, args.Action)
+	}
+}
+
+func (s *Server) authorizeMCPRotationRun(ctx context.Context, runID string) error {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	sum, err := s.primitives.GetRotationRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if s.directory != nil {
+		for _, id := range sum.Run.DeviceIDs {
+			dev, derr := s.directory.GetDevice(ctx, id)
+			if derr != nil || !p.MatchesDevice(dev.Labels) {
+				return fmt.Errorf("%w: principal scope excludes one or more target devices", primitives.ErrPolicyBlocked)
+			}
+			if ok, reason := p.AllowsCapabilities(dev.Labels, []string{auth.CapBMCAuthMutation}); !ok {
+				return fmt.Errorf("%w: %s", primitives.ErrPolicyBlocked, reason)
+			}
+		}
+	}
+	return nil
 }

@@ -4,7 +4,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -36,26 +35,14 @@ func (s *Server) registerAuthRoutes() {
 
 func (s *Server) requireAuthStore(w http.ResponseWriter) *auth.Store {
 	if s.authStore == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "auth store is not enabled on this server",
-			"code":  "unavailable",
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "auth store is not enabled on this server")
 		return nil
 	}
 	return s.authStore
 }
 
 func writeAuthErr(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, auth.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, auth.ErrBuiltinReadOnly):
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "policy_blocked"})
-	case errors.Is(err, auth.ErrValidation):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "code": "internal_error"})
-	}
+	writeAPIError(w, nil, nil, err)
 }
 
 func (s *Server) handleAuthWhoami(w http.ResponseWriter, r *http.Request) {

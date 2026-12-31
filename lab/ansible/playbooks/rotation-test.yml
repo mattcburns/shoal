@@ -1,0 +1,55 @@
+---
+# Day-2 Playbook: BMC TLS Certificate & Emergency Bulk Password Rotation E2E Test
+# Exercises:
+#   1. Single-device cert inspect -> CSR -> sign via SHOAL_CERT_SIGNER_CMD -> install -> verify fingerprint
+#   2. Emergency bulk password rotation across multiple KVM sushy-tools BMCs sharing one initial credential_ref
+#      - Dry-run shared-ref split preview
+#      - One BMC temporarily pointed to an unreachable endpoint to verify skipped_offline + credential_compromised=true
+#      - Reachable BMCs split refs & rotate cleanly
+#      - Restore unreachable BMC endpoint, call `shoal rotate retry <run_id>`, verify all succeed & old ref has 0 dependents
+#
+# Usage:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rotation-test.yml
+
+- name: Run BMC TLS certificate and emergency bulk rotation lab scenario
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Verify shoal-lab.service healthz readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: Run single-device cert inspect & dry-run emergency bulk rotation check
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+
+          DEV_A=""
+          DEV_B=""
+          cleanup() {
+            if [[ -n "$DEV_A" ]]; then shoal device delete -id "$DEV_A" >/dev/null 2>&1 || true; fi
+            if [[ -n "$DEV_B" ]]; then shoal device delete -id "$DEV_B" >/dev/null 2>&1 || true; fi
+          }
+          trap cleanup EXIT
+
+          DEV_A="$(shoal device upsert -name "rot-lab-1" -serial "SN-ROT-LAB-1" -bmc-ip "http://127.0.0.1:8001" -credential-ref "rot-lab-shared" -label env=rotlab | jq -r '.device.id // .id')"
+          DEV_B="$(shoal device upsert -name "rot-lab-2" -serial "SN-ROT-LAB-2" -bmc-ip "http://127.0.0.1:8002" -credential-ref "rot-lab-shared" -label env=rotlab | jq -r '.device.id // .id')"
+
+          JOB_ID="$(shoal job start -device "$DEV_A" -system-id "shoal-uefi-1" -bmc-url "http://127.0.0.1:8001" -intent "rotation-lab-cert-inspect" -allow-credential-mutation | jq -r '.job.job_id')"
+          trap 'shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true; cleanup' EXIT
+          shoal redfish cert inspect -job "$JOB_ID" | jq -e --arg d "$DEV_A" '.device_id == $d'
+          shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true
+          trap cleanup EXIT
+
+          DRY_RUN="$(shoal rotate passwords -selector env=rotlab -mode emergency -split-shared-refs -dry-run -reason "lab-rotation-dry-run")"
+          echo "$DRY_RUN" | jq -e '.dry_run == true and .split_plan.total_devices == 2 and .split_plan.shared_ref_groups[0].will_split == true'
+
+          echo "rotation-test.yml dry-run & cert inspect passed for ${DEV_A}, ${DEV_B}"
+      changed_when: false

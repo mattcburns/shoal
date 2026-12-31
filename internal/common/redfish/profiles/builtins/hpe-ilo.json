@@ -55,6 +55,18 @@
     "databases_paths": ["{system}/SecureBoot/SecureBootDatabases"],
     "reset_keys_action": "{system}/SecureBoot/Actions/SecureBoot.ResetKeys"
   },
+  "certificate": {
+    "certificate_service_paths": ["/redfish/v1/CertificateService"],
+    "https_cert_collection_paths": [
+      "{manager}/NetworkProtocol/HTTPS/Certificates",
+      "{manager}/SecurityService/HttpsCert"
+    ],
+    "generate_csr_action": "/redfish/v1/CertificateService/Actions/CertificateService.GenerateCSR",
+    "replace_certificate_action": "/redfish/v1/CertificateService/Actions/CertificateService.ReplaceCertificate",
+    "cert_types": ["PEM"],
+    "requires_bmc_reset": true,
+    "restart_grace_seconds": 45
+  },
   "bios_profiles": {
     "sev_snp": { "WorkloadProfile": "Virtualization-MaxPerformance", "AmdSme": "Enabled", "AmdSev": "Enabled" },
     "tdx": { "IntelTme": "Enabled", "IntelTdx": "Enabled" },

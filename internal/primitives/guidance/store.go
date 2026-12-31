@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mattcburns/shoal/internal/common/observability"
 )
 
 const (
@@ -145,7 +148,10 @@ func (s *Store) loadFeedback() {
 	if err != nil {
 		return
 	}
-	_ = json.Unmarshal(raw, &s.feedback)
+	if err := json.Unmarshal(raw, &s.feedback); err != nil {
+		observability.IncPersistenceError("guidance_feedback")
+		slog.Warn("parse guidance feedback file failed", "err", err)
+	}
 }
 
 func (s *Store) saveFeedbackLocked() error {
@@ -333,7 +339,10 @@ func (s *Store) Delete(id string) error {
 	delete(s.entries, id)
 	if _, hasFB := s.feedback[id]; hasFB {
 		delete(s.feedback, id)
-		_ = s.saveFeedbackLocked()
+		if ferr := s.saveFeedbackLocked(); ferr != nil {
+			observability.IncPersistenceError("guidance_feedback")
+			slog.Warn("save guidance feedback after delete failed", "guidance_id", id, "err", ferr)
+		}
 	}
 	if s.dir == "" {
 		return nil

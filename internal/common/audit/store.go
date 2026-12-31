@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -15,8 +15,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 )
-
-var errInvalidCursor = errors.New("audit: invalid cursor")
 
 const (
 	defaultQueryLimit = 100
@@ -77,7 +75,7 @@ func (m *MemoryStore) QueryPage(_ context.Context, f QueryFilter) (QueryPage, er
 			return QueryPage{}, err
 		}
 		if len(cur.Keys) != 2 {
-			return QueryPage{}, errInvalidCursor
+			return QueryPage{}, fmt.Errorf("audit: %w", sqlite.ErrInvalidCursor)
 		}
 		afterTS, afterID = cur.Keys[0], cur.Keys[1]
 	}
@@ -101,7 +99,7 @@ func (m *MemoryStore) QueryPage(_ context.Context, f QueryFilter) (QueryPage, er
 	if afterTS != "" {
 		cut, err := sqlite.ParseTimestamp(afterTS)
 		if err != nil {
-			return QueryPage{}, errInvalidCursor
+			return QueryPage{}, fmt.Errorf("audit: %w", sqlite.ErrInvalidCursor)
 		}
 		kept := matched[:0]
 		for _, r := range matched {

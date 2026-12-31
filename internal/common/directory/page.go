@@ -19,7 +19,7 @@ func pageDevices(all []models.DeviceIdentity, q ListPageQuery) (DevicePage, erro
 			return DevicePage{}, fmt.Errorf("directory: invalid cursor: %w", err)
 		}
 		if len(cur.Keys) != 1 {
-			return DevicePage{}, fmt.Errorf("directory: invalid cursor")
+			return DevicePage{}, fmt.Errorf("directory: %w", sqlite.ErrInvalidCursor)
 		}
 		after = cur.Keys[0]
 	}
