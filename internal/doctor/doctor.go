@@ -25,6 +25,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
+	"github.com/mattcburns/shoal/internal/common/security"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
@@ -167,6 +168,9 @@ func Run(ctx context.Context, opts Options) Report {
 	})
 	add("receipt_signing_key", "security", func() (Status, string, map[string]any, string) {
 		return checkReceiptSigningKey(opts.Config)
+	})
+	add("crypto_policy", "security", func() (Status, string, map[string]any, string) {
+		return checkCryptoPolicy(opts.Config)
 	})
 	add("server_tls_cert", "security", func() (Status, string, map[string]any, string) {
 		return checkServerTLSCert(opts.Config, nowFn())
@@ -469,16 +473,41 @@ func checkSecretsBackend(cfg config.Config, backend secrets.Backend) (status Sta
 func checkReceiptSigningKey(cfg config.Config) (status Status, summary string, details map[string]any, rem string) {
 	keyFile := strings.TrimSpace(cfg.ReceiptSigningKeyFile)
 	if keyFile == "" {
-		return StatusWarn, "SHOAL_RECEIPT_SIGNING_KEY_FILE not set (receipt_signing_disabled)", nil, "Configure an Ed25519 signing key file to sign attestation and sanitization receipts."
+		return StatusWarn, "SHOAL_RECEIPT_SIGNING_KEY_FILE not set (receipt_signing_disabled)", nil, "Generate a FIPS 204 ML-DSA key with 'shoal security keygen -alg ml-dsa-87 -out ...' to sign attestation and sanitization receipts."
 	}
 	info, err := os.Stat(keyFile)
 	if err != nil {
 		return StatusFail, fmt.Sprintf("receipt signing key unreadable: %v", err), map[string]any{"path": keyFile}, "Verify SHOAL_RECEIPT_SIGNING_KEY_FILE exists and is readable."
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return StatusWarn, "receipt signing key has loose permissions", map[string]any{"path": keyFile, "mode": fmt.Sprintf("%04o", info.Mode().Perm())}, "Run chmod 0600 on the receipt signing key file."
+	signer, err := security.NewReceiptSignerFromFile(keyFile)
+	if err != nil {
+		return StatusFail, fmt.Sprintf("receipt signing key invalid: %v", err), map[string]any{"path": keyFile}, "Generate a FIPS 204 ML-DSA key with 'shoal security keygen -alg ml-dsa-87 -out ...'."
 	}
-	return StatusPass, "receipt signing key file readable", map[string]any{"path": keyFile}, ""
+	pub := signer.PublicKeyInfo()
+	details = map[string]any{
+		"path":   keyFile,
+		"alg":    pub.Alg,
+		"key_id": pub.KeyID,
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		details["mode"] = fmt.Sprintf("%04o", info.Mode().Perm())
+		return StatusWarn, fmt.Sprintf("receipt signing key (%s) has loose permissions", pub.Alg), details, "Run chmod 0600 on the receipt signing key file."
+	}
+	return StatusPass, fmt.Sprintf("receipt signing key valid (%s)", pub.Alg), details, ""
+}
+
+func checkCryptoPolicy(cfg config.Config) (status Status, summary string, details map[string]any, rem string) {
+	details = map[string]any{
+		"tls_pqc_mode":           cfg.TLSPQCMode,
+		"bmc_tls_pqc_mode":       cfg.BMCTLSPQCMode,
+		"bmc_ssh_require_pq_kex": cfg.BMCSSHRequirePQKEX,
+		"oidc_allowed_algs":      cfg.OIDCAllowedAlgs,
+	}
+	summary = fmt.Sprintf("TLS=%s BMC_TLS=%s SSH_PQ_KEX=%v", cfg.TLSPQCMode, cfg.BMCTLSPQCMode, cfg.BMCSSHRequirePQKEX)
+	if len(cfg.OIDCAllowedAlgs) > 0 {
+		summary += " OIDC_ALGS=" + strings.Join(cfg.OIDCAllowedAlgs, ",")
+	}
+	return StatusPass, summary, details, ""
 }
 
 func checkServerTLSCert(cfg config.Config, now time.Time) (status Status, summary string, details map[string]any, rem string) {
@@ -503,7 +532,28 @@ func checkServerTLSCert(cfg config.Config, now time.Time) (status Status, summar
 	if err != nil {
 		return StatusFail, fmt.Sprintf("parse TLS cert failed: %v", err), map[string]any{"path": certFile}, "Replace SHOAL_TLS_CERT_FILE with a valid X.509 certificate."
 	}
-	return evaluateCertExpiry(cert, now, map[string]any{"path": certFile, "subject": cert.Subject.CommonName})
+	cryptoInfo := tlsutil.AnalyzeCertCrypto(cert)
+	base := map[string]any{
+		"path":                 certFile,
+		"subject":              cert.Subject.CommonName,
+		"public_key_algorithm": cryptoInfo.PublicKeyAlgorithm,
+		"signature_algorithm":  cryptoInfo.SignatureAlgorithm,
+	}
+	if len(cryptoInfo.Warnings) > 0 {
+		base["crypto_warnings"] = cryptoInfo.Warnings
+	}
+	status, summary, details, rem = evaluateCertExpiry(cert, now, base)
+	switch cryptoInfo.Severity {
+	case "fail":
+		return StatusFail, summary + "; " + strings.Join(cryptoInfo.Warnings, "; "), details, "Replace server TLS certificate immediately with ML-DSA or ECDSA P-384/P-521 (or RSA >= 3072)."
+	case "warn":
+		if status == StatusPass {
+			status = StatusWarn
+			rem = "Rotate server TLS certificate to ML-DSA or ECDSA P-384/P-521 (or RSA >= 3072)."
+		}
+		summary += "; " + strings.Join(cryptoInfo.Warnings, "; ")
+	}
+	return status, summary, details, rem
 }
 
 func evaluateCertExpiry(cert *x509.Certificate, now time.Time, in map[string]any) (status Status, summary string, details map[string]any, rem string) {
@@ -637,6 +687,8 @@ func checkBMCProbes(ctx context.Context, opts Options, now time.Time) (status St
 		expiring    int
 		expired     int
 		selfSigned  int
+		weakCrypto  int
+		nonPQCTLS   int
 		sem         = make(chan struct{}, bmcProbeWorkers)
 		wg          sync.WaitGroup
 	)
@@ -671,12 +723,18 @@ func checkBMCProbes(ctx context.Context, opts Options, now time.Time) (status St
 			reachable++
 			if tc, ok := conn.(*tls.Conn); ok {
 				state := tc.ConnectionState()
+				if !tlsutil.IsPQCCurve(state.CurveID) {
+					nonPQCTLS++
+				}
 				if len(state.PeerCertificates) > 0 {
 					leaf := state.PeerCertificates[0]
 					if now.After(leaf.NotAfter) {
 						expired++
 					} else if int(leaf.NotAfter.Sub(now).Hours()/24) < 30 {
 						expiring++
+					}
+					if ci := tlsutil.AnalyzeCertCrypto(leaf); ci.Severity != "ok" {
+						weakCrypto++
 					}
 				}
 			}
@@ -692,12 +750,14 @@ func checkBMCProbes(ctx context.Context, opts Options, now time.Time) (status St
 		"expiring":    expiring,
 		"expired":     expired,
 		"self_signed": selfSigned,
+		"weak_crypto": weakCrypto,
+		"non_pqc_tls": nonPQCTLS,
 	}
 	if expired > 0 {
 		return StatusFail, fmt.Sprintf("%d/%d BMC(s) have expired/invalid TLS certs", expired, len(targets)), details, "Rotate BMC TLS certificates via redfish.cert primitives."
 	}
-	if unreachable > 0 || expiring > 0 || selfSigned > 0 {
-		return StatusWarn, fmt.Sprintf("probed %d BMC(s): %d reachable, %d unreachable, %d expiring, %d self-signed", len(targets), reachable, unreachable, expiring, selfSigned), details, "Inspect unreachable BMCs and schedule TLS certificate renewal."
+	if unreachable > 0 || expiring > 0 || selfSigned > 0 || weakCrypto > 0 {
+		return StatusWarn, fmt.Sprintf("probed %d BMC(s): %d reachable, %d unreachable, %d expiring, %d self-signed, %d weak_crypto, %d non_pqc_tls", len(targets), reachable, unreachable, expiring, selfSigned, weakCrypto, nonPQCTLS), details, "Inspect unreachable BMCs and schedule TLS certificate renewal (prefer ML-DSA or ECDSA P-384/P-521)."
 	}
 	return StatusPass, fmt.Sprintf("all %d probed BMC(s) reachable with valid TLS certificates", len(targets)), details, ""
 }

@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -373,6 +374,179 @@ func TestOIDCVerifierAlgorithmsRotationAndRejections(t *testing.T) {
 	wrongAudTok := makeJWT(t, "EdDSA", "ed-rot", wrongAudClaims, func(in []byte) []byte { return ed25519.Sign(edPriv, in) })
 	if _, err := verifier.VerifyToken(t.Context(), wrongAudTok, now); !errors.Is(err, auth.ErrUnauthorized) {
 		t.Fatalf("expected wrong aud rejected, got %v", err)
+	}
+}
+
+func TestOIDCVerifierCNSA2AndPSSAndP521(t *testing.T) {
+	rsa1024, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsa2048, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsa3072, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tsURL string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/jwks" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{
+					{"kty": "RSA", "kid": "rsa-1024", "n": base64.RawURLEncoding.EncodeToString(rsa1024.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})},
+					{"kty": "RSA", "kid": "rsa-2048", "n": base64.RawURLEncoding.EncodeToString(rsa2048.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})},
+					{"kty": "RSA", "kid": "rsa-3072", "n": base64.RawURLEncoding.EncodeToString(rsa3072.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})},
+					{"kty": "EC", "kid": "ec-256", "crv": "P-256", "x": base64.RawURLEncoding.EncodeToString(padBigInt(p256.X.Bytes(), 32)), "y": base64.RawURLEncoding.EncodeToString(padBigInt(p256.Y.Bytes(), 32))},
+					{"kty": "EC", "kid": "ec-384", "crv": "P-384", "x": base64.RawURLEncoding.EncodeToString(padBigInt(p384.X.Bytes(), 48)), "y": base64.RawURLEncoding.EncodeToString(padBigInt(p384.Y.Bytes(), 48))},
+					{"kty": "EC", "kid": "ec-521", "crv": "P-521", "x": base64.RawURLEncoding.EncodeToString(padBigInt(p521.X.Bytes(), 66)), "y": base64.RawURLEncoding.EncodeToString(padBigInt(p521.Y.Bytes(), 66))},
+					{"kty": "OKP", "kid": "ed-1", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(edPub)},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	tsURL = ts.URL
+	defer ts.Close()
+
+	if _, err := auth.NewOIDCVerifier(auth.OIDCConfig{Issuer: tsURL, JWKSURL: tsURL + "/jwks", AllowedAlgs: []string{"HS256"}}); !errors.Is(err, auth.ErrValidation) {
+		t.Fatalf("expected invalid AllowedAlgs error, got %v", err)
+	}
+
+	cnsa, err := auth.NewOIDCVerifier(auth.OIDCConfig{
+		Issuer:     tsURL,
+		JWKSURL:    tsURL + "/jwks",
+		Audience:   "shoal-api",
+		TLSPQCMode: "cnsa2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	claims := map[string]any{
+		"iss": tsURL,
+		"aud": "shoal-api",
+		"sub": "alice",
+		"exp": float64(now.Add(10 * time.Minute).Unix()),
+	}
+
+	es384Tok := makeJWT(t, "ES384", "ec-384", claims, func(in []byte) []byte {
+		sum := sha512.Sum384(in)
+		r, s, serr := ecdsa.Sign(rand.Reader, p384, sum[:])
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return append(padBigInt(r.Bytes(), 48), padBigInt(s.Bytes(), 48)...)
+	})
+	if _, err := cnsa.VerifyToken(t.Context(), es384Tok, now); err != nil {
+		t.Fatalf("cnsa2 ES384 verify failed: %v", err)
+	}
+
+	es512Tok := makeJWT(t, "ES512", "ec-521", claims, func(in []byte) []byte {
+		sum := sha512.Sum512(in)
+		r, s, serr := ecdsa.Sign(rand.Reader, p521, sum[:])
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return append(padBigInt(r.Bytes(), 66), padBigInt(s.Bytes(), 66)...)
+	})
+	if _, err := cnsa.VerifyToken(t.Context(), es512Tok, now); err != nil {
+		t.Fatalf("cnsa2 ES512 verify failed: %v", err)
+	}
+
+	ps384Tok := makeJWT(t, "PS384", "rsa-3072", claims, func(in []byte) []byte {
+		sum := sha512.Sum384(in)
+		sig, serr := rsa.SignPSS(rand.Reader, rsa3072, crypto.SHA384, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA384})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return sig
+	})
+	if _, err := cnsa.VerifyToken(t.Context(), ps384Tok, now); err != nil {
+		t.Fatalf("cnsa2 PS384 RSA-3072 verify failed: %v", err)
+	}
+
+	rs2048Tok := makeJWT(t, "RS384", "rsa-2048", claims, func(in []byte) []byte {
+		sum := sha512.Sum384(in)
+		sig, serr := rsa.SignPKCS1v15(rand.Reader, rsa2048, crypto.SHA384, sum[:])
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return sig
+	})
+	if _, err := cnsa.VerifyToken(t.Context(), rs2048Tok, now); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected cnsa2 to reject RSA-2048, got %v", err)
+	}
+
+	es256Tok := makeJWT(t, "ES256", "ec-256", claims, func(in []byte) []byte {
+		sum := sha256.Sum256(in)
+		r, s, serr := ecdsa.Sign(rand.Reader, p256, sum[:])
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return append(padBigInt(r.Bytes(), 32), padBigInt(s.Bytes(), 32)...)
+	})
+	if _, err := cnsa.VerifyToken(t.Context(), es256Tok, now); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected cnsa2 to reject ES256, got %v", err)
+	}
+
+	edTok := makeJWT(t, "EdDSA", "ed-1", claims, func(in []byte) []byte {
+		return ed25519.Sign(edPriv, in)
+	})
+	if _, err := cnsa.VerifyToken(t.Context(), edTok, now); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected cnsa2 to reject EdDSA, got %v", err)
+	}
+
+	restricted, err := auth.NewOIDCVerifier(auth.OIDCConfig{
+		Issuer:      tsURL,
+		JWKSURL:     tsURL + "/jwks",
+		Audience:    "shoal-api",
+		AllowedAlgs: []string{"ES512"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restricted.VerifyToken(t.Context(), es512Tok, now); err != nil {
+		t.Fatalf("restricted ES512 verify failed: %v", err)
+	}
+	if _, err := restricted.VerifyToken(t.Context(), es384Tok, now); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected restricted verifier to reject ES384, got %v", err)
+	}
+	rs1024Tok := makeJWT(t, "RS256", "rsa-1024", claims, func(in []byte) []byte {
+		sum := sha256.Sum256(in)
+		sig, serr := rsa.SignPKCS1v15(rand.Reader, rsa1024, crypto.SHA256, sum[:])
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return sig
+	})
+	std, err := auth.NewOIDCVerifier(auth.OIDCConfig{Issuer: tsURL, JWKSURL: tsURL + "/jwks", Audience: "shoal-api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := std.VerifyToken(t.Context(), rs1024Tok, now); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf("expected RSA-1024 to be rejected, got %v", err)
 	}
 }
 

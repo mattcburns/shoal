@@ -91,6 +91,7 @@ type Config struct {
 	OIDCRolesClaim            string
 	OIDCScopeClaim            string
 	OIDCCAFile                string
+	OIDCAllowedAlgs           []string
 	AuditRetentionDays        int
 	AuditWebhookURL           string
 	AuditWebhookToken         string
@@ -208,6 +209,13 @@ func Load() (Config, error) {
 		TraceRingSize:            200,
 		EventRetentionDays:       30,
 		TelemetryRetentionDays:   14,
+	}
+	if rawAlgs := strings.TrimSpace(os.Getenv("SHOAL_OIDC_ALLOWED_ALGS")); rawAlgs != "" {
+		for a := range strings.SplitSeq(rawAlgs, ",") {
+			if sa := strings.TrimSpace(a); sa != "" {
+				c.OIDCAllowedAlgs = append(c.OIDCAllowedAlgs, sa)
+			}
+		}
 	}
 	if rawHosts := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_ALLOWED_HOSTS")); rawHosts != "" {
 		for h := range strings.SplitSeq(rawHosts, ",") {
@@ -476,12 +484,12 @@ func (c Config) validateBasics() error {
 		return fmt.Errorf("config: SHOAL_REDFISH_CA_FILE required when TLS mode is custom_ca")
 	}
 	switch c.TLSPQCMode {
-	case "hybrid", "strict_pq":
+	case "hybrid", "strict_pq", "cnsa2":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_TLS_PQC_MODE %q", c.TLSPQCMode)
 	}
 	switch c.BMCTLSPQCMode {
-	case "hybrid", "strict_pq":
+	case "hybrid", "strict_pq", "cnsa2":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_BMC_TLS_PQC_MODE %q", c.BMCTLSPQCMode)
 	}

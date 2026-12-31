@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/redact"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 const (
@@ -103,7 +104,7 @@ func NewTracer(otlpEndpoint string, ringSize int, serviceVersion string, log *sl
 		serviceVersion: serviceVersion,
 		endpoint:       ep,
 		ringSize:       ringSize,
-		httpClient:     &http.Client{Timeout: 5 * time.Second},
+		httpClient:     newOTLPHTTPClient(tlsutil.PQCModeHybrid, log),
 		log:            log,
 		jobTraces:      make(map[string][]Span),
 	}
@@ -114,6 +115,36 @@ func NewTracer(otlpEndpoint string, ringSize int, serviceVersion string, log *sl
 		go t.exportLoop()
 	}
 	return t
+}
+
+func newOTLPHTTPClient(mode tlsutil.PQCMode, log *slog.Logger) *http.Client {
+	client := &http.Client{Timeout: 5 * time.Second}
+	if baseTr, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := baseTr.Clone()
+		if tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface: "otlp",
+			Mode:    mode,
+			Logger:  log,
+		}); err == nil {
+			tr.TLSClientConfig = tlsCfg
+			client.Transport = tr
+		}
+	}
+	return client
+}
+
+func (t *Tracer) SetTLSPQCMode(mode tlsutil.PQCMode) error {
+	if t == nil {
+		return nil
+	}
+	parsed, err := tlsutil.ParsePQCMode(string(mode))
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.httpClient = newOTLPHTTPClient(parsed, t.log)
+	t.mu.Unlock()
+	return nil
 }
 
 func NewTraceID() string { return randHex(16) }
@@ -357,7 +388,10 @@ func (t *Tracer) sendOTLP(spans []Span) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.httpClient.Do(req)
+	t.mu.RLock()
+	hc := t.httpClient
+	t.mu.RUnlock()
+	resp, err := hc.Do(req)
 	if err != nil {
 		t.log.Debug("otlp export failed", "err", err.Error())
 		return

@@ -76,6 +76,11 @@ func (k *Kernel) RedfishCertInspect(ctx context.Context, jobID string) (_ Redfis
 				out.DaysRemaining = tlsRes.DaysRemaining
 				out.ChainValid = tlsRes.ChainValid
 				out.SelfSigned = tlsRes.SelfSigned
+				out.PublicKeyAlgorithm = tlsRes.PublicKeyAlgorithm
+				out.SignatureAlgorithm = tlsRes.SignatureAlgorithm
+				out.TLSVersion = tlsRes.TLSVersion
+				out.TLSCurveID = tlsRes.TLSCurveID
+				out.CryptoWarnings = tlsRes.CryptoWarnings
 			}
 		}
 	}

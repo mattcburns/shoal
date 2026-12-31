@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
@@ -61,6 +62,25 @@ func addCommonPrimFlags(fs *flag.FlagSet) (apiURL, token *string) {
 	return apiURL, token
 }
 
+func newCLIHTTPClient(timeout time.Duration) *http.Client {
+	client := &http.Client{Timeout: timeout}
+	if baseTr, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := baseTr.Clone()
+		mode, err := tlsutil.ParsePQCMode(os.Getenv("SHOAL_TLS_PQC_MODE"))
+		if err != nil {
+			mode = tlsutil.PQCModeHybrid
+		}
+		if tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+			Surface: "cli",
+			Mode:    mode,
+		}); err == nil {
+			tr.TLSClientConfig = tlsCfg
+			client.Transport = tr
+		}
+	}
+	return client
+}
+
 func newPrimClient(baseURL, token string, timeout time.Duration) *primClient {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
@@ -68,7 +88,7 @@ func newPrimClient(baseURL, token string, timeout time.Duration) *primClient {
 	return &primClient{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		http:    &http.Client{Timeout: timeout},
+		http:    newCLIHTTPClient(timeout),
 		out:     os.Stdout,
 		errOut:  os.Stderr,
 	}

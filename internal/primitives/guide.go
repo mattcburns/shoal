@@ -218,8 +218,9 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_AUTH_REQUIRED", Default: "false", Purpose: "Fail closed when no API token, API keys, or OIDC issuer are configured"},
 		{Name: "SHOAL_METRICS_PUBLIC", Default: "false", Purpose: "Allow unauthenticated Prometheus scrapes on /metrics when auth is enabled"},
 		{Name: "SHOAL_OIDC_ISSUER", Purpose: "OIDC issuer URL enabling pure-Go JWT Bearer verification and JWKS discovery"},
+		{Name: "SHOAL_OIDC_ALLOWED_ALGS", Purpose: "Optional comma-separated allowlist of accepted OIDC JWT algorithms (e.g., ES384,ES512,PS384,PS512)"},
 		{Name: "SHOAL_AUDIT_RETENTION_DAYS", Default: "365", Purpose: "Audit log retention days (0 disables pruning)"},
-		{Name: "SHOAL_RECEIPT_SIGNING_KEY_FILE", Purpose: "Optional Ed25519 private key file for signing attestation receipts and sanitization certificates (warns when unset)"},
+		{Name: "SHOAL_RECEIPT_SIGNING_KEY_FILE", Purpose: "Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 private key file for signing attestation receipts and sanitization certificates (warns when unset)"},
 		{Name: "SHOAL_TRUST_BUNDLES_DIR", Default: "$SHOAL_DATA_DIR/trust-bundles", Purpose: "Directory for offline HW Trust Bundle .tar.gz archives"},
 		{Name: "SHOAL_ATTEST_VERIFIER_URL", Purpose: "Optional external attestation verifier endpoint"},
 		{Name: "SHOAL_ATTEST_VERIFIER_CMD", Purpose: "Optional external attestation verifier exec helper"},
@@ -233,8 +234,8 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},
 		{Name: "SHOAL_SECRETS_BACKEND", Default: "encrypted_file", Purpose: "Secrets backend: encrypted_file, vault, or exec"},
 		{Name: "SHOAL_REDFISH_TLS_MODE", Default: "off", Purpose: "BMC Redfish TLS verification mode"},
-		{Name: "SHOAL_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for shoal serve and non-BMC clients (hybrid or strict_pq)"},
-		{Name: "SHOAL_BMC_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for outbound BMC Redfish/WebSocket clients (hybrid or strict_pq)"},
+		{Name: "SHOAL_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for shoal serve and non-BMC clients (hybrid, strict_pq, or cnsa2)"},
+		{Name: "SHOAL_BMC_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for outbound BMC Redfish/WebSocket/SSH clients (hybrid, strict_pq, or cnsa2)"},
 		{Name: "SHOAL_BMC_SSH_STRICT_HOST_KEY", Default: "false", Purpose: "Fail closed when BMC SSH host key pinning is not verified"},
 	}
 }

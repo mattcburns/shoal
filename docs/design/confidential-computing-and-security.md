@@ -22,15 +22,15 @@ Every security capability in this design shares one consistent pattern backed by
          │
          ▼
   Emit Receipt / Certificate (JSON + optional Markdown export)
-         │  (optional Ed25519 signature; explicit warning if unsigned)
+         │  (optional ML-DSA-87/65 signature; explicit warning if unsigned)
          ▼
   Persist + Audit + Gate Subsequent Steps (e.g., secret release / OS stream)
 ```
 
-### 1.1 Optional Ed25519 Receipt Signing (With Explicit Unsigned Warning)
-Cryptographic signing of **Attestation Receipts** and **NIST SP 800-88 Sanitization Certificates** is optional and implemented in pure Go stdlib (`crypto/ed25519`):
-- Configured via `SHOAL_RECEIPT_SIGNING_KEY_FILE` (PEM/raw Ed25519 private key) with public key published at `GET /v1/security/signing-key`.
-- When **enabled**, every receipt/certificate includes a detached `signature: { alg: "Ed25519", key_id, sig_base64, payload_sha256 }` envelope verifiable completely offline.
+### 1.1 Optional ML-DSA Receipt Signing (With Explicit Unsigned Warning)
+Cryptographic signing of **Attestation Receipts** and **NIST SP 800-88 Sanitization Certificates** is optional and implemented in pure Go 1.27 stdlib (`crypto/mldsa`, FIPS 204):
+- Configured via `SHOAL_RECEIPT_SIGNING_KEY_FILE` (PKCS#8 PEM or raw 32-byte ML-DSA-87 seed; generate via `shoal security keygen -alg ml-dsa-87 -out <path>`) with public key published at `GET /v1/security/signing-key`. Legacy Ed25519 keys are rejected.
+- When **enabled**, every receipt/certificate includes a detached `signature: { alg: "ML-DSA-87" | "ML-DSA-65", key_id, sig_base64, payload_sha256 }` envelope verifiable completely offline.
 - When **disabled** (`SHOAL_RECEIPT_SIGNING_KEY_FILE` unset):
   1. Shoal emits a clear **startup warning log** (`"receipt signing disabled; set SHOAL_RECEIPT_SIGNING_KEY_FILE to cryptographically sign attestation receipts and sanitization certificates"`).
   2. Every emitted Attestation Receipt, Sanitization Certificate, and corresponding `audit`/`eventlog` entry **MUST** carry an explicit warning:
@@ -132,7 +132,7 @@ trust-bundle-<id>@<ver>.tar.gz
 | `cc.configure` | OOB Redfish (Vendor Profile) | Apply and verify BIOS/BMC attributes for `amd-sev-snp`, `intel-tdx`, `pcie-tdisp`, or `nvidia-cc`; reboot cleanly and confirm active values |
 | `cc.probe` | In-band (`shoal-live`) | Structured readiness telemetry:<br>• **AMD SEV-SNP:** `/sys/module/kvm_amd/parameters/sev_snp`, `/dev/sev` platform status, API version, current TCB, ASID capacity, RMP status<br>• **Intel TDX:** `/sys/module/kvm_intel/parameters/tdx`, TDX Module version/attributes, TME-MK key IDs, SEAMRR status<br>• **PCIe TDISP & IDE:** sysfs / PCIe extended config scan for **DOE** (Data Object Exchange), **IDE** (Link/Selective Integrity & Data Encryption), **CMA-SPDM**, ACS, and IOMMU isolation groups<br>• **NVIDIA CC:** GPU/NVSwitch CC mode (`nvidia-smi conf-compute -gcs`), PPCIE mode, driver/vBIOS versions, GPU PCIe IDE/TDISP link state |
 | `cc.attest` | In-band + Verifier | Collect & verify evidence against the offline HW Trust Bundle:<br>• **AMD SEV-SNP:** ARK → ASK → VCEK chain + `SNP_GET_REPORT` signature & TCB floor (pure Go)<br>• **Intel TDX:** DCAP/TDX quote, PCK chain, QE Identity & TCB status (pure Go)<br>• **PCIe TDISP:** SPDM device certs & measurements over PCIe DOE mailbox + active IDE link check<br>• **NVIDIA CC:** GPU + NVSwitch SPDM/RIM verification (via cached air-gapped `nvtrust` OCI container or pure-Go SPDM verifier) |
-| `verify.confidential-compute` | Kernel assertion | Emits a unified composite **Confidential Compute Attestation Receipt** combining Secure Boot + TPM 2.0 + CPU TEE (SEV-SNP/TDX) + PCIe TDISP + NVIDIA CC (with optional Ed25519 signature or explicit unsigned warning) |
+| `verify.confidential-compute` | Kernel assertion | Emits a unified composite **Confidential Compute Attestation Receipt** combining Secure Boot + TPM 2.0 + CPU TEE (SEV-SNP/TDX) + PCIe TDISP + NVIDIA CC (with optional ML-DSA-87/65 signature or explicit unsigned warning) |
 
 ### 5.3 Live-Image Additions (Keeping `shoal-live` Lean)
 - **Add to `live-image/Dockerfile` / `build.sh`:** `cryptsetup-bin` (`veritysetup`), `hdparm`, `sg3-utils`, `mokutil`, `sbsigntool`, and kernel modules (`tpm_tis`, `tpm_crb`, `dm_verity`, `ccp`, `sev-guest`, `tdx-guest`).
@@ -144,7 +144,7 @@ trust-bundle-<id>@<ver>.tar.gz
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty — warns)* | Optional Ed25519 private key file for signing Attestation Receipts & Sanitization Certificates |
+| `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty — warns)* | Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 private key file (`shoal security keygen`) for signing Attestation Receipts & Sanitization Certificates |
 | `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives |
 | `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier endpoint (Keylime / Trustee / Intel Trust Authority) |
 | `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external verifier exec helper |

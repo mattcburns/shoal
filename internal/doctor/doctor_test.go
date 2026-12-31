@@ -4,7 +4,9 @@ package doctor
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -22,12 +24,13 @@ import (
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
+	"github.com/mattcburns/shoal/internal/common/security"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
 
-func writeTempCert(t *testing.T, notAfter time.Time) string {
+func writeTempCertWithCurve(t *testing.T, curve elliptic.Curve, notAfter time.Time) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +69,7 @@ func findCheck(t *testing.T, r Report, id string) CheckResult {
 
 func TestDoctorLocalConfigAndCertExpiry(t *testing.T) {
 	dir := t.TempDir()
-	warnCert := writeTempCert(t, time.Now().Add(15*24*time.Hour))
+	warnCert := writeTempCertWithCurve(t, elliptic.P384(), time.Now().Add(15*24*time.Hour))
 	t.Setenv("SHOAL_DATA_DIR", dir)
 	t.Setenv("SHOAL_STORAGE_PROFILE", "standard")
 	t.Setenv("SHOAL_TELEMETRY_STORE", "memory")
@@ -89,11 +92,112 @@ func TestDoctorLocalConfigAndCertExpiry(t *testing.T) {
 	if c := findCheck(t, rep, "server_tls_cert"); c.Status != StatusWarn {
 		t.Fatalf("server_tls_cert status=%s want warn", c.Status)
 	}
+	if c := findCheck(t, rep, "crypto_policy"); c.Status != StatusPass {
+		t.Fatalf("crypto_policy status=%s want pass", c.Status)
+	}
 	if c := findCheck(t, rep, "drain_state"); c.Status != StatusSkip {
 		t.Fatalf("drain_state status=%s want skip in local mode", c.Status)
 	}
 	if rep.Status != StatusWarn {
 		t.Fatalf("overall status=%s want warn (checks=%+v)", rep.Status, rep.Checks)
+	}
+}
+
+func TestDoctorCryptoHygieneChecks(t *testing.T) {
+	tmp := t.TempDir()
+
+	p256Cert := writeTempCertWithCurve(t, elliptic.P256(), time.Now().Add(180*24*time.Hour))
+	p384Cert := writeTempCertWithCurve(t, elliptic.P384(), time.Now().Add(180*24*time.Hour))
+
+	mldsaPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mldsaTpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "shoal-mldsa"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(180 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	mldsaDER, err := x509.CreateCertificate(rand.Reader, mldsaTpl, mldsaTpl, mldsaPriv.PublicKey(), mldsaPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mldsaCert := filepath.Join(tmp, "mldsa-cert.pem")
+	if err := os.WriteFile(mldsaCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: mldsaDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	privPEM, _, _, err := security.GenerateSigningKeyPEM("ml-dsa-87")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodKey := filepath.Join(tmp, "mldsa-sign.pem")
+	if err := os.WriteFile(goodKey, privPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edDER, err := x509.MarshalPKCS8PrivateKey(edPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badKey := filepath.Join(tmp, "ed-sign.pem")
+	if err := os.WriteFile(badKey, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := Run(t.Context(), Options{
+		Mode:       "local",
+		Categories: []string{"security"},
+		Config: config.Config{
+			StorageProfile:        "standard",
+			TLSPQCMode:            "cnsa2",
+			BMCTLSPQCMode:         "strict_pq",
+			TLSCertFile:           p256Cert,
+			TLSKeyFile:            p256Cert,
+			ReceiptSigningKeyFile: goodKey,
+		},
+	})
+	if c := findCheck(t, rep, "server_tls_cert"); c.Status != StatusWarn {
+		t.Fatalf("P-256 cert expected warn, got %s (%s)", c.Status, c.Summary)
+	}
+	if c := findCheck(t, rep, "receipt_signing_key"); c.Status != StatusPass {
+		t.Fatalf("ML-DSA-87 signing key expected pass, got %s (%s)", c.Status, c.Summary)
+	}
+
+	repBad := Run(t.Context(), Options{
+		Mode:       "local",
+		Categories: []string{"security"},
+		Config: config.Config{
+			StorageProfile:        "standard",
+			TLSCertFile:           mldsaCert,
+			TLSKeyFile:            mldsaCert,
+			ReceiptSigningKeyFile: badKey,
+		},
+	})
+	if c := findCheck(t, repBad, "server_tls_cert"); c.Status != StatusPass {
+		t.Fatalf("ML-DSA cert expected pass, got %s (%s)", c.Status, c.Summary)
+	}
+	if c := findCheck(t, repBad, "receipt_signing_key"); c.Status != StatusFail {
+		t.Fatalf("Ed25519 signing key expected fail, got %s (%s)", c.Status, c.Summary)
+	}
+
+	repP384 := Run(t.Context(), Options{
+		Mode:       "local",
+		Categories: []string{"security"},
+		Config: config.Config{
+			StorageProfile: "standard",
+			TLSCertFile:    p384Cert,
+			TLSKeyFile:     p384Cert,
+		},
+	})
+	if c := findCheck(t, repP384, "server_tls_cert"); c.Status != StatusPass {
+		t.Fatalf("P-384 cert expected pass, got %s (%s)", c.Status, c.Summary)
 	}
 }
 

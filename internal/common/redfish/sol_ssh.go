@@ -322,8 +322,39 @@ func (c *client) sshClientConfig(add func(CaptureDebugStep)) *ssh.ClientConfig {
 		HostKeyCallback: c.sshHostKeyCallback(add),
 		Timeout:         10 * time.Second,
 	}
-	if c.cfg.SSHRequirePQKEX {
+	cnsa2 := strings.EqualFold(strings.TrimSpace(c.cfg.TLSPQCMode), "cnsa2")
+	if c.cfg.SSHRequirePQKEX || cnsa2 {
+		cfg.HostKeyAlgorithms = []string{
+			ssh.KeyAlgoMLDSA87,
+			ssh.KeyAlgoMLDSA65,
+			ssh.KeyAlgoMLDSA44,
+			ssh.KeyAlgoECDSA384,
+			ssh.KeyAlgoECDSA521,
+			ssh.KeyAlgoRSASHA512,
+			ssh.KeyAlgoRSASHA256,
+		}
+	} else {
+		cfg.HostKeyAlgorithms = []string{
+			ssh.KeyAlgoMLDSA87,
+			ssh.KeyAlgoMLDSA65,
+			ssh.KeyAlgoMLDSA44,
+			ssh.KeyAlgoECDSA384,
+			ssh.KeyAlgoECDSA521,
+			ssh.KeyAlgoRSASHA512,
+			ssh.KeyAlgoRSASHA256,
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256,
+		}
+	}
+	switch {
+	case c.cfg.SSHRequirePQKEX:
 		cfg.KeyExchanges = []string{ssh.KeyExchangeMLKEM768X25519}
+	case cnsa2:
+		cfg.KeyExchanges = []string{
+			ssh.KeyExchangeMLKEM768X25519,
+			ssh.KeyExchangeECDHP384,
+			ssh.KeyExchangeECDHP521,
+		}
 	}
 	return cfg
 }

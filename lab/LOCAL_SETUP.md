@@ -11,7 +11,7 @@ Step-by-step commands to bootstrap, converge, and verify the Shoal KVM virtual b
 - **Privileges:** `sudo` / root access on the host.
 - **Safe defaults in [group_vars/all.yml](ansible/group_vars/all.yml):**
   - `lab_format_storage_device: false` — stores lab state under `/srv/shoal-lab` on the existing filesystem without formatting any block devices.
-  - Uses the system `go` package on `pacman` hosts (must satisfy `go.mod` `go 1.26.0`) or installs the pinned Go `1.26.0` tarball on `apt` hosts.
+  - Uses the system `go` package on `pacman` hosts (must satisfy `go.mod` `go 1.27.5`) or installs the pinned Go `1.27.5` tarball on `apt` hosts.
   - OVMF firmware paths are auto-detected across `/usr/share/OVMF`, `/usr/share/edk2/x64`, and `/usr/share/edk2-ovmf/x64` in priority order.
 - **Smoke-test-first mode (`-e lab_seed_upstream_os_images=false`):**
   - **Will download/build:** OS packages, Docker images (`sushy-tools`, `registry:2`, `seaweedfs`, `grafana/otel-lgtm`), the `shoal-live` Buildx bundle, a small mock OCI hardware container, and a 64 MiB sparse `.raw.gz` smoke image.
@@ -50,7 +50,7 @@ sudo ANSIBLE_CONFIG=lab/ansible/ansible.cfg \
 **Verify:**
 
 ```bash
-# 1. Go toolchain installed (1.26+)
+# 1. Go toolchain installed (1.27+)
 go version
 
 # 2. Core systemd services active (expect 7x "active")

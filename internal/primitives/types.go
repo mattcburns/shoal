@@ -214,20 +214,25 @@ type RedfishRotatePasswordResult struct {
 }
 
 type RedfishCertInspectResult struct {
-	DeviceID          string    `json:"device_id"`
-	Subject           string    `json:"subject,omitempty"`
-	SANs              []string  `json:"sans,omitempty"`
-	Issuer            string    `json:"issuer,omitempty"`
-	SHA256Fingerprint string    `json:"sha256_fingerprint,omitempty"`
-	NotBefore         time.Time `json:"not_before,omitzero"`
-	NotAfter          time.Time `json:"not_after,omitzero"`
-	DaysRemaining     int       `json:"days_remaining"`
-	ChainValid        bool      `json:"chain_valid"`
-	SelfSigned        bool      `json:"self_signed,omitempty"`
-	CertificateURI    string    `json:"certificate_uri,omitempty"`
-	CollectionURI     string    `json:"collection_uri,omitempty"`
-	RedfishCertCount  int       `json:"redfish_cert_count,omitempty"`
-	LatestSeq         uint64    `json:"latest_seq"`
+	DeviceID           string    `json:"device_id"`
+	Subject            string    `json:"subject,omitempty"`
+	SANs               []string  `json:"sans,omitempty"`
+	Issuer             string    `json:"issuer,omitempty"`
+	SHA256Fingerprint  string    `json:"sha256_fingerprint,omitempty"`
+	NotBefore          time.Time `json:"not_before,omitzero"`
+	NotAfter           time.Time `json:"not_after,omitzero"`
+	DaysRemaining      int       `json:"days_remaining"`
+	ChainValid         bool      `json:"chain_valid"`
+	SelfSigned         bool      `json:"self_signed,omitempty"`
+	PublicKeyAlgorithm string    `json:"public_key_algorithm,omitempty"`
+	SignatureAlgorithm string    `json:"signature_algorithm,omitempty"`
+	TLSVersion         string    `json:"tls_version,omitempty"`
+	TLSCurveID         string    `json:"tls_curve_id,omitempty"`
+	CryptoWarnings     []string  `json:"crypto_warnings,omitempty"`
+	CertificateURI     string    `json:"certificate_uri,omitempty"`
+	CollectionURI      string    `json:"collection_uri,omitempty"`
+	RedfishCertCount   int       `json:"redfish_cert_count,omitempty"`
+	LatestSeq          uint64    `json:"latest_seq"`
 }
 
 type RedfishCertCSRRequest struct {

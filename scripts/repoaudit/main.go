@@ -326,11 +326,24 @@ func auditGoSecurity(rel string, src []byte) []violation {
 		"internal/common/redfish/internal/ipmi/rakp.go": true,
 		"internal/common/redfish/internal/ipmi/fake.go": true,
 	}
+	ed25519Allowlist := map[string]bool{
+		"internal/common/auth/oidc.go": true,
+	}
 	bannedCryptoImports := map[string]bool{
-		"crypto/md5": true,
-		"crypto/rc4": true,
-		"crypto/des": true,
-		"crypto/dsa": true,
+		"crypto/md5":                    true,
+		"crypto/rc4":                    true,
+		"crypto/des":                    true,
+		"crypto/dsa":                    true,
+		"golang.org/x/crypto/bn256":     true,
+		"golang.org/x/crypto/ed25519":   true,
+		"golang.org/x/crypto/md4":       true,
+		"golang.org/x/crypto/ripemd160": true,
+		"golang.org/x/crypto/blowfish":  true,
+		"golang.org/x/crypto/cast5":     true,
+		"golang.org/x/crypto/tea":       true,
+		"golang.org/x/crypto/xtea":      true,
+		"golang.org/x/crypto/salsa20":   true,
+		"golang.org/x/crypto/otr":       true,
 	}
 	httpAliases := map[string]bool{}
 	osAliases := map[string]bool{}
@@ -342,7 +355,7 @@ func auditGoSecurity(rel string, src []byte) []violation {
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
-		if bannedCryptoImports[pkgPath] || (pkgPath == "crypto/sha1" && !sha1Allowlist[slashRel]) {
+		if bannedCryptoImports[pkgPath] || (pkgPath == "crypto/sha1" && !sha1Allowlist[slashRel]) || (pkgPath == "crypto/ed25519" && !ed25519Allowlist[slashRel]) {
 			pos := fset.Position(imp.Pos())
 			violations = append(violations, violation{
 				file:   rel,
@@ -393,6 +406,19 @@ func auditGoSecurity(rel string, src []byte) []violation {
 	}
 
 	ast.Inspect(file, func(n ast.Node) bool {
+		if cl, ok := n.(*ast.CompositeLit); ok && !inTLSUtil {
+			if sel, ok := cl.Type.(*ast.SelectorExpr); ok {
+				if ident, ok := sel.X.(*ast.Ident); ok && tlsAliases[ident.Name] && sel.Sel.Name == "Config" {
+					pos := fset.Position(cl.Pos())
+					violations = append(violations, violation{
+						file:   rel,
+						line:   pos.Line,
+						col:    pos.Column,
+						reason: "disallowed tls.Config literal outside internal/common/tlsutil (use tlsutil.ClientConfig or tlsutil.ServerConfig)",
+					})
+				}
+			}
+		}
 		if kv, ok := n.(*ast.KeyValueExpr); ok && !inTLSUtil {
 			if keyIdent, ok := kv.Key.(*ast.Ident); ok && keyIdent.Name == "CurvePreferences" {
 				pos := fset.Position(kv.Pos())

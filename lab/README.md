@@ -90,7 +90,7 @@ lab/
     └── roles/
         ├── host_security/                 # UFW anti-lockout SSH rule + private bridge isolation
         ├── host_storage/                  # Optional ext4 format + UUID fstab mount at /srv/shoal-lab
-        ├── host_toolchain/                # Go (1.26 tarball on Ubuntu / repo go on Arch), Docker, KVM, libvirt, OVMF
+        ├── host_toolchain/                # Go (1.27 tarball on Ubuntu / repo go on Arch), Docker, KVM, libvirt, OVMF
         ├── libvirt_infra/                 # OVMF auto-detect, pool, networks, 4-archetype VM XMLs
         ├── lab_services/                  # Self-signed OCI TLS cert, sushy-tools, registry:2, MinIO, OTel
         ├── shoal_seed/                    # Build binaries & live-image, systemd unit, OS media & mock OCI
@@ -448,7 +448,7 @@ All defaults live in [`lab/ansible/group_vars/all.yml`](ansible/group_vars/all.y
 | `lab_format_storage_device` | `false` | Format and mount `lab_storage_device` at `lab_root_dir` (guarded against `/` & `[SWAP]`; opt in for dedicated scratch disks) |
 | `lab_storage_device` | `/dev/sda` | Dedicated raw SSD block device when `lab_format_storage_device: true` |
 | `lab_root_dir` | `/srv/shoal-lab` | Root path for all VM images, ISOs, Docker data, and Shoal stores |
-| `go_version` | `"1.26.0"` | Pinned Go toolchain installed to `/usr/local/go` on Ubuntu (`pacman` installs system `go` on Arch/CachyOS) |
+| `go_version` | `"1.27.5"` | Pinned Go toolchain installed to `/usr/local/go` on Ubuntu (`pacman` installs system `go` on Arch/CachyOS) |
 | `lab_ovmf_*_path` | `""` | Optional overrides for `code`, `vars`, `secboot_code`, and `secboot_vars` firmware paths (auto-detected across Ubuntu & Arch/CachyOS) |
 | `lab_enable_ufw` | `true` | Configure UFW (`22/tcp` allowed on public NIC; lab bridges isolated) |
 | `lab_airgap_bridge_ip` | `192.168.124.1` | Host IP on isolated `virbr-shoal0` bridge (no DHCP/NAT) |

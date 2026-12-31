@@ -5,7 +5,9 @@ package tlsutil_test
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,7 +27,7 @@ import (
 
 func generateTestCert(t *testing.T, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, isCA bool) (certPEM, keyPEM []byte, cert *x509.Certificate, key *ecdsa.PrivateKey) {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +85,8 @@ func TestParsePQCMode(t *testing.T) {
 		{"hybrid", tlsutil.PQCModeHybrid, false},
 		{"HYBRID", tlsutil.PQCModeHybrid, false},
 		{"strict_pq", tlsutil.PQCModeStrict, false},
+		{"cnsa2", tlsutil.PQCModeCNSA2, false},
+		{"CNSA2", tlsutil.PQCModeCNSA2, false},
 		{"bogus", "", true},
 	}
 	for _, tc := range cases {
@@ -115,12 +119,26 @@ func TestClientConfigModes(t *testing.T) {
 	if strict.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("strict MinVersion=%x want TLS1.3", strict.MinVersion)
 	}
-	if !slices.Contains(strict.CurvePreferences, tls.X25519MLKEM768) {
-		t.Fatalf("strict CurvePreferences missing X25519MLKEM768: %v", strict.CurvePreferences)
+	if !slices.Contains(strict.CurvePreferences, tls.MLKEM1024) || !slices.Contains(strict.CurvePreferences, tls.X25519MLKEM768) {
+		t.Fatalf("strict CurvePreferences missing PQ curves: %v", strict.CurvePreferences)
+	}
+
+	cnsa, err := tlsutil.ClientConfig(tlsutil.ClientOptions{Surface: "test_cnsa2", Mode: tlsutil.PQCModeCNSA2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnsa.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("cnsa2 MinVersion=%x want TLS1.3", cnsa.MinVersion)
+	}
+	if !slices.Contains(cnsa.CurvePreferences, tls.MLKEM1024) || !slices.Contains(cnsa.CurvePreferences, tls.SecP384r1MLKEM1024) {
+		t.Fatalf("cnsa2 CurvePreferences missing CNSA 2.0 curves: %v", cnsa.CurvePreferences)
+	}
+	if slices.Contains(cnsa.CurvePreferences, tls.X25519MLKEM768) || slices.Contains(cnsa.CurvePreferences, tls.SecP256r1MLKEM768) {
+		t.Fatalf("cnsa2 CurvePreferences must exclude 256-bit hybrids: %v", cnsa.CurvePreferences)
 	}
 }
 
-func TestStrictPQHandshakeAndTelemetryAndMTLS(t *testing.T) {
+func TestStrictPQAndCNSA2HandshakeTelemetryAndMTLS(t *testing.T) {
 	dir := t.TempDir()
 	caPEM, _, caCert, caKey := generateTestCert(t, nil, nil, true)
 	srvPEM, srvKeyPEM, _, _ := generateTestCert(t, caCert, caKey, false)
@@ -202,26 +220,90 @@ func TestStrictPQHandshakeAndTelemetryAndMTLS(t *testing.T) {
 	tlsConn := conn.(*tls.Conn)
 	st := tlsConn.ConnectionState()
 	_ = tlsConn.Close()
-	_ = ln.Close()
-	<-done
 
 	if st.Version != tls.VersionTLS13 {
 		t.Fatalf("negotiated version %x want TLS1.3", st.Version)
 	}
-	if st.CurveID != tls.X25519MLKEM768 {
-		t.Fatalf("negotiated CurveID %s want X25519MLKEM768", st.CurveID)
+	if !tlsutil.IsPQCCurve(st.CurveID) {
+		t.Fatalf("negotiated CurveID %s is not PQC", st.CurveID)
 	}
+
+	cnsaCliCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+		Surface: "tlsutil_test_cnsa2",
+		Mode:    tlsutil.PQCModeCNSA2,
+		CAFile:  caPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnsaCliCfg.ServerName = "localhost"
+	cnsaCliCfg.Certificates = []tls.Certificate{cliCert}
+	cnsaConn, err := (&tls.Dialer{Config: cnsaCliCfg}).DialContext(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("cnsa2 mTLS dial failed: %v", err)
+	}
+	cnsaState := cnsaConn.(*tls.Conn).ConnectionState()
+	_ = cnsaConn.Close()
+	if cnsaState.CurveID != tls.MLKEM1024 && cnsaState.CurveID != tls.SecP384r1MLKEM1024 {
+		t.Fatalf("cnsa2 negotiated CurveID %s want MLKEM1024 or SecP384r1MLKEM1024", cnsaState.CurveID)
+	}
+
+	_ = ln.Close()
+	<-done
+
 	stats := tlsutil.SnapshotHandshakes()
 	found := false
 	for _, s := range stats {
-		if s.Surface == "tlsutil_test_mtls" && s.TLSVersion == "TLS1.3" && s.CurveID == "X25519MLKEM768" && s.Count >= 1 {
+		if s.Surface == "tlsutil_test_mtls" && s.TLSVersion == "TLS1.3" && s.CurveID == st.CurveID.String() && s.Count >= 1 {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected handshake telemetry for tlsutil_test_mtls X25519MLKEM768, got %+v", stats)
+		t.Fatalf("expected handshake telemetry for tlsutil_test_mtls %s, got %+v", st.CurveID, stats)
 	}
+
+	classicalSrvPair, err := tls.X509KeyPair(srvPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classicLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates:     []tls.Certificate{classicalSrvPair},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.CurveP384},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	classicDone := make(chan struct{})
+	go func() {
+		defer close(classicDone)
+		for {
+			c, aerr := classicLn.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = c.(*tls.Conn).HandshakeContext(t.Context())
+			_ = c.Close()
+		}
+	}()
+	rejectCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+		Surface: "tlsutil_test_cnsa2_reject",
+		Mode:    tlsutil.PQCModeCNSA2,
+		CAFile:  caPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectCfg.ServerName = "localhost"
+	if c, derr := (&tls.Dialer{Config: rejectCfg}).DialContext(t.Context(), "tcp", classicLn.Addr().String()); derr == nil {
+		_ = c.Close()
+		_ = classicLn.Close()
+		<-classicDone
+		t.Fatal("expected cnsa2 client to reject classical-only P-384 server")
+	}
+	_ = classicLn.Close()
+	<-classicDone
 }
 
 func TestPinnedCertSHA256Verification(t *testing.T) {
@@ -310,5 +392,76 @@ func TestPinnedCertSHA256Verification(t *testing.T) {
 	}
 	if err := dial(goodAddr, hex.EncodeToString(make([]byte, sha256.Size))); err == nil {
 		t.Fatal("expected mismatched pin to be rejected")
+	}
+}
+
+func makeSelfSignedForTest(t *testing.T, pub, priv any) *x509.Certificate {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "crypto-check"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func TestAnalyzeCertCryptoAndHandshake(t *testing.T) {
+	mldsaPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tlsutil.AnalyzeCertCrypto(makeSelfSignedForTest(t, mldsaPriv.PublicKey(), mldsaPriv)); got.Severity != "ok" || len(got.Warnings) != 0 {
+		t.Fatalf("ML-DSA-87 expected ok, got %+v", got)
+	}
+
+	p384Priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tlsutil.AnalyzeCertCrypto(makeSelfSignedForTest(t, &p384Priv.PublicKey, p384Priv)); got.Severity != "ok" || len(got.Warnings) != 0 {
+		t.Fatalf("P-384 expected ok, got %+v", got)
+	}
+
+	p256Priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tlsutil.AnalyzeCertCrypto(makeSelfSignedForTest(t, &p256Priv.PublicKey, p256Priv)); got.Severity != "warn" || len(got.Warnings) == 0 {
+		t.Fatalf("P-256 expected warn, got %+v", got)
+	}
+
+	rsa2048, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tlsutil.AnalyzeCertCrypto(makeSelfSignedForTest(t, &rsa2048.PublicKey, rsa2048)); got.Severity != "warn" {
+		t.Fatalf("RSA-2048 expected warn, got %+v", got)
+	}
+
+	rsa3072, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tlsutil.AnalyzeCertCrypto(makeSelfSignedForTest(t, &rsa3072.PublicKey, rsa3072)); got.Severity != "ok" || len(got.Warnings) != 0 {
+		t.Fatalf("RSA-3072 expected ok, got %+v", got)
+	}
+
+	ver, curve, warns := tlsutil.AssessHandshakeCrypto(tls.VersionTLS13, tls.MLKEM1024)
+	if ver != "TLS1.3" || curve != tls.MLKEM1024.String() || len(warns) != 0 {
+		t.Fatalf("MLKEM1024 TLS1.3 expected no warnings, got %s %s %v", ver, curve, warns)
+	}
+	_, _, warns = tlsutil.AssessHandshakeCrypto(tls.VersionTLS12, tls.CurveP256)
+	if len(warns) < 3 {
+		t.Fatalf("TLS1.2 P-256 expected non_tls13, non_pqc_kex, deprecated_ecc_kex warnings, got %v", warns)
 	}
 }

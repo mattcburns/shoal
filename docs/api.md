@@ -177,11 +177,11 @@ Isolated from operator RBAC (`Authorization: Bearer gtok_...` on `ready`, `gsess
 
 ## Confidential Computing, Secure Boot, TPM 2.0 Attestation & NIST SP 800-88 Sanitization (Phase 5)
 
-Optional Ed25519 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FILE`. When unset, Shoal logs a startup warning and attaches `"warnings": ["receipt_signing_disabled: ..."]` to unsigned attestation receipts, sanitization certificates, and corresponding audit/event entries.
+Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 receipt signing is controlled by `SHOAL_RECEIPT_SIGNING_KEY_FILE` (generate keys with `shoal security keygen`). When unset, Shoal logs a startup warning and attaches `"warnings": ["receipt_signing_disabled: ..."]` to unsigned attestation receipts, sanitization certificates, and corresponding audit/event entries.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/security/signing-key` | Return Ed25519 receipt signing public key metadata (or unsigned warning when disabled) |
+| `GET` | `/v1/security/signing-key` | Return ML-DSA receipt signing public key metadata (or unsigned warning when disabled) |
 | `POST` | `/v1/agent/jobs/{id}/redfish/secure-boot` | Manage UEFI Secure Boot (`status`, `enable`, `disable`, `reset-keys`, `enroll-key`, `delete-key`) via Vendor Profile paths |
 | `POST` | `/v1/agent/jobs/{id}/attest/tpm` | Collect & verify pure-Go TPM 2.0 quote, EK cert chain, and TCG Crypto Agile event log |
 | `GET` | `/v1/attest/policies` | List declarative TPM/CC attestation policies |
