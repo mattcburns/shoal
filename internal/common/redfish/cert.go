@@ -136,7 +136,7 @@ func CertInspectFromPEM(rawPEM string, now time.Time) (CertInspectResult, error)
 
 func certInspectFromX509(cert *x509.Certificate, now time.Time) CertInspectResult {
 	sum := sha256.Sum256(cert.Raw)
-	sans := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	var sans []string
 	sans = append(sans, cert.DNSNames...)
 	for _, ip := range cert.IPAddresses {
 		sans = append(sans, ip.String())
@@ -167,7 +167,7 @@ func rawRespBytes(resp RawHTTPResponse) []byte {
 }
 
 func DiscoverCertEndpoints(ctx context.Context, rc RawClient, cfg profiles.CertificateConfig, vars profiles.TemplateVars) (collectionURI, certURI string, certCount int) {
-	candidates := make([]string, 0, len(cfg.HTTPSCertCollectionPaths)+1)
+	var candidates []string
 	for _, tpl := range cfg.HTTPSCertCollectionPaths {
 		if expanded, ok := profiles.ExpandPath(tpl, vars); ok && expanded != "" {
 			candidates = append(candidates, expanded)

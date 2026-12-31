@@ -27,6 +27,7 @@ func TestOpenAPISpecValidAndMatchesCommittedArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
 	}
+	committed = bytes.ReplaceAll(committed, []byte("\r\n"), []byte("\n"))
 	if !bytes.Equal(generated, committed) {
 		t.Fatalf("docs/openapi.json is out of date; run `go run ./cmd/shoal openapi export -out docs/openapi.json`")
 	}
