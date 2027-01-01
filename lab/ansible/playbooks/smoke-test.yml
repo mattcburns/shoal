@@ -662,6 +662,18 @@
       ansible.builtin.debug:
         var: layer7_result.stdout_lines
 
+- name: Reset shoal-secboot-1 before Layer 8 Secure Boot smoke
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-secboot-1
+
+- name: "Layer 8: Phase 5 Secure Boot, TPM 2.0, and sanitization smoke"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
     - name: Layer 8 — Phase 5 Secure Boot, dm-verity, TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization
       ansible.builtin.shell:
         executable: /bin/bash
@@ -695,10 +707,19 @@
           }
           POLEOF
           sudo systemctl restart shoal-lab.service
-          for i in $(seq 1 30); do
-            curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null && break
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null; then
+              ready=1
+              break
+            fi
             sleep 1
           done
+          if [[ "$ready" != "1" ]]; then
+            echo "error: shoal-lab.service did not become ready after seeding Layer 8 trust material" >&2
+            sudo journalctl -u shoal-lab.service -n 80 --no-pager >&2 || true
+            exit 1
+          fi
 
           # 4. Boot shoal-secboot-1 (enforcing OVMF Secure Boot + swtpm TPM 2.0) into shoal-live
           START_JSON="$(shoal job start \
@@ -713,7 +734,13 @@
           JOB_ID="$(echo "$START_JSON" | jq -r '.job.job_id')"
           trap 'shoal job cancel -job "$JOB_ID" -reason "layer8 cleanup" >/dev/null 2>&1 || true' EXIT
 
-          shoal guest boot-live -job "$JOB_ID" -timeout 3m | jq -e '.hello.os == "linux"' >/dev/null
+          if ! BOOT_JSON="$(shoal guest boot-live -job "$JOB_ID" -timeout 5m)"; then
+            echo "error: shoal-secboot-1 guest boot-live failed" >&2
+            shoal events since -job "$JOB_ID" -json || true
+            ls -l "${SHOAL_SOL_DEBUG_DIR:-/srv/shoal-lab/debug/sol}" >&2 || true
+            exit 1
+          fi
+          echo "$BOOT_JSON" | jq -e '.hello.os == "linux"' >/dev/null
 
           # 5. Verify Redfish SecureBoot, dm-verity status, and enforcing secure_boot_state in-band check
           shoal redfish secure-boot -job "$JOB_ID" -action status | jq -e '

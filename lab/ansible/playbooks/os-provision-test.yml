@@ -87,35 +87,70 @@
       register: ephemeral_pubkey_cmd
       changed_when: false
 
+    - name: Remove leftover OS provisioning attestation policies
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+          sudo rm -f "$TRUST_DIR/policies/os-prov-secboot-tpm.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+      changed_when: false
+
     - name: Seed temporary TPM 2.0 attestation policies for measured-boot scenarios
       when: >-
         'ubuntu_secboot_sol' in selected_os_scenarios or
         'ubuntu_secboot_https' in selected_os_scenarios or
         'flatcar_sol' in selected_os_scenarios or
         'flatcar_dual' in selected_os_scenarios
-      ansible.builtin.shell:
-        executable: /bin/bash
-        cmd: |
-          set -euo pipefail
-          set -a && source /etc/shoal/lab.env && set +a
-          TMP_DIR="$(mktemp -d /tmp/shoal-os-prov-pol-XXXXXX)"
-          trap 'rm -rf "$TMP_DIR"' EXIT
-          cat >"${TMP_DIR}/secboot.json" <<'EOF'
-          {"id":"os-prov-secboot-tpm","description":"Enforcing Secure Boot + swtpm measured boot for OS provisioning","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}
-          EOF
-          cat >"${TMP_DIR}/measured.json" <<'EOF'
-          {"id":"os-prov-tpm-measured","description":"swtpm measured boot (non-Secure-Boot VM) for OS provisioning","pcr_bank":"sha256","require_secure_boot":false,"require_ek_cert":false}
-          EOF
-          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
-          sudo mkdir -p "$TRUST_DIR/policies"
-          sudo cp "${TMP_DIR}/secboot.json" "$TRUST_DIR/policies/os-prov-secboot-tpm.json"
-          sudo cp "${TMP_DIR}/measured.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
-          sudo systemctl restart shoal-lab.service
-          for i in $(seq 1 30); do
-            curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null && break
-            sleep 1
-          done
-      changed_when: false
+      block:
+        - name: Write trust-dir policies and wait for shoal-lab readiness
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -euo pipefail
+              set -a && source /etc/shoal/lab.env && set +a
+              export SHOAL_API_URL="${SHOAL_API_URL:-http://{{ lab_shoal_http_addr }}}"
+              TMP_DIR="$(mktemp -d /tmp/shoal-os-prov-pol-XXXXXX)"
+              trap 'rm -rf "$TMP_DIR"' EXIT
+              cat >"${TMP_DIR}/secboot.json" <<'EOF'
+              {"id":"os-prov-secboot-tpm","description":"Enforcing Secure Boot + swtpm measured boot for OS provisioning","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}
+              EOF
+              cat >"${TMP_DIR}/measured.json" <<'EOF'
+              {"id":"os-prov-tpm-measured","description":"swtpm measured boot (non-Secure-Boot VM) for OS provisioning","pcr_bank":"sha256","require_secure_boot":false,"require_ek_cert":false}
+              EOF
+              TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+              sudo mkdir -p "$TRUST_DIR/policies"
+              sudo cp "${TMP_DIR}/secboot.json" "$TRUST_DIR/policies/os-prov-secboot-tpm.json"
+              sudo cp "${TMP_DIR}/measured.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+              sudo systemctl restart shoal-lab.service
+              ready=0
+              for _ in $(seq 1 60); do
+                if curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null; then
+                  ready=1
+                  break
+                fi
+                sleep 1
+              done
+              if [[ "$ready" != "1" ]]; then
+                echo "error: shoal-lab.service did not become ready after seeding attestation policies" >&2
+                sudo journalctl -u shoal-lab.service -n 80 --no-pager >&2 || true
+                exit 1
+              fi
+          changed_when: false
+      rescue:
+        - name: Remove attestation policies after a failed seed
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -euo pipefail
+              set -a && source /etc/shoal/lab.env && set +a
+              TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+              sudo rm -f "$TRUST_DIR/policies/os-prov-secboot-tpm.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+          changed_when: false
+        - name: Fail after cleaning leftover attestation policies
+          ansible.builtin.fail:
+            msg: Seeding temporary TPM 2.0 attestation policies failed
 
     - name: Publish selected scenarios and ephemeral SSH public key
       ansible.builtin.set_fact:
