@@ -134,7 +134,7 @@ Before marking any phase task complete or merging its PR, verify:
 **PR 2B — Bundle Integration, CRUD API/CLI/MCP & Docs**
 - [x] Extend `internal/primitives/bundle/store.go` to support `ManifestEntry.Kind = "vendor_profile"` and hot-reload overlay into `profiles.Registry`.
 - [x] Add `SHOAL_VENDORS_DIR` in `internal/common/config/config.go`.
-- [x] Expose REST CRUD + validate/match: `GET/POST /v1/agent/vendors`, `GET/PUT/DELETE /v1/agent/vendors/{id}`, `POST /v1/agent/vendors/validate`, `POST /v1/agent/vendors/match`.
+- [x] Expose REST CRUD + validate/match: `GET/POST /v1/vendors`, `GET/PUT/DELETE /v1/vendors/{id}`, `POST /v1/vendors/validate`, `POST /v1/vendors/match`.
 - [x] Expose CLI `shoal vendor list | get | put | delete | validate | match`.
 - [x] Add MCP resource `shoal://vendors/{id}` and surface `matched_vendor_profile` on `job.start`.
 - [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/bmc-compatibility.md`, `README.md`.
@@ -178,7 +178,7 @@ Before marking any phase task complete or merging its PR, verify:
 - [x] Add `SHOAL_GUEST_TRANSPORT`, `SHOAL_GUEST_BASE_URL`, `SHOAL_GUEST_RPC_MAX_BYTES`, and `-transport` / `-boot-delivery` flags on `guest.boot-live`.
 - [x] Update `guide.go`, `spec.go`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, `README.md`.
 - [x] **Local Lab Scenario:** Add lab scenario booting `shoal-uefi-1` in `dual` mode (VirtualISO seed `guestd.json` over transit NIC), streaming OS image over HTTPS, and verifying automatic SOL fallback on HTTPS disconnect.
-- [x] **Exit Gate:** Tests verify single-use `gtok` burn, `gsess` isolation from `/v1/agent/*` & `/mcp`, `ca_sha256` pin mismatch rejection, 16 MiB upload, `dual` fallback on HTTPS drop, and full verification suite.
+- [x] **Exit Gate:** Tests verify single-use `gtok` burn, `gsess` isolation from `/v1/*` & `/mcp`, `ca_sha256` pin mismatch rejection, 16 MiB upload, `dual` fallback on HTTPS drop, and full verification suite.
 
 ---
 
@@ -273,9 +273,9 @@ Before marking any phase task complete or merging its PR, verify:
 ### Phase S3 — Native SQL Cursor Pagination, Hot/Cold Job Cache & Async Execution
 **Design:** [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)
 
-- [x] Add uniform keyset cursor pagination (`?limit=&cursor=` returning `next_cursor`) directly in SQL across `GET /v1/devices`, `GET /v1/agent/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` (breaking old flat 200-item unpaginated caps cleanly) with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
+- [x] Add uniform keyset cursor pagination (`?limit=&cursor=` returning `next_cursor`) directly in SQL across `GET /v1/devices`, `GET /v1/jobs`, `GET /v1/devices/{id}/jobs`, `GET /v1/audit`, `GET /v1/attest/receipts`, and `GET /v1/sanitization/certificates` (breaking old flat 200-item unpaginated caps cleanly) with CLI/MCP/`shoal guide`/`primitives.Catalog()`/`docs/api.md` parity.
 - [x] Keep only lease-holding + bounded recent LRU terminal jobs hot in `Kernel.jobs`, loading older completed jobs on demand from SQLite `JobStore`.
-- [x] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/agent/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
+- [x] Add `"async": true` (`202 Accepted` + `job_id`, tracked for graceful drain) on `POST /v1/scripts/{id}/run` and optional `SHOAL_MAX_CONCURRENT_JOBS` / `SHOAL_MAX_CONCURRENT_BOOTS` admission limits.
 - [x] Update `guide.go`, `spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `AGENTS.md`.
 - [x] **Local Lab Scenario:** Verify SQL paginated device/job listing, hot/cold job reads, and async script execution against live KVM lab via `rebuild-shoal.yml` + `smoke-test.yml`.
 - [x] **Exit Gate:** Unit/API/CLI/MCP tests for cursor pagination, hot/cold job loading, async script drain, and full verification suite.

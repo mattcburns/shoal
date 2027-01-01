@@ -21,6 +21,6 @@ Every napkin notes how the idea fits Shoal's core invariants: single `CGO_ENABLE
 
 The following ideas graduated to a phased implementation guide in [`docs/design/bmc-pki-rotation-doctor-openapi.md`](../design/bmc-pki-rotation-doctor-openapi.md):
 
-1. **BMC TLS Certificate & Password Rotation (+ Emergency Bulk Rotation)** — vendor-profile `CertificateConfig`, `redfish.cert.*`, `SHOAL_CERT_SIGNER_CMD`, two-phase password rotation, and `/v1/security/rotations` breach-response mode.
+1. **BMC TLS Certificate & Password Rotation** — vendor-profile `CertificateConfig`, `redfish.cert.*`, and two-phase single-device password rotation. Bulk rotation was removed.
 2. **`shoal doctor`** — shared `internal/doctor/` preflight and live operational diagnostics.
 3. **OpenAPI 3.1 Specification & Unified Error Handling** — unified `ErrorEnvelope`, exported sentinels & `redfish.HTTPError`, swallowed-error/CLI/MCP fixes, zero-dependency `GET /v1/openapi.json`, committed `docs/openapi.json`, and `scripts/repoaudit` parity gate.

@@ -4,7 +4,7 @@ This review is based on the current `mattcburns/shoal` tree at `master` (`e23b66
 
 ## Recorded decisions (2026-12-31)
 
-These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phases 2–4 are implemented and verified in CI; live KVM lab playbooks still need the laptop lab. Phase 5 remains planned.**
+These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phases 2–5 are implemented and verified in CI; live KVM lab playbooks still need the laptop lab.**
 
 1. **Repo & scope:** Shoal stays on `mattcburns/shoal` as a single-site BMC lifecycle capability kernel. Fleet orchestration, rolling batches, desired-state hardware profiles, and embedded UI napkins remain unscheduled.
 2. **Operator scripts & examples:** Remove operator scripts, the script runner, and all shipped seeds (`internal/primitives/script/`, API, CLI, MCP). Shoal exposes primitives only; examples belong in a separate Ansible repo. *(Note: in-daemon `{{secret:<ref>}}` interpolation already lives in `Kernel.BlobPut` / `media.compose-iso` and stays even without the script runner.)*
@@ -241,7 +241,7 @@ Operator scripts, shipped seeds, bulk rotation, `PlanLedger`, `bundle`, `guidanc
 
 ## Phased implementation plan
 
-> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phases 2–4 complete in CI** (KVM lab playbooks still need the laptop lab); **Phase 5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
+> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phases 2–5 complete in CI** (KVM lab playbooks still need the laptop lab). Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
 
 ### Phase 1 — Safety, rollback & primitive foundations (Done)
 
@@ -307,18 +307,18 @@ Make the remaining surface uniform, self-describing from one manifest, and maint
 
 **Gate:** [x] CI (`shoal openapi validate`, `repoaudit`, MCP reachability checks, `go test -shuffle=on -race ./...`). [ ] `smoke-test.yml` / `kvm-e2e.yml` / `switch-e2e.yml` still need the laptop lab.
 
-### Phase 5 — Docs, OpenAPI snapshot & full regression (Planned)
+### Phase 5 — Docs, OpenAPI snapshot & full regression (Done in CI; KVM lab pending)
 
-- Regenerate and commit `docs/openapi.json`.
-- Update `README.md`, `docs/api.md`, `docs/primitives-kernel.md`, `AGENTS.md`, and affected `docs/design/*.md` files (removing stale `/v1/scripts*` paths, outdated MCP counts, and deleted `SHOAL_*` vars).
-- Run the full CI gate and full KVM lab regression suite:
+- [x] Regenerated and committed `docs/openapi.json`.
+- [x] Updated `README.md`, `docs/api.md`, `docs/primitives-kernel.md`, `AGENTS.md`, and affected `docs/design/*.md` files (removing stale `/v1/scripts*` paths, outdated MCP counts, and deleted `SHOAL_*` vars).
+- [x] Ran the full CI gate:
   - `go run ./scripts/repoaudit`
   - `golangci-lint fmt --diff && golangci-lint run ./...`
   - `go run golang.org/x/tools/cmd/deadcode@latest -test ./...`
   - `govulncheck ./... && go mod tidy -diff && go vet ./...`
   - `CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./...`
   - `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...`
-  - KVM lab playbooks: `rebuild-shoal.yml`, `smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`, and `switch-lab.yml`.
+- [ ] KVM lab playbooks still need the laptop lab: `rebuild-shoal.yml`, `smoke-test.yml`, `os-provision-test.yml`, `scale-stress.yml`, and `switch-lab.yml`. Bulk-rotation `rotation-test.yml` is no longer applicable after Phase 2.
 
 ### Expected impact summary
 

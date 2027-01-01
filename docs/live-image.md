@@ -51,11 +51,10 @@ When `shoal guest boot-live` or `shoal media compose-iso` runs, Shoal (`internal
 
 To package proprietary vendor CLI tools (`perccli`, `storcli`, `mlxup`, custom hardware probes) without baking them into the base live image:
 
-1. Pull any OCI image into Shoal's local cache in pure Go (zero Docker/Podman needed on `shoal serve`):
+1. Stage the vendor tool container tarball with `blob.fetch` or `blob.put` (`oras`/`skopeo` can pull the image externally):
    ```bash
-   OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image nexus.local/shoal/perccli:1.2 | jq -r '.blob.blob_id')"
+   OCI_BLOB="$(shoal blob fetch -job "$JOB_ID" -source /path/to/perccli.tar | jq -r '.blob.blob_id')"
    ```
-   *(Configure `SHOAL_OCI_USERNAME`, `SHOAL_OCI_PASSWORD`, and optionally `SHOAL_OCI_INSECURE=true` for private or lab registries.)*
 2. Overlay the cached `.tar` onto the `VirtualISO` and execute it over SOL:
    ```bash
    shoal guest boot-live -job "$JOB_ID" -overlay "oci/perccli.tar=${OCI_BLOB}"

@@ -41,7 +41,7 @@ go run ./cmd/shoal serve -addr :8088 -iso-dir ./isos
 
 Endpoints now live:
 - **Health / Readiness / Metrics:** `http://localhost:8088/healthz`, `http://localhost:8088/readyz`, `http://localhost:8088/metrics`
-- **Primitives & JSON API:** `http://localhost:8088/v1/primitives`, `http://localhost:8088/v1/agent/jobs`, `http://localhost:8088/v1/devices`, etc.
+- **Primitives & JSON API:** `http://localhost:8088/v1/primitives`, `http://localhost:8088/v1/jobs`, `http://localhost:8088/v1/devices`, etc.
 - **Built-in HTTP ISO & VirtualISO Server:** `http://localhost:8088/iso/` (returns JSON listing; individual files and composed VirtualISOs support `HEAD` and `Range` `206 Partial Content` for Redfish Virtual Media)
 
 > **Optional auth:** Create scoped API keys with `shoal auth key create`, configure OIDC/JWT verification via `SHOAL_OIDC_*`, or set `SHOAL_API_TOKEN=your-secret` for bootstrap/compatibility `Authorization: Bearer` auth on `/v1/*` and `/mcp`. `/iso/*`, `/v1/boot/*`, and `/v1/guest/*` stay unauthenticated so BMCs and live guests can mount Virtual Media and boot directly.
@@ -134,7 +134,7 @@ Any CLI-capable AI agent (such as Gemini CLI) or operator can drive full bare-me
 shoal primitives list
 shoal primitives describe guest.boot-live
 
-# 2. Acquire an exclusive device lease & retrieve Turn-0 matched guidance
+# 2. Acquire an exclusive device lease & retrieve the matched vendor profile
 shoal job start \
   -device node-1 \
   -bmc-url https://192.168.1.100 \

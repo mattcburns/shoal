@@ -41,7 +41,7 @@ Because `VirtualISO` mounts (`/iso/mounts/*`), open SOL sessions, and `-secret` 
 ### 3.1 Graceful Drain (`SIGTERM` / `POST /v1/admin/drain`)
 1. First `SIGTERM` (or `POST /v1/admin/drain`, bounded by `SHOAL_DRAIN_TIMEOUT`, default `30m`) flips `draining = true`:
    - `GET /readyz` returns `503 Service Unavailable` (`{"status":"draining","active_jobs":N}`).
-   - New `POST /v1/agent/jobs` and `shoal script run` calls return `503` (`Retry-After: 30`), while **existing leased jobs** (`redfish.*`, `guest.*`, `verify.*`, `job complete`) and active `/iso/mounts/*` HTTP `Range` streams continue uninterrupted!
+   - New `POST /v1/jobs` calls return `503` (`Retry-After: 30`), while **existing leased jobs** (`redfish.*`, `guest.*`, `verify.*`, `job complete`) and active `/iso/mounts/*` HTTP `Range` streams continue uninterrupted!
 2. Once `active_jobs == 0`, `shoal serve` flushes `eventlog` and exits `0`. A second `SIGTERM`/`SIGINT` forces immediate exit.
 
 ### 3.2 Atomic Live-Image Upgrades (`SHOAL_LIVE_IMAGE_DIR`)
@@ -54,5 +54,5 @@ Because `VirtualISO` mounts (`/iso/mounts/*`), open SOL sessions, and `-secret` 
 
 Shoal acts as a **pull-and-cache broker**, never a general-purpose file-hosting/RBAC server:
 - **Zero-Copy Local + Singleflight Remote Pulls *(Implemented)*:** `shoal blob fetch` references `SHOAL_ISO_DIR` files in place (`0` copied bytes) and deduplicates concurrent remote HTTP(S) / S3 presigned URL downloads via singleflight into `.tmp-*`, verifying `sha256` on the fly before atomic `os.Rename` and redacting query-string signatures (`?X-Amz-Signature=...`) from metadata and logs.
-- **Active-Job Pinning & Bounded LRU Eviction:** Running jobs pin referenced blobs (`ReleaseJob` unpins on lease exit). Setting `SHOAL_ARTIFACT_CACHE_MAX_GB` (plus a pre-download free-disk-space reserve check, e.g. `2 GiB`) evicts unpinned remote blobs in LRU order before pulling large OS images, and `DELETE /v1/agent/blobs/{id}` (`shoal blob evict`) allows manual eviction (`409` if pinned; never deletes operator files in `SHOAL_ISO_DIR`).
+- **Active-Job Pinning & Bounded LRU Eviction:** Running jobs pin referenced blobs (`ReleaseJob` unpins on lease exit). Setting `SHOAL_ARTIFACT_CACHE_MAX_GB` (plus a pre-download free-disk-space reserve check, e.g. `2 GiB`) evicts unpinned remote blobs in LRU order before pulling large OS images, and `DELETE /v1/blobs/{id}` (`shoal blob evict`) allows manual eviction (`409` if pinned; never deletes operator files in `SHOAL_ISO_DIR`).
 - **Outbound Auth, Custom CA & SSRF Allowlist:** Optional `SHOAL_ARTIFACT_USER`/`PASS`/`BEARER_TOKEN`, `SHOAL_ARTIFACT_CA_FILE`, and `SHOAL_ARTIFACT_ALLOWED_HOSTS` (hostname/suffix allowlist) lock down remote pulls when `shoal serve` runs in shared environments.
