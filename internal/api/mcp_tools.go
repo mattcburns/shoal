@@ -41,23 +41,18 @@ func mcpToolCatalog() []mcpToolSpec {
 			InputSchema: objSchema(map[string]any{}, nil),
 		},
 		{
-			Name:        "device_list",
-			Description: "List known bare-metal servers (id, vendor, model, lifecycle_state, maintenance_mode, cleanup_pending) without exposing credentials.",
+			Name:        "device_manage",
+			Description: "List, inspect, set resting state, or read cached inventory for bare-metal servers without exposing credentials.",
 			InputSchema: objSchema(map[string]any{
-				"device_id": strProp("Optional device ID, serial, or name filter"),
-				"limit":     intProp("Optional page size"),
-				"cursor":    strProp("Optional opaque pagination cursor"),
-			}, nil),
-		},
-		{
-			Name:        "device_set_state",
-			Description: "Update a device resting lifecycle state (enroll|manageable|available|active|rescue|failed) or toggle maintenance_mode.",
-			InputSchema: objSchema(map[string]any{
+				"action":             strProp("list | get | set_state | inventory"),
 				"device_id":          strProp("Device ID, serial, or name"),
-				"state":              strProp("Optional lifecycle state"),
-				"maintenance_mode":   boolProp("Optional maintenance_mode flag"),
-				"maintenance_reason": strProp("Optional maintenance reason"),
-			}, []string{"device_id"}),
+				"kind":               strProp("Inventory kind for action=inventory: firmware|bios|storage|network|bmc"),
+				"state":              strProp("Optional lifecycle state for set_state"),
+				"maintenance_mode":   boolProp("Optional maintenance_mode flag for set_state"),
+				"maintenance_reason": strProp("Optional maintenance reason for set_state"),
+				"limit":              intProp("Optional page size for list"),
+				"cursor":             strProp("Optional opaque pagination cursor for list"),
+			}, []string{"action"}),
 		},
 		{
 			Name:        "audit_query",
@@ -73,19 +68,12 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, nil),
 		},
 		{
-			Name:        "job_list",
-			Description: "List agent jobs with optional device filter and keyset cursor pagination.",
+			Name:        "job_manage",
+			Description: "Start, inspect, list, complete, or cancel exclusive device leases.",
 			InputSchema: objSchema(map[string]any{
-				"device_id": strProp("Optional device ID filter"),
-				"limit":     intProp("Optional page size"),
-				"cursor":    strProp("Optional opaque pagination cursor"),
-			}, nil),
-		},
-		{
-			Name:        "job_start",
-			Description: "Acquire an exclusive device lease and probe the Redfish hardware fingerprint.",
-			InputSchema: objSchema(map[string]any{
-				"device_id":                 strProp("Device ID, serial, or hostname"),
+				"action":                    strProp("list | start | status | complete | cancel"),
+				"job_id":                    strProp("Job ID for status, complete, or cancel"),
+				"device_id":                 strProp("Device ID for list or start"),
 				"intent":                    strProp("Provisioning or inspection goal"),
 				"bmc_endpoint":              strProp("Optional BMC URL override"),
 				"system_id":                 strProp("Optional Redfish ComputerSystem ID or Name"),
@@ -96,31 +84,12 @@ func mcpToolCatalog() []mcpToolSpec {
 				"allow_credential_mutation": boolProp("Permit AccountService password updates"),
 				"maintenance_override":      boolProp("Override active-host maintenance_mode gate"),
 				"idempotency_key":           strProp("Optional idempotency key"),
-			}, []string{"device_id"}),
-		},
-		{
-			Name:        "job_status",
-			Description: "Inspect job state, assertions, receipt, mounts, and latest_seq.",
-			InputSchema: objSchema(map[string]any{
-				"job_id": strProp("Job ID"),
-			}, []string{"job_id"}),
-		},
-		{
-			Name:        "job_complete",
-			Description: "Enforce oob.bmc_hygiene, emit VerificationReceipt, tear down ephemeral mounts/secrets, and release the lease.",
-			InputSchema: objSchema(map[string]any{
-				"job_id":      strProp("Job ID"),
-				"summary":     strProp("Completion summary"),
-				"hold_rescue": boolProp("Keep VirtualISO mounted in rescue state"),
-			}, []string{"job_id"}),
-		},
-		{
-			Name:        "job_cancel",
-			Description: "Abort a job, run best-effort BMC cleanup (respecting flash_lock), and release the lease.",
-			InputSchema: objSchema(map[string]any{
-				"job_id": strProp("Job ID"),
-				"reason": strProp("Optional cancellation reason"),
-			}, []string{"job_id"}),
+				"summary":                   strProp("Completion summary"),
+				"hold_rescue":               boolProp("Keep VirtualISO mounted in rescue state"),
+				"reason":                    strProp("Optional cancellation reason"),
+				"limit":                     intProp("Optional page size for list"),
+				"cursor":                    strProp("Optional opaque pagination cursor for list"),
+			}, []string{"action"}),
 		},
 		{
 			Name:        "events_wait",
@@ -136,16 +105,10 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, nil),
 		},
 		{
-			Name:        "redfish_map",
-			Description: "Discover Redfish topology (Systems, Managers, VirtualMedia, UpdateService, AllowableValues) on the leased BMC.",
-			InputSchema: objSchema(map[string]any{
-				"job_id": strProp("Job ID"),
-			}, []string{"job_id"}),
-		},
-		{
 			Name:        "redfish_request",
-			Description: "Execute a brokered Redfish request (GET/POST/PATCH/DELETE) or wait on task_uri on the leased BMC with auto-ETag, flash_lock, and secret redaction.",
+			Description: "Map Redfish topology, execute a brokered Redfish request, or wait on task_uri on the leased BMC with auto-ETag, flash_lock, and secret redaction.",
 			InputSchema: objSchema(map[string]any{
+				"action":              strProp("Optional map | request | wait_task (defaults from method/path/task_uri)"),
 				"job_id":              strProp("Job ID"),
 				"method":              strProp("HTTP method (GET, POST, PATCH, DELETE)"),
 				"path":                strProp("Redfish path starting with /redfish/"),
@@ -216,12 +179,21 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, []string{"job_id", "action"}),
 		},
 		{
-			Name:        "console_screenshot",
-			Description: "Capture a BMC virtual KVM/POST screenshot into blobstore and return structured metadata plus a native image content block for multimodal inspection.",
+			Name:        "console",
+			Description: "Read, expect, or send SOL console I/O, or capture a BMC virtual KVM/POST screenshot with a native image content block.",
 			InputSchema: objSchema(map[string]any{
-				"job_id": strProp("Job ID"),
-				"kind":   strProp("Optional screenshot kind: current (default) | last_crash"),
-			}, []string{"job_id"}),
+				"action":        strProp("screenshot | read | expect | send"),
+				"job_id":        strProp("Job ID"),
+				"kind":          strProp("Optional screenshot kind: current (default) | last_crash"),
+				"since_offset":  intProp("Byte offset for console read"),
+				"tail":          intProp("Optional tail line count for console read"),
+				"pattern":       strProp("Regex pattern for console expect"),
+				"error_pattern": strProp("Optional error regex for console expect"),
+				"text":          strProp("Text to send over SOL"),
+				"key":           strProp("Named key to send over SOL"),
+				"serial_target": strProp("Optional host:port for tcp_sol"),
+				"timeout":       strProp("Optional expect timeout duration"),
+			}, []string{"action", "job_id"}),
 		},
 		{
 			Name:        "guest_boot_live",
@@ -332,19 +304,27 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, []string{"action"}),
 		},
 		{
-			Name:        "db_backup",
-			Description: "Create an online VACUUM INTO backup of shoal.db and durable telemetry.db into dest_dir. dest_dir must resolve inside SHOAL_BACKUP_DIR.",
-			InputSchema: objSchema(map[string]any{
-				"dest_dir": strProp("Destination directory for the backup files; must resolve inside SHOAL_BACKUP_DIR"),
-			}, []string{"dest_dir"}),
-		},
-		{
 			Name:        "doctor_check",
-			Description: "Run operational preflight and live diagnostics (config, storage, security, media, runtime, network) without exposing secrets.",
+			Description: "Run operational preflight and live diagnostics, or create an online SQLite backup inside SHOAL_BACKUP_DIR.",
 			InputSchema: objSchema(map[string]any{
+				"action":     strProp("Optional check (default) | backup"),
 				"categories": strArrayProp("Optional category filter (config, storage, security, media, runtime, network)"),
 				"probe_bmcs": boolProp("When true (requires observe:poll), probe live BMC reachability and TLS cert expiry"),
+				"dest_dir":   strProp("Destination directory for action=backup; must resolve inside SHOAL_BACKUP_DIR"),
 			}, nil),
+		},
+		{
+			Name:        "redfish_rotate_password",
+			Description: "Rotate a leased BMC account password, allocating a new credential_ref and preserving previous_credentials without returning plaintext secrets.",
+			InputSchema: objSchema(map[string]any{
+				"job_id":              strProp("Active job ID"),
+				"username":            strProp("Optional BMC account username"),
+				"generate":            boolProp("Generate a new password in the secrets backend"),
+				"from_secret_blob":    strProp("Optional RAM-only secret blob ID containing the new password"),
+				"from_credential_ref": strProp("Optional previous credential_ref for BMC-side rollback"),
+				"new_credential_ref":  strProp("Optional explicit new credential_ref"),
+				"verify_login":        boolProp("Verify BMC login after rotation (default true)"),
+			}, []string{"job_id"}),
 		},
 		{
 			Name:        "redfish_cert",
@@ -419,14 +399,12 @@ func mcpToolPermission(name string) string {
 	switch name {
 	case "whoami":
 		return ""
-	case "device_list":
-		return auth.PermDeviceRead
-	case "device_set_state":
-		return auth.PermDeviceWrite
-	case "job_start":
-		return auth.PermJobStart
-	case "job_list", "job_status", "redfish_map":
-		return auth.PermJobRead
+	case "device_manage":
+		return ""
+	case "job_manage":
+		return ""
+	case "redfish_request", "console":
+		return ""
 	case "events_wait":
 		return auth.PermEventRead
 	case "attest_verify":
@@ -435,11 +413,9 @@ func mcpToolPermission(name string) string {
 		return ""
 	case "cc_manage":
 		return auth.PermSecurityAttest
-	case "db_backup":
-		return auth.PermAdminDrain
 	case "doctor_check":
-		return auth.PermObserveRead
-	case "redfish_cert":
+		return ""
+	case "redfish_cert", "redfish_rotate_password":
 		return ""
 	case "audit_query":
 		return auth.PermAuditRead
@@ -461,24 +437,12 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 			return nil, true, fmt.Errorf("%w: unauthorized", primitives.ErrPolicyBlocked)
 		}
 		return p, true, nil
-	case "device_list":
-		res, err = s.mcpDeviceList(ctx, rawArgs)
-	case "device_set_state":
-		res, err = s.mcpDeviceSetState(ctx, rawArgs)
-	case "job_start":
-		res, err = s.mcpJobStart(ctx, rawArgs)
-	case "job_list":
-		res, err = s.mcpJobList(ctx, rawArgs)
-	case "job_status":
-		res, err = s.mcpJobStatus(ctx, rawArgs)
-	case "job_complete":
-		res, err = s.mcpJobComplete(ctx, rawArgs)
-	case "job_cancel":
-		res, err = s.mcpJobCancel(ctx, rawArgs)
+	case "device_manage":
+		res, err = s.mcpDeviceManage(ctx, rawArgs)
+	case "job_manage":
+		res, err = s.mcpJobManage(ctx, rawArgs)
 	case "events_wait":
 		res, err = s.mcpEventsWait(ctx, rawArgs)
-	case "redfish_map":
-		res, err = s.mcpRedfishMap(ctx, rawArgs)
 	case "redfish_request":
 		res, err = s.mcpRedfishRequest(ctx, rawArgs)
 	case "redfish_power":
@@ -491,8 +455,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpBlobStage(ctx, rawArgs)
 	case "media_manage":
 		res, err = s.mcpMediaManage(ctx, rawArgs)
-	case "console_screenshot":
-		res, err = s.mcpConsoleScreenshot(ctx, rawArgs)
+	case "console":
+		res, err = s.mcpConsole(ctx, rawArgs)
 	case "guest_boot_live":
 		res, err = s.mcpGuestBootLive(ctx, rawArgs)
 	case "guest_rpc":
@@ -507,12 +471,12 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpSanitize(ctx, rawArgs)
 	case "cc_manage":
 		res, err = s.mcpCCManage(ctx, rawArgs)
-	case "db_backup":
-		res, err = s.mcpDBBackup(ctx, rawArgs)
 	case "doctor_check":
-		res, err = s.mcpDoctorCheck(ctx, rawArgs)
+		res, err = s.mcpDoctorOrBackup(ctx, rawArgs)
 	case "redfish_cert":
 		res, err = s.mcpRedfishCert(ctx, rawArgs)
+	case "redfish_rotate_password":
+		res, err = s.mcpRedfishRotatePassword(ctx, rawArgs)
 	case "audit_query":
 		res, err = s.mcpAuditQuery(ctx, rawArgs)
 	default:
@@ -835,18 +799,9 @@ func (s *Server) mcpEventsWait(ctx context.Context, raw json.RawMessage) (any, e
 	return res, nil
 }
 
-func (s *Server) mcpRedfishMap(ctx context.Context, raw json.RawMessage) (any, error) {
-	var args struct {
-		JobID string `json:"job_id"`
-	}
-	if err := decodeToolArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	return s.primitives.RedfishMap(ctx, args.JobID)
-}
-
 func (s *Server) mcpRedfishRequest(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
+		Action            string          `json:"action"`
 		JobID             string          `json:"job_id"`
 		Method            string          `json:"method"`
 		Path              string          `json:"path"`
@@ -856,6 +811,15 @@ func (s *Server) mcpRedfishRequest(ctx context.Context, raw json.RawMessage) (an
 		Timeout           string          `json:"timeout"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(strings.TrimSpace(args.Action), "map") {
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		return s.primitives.RedfishMap(ctx, args.JobID)
+	}
+	if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
 		return nil, err
 	}
 	if taskURI := strings.TrimSpace(args.TaskURI); taskURI != "" {
@@ -1476,4 +1440,228 @@ func (s *Server) mcpRedfishCert(ctx context.Context, raw json.RawMessage) (any, 
 	default:
 		return nil, fmt.Errorf("%w: unknown redfish_cert action %q", primitives.ErrValidation, args.Action)
 	}
+}
+
+func (s *Server) mcpDeviceManage(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action string `json:"action"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "list", "get":
+		if err := requireMCPPermission(ctx, auth.PermDeviceRead); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceList(ctx, raw)
+	case "set_state":
+		if err := requireMCPPermission(ctx, auth.PermDeviceWrite); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceSetState(ctx, raw)
+	case "inventory":
+		if err := requireMCPPermission(ctx, auth.PermObserveRead); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceInventory(ctx, raw)
+	default:
+		return nil, fmt.Errorf("%w: unknown device_manage action %q", primitives.ErrValidation, args.Action)
+	}
+}
+
+func (s *Server) mcpDeviceInventory(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.observe == nil {
+		return nil, fmt.Errorf("%w: observe not configured", primitives.ErrDraining)
+	}
+	var args struct {
+		DeviceID string `json:"device_id"`
+		Kind     string `json:"kind"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.DeviceID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: device_id is required", primitives.ErrValidation)
+	}
+	if s.primitives != nil {
+		if err := s.primitives.AuthorizeDevice(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	kind := strings.ToLower(strings.TrimSpace(args.Kind))
+	if kind == "" {
+		out := map[string]any{"device_id": id, "kinds": deviceInventoryKinds}
+		for _, k := range deviceInventoryKinds {
+			payload, err := s.mcpInventoryKind(ctx, id, k)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = payload
+		}
+		return out, nil
+	}
+	if !validDeviceInventoryKind(kind) {
+		return nil, fmt.Errorf("%w: kind must be firmware, bios, storage, network, or bmc", primitives.ErrValidation)
+	}
+	return s.mcpInventoryKind(ctx, id, kind)
+}
+
+func (s *Server) mcpInventoryKind(ctx context.Context, id, kind string) (map[string]any, error) {
+	if kind == "firmware" {
+		comps, err := s.observe.ListFirmware(ctx, id, maxListLimit)
+		if err != nil {
+			return nil, err
+		}
+		var ts any
+		if len(comps) > 0 {
+			ts = comps[0].TS
+		}
+		return map[string]any{"device_id": id, "kind": kind, "ts": ts, "firmware": comps}, nil
+	}
+	snap, err := s.observe.GetInventory(ctx, id, kind)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"device_id": id, "kind": kind, "ts": snap.TS, kind: snap.Data}, nil
+}
+
+func (s *Server) mcpJobManage(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action string `json:"action"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "start":
+		if err := requireMCPPermission(ctx, auth.PermJobStart); err != nil {
+			return nil, err
+		}
+		return s.mcpJobStart(ctx, raw)
+	case "list", "status":
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(args.Action, "list") {
+			return s.mcpJobList(ctx, raw)
+		}
+		return s.mcpJobStatus(ctx, raw)
+	case "complete", "cancel":
+		if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(args.Action, "complete") {
+			return s.mcpJobComplete(ctx, raw)
+		}
+		return s.mcpJobCancel(ctx, raw)
+	default:
+		return nil, fmt.Errorf("%w: unknown job_manage action %q", primitives.ErrValidation, args.Action)
+	}
+}
+
+func (s *Server) mcpConsole(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action       string `json:"action"`
+		JobID        string `json:"job_id"`
+		Kind         string `json:"kind"`
+		SinceOffset  int    `json:"since_offset"`
+		Tail         int    `json:"tail"`
+		Pattern      string `json:"pattern"`
+		ErrorPattern string `json:"error_pattern"`
+		Text         string `json:"text"`
+		Key          string `json:"key"`
+		SerialTarget string `json:"serial_target"`
+		Timeout      string `json:"timeout"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if s.primitives == nil {
+		return nil, fmt.Errorf("%w: primitives kernel not configured", primitives.ErrDraining)
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "screenshot":
+		if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
+			return nil, err
+		}
+		return s.mcpConsoleScreenshot(ctx, raw)
+	case "read":
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		return s.primitives.ConsoleRead(ctx, args.JobID, args.SinceOffset, args.Tail, args.SerialTarget)
+	case "expect":
+		if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
+			return nil, err
+		}
+		var patterns, errs []string
+		if p := strings.TrimSpace(args.Pattern); p != "" {
+			patterns = []string{p}
+		}
+		if p := strings.TrimSpace(args.ErrorPattern); p != "" {
+			errs = []string{p}
+		}
+		return s.primitives.ConsoleExpect(ctx, args.JobID, patterns, errs, parseToolDuration(args.Timeout, 30*time.Second), args.SerialTarget)
+	case "send":
+		if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
+			return nil, err
+		}
+		n, seq, err := s.primitives.ConsoleSend(ctx, args.JobID, args.Text, args.Key, args.SerialTarget)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"bytes_sent": n, "latest_seq": seq}, nil
+	default:
+		return nil, fmt.Errorf("%w: unknown console action %q", primitives.ErrValidation, args.Action)
+	}
+}
+
+func (s *Server) mcpDoctorOrBackup(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action string `json:"action"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(strings.TrimSpace(args.Action), "backup") {
+		if err := requireMCPPermission(ctx, auth.PermAdminDrain); err != nil {
+			return nil, err
+		}
+		return s.mcpDBBackup(ctx, raw)
+	}
+	if err := requireMCPPermission(ctx, auth.PermObserveRead); err != nil {
+		return nil, err
+	}
+	return s.mcpDoctorCheck(ctx, raw)
+}
+
+func (s *Server) mcpRedfishRotatePassword(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.primitives == nil {
+		return nil, fmt.Errorf("%w: primitives kernel not configured", primitives.ErrDraining)
+	}
+	if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+		return nil, err
+	}
+	var args struct {
+		JobID             string `json:"job_id"`
+		Username          string `json:"username"`
+		Generate          bool   `json:"generate"`
+		FromSecretBlob    string `json:"from_secret_blob"`
+		FromCredentialRef string `json:"from_credential_ref"`
+		NewCredentialRef  string `json:"new_credential_ref"`
+		VerifyLogin       *bool  `json:"verify_login"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	return s.primitives.RedfishRotatePassword(ctx, strings.TrimSpace(args.JobID), primitives.RedfishRotatePasswordRequest{
+		Username:          args.Username,
+		Generate:          args.Generate,
+		FromSecretBlob:    args.FromSecretBlob,
+		FromCredentialRef: args.FromCredentialRef,
+		NewCredentialRef:  args.NewCredentialRef,
+		VerifyLogin:       args.VerifyLogin,
+	})
 }

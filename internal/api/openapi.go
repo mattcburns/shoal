@@ -37,6 +37,8 @@ type OperationSpec struct {
 	Permission   string
 	Capability   string
 	Primitive    string
+	Group        string
+	CLI          string
 	Actionless   bool
 	Public       bool
 }

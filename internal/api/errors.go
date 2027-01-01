@@ -169,7 +169,7 @@ func writeUpstreamError(w http.ResponseWriter, log *slog.Logger, msg string, err
 		logArgs := make([]any, 0, len(args)+2)
 		logArgs = append(logArgs, "err", redact.Text(err.Error()))
 		logArgs = append(logArgs, args...)
-		log.Error(msg, logArgs...)
+		log.Error("upstream_error", append([]any{"op", redact.Text(msg)}, logArgs...)...)
 	}
 	env := ErrorEnvelope{
 		Code:      "upstream_error",
@@ -195,7 +195,7 @@ func writeUpstreamErrorBody(w http.ResponseWriter, log *slog.Logger, msg string,
 		logArgs := make([]any, 0, len(args)+2)
 		logArgs = append(logArgs, "err", redact.Text(err.Error()))
 		logArgs = append(logArgs, args...)
-		log.Error(msg, logArgs...)
+		log.Error("upstream_error", append([]any{"op", redact.Text(msg)}, logArgs...)...)
 	}
 	body := map[string]any{
 		"code":      "upstream_error",

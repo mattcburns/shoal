@@ -145,7 +145,7 @@ func TestMCPAuditDecisionOnOperationalVsPolicyErrors(t *testing.T) {
 		return out
 	}
 
-	_ = call("job_status", map[string]any{"job_id": "agjob_missing"})
+	_ = call("job_manage", map[string]any{"action": "status", "job_id": "agjob_missing"})
 	recs, err := aud.Query(t.Context(), audit.QueryFilter{Limit: 10})
 	if err != nil || len(recs) == 0 {
 		t.Fatalf("expected audit record, err=%v len=%d", err, len(recs))

@@ -172,7 +172,7 @@ func TestConsoleScreenshotInlineOptions(t *testing.T) {
 	jobID := started.Job.ID
 	defer func() { _, _ = kern.CancelJob(t.Context(), jobID, "cleanup") }()
 
-	st, raw := doJSONReq(t, http.MethodPost, ts.URL+"/v1/agent/jobs/"+jobID+"/console/screenshot", `{"kind":"current"}`)
+	st, raw := doJSONReq(t, http.MethodPost, ts.URL+"/v1/jobs/"+jobID+"/console/screenshot", `{"kind":"current"}`)
 	if st != http.StatusOK {
 		t.Fatalf("default screenshot status=%d body=%s", st, raw)
 	}
@@ -189,9 +189,9 @@ func TestConsoleScreenshotInlineOptions(t *testing.T) {
 		url  string
 		body string
 	}{
-		{"body_inline", ts.URL + "/v1/agent/jobs/" + jobID + "/console/screenshot", `{"kind":"current","inline":true}`},
-		{"query_inline_true", ts.URL + "/v1/agent/jobs/" + jobID + "/console/screenshot?inline=true", `{}`},
-		{"query_inline_1", ts.URL + "/v1/agent/jobs/" + jobID + "/console/screenshot?inline=1", `{}`},
+		{"body_inline", ts.URL + "/v1/jobs/" + jobID + "/console/screenshot", `{"kind":"current","inline":true}`},
+		{"query_inline_true", ts.URL + "/v1/jobs/" + jobID + "/console/screenshot?inline=true", `{}`},
+		{"query_inline_1", ts.URL + "/v1/jobs/" + jobID + "/console/screenshot?inline=1", `{}`},
 	} {
 		st, raw = doJSONReq(t, http.MethodPost, tc.url, tc.body)
 		if st != http.StatusOK {

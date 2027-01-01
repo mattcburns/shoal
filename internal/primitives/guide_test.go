@@ -8,8 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
+
+func init() {
+	primitives.SetCatalogProvider(api.PrimitiveCatalog)
+}
 
 func TestCatalogCompletenessAndUniqueness(t *testing.T) {
 	all := primitives.Catalog()
@@ -34,7 +39,7 @@ func TestCatalogCompletenessAndUniqueness(t *testing.T) {
 	if !slices.IsSorted(groups) {
 		t.Fatalf("CatalogGroups not sorted: %v", groups)
 	}
-	for _, want := range []string{"admin", "blob", "console", "device", "discover", "events", "guest", "guide", "job", "mcp", "media", "observe", "primitives", "redfish", "secrets", "verify"} {
+	for _, want := range []string{"admin", "blob", "console", "device", "events", "guest", "job", "media", "observe", "redfish", "verify"} {
 		if !slices.Contains(groups, want) {
 			t.Errorf("missing catalog group %q in %v", want, groups)
 		}

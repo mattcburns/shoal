@@ -33,7 +33,7 @@ Enabled when `SHOAL_ISO_DIR` (`-iso-dir`) or `SHOAL_LIVE_IMAGE_DIR` is configure
 
 ---
 
-## Primitives Kernel, Causal Event Stream & Guidance (`/v1/primitives*`, `/v1/events/*`, `/v1/agent/*`)
+## Primitives Kernel, Causal Event Stream & Guidance (`/v1/primitives*`, `/v1/events/*`, `/v1/*`)
 
 See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture, safety invariants, and CLI usage (`shoal <group> <verb>`). Error responses return a unified JSON `ErrorEnvelope` (`{"code":"...","error":"...","retryable":true|false,"trace_id":"...","details":{...},"hint":"..."}`; HTTP `500` responses sanitize raw details and emit a correlated `trace_id`, and `502` responses pass through secret redaction) mapped deterministically to CLI exit codes (`400`/`404` → exit `2`, `401`/`403` → exit `3`, `409` → exit `4`, `408`/`504` → exit `5`, `502`/`503` → exit `6`, `429` → exit `7`).
 
@@ -48,44 +48,44 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/events/wait?job_id=<id>&after_seq=<N>&until=<csv>&timeout=2m`** — Reactive blocking wait; returns immediately (<1 ms wakeup) when any matching event type arrives (e.g. `media.first_byte_read,guest.ready`). Waiters are scoped by `job_id` and `device_id` so unrelated jobs do not wake each other.
 - **`GET /v1/events/history?device_id=<id>&since=24h&types=<csv>&limit=100`** — Cross-job historical query from SQLite `events` in `shoal.db`.
 
-### Safety Lease, Jobs & Dynamic Plan Ledger (`/v1/agent/jobs*`)
-- **`POST /v1/agent/jobs`** — Acquire an exclusive device lease, probe Redfish hardware fingerprint (resolving `system_id` by ID or `Name`), and return Turn-0 `matched_guidance` and `matched_vendor_profile` (`id`, `version`, `layer`, `match_reason`). Supports `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `maintenance_override`, and `Idempotency-Key` header / `idempotency_key` field. Blocks disruptive/destructive leases on `active` devices unless `maintenance_mode: true` or `maintenance_override: true`.
-- **`GET /v1/agent/jobs[?device_id=<id>&limit=&cursor=]`** / **`GET /v1/agent/jobs/{id}`** — List or inspect leased jobs, active `plan`, recorded `assertions`, `receipt`, `trace_id`, and `latest_seq`. List responses use keyset cursor pagination and include `next_cursor` when more rows remain.
-- **`GET /v1/agent/jobs/{id}/trace`** — Return the W3C distributed trace waterfall (`trace_id` + `spans[]`) for a job from the in-memory trace ring (also exported to `SHOAL_OTLP_ENDPOINT` when configured).
-- **`POST /v1/agent/jobs/{id}/complete`** — Require passing `oob.bmc_hygiene` verification, emit a `VerificationReceipt`, tear down ephemeral VirtualISOs/SOL/RAM secrets, and release the device lease (unless `hold_rescue: true`).
-- **`POST /v1/agent/jobs/{id}/cancel`** — Abort job, run best-effort BMC VirtualMedia/BootOverride cleanup (respecting `flash_lock`), and release the lease.
-- **`PUT /v1/agent/jobs/{id}/plan`** — Initialize or revise the dynamic `PlanLedger` (`tasks[]` + `rationale`).
-- **`POST /v1/agent/jobs/{id}/plan/checkpoint`** — Update a task's status (`pending|in_progress|done|failed|skipped`) and `evidence`.
-- **`POST /v1/agent/jobs/{id}/plan/pause`** — Park job in `awaiting_approval` when unexpected hardware/disk state requires operator confirmation.
+### Safety Lease, Jobs & Dynamic Plan Ledger (`/v1/jobs*`)
+- **`POST /v1/jobs`** — Acquire an exclusive device lease, probe Redfish hardware fingerprint (resolving `system_id` by ID or `Name`), and return Turn-0 `matched_guidance` and `matched_vendor_profile` (`id`, `version`, `layer`, `match_reason`). Supports `allow_disruptive`, `allow_destructive`, `allow_credential_mutation`, `maintenance_override`, and `Idempotency-Key` header / `idempotency_key` field. Blocks disruptive/destructive leases on `active` devices unless `maintenance_mode: true` or `maintenance_override: true`.
+- **`GET /v1/jobs[?device_id=<id>&limit=&cursor=]`** / **`GET /v1/jobs/{id}`** — List or inspect leased jobs, active `plan`, recorded `assertions`, `receipt`, `trace_id`, and `latest_seq`. List responses use keyset cursor pagination and include `next_cursor` when more rows remain.
+- **`GET /v1/jobs/{id}/trace`** — Return the W3C distributed trace waterfall (`trace_id` + `spans[]`) for a job from the in-memory trace ring (also exported to `SHOAL_OTLP_ENDPOINT` when configured).
+- **`POST /v1/jobs/{id}/complete`** — Require passing `oob.bmc_hygiene` verification, emit a `VerificationReceipt`, tear down ephemeral VirtualISOs/SOL/RAM secrets, and release the device lease (unless `hold_rescue: true`).
+- **`POST /v1/jobs/{id}/cancel`** — Abort job, run best-effort BMC VirtualMedia/BootOverride cleanup (respecting `flash_lock`), and release the lease.
+- **`PUT /v1/jobs/{id}/plan`** — Initialize or revise the dynamic `PlanLedger` (`tasks[]` + `rationale`).
+- **`POST /v1/jobs/{id}/plan/checkpoint`** — Update a task's status (`pending|in_progress|done|failed|skipped`) and `evidence`.
+- **`POST /v1/jobs/{id}/plan/pause`** — Park job in `awaiting_approval` when unexpected hardware/disk state requires operator confirmation.
 
-### Leased Redfish, Blobs, Zero-Copy Media, Console & Interactive Guest (`/v1/agent/*`)
-- **`GET /v1/agent/jobs/{id}/redfish/map`** — Fast Redfish topology discovery (`Systems`, `Managers`, `Chassis`, `UpdateService`, `VirtualMedia`, `AllowableValues`).
-- **`POST /v1/agent/jobs/{id}/redfish/request`** — Brokered `GET`/`POST`/`PATCH`/`DELETE` pinned to the leased BMC (auto `If-Match` `ETag` retry, secret redaction, `allow_disruptive` & `flash_lock` enforcement).
-- **`POST /v1/agent/jobs/{id}/redfish/power`** — Execute a leased Redfish `ComputerSystem.Reset` action (`reset_type`: `On`, `ForceOff`, `GracefulShutdown`, `GracefulRestart`, `ForceRestart`, `Nmi`, `ForceOn`, `PushPowerButton`, `PowerCycle`) enforcing `allow_disruptive`, `maintenance_mode`, and `flash_lock`.
-- **`POST /v1/agent/jobs/{id}/redfish/boot-override`** — Set or clear the leased Redfish `BootSourceOverride` (`target`: `cd|pxe|hdd|bios-setup|none`, optional `enabled`: `Once|Continuous|Disabled`) enforcing `allow_disruptive`, `maintenance_mode`, and `flash_lock`. Non-`none` mutations require `verify.bmc-hygiene` before `job.complete`.
-- **`POST /v1/agent/jobs/{id}/redfish/wait-task`** — Poll a Redfish `Task` URI to terminal state (with optional `bmc_reboot_expected: true` tolerance).
-- **`POST /v1/agent/jobs/{id}/redfish/rotate-password`** — Two-phase rotate of a BMC `AccountService` account password (`generate`, `from_secret_blob`, or `from_credential_ref` rollback; optional `verify_login` default `true`, optional `new_credential_ref`). By default allocates a versioned `credential_ref` so the previous password stays preserved in `previous_credentials` (last 3 rotations), stages `<ref>.pending.<suffix>`, patches BMC, verifies login, commits to secrets backend, clears `credential_compromised`, and invalidates cache (requires `allow_credential_mutation`).
-- **`GET /v1/agent/jobs/{id}/redfish/cert`** — Inspect live BMC HTTPS TLS certificate (`subject`, `sans`, `issuer`, `sha256_fingerprint`, `not_before`/`not_after`, `days_remaining`, `chain_valid`, `self_signed` — returning full metadata even on untrusted/self-signed certs) and Redfish `CertificateService` collection.
-- **`POST /v1/agent/jobs/{id}/redfish/cert/csr`** — Generate a CSR via Redfish `CertificateService.GenerateCSR` (private key stays on the BMC; sign externally and install via `redfish/cert/install`). Requires `allow_credential_mutation` + `device:credentials:write`.
-- **`POST /v1/agent/jobs/{id}/redfish/cert/install`** — Install a signed PEM certificate (`cert_pem` / `cert_blob_id`, optional `chain_pem` and RAM-only `private_key_secret_blob`) with `flash_lock` when `requires_bmc_reset` is set and post-install live TLS fingerprint check (`verify_tls` defaults to `true`). Requires `allow_credential_mutation` + `device:credentials:write`.
-- **`POST /v1/agent/jobs/{id}/redfish/push-firmware`** — Stream a cached firmware blob (`blob_id`) directly from daemon disk/RAM to the BMC's `UpdateService` `MultipartHttpPushUri` (or raw `HttpPushUri` with `force_raw=true`), engaging `flash_lock` and returning `task_uri`. Requires `allow_disruptive` unless all `targets` are under `/redfish/v1/Managers/`.
-- **`GET /v1/agent/blobs`**, **`POST /v1/agent/blobs/put`** (`secret: true` for RAM-only secrets + `{{secret:name}}` interpolation), **`POST /v1/agent/blobs/fetch`** (`passthrough: true` registers an HTTP Range `io.ReaderAt` with zero disk writes; mandatory for HTTP(S) sources under `SHOAL_STORAGE_PROFILE=switch`), **`POST /v1/agent/blobs/pull-oci`** (surfaces `org.shoal.action.*` OCI labels in `labels`), **`GET /v1/agent/blobs/{id}/inspect-iso[?read_path=...]`**, **`DELETE /v1/agent/blobs/{id}`** (evict unpinned CAS or pass-through blob), **`POST /v1/agent/blobs/expose`**.
-- **`POST /v1/agent/jobs/{id}/media/compose-iso`** (`base: "shoal-live" | "empty" | "<blob_id>"` + `overlays[]`), **`POST /v1/agent/jobs/{id}/media/insert`**, **`POST /v1/agent/jobs/{id}/media/eject`**.
-- **`GET /v1/agent/jobs/{id}/console/read`**, **`POST /v1/agent/jobs/{id}/console/expect`**, **`POST /v1/agent/jobs/{id}/console/send`**, **`POST /v1/agent/jobs/{id}/console/screenshot`** (`inline: true` or `?inline=true` returns `image_base64`).
-- **`POST /v1/agent/jobs/{id}/guest/boot-live`** — Compose `shoal-live` VirtualISO (with overlays + `shoal/guestd.json`), attach Virtual Media, power on / restart host, and wait for `GUEST_READY` over SOL.
-- **`POST /v1/agent/jobs/{id}/guest/rpc`** — Framed full-duplex SOL JSON-RPC to `shoal-guestd` (`ping`, `exec` with optional air-gapped `container_tar`, `stream_image` for `.raw`/`.gz`/`.bz2`/`.zst`, `put_file`, `get_file`).
+### Leased Redfish, Blobs, Zero-Copy Media, Console & Interactive Guest (`/v1/*`)
+- **`GET /v1/jobs/{id}/redfish/map`** — Fast Redfish topology discovery (`Systems`, `Managers`, `Chassis`, `UpdateService`, `VirtualMedia`, `AllowableValues`).
+- **`POST /v1/jobs/{id}/redfish/request`** — Brokered `GET`/`POST`/`PATCH`/`DELETE` pinned to the leased BMC (auto `If-Match` `ETag` retry, secret redaction, `allow_disruptive` & `flash_lock` enforcement).
+- **`POST /v1/jobs/{id}/redfish/power`** — Execute a leased Redfish `ComputerSystem.Reset` action (`reset_type`: `On`, `ForceOff`, `GracefulShutdown`, `GracefulRestart`, `ForceRestart`, `Nmi`, `ForceOn`, `PushPowerButton`, `PowerCycle`) enforcing `allow_disruptive`, `maintenance_mode`, and `flash_lock`.
+- **`POST /v1/jobs/{id}/redfish/boot-override`** — Set or clear the leased Redfish `BootSourceOverride` (`target`: `cd|pxe|hdd|bios-setup|none`, optional `enabled`: `Once|Continuous|Disabled`) enforcing `allow_disruptive`, `maintenance_mode`, and `flash_lock`. Non-`none` mutations require `verify.bmc-hygiene` before `job.complete`.
+- **`POST /v1/jobs/{id}/redfish/wait-task`** — Poll a Redfish `Task` URI to terminal state (with optional `bmc_reboot_expected: true` tolerance).
+- **`POST /v1/jobs/{id}/redfish/rotate-password`** — Two-phase rotate of a BMC `AccountService` account password (`generate`, `from_secret_blob`, or `from_credential_ref` rollback; optional `verify_login` default `true`, optional `new_credential_ref`). By default allocates a versioned `credential_ref` so the previous password stays preserved in `previous_credentials` (last 3 rotations), stages `<ref>.pending.<suffix>`, patches BMC, verifies login, commits to secrets backend, clears `credential_compromised`, and invalidates cache (requires `allow_credential_mutation`).
+- **`GET /v1/jobs/{id}/redfish/cert`** — Inspect live BMC HTTPS TLS certificate (`subject`, `sans`, `issuer`, `sha256_fingerprint`, `not_before`/`not_after`, `days_remaining`, `chain_valid`, `self_signed` — returning full metadata even on untrusted/self-signed certs) and Redfish `CertificateService` collection.
+- **`POST /v1/jobs/{id}/redfish/cert/csr`** — Generate a CSR via Redfish `CertificateService.GenerateCSR` (private key stays on the BMC; sign externally and install via `redfish/cert/install`). Requires `allow_credential_mutation` + `device:credentials:write`.
+- **`POST /v1/jobs/{id}/redfish/cert/install`** — Install a signed PEM certificate (`cert_pem` / `cert_blob_id`, optional `chain_pem` and RAM-only `private_key_secret_blob`) with `flash_lock` when `requires_bmc_reset` is set and post-install live TLS fingerprint check (`verify_tls` defaults to `true`). Requires `allow_credential_mutation` + `device:credentials:write`.
+- **`POST /v1/jobs/{id}/redfish/push-firmware`** — Stream a cached firmware blob (`blob_id`) directly from daemon disk/RAM to the BMC's `UpdateService` `MultipartHttpPushUri` (or raw `HttpPushUri` with `force_raw=true`), engaging `flash_lock` and returning `task_uri`. Requires `allow_disruptive` unless all `targets` are under `/redfish/v1/Managers/`.
+- **`GET /v1/blobs`**, **`POST /v1/blobs/put`** (`secret: true` for RAM-only secrets + `{{secret:name}}` interpolation), **`POST /v1/blobs/fetch`** (`passthrough: true` registers an HTTP Range `io.ReaderAt` with zero disk writes; mandatory for HTTP(S) sources under `SHOAL_STORAGE_PROFILE=switch`), **`POST /v1/blobs/pull-oci`** (surfaces `org.shoal.action.*` OCI labels in `labels`), **`GET /v1/blobs/{id}/inspect-iso[?read_path=...]`**, **`DELETE /v1/blobs/{id}`** (evict unpinned CAS or pass-through blob), **`POST /v1/blobs/expose`**.
+- **`POST /v1/jobs/{id}/media/compose-iso`** (`base: "shoal-live" | "empty" | "<blob_id>"` + `overlays[]`), **`POST /v1/jobs/{id}/media/insert`**, **`POST /v1/jobs/{id}/media/eject`**.
+- **`GET /v1/jobs/{id}/console/read`**, **`POST /v1/jobs/{id}/console/expect`**, **`POST /v1/jobs/{id}/console/send`**, **`POST /v1/jobs/{id}/console/screenshot`** (`inline: true` or `?inline=true` returns `image_base64`).
+- **`POST /v1/jobs/{id}/guest/boot-live`** — Compose `shoal-live` VirtualISO (with overlays + `shoal/guestd.json`), attach Virtual Media, power on / restart host, and wait for `GUEST_READY` over SOL.
+- **`POST /v1/jobs/{id}/guest/rpc`** — Framed full-duplex SOL JSON-RPC to `shoal-guestd` (`ping`, `exec` with optional air-gapped `container_tar`, `stream_image` for `.raw`/`.gz`/`.bz2`/`.zst`, `put_file`, `get_file`).
 
-### OOB Verification, Guidance & Operator Scripts (`/v1/agent/*`)
-- **`POST /v1/agent/jobs/{id}/verify/bmc-hygiene`** (`oob.bmc_hygiene`), **`POST /v1/agent/jobs/{id}/verify/redfish`** (`oob.redfish`), **`POST /v1/agent/jobs/{id}/verify/inband`** (`oob.inband_guest`: `file_exists`, `file_sha256`, `file_contains`, `json_valid`, `gpt_or_mbr`, `partlabel_exists`, `cmd_zero`), **`POST /v1/agent/jobs/{id}/verify/boot-evidence`** (`oob.sol`).
-- **`GET /v1/agent/jobs/{id}/guidance`**, **`GET /v1/agent/guidance[?q=...&tags=...]`**, **`GET /v1/agent/guidance/{id}`**, **`POST /v1/agent/guidance`** (saves Markdown `quirk` or verified `runbook` under `SHOAL_DATA_DIR/knowledge/`), **`DELETE /v1/agent/guidance/{id}`** (removes a local entry; returns `409` for bundle-provided entries), **`POST /v1/agent/guidance/{id}/feedback`** (`helped` | `outdated`).
-- **`GET /v1/agent/scripts/schema`** — Embedded Draft 2020-12 JSON Schema (`script.v1.json`) for operator scripts.
-- **`GET /v1/agent/scripts[?tag=...&match_job=<id>]`**, **`GET /v1/agent/scripts/{id}`** — List, rank against a job's hardware fingerprint & intent, or inspect built-in Layer 0 seed packs (`inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Layer 1 bundles, and local Layer 2 overrides (`$SHOAL_DATA_DIR/scripts/`).
-- **`POST /v1/agent/scripts/validate`**, **`POST /v1/agent/scripts`**, **`DELETE /v1/agent/scripts/{id}`** — Validate, save, or delete Layer 2 operator scripts + companion `files/`.
-- **`POST /v1/agent/scripts/{id}/run`** — Execute a validated script directly on the Primitives Kernel with automatic `PlanLedger` checkpointing, `{{param.*}}`/`{{var.*}}`/`{{secret.*}}` interpolation, and optional `"on_error": "pause"` agent handoff. Pass `"async": true` to receive HTTP `202 Accepted` with `job_id` while the script continues in the background and remains tracked for graceful drain.
-- **`GET /v1/agent/bundles`**, **`GET /v1/agent/bundles/schema`**, **`GET /v1/agent/bundles/export[?id=...&version=...&tags=...]`**, **`POST /v1/agent/bundles/import`** (raw `application/gzip` or JSON `{"url":"...","token":"..."}`), **`DELETE /v1/agent/bundles/{ref}`** — Manage unextracted immutable `.tar.gz` content bundles in `$SHOAL_DATA_DIR/bundles/` (Layer 1 RAM overlay for scripts + guidance + vendor profiles).
-- **`GET /v1/agent/vendors/schema`** — Embedded Draft 2020-12 JSON Schema (`vendor_profile.v1.json`) for declarative BMC vendor behavior profiles.
-- **`GET /v1/agent/vendors[?layer=0|1|2|builtin|bundle|local]`**, **`POST /v1/agent/vendors`**, **`GET /v1/agent/vendors/{id}`**, **`PUT /v1/agent/vendors/{id}`**, **`DELETE /v1/agent/vendors/{id}`** — Full CRUD for the 3-layer vendor behavior profile overlay (`Layer 2 local $SHOAL_VENDORS_DIR > Layer 1 bundles > Layer 0 embedded builtins`: `dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`). Deleting a Layer 2 override falls back cleanly to Layer 1/0 (`403` for read-only builtins, `409` for bundle entries).
-- **`POST /v1/agent/vendors/validate`**, **`POST /v1/agent/vendors/match`** — Strictly validate a `vendor_profile.v1.json` document without saving, or evaluate deterministic matching (`model_regex > oem_keys_any > manager_any > manufacturer_any`, then `priority`, `layer`, `id`) against a supplied hardware fingerprint.
+### OOB Verification, Guidance & Operator Scripts (`/v1/*`)
+- **`POST /v1/jobs/{id}/verify/bmc-hygiene`** (`oob.bmc_hygiene`), **`POST /v1/jobs/{id}/verify/redfish`** (`oob.redfish`), **`POST /v1/jobs/{id}/verify/inband`** (`oob.inband_guest`: `file_exists`, `file_sha256`, `file_contains`, `json_valid`, `gpt_or_mbr`, `partlabel_exists`, `cmd_zero`), **`POST /v1/jobs/{id}/verify/boot-evidence`** (`oob.sol`).
+- **`GET /v1/jobs/{id}/guidance`**, **`GET /v1/guidance[?q=...&tags=...]`**, **`GET /v1/guidance/{id}`**, **`POST /v1/guidance`** (saves Markdown `quirk` or verified `runbook` under `SHOAL_DATA_DIR/knowledge/`), **`DELETE /v1/guidance/{id}`** (removes a local entry; returns `409` for bundle-provided entries), **`POST /v1/guidance/{id}/feedback`** (`helped` | `outdated`).
+- **`GET /v1/scripts/schema`** — Embedded Draft 2020-12 JSON Schema (`script.v1.json`) for operator scripts.
+- **`GET /v1/scripts[?tag=...&match_job=<id>]`**, **`GET /v1/scripts/{id}`** — List, rank against a job's hardware fingerprint & intent, or inspect built-in Layer 0 seed packs (`inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-flatcar`, `deploy-esx`, `deploy-windows-cloudbase`), Layer 1 bundles, and local Layer 2 overrides (`$SHOAL_DATA_DIR/scripts/`).
+- **`POST /v1/scripts/validate`**, **`POST /v1/scripts`**, **`DELETE /v1/scripts/{id}`** — Validate, save, or delete Layer 2 operator scripts + companion `files/`.
+- **`POST /v1/scripts/{id}/run`** — Execute a validated script directly on the Primitives Kernel with automatic `PlanLedger` checkpointing, `{{param.*}}`/`{{var.*}}`/`{{secret.*}}` interpolation, and optional `"on_error": "pause"` agent handoff. Pass `"async": true` to receive HTTP `202 Accepted` with `job_id` while the script continues in the background and remains tracked for graceful drain.
+- **`GET /v1/bundles`**, **`GET /v1/bundles/schema`**, **`GET /v1/bundles/export[?id=...&version=...&tags=...]`**, **`POST /v1/bundles/import`** (raw `application/gzip` or JSON `{"url":"...","token":"..."}`), **`DELETE /v1/bundles/{ref}`** — Manage unextracted immutable `.tar.gz` content bundles in `$SHOAL_DATA_DIR/bundles/` (Layer 1 RAM overlay for scripts + guidance + vendor profiles).
+- **`GET /v1/vendors/schema`** — Embedded Draft 2020-12 JSON Schema (`vendor_profile.v1.json`) for declarative BMC vendor behavior profiles.
+- **`GET /v1/vendors[?layer=0|1|2|builtin|bundle|local]`**, **`POST /v1/vendors`**, **`GET /v1/vendors/{id}`**, **`PUT /v1/vendors/{id}`**, **`DELETE /v1/vendors/{id}`** — Full CRUD for the 3-layer vendor behavior profile overlay (`Layer 2 local $SHOAL_VENDORS_DIR > Layer 1 bundles > Layer 0 embedded builtins`: `dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`). Deleting a Layer 2 override falls back cleanly to Layer 1/0 (`403` for read-only builtins, `409` for bundle entries).
+- **`POST /v1/vendors/validate`**, **`POST /v1/vendors/match`** — Strictly validate a `vendor_profile.v1.json` document without saving, or evaluate deterministic matching (`model_regex > oem_keys_any > manager_any > manufacturer_any`, then `priority`, `layer`, `id`) against a supplied hardware fingerprint.
 
 ---
 
@@ -123,18 +123,11 @@ See **[docs/primitives-kernel.md](primitives-kernel.md)** for full architecture,
 - **`GET /v1/devices/{id}/events?limit=50`** — Recent normalized SEL events (newest first, max 200).
 - **`GET /v1/devices/{id}/jobs?limit=50[&state=active][&cursor=]`** — Primitives Kernel job history for the device (newest first) with `next_cursor` pagination.
 - **`GET /v1/devices/{id}/sensors?limit=100`** — Latest thermal/power sensor poll snapshot (or time-series when `since=<RFC3339>` is set).
-- **`GET /v1/devices/{id}/firmware?limit=200`** — Latest Redfish `UpdateService/FirmwareInventory` snapshot.
-- **`GET /v1/devices/{id}/bios`** — Latest polled Redfish BIOS attributes snapshot (cached in `telemetry.db` without acquiring a lease).
-- **`GET /v1/devices/{id}/storage`** — Latest polled Redfish storage controllers, drives, and volumes snapshot.
-- **`GET /v1/devices/{id}/network`** — Latest polled Redfish system `EthernetInterfaces` snapshot.
-- **`GET /v1/devices/{id}/bmc`** — Latest polled Redfish Manager (BMC) identity, `NetworkProtocol`, and interface snapshot (secret fields redacted).
+- **`GET /v1/devices/{id}/inventory`** — Cached firmware/bios/storage/network/bmc snapshots.
+- **`GET /v1/devices/{id}/inventory/{kind}`** — One cached inventory snapshot (`kind`: `firmware|bios|storage|network|bmc`). Firmware accepts `?limit=`.
 - **`POST /v1/devices/{id}/poll`** — Trigger an immediate Redfish poll (SEL, sensors, firmware, power).
   ```json
   { "bmc_endpoint": "https://192.168.1.100", "system_id": "" }
-  ```
-- **`POST /v1/devices/{id}/power`** — Execute a Redfish `ComputerSystem.Reset` action (`On`, `ForceOff`, `ForceRestart`, `GracefulRestart`, `GracefulShutdown`).
-  ```json
-  { "bmc_endpoint": "https://192.168.1.100", "reset_type": "ForceRestart" }
   ```
 
 ---
@@ -160,7 +153,7 @@ Mounted on `shoal serve` behind `withAPIAuth` (`SHOAL_API_TOKEN`, scoped API key
 
 ## Guest Transport (`/v1/guest/*`) & BYO-iPXE Boot (`/v1/boot/*`)
 
-Isolated from operator RBAC (`Authorization: Bearer gtok_...` on `ready`, `gsess_...` on all other `/v1/guest/*` routes; never accepted on `/v1/agent/*`, `/v1/devices/*`, `/v1/auth/*`, `/v1/audit`, or `/mcp`).
+Isolated from operator RBAC (`Authorization: Bearer gtok_...` on `ready`, `gsess_...` on all other `/v1/guest/*` routes; never accepted on `/v1/*`, `/v1/devices/*`, `/v1/auth/*`, `/v1/audit`, or `/mcp`).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -173,7 +166,7 @@ Isolated from operator RBAC (`Authorization: Bearer gtok_...` on `ready`, `gsess
 | `GET` | `/v1/boot/kernel` | Serve `vmlinuz` from `SHOAL_LIVE_IMAGE_DIR`. |
 | `GET` | `/v1/boot/initrd` | Serve `initrd.gz` from `SHOAL_LIVE_IMAGE_DIR`. |
 
-`POST /v1/agent/jobs/{id}/guest/boot-live` accepts optional `base` (`shoal-live` default, or a local/pass-through blob ID), `transport` (`sol` default, `dual`, `https`), `boot_delivery` (`virtual-media` default, `ipxe`), and `network` (`{mode, interface, address, gateway, vlan}`), returning `transport`, `boot_delivery`, and `transports`. Job responses (`GET /v1/agent/jobs[/{id}]`) include `guest_transport`, `boot_delivery`, and `active_transports`. When `SHOAL_ISO_HTTP_ADDR` is set, `/iso/*` is served exclusively on that dedicated listener (and optional `SHOAL_ISO_HTTP_VRF`), keeping `/v1/*` and `/mcp` isolated on `SHOAL_HTTP_ADDR` / `SHOAL_HTTP_VRF`.
+`POST /v1/jobs/{id}/guest/boot-live` accepts optional `base` (`shoal-live` default, or a local/pass-through blob ID), `transport` (`sol` default, `dual`, `https`), `boot_delivery` (`virtual-media` default, `ipxe`), and `network` (`{mode, interface, address, gateway, vlan}`), returning `transport`, `boot_delivery`, and `transports`. Job responses (`GET /v1/jobs[/{id}]`) include `guest_transport`, `boot_delivery`, and `active_transports`. When `SHOAL_ISO_HTTP_ADDR` is set, `/iso/*` is served exclusively on that dedicated listener (and optional `SHOAL_ISO_HTTP_VRF`), keeping `/v1/*` and `/mcp` isolated on `SHOAL_HTTP_ADDR` / `SHOAL_HTTP_VRF`.
 
 ---
 
@@ -184,8 +177,8 @@ Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 receipt signing is controlle
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/v1/security/signing-key` | Return ML-DSA receipt signing public key metadata (or unsigned warning when disabled) |
-| `POST` | `/v1/agent/jobs/{id}/redfish/secure-boot` | Manage UEFI Secure Boot (`status`, `enable`, `disable`, `reset-keys`, `enroll-key`, `delete-key`) via Vendor Profile paths |
-| `POST` | `/v1/agent/jobs/{id}/attest/tpm` | Collect & verify pure-Go TPM 2.0 quote, EK cert chain, and TCG Crypto Agile event log |
+| `POST` | `/v1/jobs/{id}/redfish/secure-boot` | Manage UEFI Secure Boot (`status`, `enable`, `disable`, `reset-keys`, `enroll-key`, `delete-key`) via Vendor Profile paths |
+| `POST` | `/v1/jobs/{id}/attest/tpm` | Collect & verify pure-Go TPM 2.0 quote, EK cert chain, and TCG Crypto Agile event log |
 | `GET` | `/v1/attest/policies` | List declarative TPM/CC attestation policies |
 | `POST` | `/v1/attest/policies` | Create an attestation policy |
 | `GET` | `/v1/attest/policies/{id}` | Get an attestation policy by ID |
@@ -193,21 +186,21 @@ Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 receipt signing is controlle
 | `DELETE` | `/v1/attest/policies/{id}` | Delete an attestation policy by ID |
 | `GET` | `/v1/attest/receipts` | List persisted TPM 2.0 and CC attestation receipts (`?device_id=&job_id=&limit=&cursor=`) with `next_cursor` |
 | `GET` | `/v1/attest/receipts/{id}` | Get an attestation receipt by ID |
-| `POST` | `/v1/agent/jobs/{id}/guest/sanitize` | Run NIST SP 800-88 Clear/Purge sanitization in-band with random-sector readback verification |
-| `POST` | `/v1/agent/jobs/{id}/redfish/sanitize` | Run Redfish `Drive.SecureErase` sanitization via Vendor Profile actions |
+| `POST` | `/v1/jobs/{id}/guest/sanitize` | Run NIST SP 800-88 Clear/Purge sanitization in-band with random-sector readback verification |
+| `POST` | `/v1/jobs/{id}/redfish/sanitize` | Run Redfish `Drive.SecureErase` sanitization via Vendor Profile actions |
 | `GET` | `/v1/sanitization/certificates` | List durable Certificates of Sanitization (`?device_id=&job_id=&limit=&cursor=`) with `next_cursor` |
 | `GET` | `/v1/sanitization/certificates/{id}` | Get a Certificate of Sanitization (`?format=json\|markdown`) |
-| `GET` | `/v1/agent/trust-bundles` | List offline HW Trust Bundles |
-| `POST` | `/v1/agent/trust-bundles` | Import offline HW Trust Bundle (`.tar.gz` or JSON payload) |
-| `GET` | `/v1/agent/trust-bundles/{id}` | Inspect HW Trust Bundle metadata and manifest |
-| `PUT` | `/v1/agent/trust-bundles/{id}` | Create or update an offline HW Trust Bundle from JSON |
-| `DELETE` | `/v1/agent/trust-bundles/{id}` | Delete an offline HW Trust Bundle |
-| `POST` | `/v1/agent/trust-bundles/verify` | Verify HW Trust Bundle integrity, SHA-256 digests, and X.509/JSON contents |
-| `GET` | `/v1/agent/trust-bundles/{id}/export` | Export an offline HW Trust Bundle `.tar.gz` |
-| `POST` | `/v1/agent/jobs/{id}/cc/configure` | Apply Vendor Profile BIOS attributes for `amd-sev-snp`, `intel-tdx`, `pcie-tdisp`, or `nvidia-cc` |
-| `POST` | `/v1/agent/jobs/{id}/cc/probe` | Probe in-band SEV-SNP, TDX, PCIe DOE/IDE/TDISP, and NVIDIA CC readiness |
-| `POST` | `/v1/agent/jobs/{id}/cc/attest` | Verify SEV-SNP, TDX, PCIe TDISP, and NVIDIA CC evidence against an offline HW Trust Bundle |
-| `POST` | `/v1/agent/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
+| `GET` | `/v1/trust-bundles` | List offline HW Trust Bundles |
+| `POST` | `/v1/trust-bundles` | Import offline HW Trust Bundle (`.tar.gz` or JSON payload) |
+| `GET` | `/v1/trust-bundles/{id}` | Inspect HW Trust Bundle metadata and manifest |
+| `PUT` | `/v1/trust-bundles/{id}` | Create or update an offline HW Trust Bundle from JSON |
+| `DELETE` | `/v1/trust-bundles/{id}` | Delete an offline HW Trust Bundle |
+| `POST` | `/v1/trust-bundles/verify` | Verify HW Trust Bundle integrity, SHA-256 digests, and X.509/JSON contents |
+| `GET` | `/v1/trust-bundles/{id}/export` | Export an offline HW Trust Bundle `.tar.gz` |
+| `POST` | `/v1/jobs/{id}/cc/configure` | Apply Vendor Profile BIOS attributes for `amd-sev-snp`, `intel-tdx`, `pcie-tdisp`, or `nvidia-cc` |
+| `POST` | `/v1/jobs/{id}/cc/probe` | Probe in-band SEV-SNP, TDX, PCIe DOE/IDE/TDISP, and NVIDIA CC readiness |
+| `POST` | `/v1/jobs/{id}/cc/attest` | Verify SEV-SNP, TDX, PCIe TDISP, and NVIDIA CC evidence against an offline HW Trust Bundle |
+| `POST` | `/v1/jobs/{id}/verify/confidential-compute` | Emit unified composite Confidential Compute Attestation Receipt |
 
 ### Bulk BMC Rotation & Emergency Breach Mode (`/v1/security/rotations*`)
 

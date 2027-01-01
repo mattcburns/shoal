@@ -19,14 +19,14 @@ func (s *Server) WithVendors(reg *profiles.Registry) *Server {
 }
 
 func (s *Server) registerVendorRoutes() {
-	s.mux.HandleFunc("GET /v1/agent/vendors/schema", s.handleVendorSchema)
-	s.mux.HandleFunc("GET /v1/agent/vendors", s.handleVendorList)
-	s.mux.HandleFunc("POST /v1/agent/vendors", s.handleVendorCreate)
-	s.mux.HandleFunc("POST /v1/agent/vendors/validate", s.handleVendorValidate)
-	s.mux.HandleFunc("POST /v1/agent/vendors/match", s.handleVendorMatch)
-	s.mux.HandleFunc("GET /v1/agent/vendors/{id}", s.handleVendorGet)
-	s.mux.HandleFunc("PUT /v1/agent/vendors/{id}", s.handleVendorPut)
-	s.mux.HandleFunc("DELETE /v1/agent/vendors/{id}", s.handleVendorDelete)
+	s.mux.HandleFunc("GET /v1/vendors/schema", s.handleVendorSchema)
+	s.mux.HandleFunc("GET /v1/vendors", s.handleVendorList)
+	s.mux.HandleFunc("POST /v1/vendors", s.handleVendorCreate)
+	s.mux.HandleFunc("POST /v1/vendors/validate", s.handleVendorValidate)
+	s.mux.HandleFunc("POST /v1/vendors/match", s.handleVendorMatch)
+	s.mux.HandleFunc("GET /v1/vendors/{id}", s.handleVendorGet)
+	s.mux.HandleFunc("PUT /v1/vendors/{id}", s.handleVendorPut)
+	s.mux.HandleFunc("DELETE /v1/vendors/{id}", s.handleVendorDelete)
 }
 
 func (s *Server) requireVendorRegistry(w http.ResponseWriter) *profiles.Registry {

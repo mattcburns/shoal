@@ -66,8 +66,12 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("primitives list code=%d out=%s err=%s", code, out, errOut)
 	}
 	code, out, errOut = runCLI(t, "primitives", "describe", "media.compose-iso")
-	if code != 0 || !strings.Contains(out, "/v1/agent/jobs/{id}/media/compose-iso") {
+	if code != 0 || !strings.Contains(out, "/v1/jobs/{id}/media/compose-iso") {
 		t.Fatalf("primitives describe code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, "primitives", "describe", "guest.exec")
+	if code != 0 || !strings.Contains(out, "shoal guest exec") {
+		t.Fatalf("primitives describe guest.exec code=%d out=%s err=%s", code, out, errOut)
 	}
 
 	fakeBMC := redfish.NewFake()

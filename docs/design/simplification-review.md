@@ -4,7 +4,7 @@ This review is based on the current `mattcburns/shoal` tree at `master` (`e23b66
 
 ## Recorded decisions (2026-12-31)
 
-These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phases 2–3 are implemented and verified in CI; live KVM lab playbooks still need the laptop lab. Phases 4–5 remain planned.**
+These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phases 2–4 are implemented and verified in CI; live KVM lab playbooks still need the laptop lab. Phase 5 remains planned.**
 
 1. **Repo & scope:** Shoal stays on `mattcburns/shoal` as a single-site BMC lifecycle capability kernel. Fleet orchestration, rolling batches, desired-state hardware profiles, and embedded UI napkins remain unscheduled.
 2. **Operator scripts & examples:** Remove operator scripts, the script runner, and all shipped seeds (`internal/primitives/script/`, API, CLI, MCP). Shoal exposes primitives only; examples belong in a separate Ansible repo. *(Note: in-daemon `{{secret:<ref>}}` interpolation already lives in `Kernel.BlobPut` / `media.compose-iso` and stays even without the script runner.)*
@@ -241,7 +241,7 @@ Operator scripts, shipped seeds, bulk rotation, `PlanLedger`, `bundle`, `guidanc
 
 ## Phased implementation plan
 
-> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phases 2–3 complete in CI** (KVM lab playbooks still need the laptop lab); **Phases 4–5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
+> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phases 2–4 complete in CI** (KVM lab playbooks still need the laptop lab); **Phase 5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
 
 ### Phase 1 — Safety, rollback & primitive foundations (Done)
 
@@ -291,21 +291,21 @@ Simplify the remaining heavy subsystems without losing standalone capability:
 
 **Gate:** [x] CI (`repoaudit`, `go test -race`, Windows build, tombstone tests). [ ] `smoke-test.yml` Layer 8 still needs the laptop lab.
 
-### Phase 4 — API unification, single-source OpenAPI/guide, MCP alignment & kernel split (Planned)
+### Phase 4 — API unification, single-source OpenAPI/guide, MCP alignment & kernel split (Done in CI; KVM lab pending)
 
 Make the remaining surface uniform, self-describing from one manifest, and maintainable:
 
 - **Tests first (CI + KVM lab):**
-  - Update HTTP, OpenAPI, primitives, guide, and MCP contract tests — plus `smoke-test.yml`, `kvm-e2e.yml`, and `switch-e2e.yml` — to `/v1/*` and `/v1/devices/{id}/inventory[/{kind}]`.
-  - Add `404` checks for legacy `/v1/agent/*` prefixes and dropped `sanitize.run` / `sanitize.redfish` aliases.
-  - Add MCP reachability tests confirming 100% of remaining capabilities are accessible via domain-grouped tools and `shoal://` resources.
+  - [x] Updated HTTP, OpenAPI, primitives, guide, and MCP contract tests — plus `smoke-test.yml`, `kvm-e2e.yml`, and `switch-e2e.yml` — to `/v1/*` and `/v1/devices/{id}/inventory[/{kind}]`. Live KVM verification still needs the laptop lab.
+  - [x] Added `404` checks for legacy `/v1/agent/*` prefixes and dropped `sanitize.run` / `sanitize.redfish` aliases.
+  - [x] Added MCP reachability tests confirming remaining capabilities are accessible via domain-grouped tools and `shoal://` resources.
 - **Implementation:**
-  - **URL flattening & alias collapse:** Flatten `/v1/agent/*` to `/v1/*` (`/v1/jobs`, `/v1/blobs`, `/v1/vendors`); collapse `/v1/devices/{id}/{firmware,bios,storage,network,bmc}` into `/v1/devices/{id}/inventory[/{kind}]`; drop `sanitize.run` / `sanitize.redfish` aliases in favor of canonical `guest.sanitize` / `redfish.sanitize`.
-  - **Single-source-of-truth OpenAPI, `primitives`, and `guide`:** Enrich `openAPIOperations()` (`internal/api/openapi_spec.go`) with compact `Primitive` / `CLI` metadata; auto-derive `GET /v1/primitives`, `shoal primitives list|describe`, and the explicit operation list in `GET /v1/guide` / `shoal guide` (with optional OpenAPI schema inclusion/link); delete hand-maintained `internal/primitives/spec.go` (~1,551 LOC); simplify `scripts/repoaudit/parity.go` to check registered HTTP routes against `openAPIOperations()`.
-  - **MCP alignment:** Update `internal/api/mcp.go` and `internal/api/mcp_tools.go` so 100% of remaining capabilities are reachable via ~18–22 domain-grouped action tools (adding `redfish_power`, `redfish_boot_override`, single-device `redfish_rotate_password`, `redfish_cert`, removing deleted tools) and `shoal://` read resources.
-  - **Split `internal/primitives/kernel.go`:** Break the 3,413-line file into cohesive domain files: `jobs.go`, `redfish.go`, `media.go`, `blobs.go`, `verify.go` (keeping package API unchanged).
+  - [x] **URL flattening & alias collapse:** Flattened `/v1/agent/*` to `/v1/*` (`/v1/jobs`, `/v1/blobs`, `/v1/vendors`); collapsed `/v1/devices/{id}/{firmware,bios,storage,network,bmc}` into `/v1/devices/{id}/inventory[/{kind}]`; dropped `sanitize.run` / `sanitize.redfish` aliases in favor of canonical `guest.sanitize` / `redfish.sanitize`.
+  - [x] **Single-source-of-truth OpenAPI, `primitives`, and `guide`:** Derived `GET /v1/primitives`, `shoal primitives list|describe`, and the explicit operation list in `GET /v1/guide` / `shoal guide` from `openAPIOperations()`; deleted hand-maintained `internal/primitives/spec.go`; simplified `scripts/repoaudit/parity.go` to check registered HTTP routes against `openAPIOperations()`.
+  - [x] **MCP alignment:** Remaining capabilities are reachable via 22 domain-grouped action tools (including `redfish_power`, `redfish_boot_override`, single-device `redfish_rotate_password`, `redfish_cert`) and `shoal://` read resources.
+  - [x] **Split `internal/primitives/kernel.go`:** Split into `jobs.go`, `redfish.go`, `media.go`, `blobs.go`, `verify.go` with package API unchanged.
 
-**Gate:** `shoal openapi validate`, `repoaudit`, MCP reachability checks, `go test -shuffle=on -race ./...`, and `smoke-test.yml` / `kvm-e2e.yml` / `switch-e2e.yml` all green.
+**Gate:** [x] CI (`shoal openapi validate`, `repoaudit`, MCP reachability checks, `go test -shuffle=on -race ./...`). [ ] `smoke-test.yml` / `kvm-e2e.yml` / `switch-e2e.yml` still need the laptop lab.
 
 ### Phase 5 — Docs, OpenAPI snapshot & full regression (Planned)
 

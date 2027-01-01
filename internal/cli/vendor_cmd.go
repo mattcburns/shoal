@@ -40,7 +40,7 @@ func cmdVendor(args []string) int {
 		if flags.Parse(rest) != nil {
 			return 2
 		}
-		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/agent/vendors/schema", nil)
+		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/vendors/schema", nil)
 
 	case "list":
 		flags := flag.NewFlagSet("vendor list", flag.ContinueOnError)
@@ -49,7 +49,7 @@ func cmdVendor(args []string) int {
 		if flags.Parse(rest) != nil {
 			return 2
 		}
-		p := "/v1/agent/vendors"
+		p := "/v1/vendors"
 		if strings.TrimSpace(*layer) != "" {
 			p += "?layer=" + url.QueryEscape(strings.TrimSpace(*layer))
 		}
@@ -69,7 +69,7 @@ func cmdVendor(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: vendor profile id is required")
 			return 2
 		}
-		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/agent/vendors/"+url.PathEscape(strings.TrimSpace(*id)), nil)
+		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodGet, "/v1/vendors/"+url.PathEscape(strings.TrimSpace(*id)), nil)
 
 	case "put":
 		flags := flag.NewFlagSet("vendor put", flag.ContinueOnError)
@@ -92,12 +92,12 @@ func cmdVendor(args []string) int {
 			targetID = prof.ID
 		}
 		if targetID == "" {
-			return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/agent/vendors", prof)
+			return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/vendors", prof)
 		}
 		if prof.ID == "" {
 			prof.ID = targetID
 		}
-		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPut, "/v1/agent/vendors/"+url.PathEscape(targetID), prof)
+		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPut, "/v1/vendors/"+url.PathEscape(targetID), prof)
 
 	case "delete":
 		flags := flag.NewFlagSet("vendor delete", flag.ContinueOnError)
@@ -113,7 +113,7 @@ func cmdVendor(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: vendor profile id is required")
 			return 2
 		}
-		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodDelete, "/v1/agent/vendors/"+url.PathEscape(strings.TrimSpace(*id)), nil)
+		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodDelete, "/v1/vendors/"+url.PathEscape(strings.TrimSpace(*id)), nil)
 
 	case "validate":
 		flags := flag.NewFlagSet("vendor validate", flag.ContinueOnError)
@@ -140,7 +140,7 @@ func cmdVendor(args []string) int {
 			fmt.Println(`{"valid":true,"errors":[]}`)
 			return 0
 		}
-		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/agent/vendors/validate", prof)
+		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/vendors/validate", prof)
 
 	case "match":
 		flags := flag.NewFlagSet("vendor match", flag.ContinueOnError)
@@ -163,7 +163,7 @@ func cmdVendor(args []string) int {
 			ManagerIDs:    []string(managerIDs),
 			OEMKeys:       []string(oemKeys),
 		}
-		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/agent/vendors/match", fp)
+		return newPrimClient(*apiURL, *token, 30*time.Second).doJSON(http.MethodPost, "/v1/vendors/match", fp)
 
 	default:
 		fmt.Fprintf(os.Stderr, "unknown vendor subcommand %q\n", verb)

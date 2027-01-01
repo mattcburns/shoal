@@ -18,18 +18,18 @@ import (
 
 func (s *Server) registerSecurityRoutes() {
 	s.mux.HandleFunc("GET /v1/security/signing-key", s.handleSecuritySigningKey)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/secure-boot", s.handleJobRedfishSecureBoot)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/attest/tpm", s.handleJobAttestTPM)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/secure-boot", s.handleJobRedfishSecureBoot)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/attest/tpm", s.handleJobAttestTPM)
 	s.mux.HandleFunc("GET /v1/attest/receipts", s.handleAttestReceiptsList)
 	s.mux.HandleFunc("GET /v1/attest/receipts/{id}", s.handleAttestReceiptGet)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/guest/sanitize", s.handleJobGuestSanitize)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/sanitize", s.handleJobRedfishSanitize)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/guest/sanitize", s.handleJobGuestSanitize)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/sanitize", s.handleJobRedfishSanitize)
 	s.mux.HandleFunc("GET /v1/sanitization/certificates", s.handleSanitizeCertsList)
 	s.mux.HandleFunc("GET /v1/sanitization/certificates/{id}", s.handleSanitizeCertGet)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/cc/configure", s.handleJobCCConfigure)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/cc/probe", s.handleJobCCProbe)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/cc/attest", s.handleJobCCAttest)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/confidential-compute", s.handleJobVerifyCC)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/cc/configure", s.handleJobCCConfigure)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/cc/probe", s.handleJobCCProbe)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/cc/attest", s.handleJobCCAttest)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/verify/confidential-compute", s.handleJobVerifyCC)
 }
 
 func (s *Server) handleSecuritySigningKey(w http.ResponseWriter, _ *http.Request) {

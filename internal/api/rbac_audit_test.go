@@ -135,7 +135,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 	if st, _ := doReq(viewerRes.Token, http.MethodGet, "/v1/devices", ""); st != http.StatusOK {
 		t.Fatalf("viewer GET devices failed st=%d", st)
 	}
-	if st, _ := doReq(viewerRes.Token, http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+inScopeID+`","intent":"bad","allow_disruptive":true}`); st != http.StatusForbidden {
+	if st, _ := doReq(viewerRes.Token, http.MethodPost, "/v1/jobs", `{"device_id":"`+inScopeID+`","intent":"bad","allow_disruptive":true}`); st != http.StatusForbidden {
 		t.Fatalf("expected viewer 403 on job start, got %d", st)
 	}
 	if st, _ := doReq(viewerRes.Token, http.MethodGet, "/v1/audit", ""); st != http.StatusForbidden {
@@ -148,13 +148,13 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 	if st, _ := doReq(provRes.Token, http.MethodGet, "/v1/devices/"+outScopeID, ""); st != http.StatusForbidden {
 		t.Fatalf("expected 403 reading out-of-scope device, got %d", st)
 	}
-	if st, _ := doReq(provRes.Token, http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+outScopeID+`","intent":"cross-scope","allow_disruptive":true}`); st != http.StatusForbidden {
+	if st, _ := doReq(provRes.Token, http.MethodPost, "/v1/jobs", `{"device_id":"`+outScopeID+`","intent":"cross-scope","allow_disruptive":true}`); st != http.StatusForbidden {
 		t.Fatalf("expected 403 starting job on out-of-scope device, got %d", st)
 	}
-	if st, _ := doReq(provRes.Token, http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+inScopeID+`","intent":"cred-mut","allow_credential_mutation":true}`); st != http.StatusForbidden {
+	if st, _ := doReq(provRes.Token, http.MethodPost, "/v1/jobs", `{"device_id":"`+inScopeID+`","intent":"cred-mut","allow_credential_mutation":true}`); st != http.StatusForbidden {
 		t.Fatalf("expected 403 on credential mutation above ceiling, got %d", st)
 	}
-	st, jobBody := doReq(provRes.Token, http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+inScopeID+`","intent":"deploy","allow_disruptive":true,"allow_destructive":true}`)
+	st, jobBody := doReq(provRes.Token, http.MethodPost, "/v1/jobs", `{"device_id":"`+inScopeID+`","intent":"deploy","allow_disruptive":true,"allow_destructive":true}`)
 	if st != http.StatusCreated {
 		t.Fatalf("expected in-scope provisioner job created, got st=%d body=%s", st, jobBody)
 	}

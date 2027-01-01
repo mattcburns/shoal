@@ -42,29 +42,29 @@ func TestPhase2DeletedHTTPRoutesReturn404(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/v1/agent/scripts/schema"},
-		{http.MethodGet, "/v1/agent/scripts"},
-		{http.MethodPost, "/v1/agent/scripts"},
-		{http.MethodPost, "/v1/agent/scripts/validate"},
-		{http.MethodGet, "/v1/agent/scripts/inspect-hardware"},
-		{http.MethodDelete, "/v1/agent/scripts/inspect-hardware"},
-		{http.MethodPost, "/v1/agent/scripts/inspect-hardware/run"},
-		{http.MethodGet, "/v1/agent/bundles"},
-		{http.MethodGet, "/v1/agent/bundles/schema"},
-		{http.MethodGet, "/v1/agent/bundles/export"},
-		{http.MethodPost, "/v1/agent/bundles/import"},
-		{http.MethodDelete, "/v1/agent/bundles/example"},
-		{http.MethodGet, "/v1/agent/jobs/job-1/guidance"},
-		{http.MethodGet, "/v1/agent/guidance"},
-		{http.MethodGet, "/v1/agent/guidance/dell-idrac-bios-jobs"},
-		{http.MethodPost, "/v1/agent/guidance"},
-		{http.MethodDelete, "/v1/agent/guidance/dell-idrac-bios-jobs"},
-		{http.MethodPost, "/v1/agent/guidance/dell-idrac-bios-jobs/feedback"},
-		{http.MethodPut, "/v1/agent/jobs/job-1/plan"},
-		{http.MethodPost, "/v1/agent/jobs/job-1/plan/checkpoint"},
-		{http.MethodPost, "/v1/agent/jobs/job-1/plan/pause"},
+		{http.MethodGet, "/v1/scripts/schema"},
+		{http.MethodGet, "/v1/scripts"},
+		{http.MethodPost, "/v1/scripts"},
+		{http.MethodPost, "/v1/scripts/validate"},
+		{http.MethodGet, "/v1/scripts/inspect-hardware"},
+		{http.MethodDelete, "/v1/scripts/inspect-hardware"},
+		{http.MethodPost, "/v1/scripts/inspect-hardware/run"},
+		{http.MethodGet, "/v1/bundles"},
+		{http.MethodGet, "/v1/bundles/schema"},
+		{http.MethodGet, "/v1/bundles/export"},
+		{http.MethodPost, "/v1/bundles/import"},
+		{http.MethodDelete, "/v1/bundles/example"},
+		{http.MethodGet, "/v1/jobs/job-1/guidance"},
+		{http.MethodGet, "/v1/guidance"},
+		{http.MethodGet, "/v1/guidance/dell-idrac-bios-jobs"},
+		{http.MethodPost, "/v1/guidance"},
+		{http.MethodDelete, "/v1/guidance/dell-idrac-bios-jobs"},
+		{http.MethodPost, "/v1/guidance/dell-idrac-bios-jobs/feedback"},
+		{http.MethodPut, "/v1/jobs/job-1/plan"},
+		{http.MethodPost, "/v1/jobs/job-1/plan/checkpoint"},
+		{http.MethodPost, "/v1/jobs/job-1/plan/pause"},
 		{http.MethodPost, "/v1/devices/dev-1/power"},
-		{http.MethodPost, "/v1/agent/blobs/pull-oci"},
+		{http.MethodPost, "/v1/blobs/pull-oci"},
 		{http.MethodPost, "/v1/security/rotations"},
 		{http.MethodGet, "/v1/security/rotations"},
 		{http.MethodGet, "/v1/security/rotations/run-1"},
@@ -84,7 +84,7 @@ func TestPhase2DeletedHTTPRoutesReturn404(t *testing.T) {
 		}
 	}
 
-	keep := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs", bytes.NewBufferString(`{"device_id":"d1","bmc_endpoint":"https://10.0.0.1"}`))
+	keep := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs", bytes.NewBufferString(`{"device_id":"d1","bmc_endpoint":"https://10.0.0.1"}`))
 	kw := httptest.NewRecorder()
 	h.ServeHTTP(kw, keep)
 	if kw.Code == http.StatusNotFound {

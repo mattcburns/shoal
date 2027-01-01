@@ -523,7 +523,11 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			if err != nil {
 				return mcpResourceContent{}, err
 			}
-			payload = map[string]any{"device_id": id, "kind": kind, "firmware": comps}
+			var ts any
+			if len(comps) > 0 {
+				ts = comps[0].TS
+			}
+			payload = map[string]any{"device_id": id, "kind": kind, "ts": ts, "firmware": comps}
 		} else {
 			snap, err := s.observe.GetInventory(ctx, id, kind)
 			if err != nil {

@@ -48,7 +48,7 @@ func TestRunMCPBridge(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 JSON-RPC responses (notification omitted), got %d:\n%s", len(lines), out.String())
 	}
-	for _, want := range []string{`"protocolVersion"`, `"device_list"`, `# Shoal Agent Guide`} {
+	for _, want := range []string{`"protocolVersion"`, `"device_manage"`, `# Shoal Agent Guide`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("bridge output missing %q:\n%s", want, out.String())
 		}

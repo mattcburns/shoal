@@ -42,13 +42,13 @@ func TestPhase3DeletedHTTPRoutesReturn404(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/v1/agent/trust-bundles"},
-		{http.MethodPost, "/v1/agent/trust-bundles"},
-		{http.MethodPost, "/v1/agent/trust-bundles/verify"},
-		{http.MethodGet, "/v1/agent/trust-bundles/tb-1"},
-		{http.MethodPut, "/v1/agent/trust-bundles/tb-1"},
-		{http.MethodDelete, "/v1/agent/trust-bundles/tb-1"},
-		{http.MethodGet, "/v1/agent/trust-bundles/tb-1/export"},
+		{http.MethodGet, "/v1/trust-bundles"},
+		{http.MethodPost, "/v1/trust-bundles"},
+		{http.MethodPost, "/v1/trust-bundles/verify"},
+		{http.MethodGet, "/v1/trust-bundles/tb-1"},
+		{http.MethodPut, "/v1/trust-bundles/tb-1"},
+		{http.MethodDelete, "/v1/trust-bundles/tb-1"},
+		{http.MethodGet, "/v1/trust-bundles/tb-1/export"},
 		{http.MethodGet, "/v1/attest/policies"},
 		{http.MethodPost, "/v1/attest/policies"},
 		{http.MethodGet, "/v1/attest/policies/p1"},

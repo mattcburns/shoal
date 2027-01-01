@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -176,7 +177,9 @@ func (s *Server) handleDeviceSensors(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
+var deviceInventoryKinds = []string{"firmware", "bios", "storage", "network", "bmc"}
+
+func (s *Server) handleDeviceInventoryIndex(w http.ResponseWriter, r *http.Request) {
 	if s.observe == nil {
 		writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 		return
@@ -189,61 +192,91 @@ func (s *Server) handleDeviceFirmware(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeDeviceAccess(r.Context(), w, id) {
 		return
 	}
-	limit := parseLimit(r, maxListLimit)
-	comps, err := s.observe.ListFirmware(r.Context(), id, limit)
-	if err != nil {
-		if errors.Is(err, observe.ErrNotConfigured) {
-			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
-			return
-		}
-		writeUpstreamError(w, s.log, "device firmware", err, "device_id", id)
-		return
-	}
-	if comps == nil {
-		comps = []telemetry.FirmwareComponent{}
-	}
-	var ts time.Time
-	if len(comps) > 0 {
-		ts = comps[0].TS
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"device_id": id,
-		"ts":        ts,
-		"firmware":  comps,
-	})
-}
-
-func (s *Server) handleDeviceInventory(kind string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.observe == nil {
-			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
-			return
-		}
-		id := r.PathValue("id")
-		if id == "" {
-			writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
-			return
-		}
-		if !s.authorizeDeviceAccess(r.Context(), w, id) {
-			return
-		}
-		snap, err := s.observe.GetInventory(r.Context(), id, kind)
+		"kinds":     deviceInventoryKinds,
+	}
+	for _, kind := range deviceInventoryKinds {
+		payload, err := s.deviceInventoryPayload(r, id, kind)
 		if err != nil {
 			if errors.Is(err, observe.ErrNotConfigured) {
 				writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
 				return
 			}
-			writeUpstreamError(w, s.log, "device "+kind, err, "device_id", id)
+			writeUpstreamError(w, s.log, "device inventory", err, "device_id", id)
 			return
 		}
-		if snap.Data == nil {
-			snap.Data = map[string]any{}
+		out[kind] = payload
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeviceInventoryKind(w http.ResponseWriter, r *http.Request) {
+	if s.observe == nil {
+		writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
+		return
+	}
+	id := r.PathValue("id")
+	kind := strings.ToLower(strings.TrimSpace(r.PathValue("kind")))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "missing device id")
+		return
+	}
+	if !validDeviceInventoryKind(kind) {
+		writeError(w, http.StatusBadRequest, "validation_error", "kind must be firmware, bios, storage, network, or bmc")
+		return
+	}
+	if !s.authorizeDeviceAccess(r.Context(), w, id) {
+		return
+	}
+	payload, err := s.deviceInventoryPayload(r, id, kind)
+	if err != nil {
+		if errors.Is(err, observe.ErrNotConfigured) {
+			writeError(w, http.StatusServiceUnavailable, "not_configured", "observe not configured")
+			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeUpstreamError(w, s.log, "device "+kind, err, "device_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func validDeviceInventoryKind(kind string) bool {
+	return slices.Contains(deviceInventoryKinds, kind)
+}
+
+func (s *Server) deviceInventoryPayload(r *http.Request, id, kind string) (map[string]any, error) {
+	if kind == "firmware" {
+		limit := parseLimit(r, maxListLimit)
+		comps, err := s.observe.ListFirmware(r.Context(), id, limit)
+		if err != nil {
+			return nil, err
+		}
+		if comps == nil {
+			comps = []telemetry.FirmwareComponent{}
+		}
+		var ts time.Time
+		if len(comps) > 0 {
+			ts = comps[0].TS
+		}
+		return map[string]any{
 			"device_id": id,
 			"kind":      kind,
-			"ts":        snap.TS,
-			kind:        snap.Data,
-		})
+			"ts":        ts,
+			"firmware":  comps,
+		}, nil
 	}
+	snap, err := s.observe.GetInventory(r.Context(), id, kind)
+	if err != nil {
+		return nil, err
+	}
+	if snap.Data == nil {
+		snap.Data = map[string]any{}
+	}
+	return map[string]any{
+		"device_id": id,
+		"kind":      kind,
+		"ts":        snap.TS,
+		kind:        snap.Data,
+	}, nil
 }

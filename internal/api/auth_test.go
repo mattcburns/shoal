@@ -16,7 +16,7 @@ import (
 func TestAPIAuthOpenWhenTokenEmpty(t *testing.T) {
 	s := api.New(config.Config{}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/jobs/x", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {
 		t.Fatalf("unexpected 401 when token empty")
@@ -27,7 +27,7 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/jobs/x", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("want 401 without bearer, got %d", rr.Code)
@@ -56,7 +56,7 @@ func TestAPIAuthProtectsV1(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/jobs/x", http.NoBody)
 	req.Header.Set("Authorization", "Bearer secret-token")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {
@@ -112,7 +112,7 @@ func TestAPIAuthProtectsDevicePoll(t *testing.T) {
 func TestAPIAuthRejectsWrongToken(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/x", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/jobs/x", http.NoBody)
 	req.Header.Set("Authorization", "Bearer wrong")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {

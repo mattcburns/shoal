@@ -57,7 +57,7 @@ func TestHardeningEndpoints(t *testing.T) {
 	}
 
 	startBody := `{"device_id":"dev-1","intent":"test trace"}`
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs", strings.NewReader(startBody))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs", strings.NewReader(startBody))
 	req.Header.Set("Idempotency-Key", "idem-1")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -67,7 +67,7 @@ func TestHardeningEndpoints(t *testing.T) {
 	var started primitives.StartJobResult
 	_ = json.Unmarshal(rec.Body.Bytes(), &started)
 
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/"+started.Job.ID+"/trace", http.NoBody)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/jobs/"+started.Job.ID+"/trace", http.NoBody)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -96,7 +96,7 @@ func TestHardeningEndpoints(t *testing.T) {
 		t.Fatalf("GET /readyz while draining status=%d, want 503", rec.Code)
 	}
 
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs", bytes.NewBufferString(`{"device_id":"dev-2","bmc_endpoint":"http://fake","intent":"blocked"}`))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs", bytes.NewBufferString(`{"device_id":"dev-2","bmc_endpoint":"http://fake","intent":"blocked"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {

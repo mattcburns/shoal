@@ -174,9 +174,9 @@ $body = @{
   allow_destructive = $false
 } | ConvertTo-Json
 
-$res = Invoke-RestMethod -Method Post -Uri "http://localhost:8088/v1/agent/jobs" -ContentType "application/json" -Body $body
+$res = Invoke-RestMethod -Method Post -Uri "http://localhost:8088/v1/jobs" -ContentType "application/json" -Body $body
 $jobId = $res.job.job_id
-Invoke-RestMethod "http://localhost:8088/v1/agent/jobs/$jobId"
+Invoke-RestMethod "http://localhost:8088/v1/jobs/$jobId"
 ```
 
 **3. Optional — Run native Windows `shoal.exe` locally against the remote lab VMs:**

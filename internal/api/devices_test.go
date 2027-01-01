@@ -302,7 +302,7 @@ func TestDeviceFirmwareAndPolledPower(t *testing.T) {
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n4/firmware", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n4/inventory/firmware", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
@@ -380,7 +380,7 @@ func TestDeviceFirmwareUpstreamError(t *testing.T) {
 	obs := observe.New(nil, nil, store, nil)
 	s := api.New(config.Config{}, nil).WithObserve(obs)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n5/firmware", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/n5/inventory/firmware", http.NoBody)
 	s.Handler().ServeHTTP(rr, req)
 	assertUpstreamError(t, rr)
 }
@@ -410,7 +410,7 @@ func TestD2CachedInventoryEndpoints(t *testing.T) {
 	h := s.Handler()
 	for _, kind := range []string{"bios", "storage", "network", "bmc"} {
 		rr := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/devices/inv-1/"+kind, http.NoBody)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/devices/inv-1/inventory/"+kind, http.NoBody)
 		h.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("GET %s code=%d body=%s", kind, rr.Code, rr.Body.String())
@@ -422,5 +422,29 @@ func TestD2CachedInventoryEndpoints(t *testing.T) {
 		if out["kind"] != kind || out["device_id"] != "inv-1" || out[kind] == nil {
 			t.Fatalf("unexpected %s payload: %+v", kind, out)
 		}
+	}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/devices/inv-1/inventory", http.NoBody)
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET inventory index code=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var index map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &index); err != nil {
+		t.Fatal(err)
+	}
+	bad := httptest.NewRecorder()
+	h.ServeHTTP(bad, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/devices/inv-1/inventory/nope", http.NoBody))
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid inventory kind code=%d body=%s", bad.Code, bad.Body.String())
+	}
+
+	if index["device_id"] != "inv-1" {
+		t.Fatalf("inventory index device_id: %+v", index)
+	}
+	kinds, ok := index["kinds"].([]any)
+	if !ok || len(kinds) == 0 {
+		t.Fatalf("inventory index kinds: %+v", index["kinds"])
 	}
 }

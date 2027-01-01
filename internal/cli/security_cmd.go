@@ -154,7 +154,7 @@ func cmdAttest(args []string) int {
 			}
 			req["evidence"] = ev
 		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/attest/tpm", req)
+		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/jobs/"+url.PathEscape(*jobID)+"/attest/tpm", req)
 		return printAPIResult(code, body, err, *asJSON)
 
 	case "receipt":
@@ -223,78 +223,80 @@ func cmdAttestReceipt(args []string) int {
 
 func cmdSanitize(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal sanitize run | redfish | cert")
+		fmt.Fprintln(os.Stderr, "usage: shoal sanitize cert")
 		return 2
 	}
 	switch args[0] {
-	case "run":
-		fs := flag.NewFlagSet("sanitize run", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		jobID := fs.String("job", "", "active job ID")
-		level := fs.String("level", "clear", "clear or purge")
-		method := fs.String("method", "", "optional explicit purge method")
-		targets := fs.String("targets", "", "comma-separated device paths")
-		psidBlob := fs.String("psid-secret-blob", "", "optional RAM-only secret blob ID for Opal PSID revert")
-		incPlat := fs.Bool("include-platform", false, "also clear TPM 2.0 and platform state")
-		samples := fs.Int("sample-count", 8, "random-sector readback sample count")
-		serialTarget := fs.String("serial-target", "", "optional host:port for tcp_sol")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *jobID == "" {
-			fmt.Fprintln(os.Stderr, "error: -job is required")
-			return 2
-		}
-		var targetList []string
-		for t := range strings.SplitSeq(*targets, ",") {
-			if s := strings.TrimSpace(t); s != "" {
-				targetList = append(targetList, s)
-			}
-		}
-		req := map[string]any{
-			"level":            *level,
-			"method":           *method,
-			"targets":          targetList,
-			"psid_secret_blob": *psidBlob,
-			"include_platform": *incPlat,
-			"sample_count":     *samples,
-			"serial_target":    *serialTarget,
-		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/sanitize", req)
-		return printAPIResult(code, body, err, *asJSON)
-
-	case "redfish":
-		fs := flag.NewFlagSet("sanitize redfish", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		jobID := fs.String("job", "", "active job ID")
-		level := fs.String("level", "purge", "clear or purge")
-		drives := fs.String("drives", "", "comma-separated Redfish Drive URIs")
-		incPlat := fs.Bool("include-platform", false, "include platform purge")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *jobID == "" {
-			fmt.Fprintln(os.Stderr, "error: -job is required")
-			return 2
-		}
-		var driveList []string
-		for d := range strings.SplitSeq(*drives, ",") {
-			if s := strings.TrimSpace(d); s != "" {
-				driveList = append(driveList, s)
-			}
-		}
-		req := map[string]any{"level": *level, "drive_uris": driveList, "include_platform": *incPlat}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/sanitize", req)
-		return printAPIResult(code, body, err, *asJSON)
-
 	case "cert":
 		return cmdSanitizeCert(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown sanitize subcommand %q\n", args[0])
 		return 2
 	}
+}
+
+func cmdGuestSanitize(args []string) int {
+	fs := flag.NewFlagSet("guest sanitize", flag.ContinueOnError)
+	apiURL, token := addAPIFlags(fs)
+	jobID := fs.String("job", "", "active job ID")
+	level := fs.String("level", "clear", "clear or purge")
+	method := fs.String("method", "", "optional explicit purge method")
+	targets := fs.String("targets", "", "comma-separated device paths")
+	psidBlob := fs.String("psid-secret-blob", "", "optional RAM-only secret blob ID for Opal PSID revert")
+	incPlat := fs.Bool("include-platform", false, "also clear TPM 2.0 and platform state")
+	samples := fs.Int("sample-count", 8, "random-sector readback sample count")
+	serialTarget := fs.String("serial-target", "", "optional host:port for tcp_sol")
+	asJSON := fs.Bool("json", false, "emit raw JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *jobID == "" {
+		fmt.Fprintln(os.Stderr, "error: -job is required")
+		return 2
+	}
+	var targetList []string
+	for t := range strings.SplitSeq(*targets, ",") {
+		if s := strings.TrimSpace(t); s != "" {
+			targetList = append(targetList, s)
+		}
+	}
+	req := map[string]any{
+		"level":            *level,
+		"method":           *method,
+		"targets":          targetList,
+		"psid_secret_blob": *psidBlob,
+		"include_platform": *incPlat,
+		"sample_count":     *samples,
+		"serial_target":    *serialTarget,
+	}
+	code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/jobs/"+url.PathEscape(*jobID)+"/guest/sanitize", req)
+	return printAPIResult(code, body, err, *asJSON)
+}
+
+func cmdRedfishSanitize(args []string) int {
+	fs := flag.NewFlagSet("redfish sanitize", flag.ContinueOnError)
+	apiURL, token := addAPIFlags(fs)
+	jobID := fs.String("job", "", "active job ID")
+	level := fs.String("level", "purge", "clear or purge")
+	drives := fs.String("drives", "", "comma-separated Redfish Drive URIs")
+	incPlat := fs.Bool("include-platform", false, "include platform purge")
+	asJSON := fs.Bool("json", false, "emit raw JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *jobID == "" {
+		fmt.Fprintln(os.Stderr, "error: -job is required")
+		return 2
+	}
+	var driveList []string
+	for d := range strings.SplitSeq(*drives, ",") {
+		if s := strings.TrimSpace(d); s != "" {
+			driveList = append(driveList, s)
+		}
+	}
+	req := map[string]any{"level": *level, "drive_uris": driveList, "include_platform": *incPlat}
+	code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/jobs/"+url.PathEscape(*jobID)+"/redfish/sanitize", req)
+	return printAPIResult(code, body, err, *asJSON)
 }
 
 func cmdSanitizeCert(args []string) int {
@@ -383,7 +385,7 @@ func cmdCC(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/cc/configure", map[string]any{
+		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/jobs/"+url.PathEscape(*jobID)+"/cc/configure", map[string]any{
 			"technology":       *tech,
 			"reboot":           *reboot,
 			"wait_for_confirm": *waitConfirm,
@@ -398,7 +400,7 @@ func cmdCC(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/cc/probe", map[string]any{
+		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/jobs/"+url.PathEscape(*jobID)+"/cc/probe", map[string]any{
 			"serial_target": *serialTarget,
 		})
 		return printAPIResult(code, body, err, *asJSON)
@@ -443,7 +445,7 @@ func cmdCC(args []string) int {
 			}
 			req["evidence"] = ev
 		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/cc/attest", req)
+		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/jobs/"+url.PathEscape(*jobID)+"/cc/attest", req)
 		return printAPIResult(code, body, err, *asJSON)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown cc subcommand %q\n", args[0])

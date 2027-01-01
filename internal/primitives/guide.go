@@ -146,7 +146,7 @@ func defaultGuideSafetyRules() []string {
 		"Maintenance gate: disruptive or destructive leases on active devices are blocked unless maintenance_mode=true or -maintenance-override is explicitly supplied.",
 		"Anti-bricking flash_lock: power-off, reset, and media eject actions are blocked while a firmware flash or UpdateService task is in progress (including on job cancel).",
 		"Zero-trust secrets: BMC passwords never cross the API/CLI/guide in plaintext; ephemeral customer secrets use shoal blob put -secret (RAM-only) and {{secret:name}} server-side interpolation.",
-		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/agent/* or /mcp) and revoked on job end.",
+		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/* or /mcp) and revoked on job end.",
 		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion only after a media or boot mutation (unless -hold-rescue is requested).",
 		"Switch pass-through invariant: under SHOAL_STORAGE_PROFILE=switch, local OS/ISO disk caching is disabled; large images and VirtualISO assets must stream over HTTP Range pass-through with zero flash writes.",
 		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, and sanitization persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir> into SHOAL_BACKUP_DIR.",

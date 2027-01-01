@@ -163,22 +163,22 @@ func requiredPermission(method, path string) string {
 		return auth.PermDiscoverWrite
 	case strings.HasPrefix(path, "/v1/events/"):
 		return auth.PermEventRead
-	case strings.HasPrefix(path, "/v1/agent/vendors"):
+	case strings.HasPrefix(path, "/v1/vendors"):
 		if method == http.MethodGet || strings.HasSuffix(path, "/validate") || strings.HasSuffix(path, "/match") {
 			return auth.PermVendorRead
 		}
 		return auth.PermVendorWrite
-	case strings.HasPrefix(path, "/v1/agent/blobs"):
+	case strings.HasPrefix(path, "/v1/blobs"):
 		if method == http.MethodGet {
 			return auth.PermJobRead
 		}
 		return auth.PermJobManage
-	case path == "/v1/agent/jobs":
+	case path == "/v1/jobs":
 		if method == http.MethodGet {
 			return auth.PermJobRead
 		}
 		return auth.PermJobStart
-	case strings.HasPrefix(path, "/v1/agent/jobs/"):
+	case strings.HasPrefix(path, "/v1/jobs/"):
 		if method == http.MethodGet {
 			return auth.PermJobRead
 		}
@@ -200,8 +200,8 @@ func requiredPermission(method, path string) string {
 		case strings.HasSuffix(path, "/state"):
 			return auth.PermDeviceWrite
 		case strings.HasSuffix(path, "/status"), strings.HasSuffix(path, "/events"),
-			strings.HasSuffix(path, "/jobs"), strings.HasSuffix(path, "/sensors"), strings.HasSuffix(path, "/firmware"),
-			strings.HasSuffix(path, "/bios"), strings.HasSuffix(path, "/storage"), strings.HasSuffix(path, "/network"), strings.HasSuffix(path, "/bmc"):
+			strings.HasSuffix(path, "/jobs"), strings.HasSuffix(path, "/sensors"),
+			strings.HasSuffix(path, "/inventory"), strings.Contains(path, "/inventory/"):
 			return auth.PermObserveRead
 		case method == http.MethodDelete:
 			return auth.PermDeviceDelete
@@ -280,7 +280,7 @@ func extractDeviceID(path string) string {
 }
 
 func extractJobID(path string) string {
-	if after, ok := strings.CutPrefix(path, "/v1/agent/jobs/"); ok {
+	if after, ok := strings.CutPrefix(path, "/v1/jobs/"); ok {
 		id, _, _ := strings.Cut(after, "/")
 		return id
 	}

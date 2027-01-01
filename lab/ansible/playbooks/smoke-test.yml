@@ -287,7 +287,7 @@
 
           MCP_OUT="$(curl -fsS "${AUTH_HDR[@]}" -H "Content-Type: application/json" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${BASE}/mcp")"
-          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 17) and any(.result.tools[]; .name == "console_screenshot")' >/dev/null
+          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 18) and (.result.tools | length <= 22) and any(.result.tools[]; .name == "console") and any(.result.tools[]; .name == "redfish_rotate_password")' >/dev/null
 
           CONFIRM_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${AUTH_HDR[@]}" \
             -X POST -H "Content-Type: application/json" -d '{}' "${BASE}/v1/discover/confirm")"
@@ -477,7 +477,7 @@
           V_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${VIEWER_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"blocked\",\"allow_disruptive\":true}" \
-            "${BASE}/v1/agent/jobs")"
+            "${BASE}/v1/jobs")"
           if [[ "$V_CODE" != "403" ]]; then
             echo "Expected 403 for viewer disruptive job start, got ${V_CODE}" >&2
             exit 1
@@ -499,7 +499,7 @@
           OOS_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${OTHER_DEV_ID}\",\"intent\":\"cross-scope\",\"allow_disruptive\":true}" \
-            "${BASE}/v1/agent/jobs")"
+            "${BASE}/v1/jobs")"
           if [[ "$OOS_CODE" != "403" ]]; then
             echo "Expected 403 for out-of-scope provisioner job start, got ${OOS_CODE}" >&2
             exit 1
@@ -508,7 +508,7 @@
           CRED_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"cred-mut\",\"allow_credential_mutation\":true}" \
-            "${BASE}/v1/agent/jobs")"
+            "${BASE}/v1/jobs")"
           if [[ "$CRED_CODE" != "403" ]]; then
             echo "Expected 403 for provisioner credential mutation, got ${CRED_CODE}" >&2
             exit 1
@@ -521,7 +521,7 @@
           AUD_ATT_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${AUD_TOK}" -H "Content-Type: application/json" \
             -d '{}' \
-            "${BASE}/v1/agent/jobs/${IN_JOB_ID}/attest/tpm")"
+            "${BASE}/v1/jobs/${IN_JOB_ID}/attest/tpm")"
           if [[ "$AUD_ATT_CODE" != "403" ]]; then
             echo "Expected 403 for readonly mutating attest/tpm, got ${AUD_ATT_CODE}" >&2
             exit 1
@@ -535,7 +535,7 @@
 
           OOS_JOB_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${PROV_TOK}" \
-            "${BASE}/v1/agent/jobs/${OTHER_JOB_ID}")"
+            "${BASE}/v1/jobs/${OTHER_JOB_ID}")"
           if [[ "$OOS_JOB_CODE" != "403" ]]; then
             echo "Expected 403 for cross-scope provisioner GET job, got ${OOS_JOB_CODE}" >&2
             exit 1
@@ -557,7 +557,7 @@
           echo "$MCP_WHOAMI" | jq -e --arg id "key:${PROV_KEY_ID}" '.result.content[0].text | fromjson | .principal_id == $id' >/dev/null
 
           MCP_DEVS="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
-            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_list","arguments":{}}}' \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_manage","arguments":{"action":"list"}}}' \
             "${BASE}/mcp")"
           echo "$MCP_DEVS" | jq -e '.result.content[0].text | fromjson | ([.devices[].name] as $names | (($names | index("rbac-lab-node")) != null) and (($names | index("rbac-other-node")) == null))' >/dev/null
 
@@ -752,7 +752,7 @@
           shoal cc probe -job "$JOB_ID" | jq -e '.report.host_summary | length > 0' >/dev/null
 
           # 8. Live NIST SP 800-88 clear sanitization + platform TPM clear + Certificate of Sanitization
-          SAN_JSON="$(shoal sanitize run -job "$JOB_ID" -level clear -include-platform -sample-count 4)"
+          SAN_JSON="$(shoal guest sanitize -job "$JOB_ID" -level clear -include-platform -sample-count 4)"
           echo "$SAN_JSON" | jq -e '
             .certificate.passed == true and
             (.certificate.media | length) > 0 and
@@ -767,11 +767,11 @@
             | jq -e '.result.contents[0].text | fromjson | .passed == true' >/dev/null
 
           # 9. Verify D1/D2/D4 and Cloudbase Windows live-image tools (qemu-img, xzcat)
-          shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/agent/jobs/{id}/redfish/push-firmware"' >/dev/null
+          shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/jobs/{id}/redfish/push-firmware"' >/dev/null
           shoal guest exec -job "$JOB_ID" -- qemu-img --version | jq -e '.response.ok == true' >/dev/null
           shoal guest exec -job "$JOB_ID" -- xzcat --version | jq -e '.response.ok == true' >/dev/null
           for kind in firmware bios storage network bmc; do
-            shoal device "$kind" -id shoal-uefi-1 | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and has($k)' >/dev/null
+            shoal device inventory -id shoal-uefi-1 -kind "$kind" | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and .kind == $k and has($k)' >/dev/null
           done
           curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
             -d '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"shoal://devices/shoal-uefi-1/inventory/bmc"}}' \

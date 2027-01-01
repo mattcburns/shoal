@@ -33,10 +33,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	observability.WritePrometheusMetrics(&b)
 
-	b.WriteString("# HELP shoal_jobs_started_total Jobs leased via POST /v1/agent/jobs.\n")
+	b.WriteString("# HELP shoal_jobs_started_total Jobs leased via POST /v1/jobs.\n")
 	b.WriteString("# TYPE shoal_jobs_started_total counter\n")
 	fmt.Fprintf(&b, "shoal_jobs_started_total %d\n", metricJobsStarted.Load())
-	b.WriteString("# HELP shoal_jobs_cancel_total Job cancel requests accepted via POST /v1/agent/jobs/{id}/cancel.\n")
+	b.WriteString("# HELP shoal_jobs_cancel_total Job cancel requests accepted via POST /v1/jobs/{id}/cancel.\n")
 	b.WriteString("# TYPE shoal_jobs_cancel_total counter\n")
 	fmt.Fprintf(&b, "shoal_jobs_cancel_total %d\n", metricJobsCancel.Load())
 

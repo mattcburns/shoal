@@ -510,7 +510,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 		t.Fatalf("expected ctrl->mgmt ISO dial blocked, got status %d", code)
 	}
 
-	code, raw := postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/blobs/fetch", map[string]any{
+	code, raw := postJSONSwitch(t, ctrlClient, apiBase+"/v1/blobs/fetch", map[string]any{
 		"source": "sparse-64m-test.raw.gz",
 	})
 	if code != http.StatusForbidden {
@@ -521,7 +521,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 	if bmcTarget == "" {
 		bmcTarget = cfg.mgmtProbeURL
 	}
-	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/jobs", map[string]any{
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/jobs", map[string]any{
 		"device_id":        "switch-lab-node",
 		"system_id":        cfg.systemID,
 		"bmc_endpoint":     bmcTarget,
@@ -541,12 +541,12 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 	}
 	jobID := startResp.Job.ID
 	defer func() {
-		postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/jobs/"+jobID+"/cancel", map[string]any{
+		postJSONSwitch(t, ctrlClient, apiBase+"/v1/jobs/"+jobID+"/cancel", map[string]any{
 			"reason": "switch lab e2e cleanup",
 		})
 	}()
 
-	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/blobs/fetch", map[string]any{
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/blobs/fetch", map[string]any{
 		"job_id":      jobID,
 		"source":      cfg.artURL + "/oversize-flash-80m.raw",
 		"passthrough": true,
@@ -569,7 +569,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 		t.Fatalf("unexpected pass-through blob meta: %+v", fetchResp.Blob)
 	}
 
-	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/jobs/"+jobID+"/media/compose-iso", map[string]any{
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/jobs/"+jobID+"/media/compose-iso", map[string]any{
 		"base": "empty",
 		"overlays": []map[string]any{
 			{"iso_path": "images/oversize.raw", "blob_id": fetchResp.Blob.ID},
@@ -623,7 +623,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 	}
 
 	if cfg.bmcURL != "" {
-		code, body, err := httpGetBody(ctrlClient, apiBase+"/v1/agent/jobs/"+jobID+"/redfish/map")
+		code, body, err := httpGetBody(ctrlClient, apiBase+"/v1/jobs/"+jobID+"/redfish/map")
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("live Redfish map over BMC VRF %q failed: code=%d err=%v body=%s", cfg.mgmtVRF, code, err, body)
 		}
@@ -649,7 +649,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 		_ = upSrv.Shutdown(shutCtx)
 	}()
 
-	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/blobs/fetch", map[string]any{
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/blobs/fetch", map[string]any{
 		"job_id":      jobID,
 		"source":      fmt.Sprintf("http://%s:19085/drift.bin", cfg.artSWIP),
 		"passthrough": true,
@@ -665,7 +665,7 @@ func TestSwitchLabShoalServeSplitVRFAndPassthrough(t *testing.T) {
 	if err := json.Unmarshal(raw, &driftFetch); err != nil {
 		t.Fatalf("decode drift fetch: %v", err)
 	}
-	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/agent/jobs/"+jobID+"/media/compose-iso", map[string]any{
+	code, raw = postJSONSwitch(t, ctrlClient, apiBase+"/v1/jobs/"+jobID+"/media/compose-iso", map[string]any{
 		"base": "empty",
 		"overlays": []map[string]any{
 			{"iso_path": "images/drift.bin", "blob_id": driftFetch.Blob.ID},

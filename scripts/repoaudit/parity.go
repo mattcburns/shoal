@@ -41,7 +41,7 @@ type envUse struct {
 }
 
 var nonCRUDCollections = map[string]bool{
-	"/v1/agent/jobs":   true,
+	"/v1/jobs":         true,
 	"/v1/events":       true,
 	"/v1/discover":     true,
 	"/v1/admin":        true,
@@ -75,7 +75,7 @@ func auditParity(osRoot *os.Root) ([]violation, error) {
 		}
 		return nil, err
 	}
-	if _, err := fs.Stat(osRoot.FS(), "internal/primitives/spec.go"); err != nil {
+	if _, err := fs.Stat(osRoot.FS(), "internal/api/openapi_spec.go"); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -192,7 +192,7 @@ func isIgnoredAPIRoute(method, routePath string) bool {
 }
 
 func parseCatalogSpecs(osRoot *os.Root) ([]specEntry, error) {
-	const rel = "internal/primitives/spec.go"
+	const rel = "internal/api/openapi_spec.go"
 	src, err := osRoot.ReadFile(rel)
 	if err != nil {
 		return nil, err
@@ -208,18 +208,7 @@ func parseCatalogSpecs(osRoot *os.Root) ([]specEntry, error) {
 		if !ok {
 			return true
 		}
-		isSpecType := false
-		if ident, ok := lit.Type.(*ast.Ident); ok && ident.Name == "PrimitiveSpec" {
-			isSpecType = true
-		}
-		if !isSpecType && len(lit.Elts) > 0 {
-			if _, ok := lit.Elts[0].(*ast.KeyValueExpr); ok {
-				if hasField(lit, "HTTPMethod") && hasField(lit, "HTTPPath") && hasField(lit, "Name") {
-					isSpecType = true
-				}
-			}
-		}
-		if !isSpecType {
+		if !hasField(lit, "Method") || !hasField(lit, "Path") || !hasField(lit, "OperationID") {
 			return true
 		}
 		sp := specEntry{line: fset.Position(lit.Pos()).Line}
@@ -232,27 +221,53 @@ func parseCatalogSpecs(osRoot *os.Root) ([]specEntry, error) {
 			if !ok {
 				continue
 			}
-			val, ok := stringLitValue(kv.Value)
-			if !ok {
-				continue
-			}
 			switch key.Name {
-			case "Name":
-				sp.name = val
+			case "OperationID":
+				if val, ok := stringLitValue(kv.Value); ok {
+					sp.name = val
+				}
 			case "CLI":
-				sp.cli = val
-			case "HTTPMethod":
-				sp.httpMethod = strings.ToUpper(val)
-			case "HTTPPath":
-				sp.httpPath = val
+				if val, ok := stringLitValue(kv.Value); ok {
+					sp.cli = val
+				}
+			case "Method":
+				sp.httpMethod = httpMethodValue(kv.Value)
+			case "Path":
+				if val, ok := stringLitValue(kv.Value); ok {
+					sp.httpPath = val
+				}
 			}
 		}
-		if sp.name != "" {
+		if sp.name != "" && sp.httpMethod != "" && sp.httpPath != "" {
 			specs = append(specs, sp)
 		}
 		return true
 	})
 	return specs, nil
+}
+
+func httpMethodValue(expr ast.Expr) string {
+	if val, ok := stringLitValue(expr); ok {
+		return strings.ToUpper(val)
+	}
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	switch sel.Sel.Name {
+	case "MethodGet":
+		return "GET"
+	case "MethodPost":
+		return "POST"
+	case "MethodPut":
+		return "PUT"
+	case "MethodPatch":
+		return "PATCH"
+	case "MethodDelete":
+		return "DELETE"
+	default:
+		return strings.ToUpper(strings.TrimPrefix(sel.Sel.Name, "Method"))
+	}
 }
 
 func hasField(lit *ast.CompositeLit, field string) bool {
@@ -473,12 +488,15 @@ func checkAPISpecAndDocs(routes []apiRoute, specs []specEntry, docsAPI string) [
 	}
 	var vs []violation
 	for _, r := range routes {
+		if r.path == "/mcp" {
+			continue
+		}
 		if !specSet[r.key()] {
 			vs = append(vs, violation{
 				file:   r.file,
 				line:   r.line,
 				col:    1,
-				reason: fmt.Sprintf("API route %q missing from internal/primitives/spec.go Catalog()", r.key()),
+				reason: fmt.Sprintf("API route %q missing from openAPIOperations()", r.key()),
 			})
 		}
 		if !strings.Contains(docsAPI, r.path) {
@@ -495,12 +513,15 @@ func checkAPISpecAndDocs(routes []apiRoute, specs []specEntry, docsAPI string) [
 			continue
 		}
 		k := sp.httpMethod + " " + sp.httpPath
+		if isIgnoredAPIRoute(sp.httpMethod, sp.httpPath) {
+			continue
+		}
 		if !routeSet[k] {
 			vs = append(vs, violation{
-				file:   "internal/primitives/spec.go",
+				file:   "internal/api/openapi_spec.go",
 				line:   sp.line,
 				col:    1,
-				reason: fmt.Sprintf("Catalog() entry %q references unregistered API route %q", sp.name, k),
+				reason: fmt.Sprintf("openAPIOperations() entry %q references unregistered API route %q", sp.name, k),
 			})
 		}
 	}
@@ -509,10 +530,6 @@ func checkAPISpecAndDocs(routes []apiRoute, specs []specEntry, docsAPI string) [
 
 func checkCLISurfaceAndSpec(cmds map[string]string, usageText string, cmdVerbs map[string][]string, specs []specEntry) []violation {
 	var vs []violation
-	specCLIs := make([]string, 0, len(specs))
-	for _, sp := range specs {
-		specCLIs = append(specCLIs, sp.cli)
-	}
 
 	cmdNames := make([]string, 0, len(cmds))
 	for cmd := range cmds {
@@ -538,22 +555,6 @@ func checkCLISurfaceAndSpec(cmds map[string]string, usageText string, cmdVerbs m
 					reason: fmt.Sprintf("CLI subcommand %q %q missing from printUsage()", cmd, verb),
 				})
 			}
-			prefix := "shoal " + cmd + " " + verb
-			found := false
-			for _, cliStr := range specCLIs {
-				if cliStr == prefix || strings.HasPrefix(cliStr, prefix+" ") {
-					found = true
-					break
-				}
-			}
-			if !found {
-				vs = append(vs, violation{
-					file:   "internal/primitives/spec.go",
-					line:   1,
-					col:    1,
-					reason: fmt.Sprintf("CLI command %q missing from Catalog() (no entry starting with %q)", cmd+" "+verb, prefix),
-				})
-			}
 		}
 	}
 
@@ -565,10 +566,10 @@ func checkCLISurfaceAndSpec(cmds map[string]string, usageText string, cmdVerbs m
 		cmd := fields[1]
 		if _, ok := cmds[cmd]; !ok {
 			vs = append(vs, violation{
-				file:   "internal/primitives/spec.go",
+				file:   "internal/api/openapi_spec.go",
 				line:   sp.line,
 				col:    1,
-				reason: fmt.Sprintf("Catalog() entry %q references unknown CLI command %q", sp.name, cmd),
+				reason: fmt.Sprintf("openAPIOperations() entry %q references unknown CLI command %q", sp.name, cmd),
 			})
 			continue
 		}
@@ -579,10 +580,10 @@ func checkCLISurfaceAndSpec(cmds map[string]string, usageText string, cmdVerbs m
 		verb := fields[2]
 		if !strings.HasPrefix(verb, "-") && !slices.Contains(verbs, verb) {
 			vs = append(vs, violation{
-				file:   "internal/primitives/spec.go",
+				file:   "internal/api/openapi_spec.go",
 				line:   sp.line,
 				col:    1,
-				reason: fmt.Sprintf("Catalog() entry %q references unknown CLI verb %q for command %q", sp.name, verb, cmd),
+				reason: fmt.Sprintf("openAPIOperations() entry %q references unknown CLI verb %q for command %q", sp.name, verb, cmd),
 			})
 		}
 	}
@@ -670,7 +671,7 @@ func routeCollection(routePath string) string {
 		return ""
 	}
 	if parts[1] == "agent" && len(parts) >= 3 {
-		return "/v1/agent/" + parts[2]
+		return "/v1/" + parts[2]
 	}
 	return "/v1/" + parts[1]
 }

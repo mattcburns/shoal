@@ -63,62 +63,62 @@ func TestVendorProfilesCRUDAndMatchAPI(t *testing.T) {
 		return resp.StatusCode, string(raw)
 	}
 
-	if st, body := doJSON(http.MethodGet, "/v1/agent/vendors/schema", ""); st != http.StatusOK || !strings.Contains(body, "vendor_profile.v1.json") {
+	if st, body := doJSON(http.MethodGet, "/v1/vendors/schema", ""); st != http.StatusOK || !strings.Contains(body, "vendor_profile.v1.json") {
 		t.Fatalf("schema failed st=%d body=%s", st, body)
 	}
-	if st, body := doJSON(http.MethodGet, "/v1/agent/vendors", ""); st != http.StatusOK || !strings.Contains(body, "dell-idrac") || !strings.Contains(body, "generic-redfish") {
+	if st, body := doJSON(http.MethodGet, "/v1/vendors", ""); st != http.StatusOK || !strings.Contains(body, "dell-idrac") || !strings.Contains(body, "generic-redfish") {
 		t.Fatalf("list failed st=%d body=%s", st, body)
 	}
-	if st, _ := doJSON(http.MethodGet, "/v1/agent/vendors?layer=invalid", ""); st != http.StatusBadRequest {
+	if st, _ := doJSON(http.MethodGet, "/v1/vendors?layer=invalid", ""); st != http.StatusBadRequest {
 		t.Fatalf("expected 400 on invalid layer, got %d", st)
 	}
 
 	custom := `{"schema_version":1,"id":"gigabyte-bmc","version":"1.0.0","priority":120,"match":{"manufacturer_any":["gigabyte"]}}`
-	if st, body := doJSON(http.MethodPost, "/v1/agent/vendors/validate", custom); st != http.StatusOK || !strings.Contains(body, `"valid":true`) {
+	if st, body := doJSON(http.MethodPost, "/v1/vendors/validate", custom); st != http.StatusOK || !strings.Contains(body, `"valid":true`) {
 		t.Fatalf("validate valid failed st=%d body=%s", st, body)
 	}
-	if st, body := doJSON(http.MethodPost, "/v1/agent/vendors/validate", `{"schema_version":1,"id":"BAD","version":"1.0.0","priority":1}`); st != http.StatusBadRequest || !strings.Contains(body, `"valid":false`) {
+	if st, body := doJSON(http.MethodPost, "/v1/vendors/validate", `{"schema_version":1,"id":"BAD","version":"1.0.0","priority":1}`); st != http.StatusBadRequest || !strings.Contains(body, `"valid":false`) {
 		t.Fatalf("validate invalid failed st=%d body=%s", st, body)
 	}
 
-	if st, body := doJSON(http.MethodPost, "/v1/agent/vendors", custom); st != http.StatusCreated || !strings.Contains(body, `"layer":"local"`) {
+	if st, body := doJSON(http.MethodPost, "/v1/vendors", custom); st != http.StatusCreated || !strings.Contains(body, `"layer":"local"`) {
 		t.Fatalf("create failed st=%d body=%s", st, body)
 	}
-	if st, body := doJSON(http.MethodGet, "/v1/agent/vendors/gigabyte-bmc", ""); st != http.StatusOK || !strings.Contains(body, `"version":"1.0.0"`) {
+	if st, body := doJSON(http.MethodGet, "/v1/vendors/gigabyte-bmc", ""); st != http.StatusOK || !strings.Contains(body, `"version":"1.0.0"`) {
 		t.Fatalf("get failed st=%d body=%s", st, body)
 	}
-	if st, _ := doJSON(http.MethodPut, "/v1/agent/vendors/other-id", custom); st != http.StatusBadRequest {
+	if st, _ := doJSON(http.MethodPut, "/v1/vendors/other-id", custom); st != http.StatusBadRequest {
 		t.Fatalf("expected 400 on mismatched PUT id, got %d", st)
 	}
 	updated := `{"schema_version":1,"id":"gigabyte-bmc","version":"1.1.0","priority":120,"match":{"manufacturer_any":["gigabyte"]}}`
-	if st, body := doJSON(http.MethodPut, "/v1/agent/vendors/gigabyte-bmc", updated); st != http.StatusOK || !strings.Contains(body, `"version":"1.1.0"`) {
+	if st, body := doJSON(http.MethodPut, "/v1/vendors/gigabyte-bmc", updated); st != http.StatusOK || !strings.Contains(body, `"version":"1.1.0"`) {
 		t.Fatalf("put update failed st=%d body=%s", st, body)
 	}
 
-	if st, body := doJSON(http.MethodPost, "/v1/agent/vendors/match", `{"manufacturer":"Gigabyte Technology"}`); st != http.StatusOK || !strings.Contains(body, `"id":"gigabyte-bmc"`) {
+	if st, body := doJSON(http.MethodPost, "/v1/vendors/match", `{"manufacturer":"Gigabyte Technology"}`); st != http.StatusOK || !strings.Contains(body, `"id":"gigabyte-bmc"`) {
 		t.Fatalf("match failed st=%d body=%s", st, body)
 	}
 
-	if st, _ := doJSON(http.MethodDelete, "/v1/agent/vendors/dell-idrac", ""); st != http.StatusForbidden {
+	if st, _ := doJSON(http.MethodDelete, "/v1/vendors/dell-idrac", ""); st != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting builtin, got %d", st)
 	}
-	if st, _ := doJSON(http.MethodDelete, "/v1/agent/vendors/missing-vendor", ""); st != http.StatusNotFound {
+	if st, _ := doJSON(http.MethodDelete, "/v1/vendors/missing-vendor", ""); st != http.StatusNotFound {
 		t.Fatalf("expected 404 deleting missing, got %d", st)
 	}
-	if st, _ := doJSON(http.MethodDelete, "/v1/agent/vendors/gigabyte-bmc", ""); st != http.StatusOK {
+	if st, _ := doJSON(http.MethodDelete, "/v1/vendors/gigabyte-bmc", ""); st != http.StatusOK {
 		t.Fatalf("delete local failed st=%d", st)
 	}
 
 	dellOverride := `{"schema_version":1,"id":"dell-idrac","version":"2.0.0","priority":100,"vendor_hint":"dell","match":{"manufacturer_any":["dell"]}}`
-	if st, _ := doJSON(http.MethodPut, "/v1/agent/vendors/dell-idrac", dellOverride); st != http.StatusOK {
+	if st, _ := doJSON(http.MethodPut, "/v1/vendors/dell-idrac", dellOverride); st != http.StatusOK {
 		t.Fatalf("put dell override failed st=%d", st)
 	}
-	st, body := doJSON(http.MethodDelete, "/v1/agent/vendors/dell-idrac", "")
+	st, body := doJSON(http.MethodDelete, "/v1/vendors/dell-idrac", "")
 	if st != http.StatusOK || !strings.Contains(body, `"fallback_layer":"builtin"`) {
 		t.Fatalf("expected fallback to builtin on delete, got st=%d body=%s", st, body)
 	}
 
-	st, jobBody := doJSON(http.MethodPost, "/v1/agent/jobs", `{"device_id":"dev-1","bmc_endpoint":"http://192.0.2.1","intent":"vendor check"}`)
+	st, jobBody := doJSON(http.MethodPost, "/v1/jobs", `{"device_id":"dev-1","bmc_endpoint":"http://192.0.2.1","intent":"vendor check"}`)
 	if st != http.StatusCreated && st != http.StatusOK {
 		t.Fatalf("job start failed st=%d body=%s", st, jobBody)
 	}

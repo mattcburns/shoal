@@ -137,12 +137,12 @@ Primitives Kernel (CLI -> shoal serve):
   guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file | sanitize
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence | confidential-compute
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
-  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | firmware | bios | storage | network | bmc
+  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | inventory
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
   security   Security signing keys & metadata: signing-key | keygen
   attest     TPM 2.0 attestation: tpm | receipt
-  sanitize   NIST SP 800-88 sanitization: run | redfish | cert
+  sanitize   NIST SP 800-88 certificates: cert
   cc         Confidential computing: configure | probe | attest
   db         SQLite operational stores: backup
   openapi    OpenAPI 3.1 spec: export | validate

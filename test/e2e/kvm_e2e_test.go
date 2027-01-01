@@ -209,7 +209,7 @@ func dumpJobTraces(t *testing.T, apiURL, token, dstDir string) {
 		_ = resp.Body.Close()
 		return raw, resp.StatusCode
 	}
-	rawList, code := get(strings.TrimRight(apiURL, "/") + "/v1/agent/jobs?limit=50")
+	rawList, code := get(strings.TrimRight(apiURL, "/") + "/v1/jobs?limit=50")
 	if code != http.StatusOK {
 		return
 	}
@@ -230,7 +230,7 @@ func dumpJobTraces(t *testing.T, apiURL, token, dstDir string) {
 		if j.ID == "" {
 			continue
 		}
-		rawTrace, tcode := get(strings.TrimRight(apiURL, "/") + "/v1/agent/jobs/" + j.ID + "/trace")
+		rawTrace, tcode := get(strings.TrimRight(apiURL, "/") + "/v1/jobs/" + j.ID + "/trace")
 		if tcode == http.StatusOK {
 			_ = os.WriteFile(filepath.Join(traceDir, j.ID+".json"), rawTrace, 0o600)
 		}
@@ -636,9 +636,10 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if cfg.systemID != "" {
 			startArgs["system_id"] = cfg.systemID
 		}
-		txt, isErr := postMCPTool(t, daemon, "job_start", startArgs)
+		startArgs["action"] = "start"
+		txt, isErr := postMCPTool(t, daemon, "job_manage", startArgs)
 		if isErr {
-			t.Fatalf("MCP job_start failed: %s", txt)
+			t.Fatalf("MCP job_manage start failed: %s", txt)
 		}
 		var started struct {
 			Job struct {
@@ -646,7 +647,7 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			} `json:"job"`
 		}
 		if err := json.Unmarshal([]byte(txt), &started); err != nil || started.Job.ID == "" {
-			t.Fatalf("decode MCP job_start: err=%v txt=%s", err, txt)
+			t.Fatalf("decode MCP job_manage start: err=%v txt=%s", err, txt)
 		}
 		jobID := started.Job.ID
 		t.Cleanup(func() {
@@ -739,7 +740,8 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		}); isErr || !strings.Contains(txt, `"passed":true`) {
 			t.Fatalf("MCP verify bmc_hygiene failed isErr=%t txt=%s", isErr, txt)
 		}
-		if txt, isErr = postMCPTool(t, daemon, "job_complete", map[string]any{
+		if txt, isErr = postMCPTool(t, daemon, "job_manage", map[string]any{
+			"action":  "complete",
 			"job_id":  jobID,
 			"summary": "mcp stream verified",
 		}); isErr {
@@ -859,13 +861,13 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if readyResp.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 on /readyz while draining, got %d", readyResp.StatusCode)
 		}
-		newJobReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, daemon.apiURL+"/v1/agent/jobs",
+		newJobReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, daemon.apiURL+"/v1/jobs",
 			strings.NewReader(fmt.Sprintf(`{"device_id":%q,"intent":"blocked by drain"}`, devID)))
 		newJobReq.Header.Set("Authorization", "Bearer "+daemon.token)
 		newJobReq.Header.Set("Content-Type", "application/json")
 		newJobResp, err := client.Do(newJobReq)
 		if err != nil {
-			t.Fatalf("POST /v1/agent/jobs during drain: %v", err)
+			t.Fatalf("POST /v1/jobs during drain: %v", err)
 		}
 		_ = newJobResp.Body.Close()
 		if newJobResp.StatusCode != http.StatusServiceUnavailable {
@@ -963,8 +965,8 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if !attOut.Receipt.Passed || !attOut.Receipt.SecureBootVerified || !attOut.Receipt.EventLogReplayed || attOut.Receipt.EventLogCount == 0 {
 			t.Fatalf("expected enforcing measured-boot attestation pass, got %+v raw=%s", attOut.Receipt, out)
 		}
-		if code, out, errOut = runShoal(t, cfg, "sanitize", "run", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-level", "clear", "-include-platform", "-sample-count", "4"); code != 0 {
-			t.Fatalf("secboot sanitize run failed code=%d err=%s out=%s", code, errOut, out)
+		if code, out, errOut = runShoal(t, cfg, "guest", "sanitize", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-level", "clear", "-include-platform", "-sample-count", "4"); code != 0 {
+			t.Fatalf("secboot guest sanitize failed code=%d err=%s out=%s", code, errOut, out)
 		}
 		var sanOut struct {
 			Certificate struct {
@@ -976,7 +978,7 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			} `json:"certificate"`
 		}
 		if err := json.Unmarshal([]byte(out), &sanOut); err != nil {
-			t.Fatalf("decode sanitize run: %v out=%s", err, out)
+			t.Fatalf("decode guest sanitize: %v out=%s", err, out)
 		}
 		if !sanOut.Certificate.Passed || len(sanOut.Certificate.Media) == 0 || sanOut.Certificate.Media[0].SamplesChecked == 0 || sanOut.Certificate.Media[0].NonZeroSamples != 0 {
 			t.Fatalf("expected clean sanitization certificate, got %+v raw=%s", sanOut.Certificate, out)

@@ -15,7 +15,7 @@ import (
 
 func cmdDevice(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put|firmware|bios|storage|network|bmc> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put|inventory> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -202,28 +202,21 @@ func cmdDevice(args []string) int {
 		}
 		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPut, "/v1/devices/"+url.PathEscape(*id)+"/credentials", payload)
 
-	case "firmware":
-		return cmdDeviceInventory("firmware", args[1:])
-	case "bios":
-		return cmdDeviceInventory("bios", args[1:])
-	case "storage":
-		return cmdDeviceInventory("storage", args[1:])
-	case "network":
-		return cmdDeviceInventory("network", args[1:])
-	case "bmc":
-		return cmdDeviceInventory("bmc", args[1:])
+	case "inventory":
+		return cmdDeviceInventory(args[1:])
 
 	default:
-		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put|firmware|bios|storage|network|bmc> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal device <list|get|upsert|delete|set-state|credentials-get|credentials-put|inventory> [flags]")
 		return 2
 	}
 }
 
-func cmdDeviceInventory(kind string, args []string) int {
-	fs := flag.NewFlagSet("device "+kind, flag.ContinueOnError)
+func cmdDeviceInventory(args []string) int {
+	fs := flag.NewFlagSet("device inventory", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	apiURL, tok := addCommonPrimFlags(fs)
 	id := fs.String("id", "", "device ID, serial, or name")
+	kind := fs.String("kind", "", "optional inventory kind: firmware|bios|storage|network|bmc")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -234,5 +227,9 @@ func cmdDeviceInventory(kind string, args []string) int {
 		fmt.Fprintln(os.Stderr, "error: -id is required")
 		return 2
 	}
-	return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/devices/"+url.PathEscape(*id)+"/"+kind, nil)
+	path := "/v1/devices/" + url.PathEscape(*id) + "/inventory"
+	if k := strings.TrimSpace(*kind); k != "" {
+		path += "/" + url.PathEscape(k)
+	}
+	return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, path, nil)
 }
