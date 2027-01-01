@@ -315,8 +315,7 @@ func (s *Store) Put(_ context.Context, req PutRequest) (Meta, error) {
 		return Meta{}, fmt.Errorf("blobstore: unresolved {{secret:...}} placeholder in content")
 	}
 
-	sum := sha256.Sum256(payload)
-	hexSum := hex.EncodeToString(sum[:])
+	hexSum := blobContentSHA256(req.Data)
 	now := time.Now().UTC()
 
 	if isSecret {
@@ -1147,6 +1146,11 @@ func cleanFilename(s string) string {
 		return ""
 	}
 	return s
+}
+
+func blobContentSHA256(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
 }
 
 func randHex(nBytes int) string {
