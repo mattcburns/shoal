@@ -158,8 +158,8 @@ mkdir -p /var/lib/shoal
 if [ ! -s /var/lib/shoal/tpm-eventlog ]; then
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     for log in /sys/kernel/security/tpm*/binary_bios_measurements; do
-      if [ -s "$log" ]; then
-        cat "$log" > /var/lib/shoal/tpm-eventlog
+      if [ -s "\$log" ]; then
+        cat "\$log" > /var/lib/shoal/tpm-eventlog
         break
       fi
     done
