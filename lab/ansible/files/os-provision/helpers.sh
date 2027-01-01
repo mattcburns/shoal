@@ -1,5 +1,7 @@
 #!/bin/bash
 
+shopt -s inherit_errexit
+
 shoal_job_id() {
   jq -r '.job.job_id // .job_id // empty'
 }
@@ -72,11 +74,14 @@ shoal_provision_ubuntu() {
   seed_blob="$(shoal blob put -job "$job" -name seed-cidata.sh -file "${files_dir}/seed-cidata.sh" | jq -r '.blob.blob_id')"
 
   if [[ "$transport" == "sol" ]]; then
-    shoal guest boot-live -job "$job" -transport sol -timeout 3m \
+    if ! shoal guest boot-live -job "$job" -transport sol -timeout 5m \
       -overlay "images/os.raw.gz=${os_blob}" \
-      -overlay "shoal/seed_cidata.sh=${seed_blob}" >/dev/null
+      -overlay "shoal/seed_cidata.sh=${seed_blob}" >/dev/null; then
+      echo "error: ubuntu guest boot-live failed for ${node}" >&2
+      return 1
+    fi
   else
-    local -a boot_args=(-job "$job" -transport "$transport" -timeout 3m -overlay "shoal/seed_cidata.sh=${seed_blob}")
+    local -a boot_args=(-job "$job" -transport "$transport" -timeout 5m -overlay "shoal/seed_cidata.sh=${seed_blob}")
     if [[ -n "$net_mode" ]]; then
       boot_args+=(-net-mode "$net_mode")
     fi
@@ -86,7 +91,10 @@ shoal_provision_ubuntu() {
     if [[ -n "$net_gw" ]]; then
       boot_args+=(-net-gw "$net_gw")
     fi
-    shoal guest boot-live "${boot_args[@]}" >/dev/null
+    if ! shoal guest boot-live "${boot_args[@]}" >/dev/null; then
+      echo "error: ubuntu guest boot-live failed for ${node}" >&2
+      return 1
+    fi
   fi
 
   if [[ -n "$attest_policy" ]]; then
@@ -181,10 +189,13 @@ shoal_provision_flatcar() {
 
   os_blob="$(shoal blob fetch -job "$job" -source flatcar_production_image.bin.bz2 | jq -r '.blob.blob_id')"
   if [[ "$transport" == "sol" ]]; then
-    shoal guest boot-live -job "$job" -transport sol -timeout 3m \
-      -overlay "images/flatcar.bin.bz2=${os_blob}" >/dev/null
+    if ! shoal guest boot-live -job "$job" -transport sol -timeout 5m \
+      -overlay "images/flatcar.bin.bz2=${os_blob}" >/dev/null; then
+      echo "error: flatcar guest boot-live failed for ${node}" >&2
+      return 1
+    fi
   else
-    local -a boot_args=(-job "$job" -transport "$transport" -timeout 3m)
+    local -a boot_args=(-job "$job" -transport "$transport" -timeout 5m)
     if [[ -n "$net_mode" ]]; then
       boot_args+=(-net-mode "$net_mode")
     fi
@@ -194,7 +205,10 @@ shoal_provision_flatcar() {
     if [[ -n "$net_gw" ]]; then
       boot_args+=(-net-gw "$net_gw")
     fi
-    shoal guest boot-live "${boot_args[@]}" >/dev/null
+    if ! shoal guest boot-live "${boot_args[@]}" >/dev/null; then
+      echo "error: flatcar guest boot-live failed for ${node}" >&2
+      return 1
+    fi
   fi
 
   if [[ -n "$attest_policy" ]]; then
