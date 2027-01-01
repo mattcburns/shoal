@@ -12,6 +12,7 @@ Every napkin notes how the idea fits Shoal's core invariants: single `CGO_ENABLE
 | [rolling-fleet-batches.md](./rolling-fleet-batches.md) | Fleet Ops | Medium | Label-selector rolling batches (`/v1/batches`, `shoal batch`) with canary, concurrency, and circuit-breaker controls. |
 | [live-sse-and-console-attach.md](./live-sse-and-console-attach.md) | Observability / Debug | Low–Medium | Pure-stdlib SSE event streaming (`GET /v1/events/stream`) and interactive `shoal console attach`. |
 | [desired-state-hardware-profiles.md](./desired-state-hardware-profiles.md) | Config / Drift | Medium | Declarative BIOS / BMC / Storage profiles with dry-run `diff` and vendor-profile-driven `apply`. |
+| [ai-agent-menu-control.md](./ai-agent-menu-control.md) | Config / Console | Medium–High | External AI agents drive BIOS Setup and RAID option-ROM menus over SOL/KVM when Redfish does not expose the setting. |
 | [os-seeds-and-vendor-ecosystem.md](./os-seeds-and-vendor-ecosystem.md) | OS / Vendors | Low–Medium | Talos, RHEL/Rocky/Alma, Proxmox VE seeds; Lenovo/Cisco/MegaRAC/ARM64 profiles; `shoal redfish record`. |
 | [push-events-webhooks-and-discovery.md](./push-events-webhooks-and-discovery.md) | Events / Discovery | Medium | Redfish push event subscriptions, HMAC-signed outbound webhooks, and controlled CIDR/LLDP discovery. |
 | [embedded-operator-ui.md](./embedded-operator-ui.md) | UX / Ops | Medium | Opt-in `go:embed` SPA web UI with zero Node build deps, gated by existing OIDC/API-key RBAC. |
