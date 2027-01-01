@@ -81,7 +81,7 @@ shoal_provision_ubuntu() {
       return 1
     fi
   else
-    local -a boot_args=(-job "$job" -transport "$transport" -timeout 5m -overlay "shoal/seed_cidata.sh=${seed_blob}")
+    local -a boot_args=(-job "$job" -transport "$transport" -timeout 8m -overlay "shoal/seed_cidata.sh=${seed_blob}")
     if [[ -n "$net_mode" ]]; then
       boot_args+=(-net-mode "$net_mode")
     fi
@@ -195,7 +195,7 @@ shoal_provision_flatcar() {
       return 1
     fi
   else
-    local -a boot_args=(-job "$job" -transport "$transport" -timeout 5m)
+    local -a boot_args=(-job "$job" -transport "$transport" -timeout 8m)
     if [[ -n "$net_mode" ]]; then
       boot_args+=(-net-mode "$net_mode")
     fi

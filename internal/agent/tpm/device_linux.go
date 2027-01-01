@@ -9,14 +9,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
-	eventLogPath   = "/sys/kernel/security/tpm0/binary_bios_measurements"
-	secureBootEFIV = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-	setupModeEFIV  = "/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+	eventLogPath    = "/sys/kernel/security/tpm0/binary_bios_measurements"
+	eventLogPathRM  = "/sys/kernel/security/tpmrm0/binary_bios_measurements"
+	securityFSPath  = "/sys/kernel/security"
+	secureBootEFIV  = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+	setupModeEFIV   = "/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+	eventLogRetries = 20
+	eventLogWait    = 250 * time.Millisecond
 )
 
 type linuxTransport struct {
@@ -74,8 +79,33 @@ func (t *linuxTransport) Close() error {
 	return unix.Close(fd)
 }
 
+func ensureSecurityFS() {
+	_ = os.MkdirAll(securityFSPath, 0o750)
+	_ = unix.Mount("securityfs", securityFSPath, "securityfs", 0, "")
+}
+
 func readEventLog() ([]byte, error) {
-	return os.ReadFile(eventLogPath)
+	ensureSecurityFS()
+	var lastErr error
+	for range eventLogRetries {
+		for _, path := range []string{eventLogPath, eventLogPathRM} {
+			b, err := os.ReadFile(path)
+			if err == nil && len(b) > 0 {
+				return b, nil
+			}
+			if err != nil {
+				lastErr = err
+			} else {
+				lastErr = fmt.Errorf("tpm: empty event log at %s", path)
+			}
+		}
+		time.Sleep(eventLogWait)
+		ensureSecurityFS()
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("tpm: event log unavailable")
+	}
+	return nil, lastErr
 }
 
 func readSecureBootSummary() string {

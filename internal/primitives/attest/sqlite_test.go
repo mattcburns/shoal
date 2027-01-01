@@ -41,4 +41,7 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if err != nil || !got.Passed {
 		t.Fatalf("receipt reload: %v %+v", err, got)
 	}
+	if got.EventLogReplayed || got.EventLogCount != 0 {
+		t.Fatalf("unexpected event log fields after reload: %+v", got)
+	}
 }

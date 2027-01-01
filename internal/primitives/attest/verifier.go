@@ -348,7 +348,9 @@ func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expecte
 		addCheck("ek_cert", false, "policy requires EK certificate but none provided")
 	}
 
-	if ev.EventLogBase64 != "" {
+	if ev.EventLogBase64 == "" {
+		addCheck("event_log", false, "TCG event log missing from TPM evidence")
+	} else {
 		logBytes, err := base64.StdEncoding.DecodeString(ev.EventLogBase64)
 		if err != nil {
 			addCheck("event_log", false, "invalid event_log_base64")

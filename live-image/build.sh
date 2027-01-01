@@ -145,8 +145,15 @@ mount -t devtmpfs none /dev || true
 mount -t proc none /proc 2>/dev/null || true
 mount -t sysfs none /sys 2>/dev/null || true
 modprobe efivarfs 2>/dev/null || true
+modprobe tpm 2>/dev/null || true
+modprobe tpm_tis 2>/dev/null || true
+modprobe tpm_tis_core 2>/dev/null || true
+modprobe tpm_crb 2>/dev/null || true
+modprobe e1000e 2>/dev/null || true
+modprobe virtio_net 2>/dev/null || true
 [ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
-[ -d /sys/kernel/security ] && mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+mkdir -p /sys/kernel/security
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 mount -t tmpfs -o mode=0755,exec,dev,suid tmpfs /run 2>/dev/null || true
 mkdir -p /sys/fs/cgroup /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
 ln -sfn /mnt/cdrom /cdrom 2>/dev/null || true
@@ -158,7 +165,7 @@ mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
 if [ -x /lib/systemd/systemd-udevd ]; then
   /lib/systemd/systemd-udevd --daemon 2>/dev/null || true
   udevadm trigger --action=add 2>/dev/null || true
-  udevadm settle --timeout=15 2>/dev/null || true
+  udevadm settle --timeout=30 2>/dev/null || true
 fi
 
 # Optional host-networked servicing (enable with shoal.net=dhcp on kernel cmdline).
@@ -350,8 +357,12 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 modprobe efivarfs 2>/dev/null || true
+modprobe tpm 2>/dev/null || true
+modprobe tpm_tis 2>/dev/null || true
+modprobe tpm_crb 2>/dev/null || true
 [ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
-[ -d /sys/kernel/security ] && mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+mkdir -p /sys/kernel/security
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 
 for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 efivarfs; do
   modprobe "\$m" 2>/dev/null || true

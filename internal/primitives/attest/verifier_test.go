@@ -166,6 +166,20 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 		t.Fatal("expected nonce mismatch to fail")
 	}
 
+	evNoLog := ev
+	evNoLog.EventLogBase64 = ""
+	recNoLog := v.VerifyTPM(context.Background(), evNoLog, hex.EncodeToString(nonce), pol, mat)
+	if recNoLog.Passed || recNoLog.EventLogReplayed || recNoLog.EventLogCount != 0 {
+		t.Fatalf("expected missing event log to fail closed, got %+v", recNoLog)
+	}
+	raw, err := json.Marshal(recNoLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"event_log_replayed":false`)) || !bytes.Contains(raw, []byte(`"event_log_count":0`)) {
+		t.Fatalf("receipt JSON omitted event log fields: %s", raw)
+	}
+
 	st := NewStore()
 	saved, err := st.SaveReceipt(t.Context(), rec)
 	if err != nil {

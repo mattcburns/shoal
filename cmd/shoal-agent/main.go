@@ -101,6 +101,7 @@ func run(args []string) int {
 		if netCfg != nil {
 			if nerr := agent.ConfigureGuestNetwork(ctx, netCfg); nerr != nil {
 				fmt.Fprintf(os.Stderr, "shoal-agent: configure network: %v\n", nerr)
+				return 1
 			}
 		}
 	}

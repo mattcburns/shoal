@@ -1459,6 +1459,8 @@
         },
         "required": [
           "checks",
+          "event_log_count",
+          "event_log_replayed",
           "issued_at",
           "kind",
           "passed",
