@@ -52,7 +52,7 @@ Phase H5: Resilience, Firmware, Switch & Kernel Polish (Priority 3C)
 
 Before merging any PR in Phases H1–H5:
 
-1. **Full-surface parity:** Keep API (`/v1/*`), CLI (`internal/cli/` + `printUsage`, `-json`), `shoal guide` (`internal/primitives/guide.go`), `primitives.Catalog()` (`internal/primitives/spec.go`), MCP (`POST /mcp` + `shoal mcp`), and docs (`docs/api.md`, `docs/primitives-kernel.md`, `README.md`, `AGENTS.md`) aligned for any changed behavior, flag, or env var.
+1. **Full-surface parity:** Keep API (`/v1/*`), CLI (`internal/cli/` + `printUsage`, `-json`), `shoal guide` (`internal/primitives/guide.go`), the OpenAPI-derived catalog (`openAPIOperations()`), MCP (`POST /mcp` + `shoal mcp`), and docs (`docs/api.md`, `docs/primitives-kernel.md`, `README.md`, `AGENTS.md`) aligned for any changed behavior, flag, or env var.
 2. **Minimal `go.mod` dependencies:** Zero new third-party dependencies beyond existing `go.mod` (`golang.org/x/crypto`, `golang.org/x/sys`, and pure-Go `modernc.org/sqlite` allowlist).
 3. **Code & Windows hygiene:**
    - Single `CGO_ENABLED=0` cross-platform binary; Linux-only syscalls isolated behind `//go:build linux` / `//go:build !linux`.
@@ -88,7 +88,7 @@ Before merging any PR in Phases H1–H5:
   - Remove mutating `POST` security permissions (`attest/tpm`, `cc/probe`, `cc/attest`, `guest|redfish/sanitize`) from read-only `auditor`, and verify `MaxCapabilities` inside `AttestTPM`, `CCProbe`, and `CCAttest`.
 - [x] Enforce `device_selector` filtering/authorization on `handleCreateDevice` (`internal/api/directory.go:142-182`, checking `p.MatchesDevice(req.Labels)`), `GET /v1/sanitization/certificates[/{id}]`, `GET /v1/attest/receipts[/{id}]`, and `/v1/events/{since,wait}`.
 - [x] Enforce loopback-only access on `/debug/pprof/*` (`internal/api/auth.go:95-99`) when auth is disabled (anonymous local dev mode).
-- [x] Sanitize URL query strings/userinfo on `shoal.blob_source` span attributes (`internal/primitives/kernel.go:1721`) and add URL value redaction helper so presigned URLs (e.g. `?X-Amz-Signature=...`) never land in OTLP spans or `GET /v1/agent/jobs/{id}/trace`.
+- [x] Sanitize URL query strings/userinfo on `shoal.blob_source` span attributes (`internal/primitives/kernel.go:1721`) and add URL value redaction helper so presigned URLs (e.g. `?X-Amz-Signature=...`) never land in OTLP spans or `GET /v1/jobs/{id}/trace`.
 - [x] Replace local `secretValueRe` in `internal/common/audit/store.go:19-23` with `internal/common/redact`.
 - [x] Persist `APIKeyRecord.LastUsedAt` (`internal/common/auth/store.go:456-458`) to SQLite using throttled/periodic updates to avoid hot-path write contention.
 
@@ -124,11 +124,11 @@ Before merging any PR in Phases H1–H5:
 
 - [x] Complete `GET /metrics` (`internal/api/metrics.go`):
   - Restore `{method,route,status_class}` labels on `shoal_http_requests_total` (currently dropped at lines 91–92).
-  - Add missing metrics designed in `app-observability.md`: `shoal_devices_by_state{state}`, `shoal_devices_maintenance_mode`, `shoal_devices_cleanup_pending`, `shoal_agent_jobs_total{outcome}`, `shoal_script_runs_total{script,outcome}`, `shoal_script_duration_seconds{script,outcome}`, `shoal_virtual_isos_active`, `shoal_iso_bytes_served_total{kind}`, `shoal_iso_requests_total{kind,method,status_class}`, `shoal_blob_pulls_total{outcome}`, `shoal_oci_pulls_total{outcome}`, `shoal_redfish_requests_total{op,vendor,outcome}`, `shoal_redfish_request_duration_seconds{op,vendor}`, `shoal_sol_sessions_active{kind}`, `shoal_sol_reconnects_total`, `shoal_sol_nack_retransmits_total`, `go_memstats_heap_inuse_bytes`, `process_uptime_seconds`.
+  - Add missing metrics designed in `app-observability.md`: `shoal_devices_by_state{state}`, `shoal_devices_maintenance_mode`, `shoal_devices_cleanup_pending`, `shoal_agent_jobs_total{outcome}`, `shoal_virtual_isos_active`, `shoal_iso_bytes_served_total{kind}`, `shoal_iso_requests_total{kind,method,status_class}`, `shoal_blob_pulls_total{outcome}`, `shoal_redfish_requests_total{op,vendor,outcome}`, `shoal_redfish_request_duration_seconds{op,vendor}`, `shoal_sol_sessions_active{kind}`, `shoal_sol_reconnects_total`, `shoal_sol_nack_retransmits_total`, `go_memstats_heap_inuse_bytes`, `process_uptime_seconds`.
 - [x] Wrap `newLoggerWithFormat` (`internal/cli/cli.go:792-815`) with a context-aware `slog.Handler` injecting `trace_id`, `span_id`, `job_id`, and `device_id` when present on `context.Context`.
 - [x] Parse incoming W3C `traceparent` headers in `internal/api/` into `StartJobInput` / `AgentJob.TraceID` (`internal/primitives/kernel.go:810`).
 - [x] Emit a root `agent.job` span for `AgentJob.RootSpanID` and add child spans for `redfish.request`, `redfish.map`, `redfish.wait-task`, `redfish.rotate-password`, `console.expect`, `verify.redfish`, `verify.inband`, and `verify.boot-evidence`.
-- [x] In Tier 2 failure artifact collection (`test/e2e/kvm_e2e_test.go:190`), fetch `GET /v1/agent/jobs/{id}/trace` from the in-memory ring and persist it under the artifact directory before shutdown.
+- [x] In Tier 2 failure artifact collection (`test/e2e/kvm_e2e_test.go:190`), fetch `GET /v1/jobs/{id}/trace` from the in-memory ring and persist it under the artifact directory before shutdown.
 - [x] **Tests & Lab:** Unit/API tests validating Prometheus metric names/labels, `traceparent` propagation, root+child span continuity, and `slog` JSON field injection; confirm OTel traces and `/metrics` scrape cleanly in live lab.
 - [x] **Exit Gate:** Full verification suite passes with `-race`, and `/metrics` + job trace ring expose all designed signals.
 

@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent/tpm"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 func buildSignedEvidence(t *testing.T, nonce []byte) (ev tpm.AttestEvidence, ekPool *x509.CertPool, pcr0Hex string) {
@@ -143,7 +143,10 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 	}))
 	defer extSrv.Close()
 
-	v := NewVerifier(VerifierOptions{ExternalURL: extSrv.URL})
+	v, err := NewVerifier(VerifierOptions{Mode: "http", ExternalURL: extSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	pol := Policy{
 		ID:                 "strict-pcr0",
 		ExpectedPCRs:       map[string]string{"0": pcr0Hex},
@@ -152,7 +155,7 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 		MinFirmwareVersion: "2.0.0",
 		AllowedEKVendors:   []string{"TestVendor"},
 	}
-	mat := trustbundle.TrustMaterial{BundleIDs: []string{"tb@1.0.0"}, TPMCAs: ekPool}
+	mat := trustdir.Material{TPMCAs: ekPool}
 	rec := v.VerifyTPM(context.Background(), ev, hex.EncodeToString(nonce), pol, mat)
 	if !rec.Passed || !rec.EKVerified || !rec.EventLogReplayed || !rec.SecureBootVerified {
 		t.Fatalf("expected full pass, got %+v", rec)
@@ -163,21 +166,26 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 		t.Fatal("expected nonce mismatch to fail")
 	}
 
-	st := NewStore()
-	if _, err := st.PutPolicy(t.Context(), pol); err != nil {
+	evNoLog := ev
+	evNoLog.EventLogBase64 = ""
+	recNoLog := v.VerifyTPM(context.Background(), evNoLog, hex.EncodeToString(nonce), pol, mat)
+	if recNoLog.Passed || recNoLog.EventLogReplayed || recNoLog.EventLogCount != 0 {
+		t.Fatalf("expected missing event log to fail closed, got %+v", recNoLog)
+	}
+	raw, err := json.Marshal(recNoLog)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.ListPolicies()) != 1 {
-		t.Fatal("expected 1 policy")
+	if !bytes.Contains(raw, []byte(`"event_log_replayed":false`)) || !bytes.Contains(raw, []byte(`"event_log_count":0`)) {
+		t.Fatalf("receipt JSON omitted event log fields: %s", raw)
 	}
+
+	st := NewStore()
 	saved, err := st.SaveReceipt(t.Context(), rec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.GetReceipt(t.Context(), saved.ReceiptID); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.DeletePolicy(t.Context(), pol.ID); err != nil {
 		t.Fatal(err)
 	}
 }

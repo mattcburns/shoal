@@ -29,8 +29,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/script"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 type Status string
@@ -80,9 +79,8 @@ type Options struct {
 	Kernel         *primitives.Kernel
 	AuthActive     bool
 	SecretsBackend secrets.Backend
-	TrustBundles   *trustbundle.Store
+	TrustDir       *trustdir.Store
 	VendorProfiles *profiles.Registry
-	ScriptStore    *script.Store
 	HTTPClient     *http.Client
 	Now            func() time.Time
 }
@@ -175,8 +173,8 @@ func Run(ctx context.Context, opts Options) Report {
 	add("server_tls_cert", "security", func() (Status, string, map[string]any, string) {
 		return checkServerTLSCert(opts.Config, nowFn())
 	})
-	add("trust_bundles", "security", func() (Status, string, map[string]any, string) {
-		return checkTrustBundles(opts.TrustBundles)
+	add("trust_dir", "security", func() (Status, string, map[string]any, string) {
+		return checkTrustDir(opts.TrustDir)
 	})
 
 	add("live_image", "media", func() (Status, string, map[string]any, string) {
@@ -231,26 +229,21 @@ func Run(ctx context.Context, opts Options) Report {
 		}
 		details := map[string]any{"compromised_count": count}
 		if count > 0 {
-			return StatusWarn, fmt.Sprintf("%d device(s) flagged credential_compromised=true", count), details, "Run bulk password rotation to clear compromised device credentials."
+			return StatusWarn, fmt.Sprintf("%d device(s) flagged credential_compromised=true", count), details, "Rotate each compromised device with shoal redfish rotate-password, then clear the credential_compromised label."
 		}
 		return StatusPass, "no devices flagged credential_compromised", details, ""
 	})
 	add("store_validation", "runtime", func() (Status, string, map[string]any, string) {
-		if mode == "local" || (opts.VendorProfiles == nil && opts.ScriptStore == nil) {
+		if mode == "local" || opts.VendorProfiles == nil {
 			return StatusSkip, "store validation check skipped in local mode", nil, ""
 		}
 		details := make(map[string]any)
-		if opts.VendorProfiles != nil {
-			vs, err := opts.VendorProfiles.List("")
-			if err != nil {
-				return StatusFail, fmt.Sprintf("vendor profiles error: %v", err), details, "Fix invalid local vendor profile JSON files."
-			}
-			details["vendor_profiles"] = len(vs)
+		vs, err := opts.VendorProfiles.List("")
+		if err != nil {
+			return StatusFail, fmt.Sprintf("vendor profiles error: %v", err), details, "Fix invalid local vendor profile JSON files."
 		}
-		if opts.ScriptStore != nil {
-			details["scripts"] = len(opts.ScriptStore.List(""))
-		}
-		return StatusPass, "vendor profile and script registries loaded cleanly", details, ""
+		details["vendor_profiles"] = len(vs)
+		return StatusPass, "vendor profile registry loaded cleanly", details, ""
 	})
 
 	add("vrf_interfaces", "network", func() (Status, string, map[string]any, string) {
@@ -499,11 +492,11 @@ func checkReceiptSigningKey(cfg config.Config) (status Status, summary string, d
 func checkCryptoPolicy(cfg config.Config) (status Status, summary string, details map[string]any, rem string) {
 	details = map[string]any{
 		"tls_pqc_mode":           cfg.TLSPQCMode,
-		"bmc_tls_pqc_mode":       cfg.BMCTLSPQCMode,
+		"redfish_insecure":       cfg.RedfishInsecure,
 		"bmc_ssh_require_pq_kex": cfg.BMCSSHRequirePQKEX,
 		"oidc_allowed_algs":      cfg.OIDCAllowedAlgs,
 	}
-	summary = fmt.Sprintf("TLS=%s BMC_TLS=%s SSH_PQ_KEX=%v", cfg.TLSPQCMode, cfg.BMCTLSPQCMode, cfg.BMCSSHRequirePQKEX)
+	summary = fmt.Sprintf("TLS=%s REDFISH_INSECURE=%v SSH_PQ_KEX=%v", cfg.TLSPQCMode, cfg.RedfishInsecure, cfg.BMCSSHRequirePQKEX)
 	if len(cfg.OIDCAllowedAlgs) > 0 {
 		summary += " OIDC_ALGS=" + strings.Join(cfg.OIDCAllowedAlgs, ",")
 	}
@@ -576,12 +569,11 @@ func evaluateCertExpiry(cert *x509.Certificate, now time.Time, in map[string]any
 	return StatusPass, fmt.Sprintf("TLS certificate valid (%d days remaining)", days), details, ""
 }
 
-func checkTrustBundles(store *trustbundle.Store) (status Status, summary string, details map[string]any, rem string) {
+func checkTrustDir(store *trustdir.Store) (status Status, summary string, details map[string]any, rem string) {
 	if store == nil {
-		return StatusSkip, "trust bundle store not configured", nil, ""
+		return StatusSkip, "trust dir not configured", nil, ""
 	}
-	items := store.List()
-	return StatusPass, fmt.Sprintf("%d trust bundle(s) loaded", len(items)), map[string]any{"bundle_count": len(items)}, ""
+	return StatusPass, fmt.Sprintf("%d trust cert(s) and %d polic(ies) loaded from %s", store.CertCount(), store.PolicyCount(), store.Dir()), map[string]any{"cert_count": store.CertCount(), "policy_count": store.PolicyCount(), "trust_dir": store.Dir()}, ""
 }
 
 func checkLiveImage(ctx context.Context, opts Options) (status Status, summary string, details map[string]any, rem string) {
@@ -666,18 +658,23 @@ func checkBMCProbes(ctx context.Context, opts Options, now time.Time) (status St
 		return StatusSkip, "no devices with bmc_ip to probe", nil, ""
 	}
 
-	pqcMode, err := tlsutil.ParsePQCMode(opts.Config.BMCTLSPQCMode)
+	pqcMode, err := tlsutil.ParsePQCMode(opts.Config.TLSPQCMode)
 	if err != nil {
 		pqcMode = tlsutil.PQCMode("hybrid")
+	}
+	caDir := ""
+	if strings.TrimSpace(opts.Config.TrustDir) != "" {
+		caDir = filepath.Join(opts.Config.TrustDir, "bmc-cas")
 	}
 	tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
 		Surface:            "bmc_doctor",
 		Mode:               pqcMode,
 		CAFile:             opts.Config.RedfishCAFile,
+		CADir:              caDir,
 		IncludeSystemRoots: true,
 	})
 	if err != nil {
-		return StatusFail, fmt.Sprintf("build BMC TLS config failed: %v", err), nil, "Check SHOAL_REDFISH_CA_FILE and SHOAL_BMC_TLS_PQC_MODE."
+		return StatusFail, fmt.Sprintf("build BMC TLS config failed: %v", err), nil, "Check SHOAL_REDFISH_CA_FILE, SHOAL_TRUST_DIR, and SHOAL_TLS_PQC_MODE."
 	}
 
 	var (

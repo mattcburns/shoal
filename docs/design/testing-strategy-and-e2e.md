@@ -38,12 +38,12 @@
 - **Triggers:** `paths:` filter covering `internal/primitives/**`, `internal/common/redfish/**`, `internal/common/seediso/**`, `internal/observe/sol/**`, `internal/agent/**`, `cmd/shoal-agent/**`, and `live-image/**`, plus nightly cron and `workflow_dispatch`.
 - **Fast Caching Strategy:** Cache `shoal-live` keyed on `hashFiles('live-image/**', 'cmd/shoal-agent/**', 'internal/agent/**')` (or pull latest release tarball) so typical PRs skip the 5-minute live-image build.
 - **Five High-Signal Scenarios (1 lightweight UEFI VM, 1–2 GB RAM, `tcp_sol`, `sushy-emulator`, `virtualbmc`):**
-  1. **CLI Happy Path:** `shoal serve` + `shoal script run -id inspect-hardware` — verifies zero-copy `VirtualISO`, `media.first_byte_read`, `GUEST_READY` over `tcp_sol`, `<80`-col CRC32/SHA-256 `shoal-guestd` RPC, PCI tag enrichment, `verify.bmc-hygiene`, and `VerificationReceipt`.
+  1. **CLI Happy Path:** `shoal serve` + leased primitives (`job start`, `guest boot-live`, `verify bmc-hygiene`) — verifies zero-copy `VirtualISO`, `media.first_byte_read`, `GUEST_READY` over `tcp_sol`, `<80`-col CRC32/SHA-256 `shoal-guestd` RPC, PCI tag enrichment, `verify.bmc-hygiene`, and `VerificationReceipt`.
   2. **Read-Only Disk & Hygiene Gates:** Boot `shoal-live` without `-allow-destructive`; assert local disks are locked read-only (`blockdev --setro`), `stream_image` is rejected, and `job complete` fails if `verify.bmc-hygiene` is missing.
   3. **Destructive Flow via MCP (`POST /mcp` & `shoal mcp`):** `job_start`, `guest_boot_live`, `put_file`/`get_file`, 16 MiB `.raw.gz` `stream_image` to `/dev/vda`, `verify` `inband` (`gpt_or_mbr` + `file_sha256`), `deprovision-wipe`, `verify` `bmc_hygiene`, and `job_complete`.
   4. **Crash / Orphan Recovery & Graceful Drain:** Mount VirtualMedia, `SIGKILL` `shoal serve`, restart, verify `ReconcileOrphans` ejects VirtualMedia and frees the lease; also verify `/v1/admin/drain` + `/readyz` `503`.
   5. **External IPMI 2.0 RMCP+ Interop:** Exercise `internal/common/redfish/internal/ipmi/` against OpenStack `virtualbmc` (`vbmc`) for real RAKP 1–4 auth and chassis power status.
-- **Failure Artifacts:** Always upload `shoal serve` logs, `<job>.sol.raw`, `shoal.db`, and `GET /v1/agent/jobs/{id}/trace` on failure.
+- **Failure Artifacts:** Always upload `shoal serve` logs, `<job>.sol.raw`, `shoal.db`, and `GET /v1/jobs/{id}/trace` on failure.
 
 ---
 

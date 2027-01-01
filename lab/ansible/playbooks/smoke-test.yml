@@ -5,7 +5,7 @@
 #   2. Live Redfish + libvirt `-tags=integration` suite against `sushy-tools`
 #   3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E provisioning:
 #      - Lease job (`shoal job start`)
-#      - Pull local TLS OCI hardware container (`shoal blob pull-oci`) + stage OS image (`shoal blob fetch`)
+#      - Stage a docker-saved OCI hardware container tarball (`shoal blob put`) + OS image (`shoal blob fetch`)
 #      - Boot zero-copy VirtualISO over Redfish Virtual Media (`shoal guest boot-live`)
 #      - Execute air-gapped Podman hardware container over chunked SOL RPC (`shoal guest exec`)
 #      - Read `/shoal/work/vars.json` (`shoal guest get-file`) & stream `.raw.gz` image (`shoal guest stream-image`)
@@ -20,7 +20,7 @@
 #      offline HW trust bundle + MCP resources, and NIST SP 800-88 sanitization certificate
 #   9. Phase 6 Switch VRF Test Lab (VRF isolation, flash ENOSPC, ETag drift, and live KVM pass-through boot)
 #  10. Phase S2B SQLite serve, live db backup, and restart recovery
-#  11. Phase S3 SQL cursor pagination, hot/cold job reads, and async script execution
+#  11. Phase S3 SQL cursor pagination, hot/cold job reads, and leased inspect jobs
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
@@ -89,7 +89,7 @@
           echo "S2B sqlite serve, backup, and restart recovery passed (devices=${AFTER})"
       changed_when: false
 
-    - name: "S3: Verify SQL pagination, hot/cold job reads, and async script execution"
+    - name: "S3: Verify SQL pagination, hot/cold job reads, and leased inspect jobs"
       ansible.builtin.shell:
         executable: /bin/bash
         cmd: |
@@ -148,17 +148,10 @@
           shoal audit query -limit 1 -json | jq -e '.events != null and has("next_cursor")'
           shoal attest receipt list -limit 1 -json | jq -e '.receipts != null and has("next_cursor")'
           shoal sanitize cert list -limit 1 -json | jq -e '.certificates != null and has("next_cursor")'
-          ASYNC="$(shoal script run -id inspect-hardware -device s3-page-a -bmc "http://127.0.0.1:{{ lab_bmc_port }}" -system "{{ smoke_node }}" -async -json)"
-          echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
-          ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
-          STATE=""
-          for _ in $(seq 1 90); do
-            STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
-            if [[ "$STATE" == "completed" || "$STATE" == "failed" || "$STATE" == "canceled" || "$STATE" == "awaiting_approval" ]]; then
-              break
-            fi
-            sleep 1
-          done
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          ASYNC_JOB="$(shoal_inspect_device s3-page-a "{{ smoke_node }}" "http://127.0.0.1:{{ lab_bmc_port }}")"
+          test -n "$ASYNC_JOB"
+          STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
           test "$STATE" = "completed"
           JOBS="$(shoal job list -limit 1 -json)"
           echo "$JOBS" | jq -e '.jobs | length == 1'
@@ -180,7 +173,7 @@
             fi
           fi
           trap - EXIT
-          echo "S3 pagination, hot/cold job read, and async script passed"
+          echo "S3 pagination, hot/cold job read, and leased inspect passed"
       changed_when: false
 
     - name: "Layer 2: Run Redfish + sushy-tools integration test suite"
@@ -223,7 +216,10 @@
           trap 'shoal job cancel -job "$JOB_ID" -reason "smoke-test cleanup" >/dev/null 2>&1 || true' EXIT
           echo "Leased job: $JOB_ID"
 
-          OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image "{{ lab_mock_oci_image }}" | jq -r '.blob.blob_id')"
+          OCI_TAR="$(mktemp /tmp/shoal-mock-hw-XXXXXX.tar)"
+          docker save "{{ lab_mock_oci_image }}" -o "$OCI_TAR"
+          OCI_BLOB="$(shoal blob put -job "$JOB_ID" -name mock_hw_tool.tar -file "$OCI_TAR" | jq -r '.blob.blob_id')"
+          rm -f "$OCI_TAR"
           IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source sparse-64m-test.raw.gz | jq -r '.blob.blob_id')"
           echo "Staged blobs: oci=$OCI_BLOB image=$IMG_BLOB"
 
@@ -291,7 +287,7 @@
 
           MCP_OUT="$(curl -fsS "${AUTH_HDR[@]}" -H "Content-Type: application/json" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${BASE}/mcp")"
-          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 17) and any(.result.tools[]; .name == "console_screenshot")' >/dev/null
+          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 18) and (.result.tools | length <= 22) and any(.result.tools[]; .name == "console") and any(.result.tools[]; .name == "redfish_rotate_password")' >/dev/null
 
           CONFIRM_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${AUTH_HDR[@]}" \
             -X POST -H "Content-Type: application/json" -d '{}' "${BASE}/v1/discover/confirm")"
@@ -312,7 +308,7 @@
           fi
           jq -e '(.missing_fields | index("serial") != null) and (.redacted_input.Password != "leak-me")' "$INGEST_TMP" >/dev/null
 
-          shoal primitives list | jq -e 'any(.primitives[]; .name == "observe.screenshot") and (any(.primitives[]; .name == "observe.ocr") | not) and (any(.primitives[]; .name == "discover.confirm") | not)' >/dev/null
+          shoal primitives list | jq -e 'any(.primitives[]; .name == "console.screenshot") and (any(.primitives[]; .name == "observe.ocr") | not) and (any(.primitives[]; .name == "discover.confirm") | not) and (any(.primitives[]; .name == "script.run") | not)' >/dev/null
           shoal guide -online -sections overview,config >/dev/null
           echo "Layer 4 deterministic API/MCP/CLI checks passed (confirm=${CONFIRM_CODE}, incomplete_ingest=${INGEST_CODE}, mcp_tools=$(echo "$MCP_OUT" | jq -r '.result.tools | length'))"
       register: layer4_result
@@ -466,28 +462,28 @@
           OTHER_JSON="$(shoal device upsert -name rbac-other-node -serial SN-RBAC-OTHER -bmc-ip 192.0.2.250 -label rack=r2 -label env=prod -token "$ADMIN_TOK")"
           OTHER_DEV_ID="$(echo "$OTHER_JSON" | jq -r '.id')"
 
-          VIEWER_JSON="$(shoal auth key create -name smoke-viewer -roles viewer -selector '*=*' -token "$ADMIN_TOK")"
+          VIEWER_JSON="$(shoal auth key create -name smoke-viewer -roles readonly -selector '*=*' -token "$ADMIN_TOK")"
           VIEWER_KEY_ID="$(echo "$VIEWER_JSON" | jq -r '.key.key_id')"
           VIEWER_TOK="$(echo "$VIEWER_JSON" | jq -r '.token')"
 
-          PROV_JSON="$(shoal auth key create -name smoke-prov -roles provisioner -selector rack=r1 -selector env=lab -token "$ADMIN_TOK")"
+          PROV_JSON="$(shoal auth key create -name smoke-prov -roles operator -selector rack=r1 -selector env=lab -token "$ADMIN_TOK")"
           PROV_KEY_ID="$(echo "$PROV_JSON" | jq -r '.key.key_id')"
           PROV_TOK="$(echo "$PROV_JSON" | jq -r '.token')"
 
-          AUD_JSON="$(shoal auth key create -name smoke-auditor -roles auditor -selector '*=*' -token "$ADMIN_TOK")"
+          AUD_JSON="$(shoal auth key create -name smoke-readonly-audit -roles readonly -selector '*=*' -token "$ADMIN_TOK")"
           AUD_KEY_ID="$(echo "$AUD_JSON" | jq -r '.key.key_id')"
           AUD_TOK="$(echo "$AUD_JSON" | jq -r '.token')"
 
           V_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${VIEWER_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"blocked\",\"allow_disruptive\":true}" \
-            "${BASE}/v1/agent/jobs")"
+            "${BASE}/v1/jobs")"
           if [[ "$V_CODE" != "403" ]]; then
             echo "Expected 403 for viewer disruptive job start, got ${V_CODE}" >&2
             exit 1
           fi
 
-          for rpath in /v1/attest/receipts /v1/sanitization/certificates /v1/agent/trust-bundles; do
+          for rpath in /v1/attest/receipts /v1/sanitization/certificates; do
             VR_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${VIEWER_TOK}" "${BASE}${rpath}")"
             if [[ "$VR_CODE" != "200" ]]; then
               echo "Expected 200 for viewer GET ${rpath}, got ${VR_CODE}" >&2
@@ -503,7 +499,7 @@
           OOS_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${OTHER_DEV_ID}\",\"intent\":\"cross-scope\",\"allow_disruptive\":true}" \
-            "${BASE}/v1/agent/jobs")"
+            "${BASE}/v1/jobs")"
           if [[ "$OOS_CODE" != "403" ]]; then
             echo "Expected 403 for out-of-scope provisioner job start, got ${OOS_CODE}" >&2
             exit 1
@@ -512,7 +508,7 @@
           CRED_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
             -d "{\"device_id\":\"${LAB_DEV_ID}\",\"intent\":\"cred-mut\",\"allow_credential_mutation\":true}" \
-            "${BASE}/v1/agent/jobs")"
+            "${BASE}/v1/jobs")"
           if [[ "$CRED_CODE" != "403" ]]; then
             echo "Expected 403 for provisioner credential mutation, got ${CRED_CODE}" >&2
             exit 1
@@ -525,9 +521,9 @@
           AUD_ATT_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${AUD_TOK}" -H "Content-Type: application/json" \
             -d '{}' \
-            "${BASE}/v1/agent/jobs/${IN_JOB_ID}/attest/tpm")"
+            "${BASE}/v1/jobs/${IN_JOB_ID}/attest/tpm")"
           if [[ "$AUD_ATT_CODE" != "403" ]]; then
-            echo "Expected 403 for auditor mutating attest/tpm, got ${AUD_ATT_CODE}" >&2
+            echo "Expected 403 for readonly mutating attest/tpm, got ${AUD_ATT_CODE}" >&2
             exit 1
           fi
 
@@ -539,7 +535,7 @@
 
           OOS_JOB_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${PROV_TOK}" \
-            "${BASE}/v1/agent/jobs/${OTHER_JOB_ID}")"
+            "${BASE}/v1/jobs/${OTHER_JOB_ID}")"
           if [[ "$OOS_JOB_CODE" != "403" ]]; then
             echo "Expected 403 for cross-scope provisioner GET job, got ${OOS_JOB_CODE}" >&2
             exit 1
@@ -553,7 +549,7 @@
           shoal job cancel -job "$OTHER_JOB_ID" -reason "h1 cleanup" -token "$ADMIN_TOK" >/dev/null
           OTHER_JOB_ID=""
 
-          shoal audit query -limit 5 -token "$AUD_TOK" | jq -e '(.events | type) == "array"' >/dev/null
+          shoal audit query -limit 5 -token "$ADMIN_TOK" | jq -e '(.events | type) == "array"' >/dev/null
 
           MCP_WHOAMI="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' \
@@ -561,7 +557,7 @@
           echo "$MCP_WHOAMI" | jq -e --arg id "key:${PROV_KEY_ID}" '.result.content[0].text | fromjson | .principal_id == $id' >/dev/null
 
           MCP_DEVS="$(curl -fsS -H "Authorization: Bearer ${PROV_TOK}" -H "Content-Type: application/json" \
-            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_list","arguments":{}}}' \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_manage","arguments":{"action":"list"}}}' \
             "${BASE}/mcp")"
           echo "$MCP_DEVS" | jq -e '.result.content[0].text | fromjson | ([.devices[].name] as $names | (($names | index("rbac-lab-node")) != null) and (($names | index("rbac-other-node")) == null))' >/dev/null
 
@@ -666,6 +662,18 @@
       ansible.builtin.debug:
         var: layer7_result.stdout_lines
 
+- name: Reset shoal-secboot-1 before Layer 8 Secure Boot smoke
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-secboot-1
+
+- name: "Layer 8: Phase 5 Secure Boot, TPM 2.0, and sanitization smoke"
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
     - name: Layer 8 — Phase 5 Secure Boot, dm-verity, TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization
       ansible.builtin.shell:
         executable: /bin/bash
@@ -685,33 +693,11 @@
           shoal security keygen -alg ml-dsa-87 -out "$TMP_SIGN_KEY" -json | jq -e '.alg == "ML-DSA-87" and (.key_id | length) == 16' >/dev/null
           rm -f "$TMP_SIGN_KEY"
 
-          # 2. Create & verify an offline HW trust bundle + check MCP resource
-          TB_JSON="$(mktemp /tmp/shoal-tb-XXXXXX.json)"
-          cat > "$TB_JSON" <<'TBEOF'
-          {
-            "id": "smoke-tb",
-            "version": "1.0.0",
-            "description": "Layer 8 smoke test trust bundle",
-            "files": [
-              {
-                "category": "amd_sev",
-                "path": "amd_sev/min_tcb.json",
-                "content": "{\"boot_loader\":1,\"tee\":0,\"snp\":1,\"microcode\":1}"
-              }
-            ]
-          }
-          TBEOF
-          shoal trust-bundle put -id smoke-tb -file "$TB_JSON" | jq -e '.id == "smoke-tb"' >/dev/null
-          shoal trust-bundle verify -id smoke-tb | jq -e '.valid == true and .json_count == 1' >/dev/null
-          rm -f "$TB_JSON"
-
-          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
-            -d '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"shoal://trust-bundles/smoke-tb"}}' \
-            | jq -e '.result.contents[0].uri == "shoal://trust-bundles/smoke-tb"' >/dev/null
-
-          # 3. Create an enforcing Secure Boot + TPM 2.0 attestation policy
-          POL_JSON="$(mktemp /tmp/shoal-pol-XXXXXX.json)"
-          cat > "$POL_JSON" <<'POLEOF'
+          # 2. Seed plain-file trust material and an enforcing attestation policy
+          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+          sudo mkdir -p "$TRUST_DIR/amd-sev" "$TRUST_DIR/policies"
+          echo '{"amd_min_tcb":{"boot_loader":1,"tee":0,"snp":1,"microcode":1}}' | sudo tee "$TRUST_DIR/tcb.json" >/dev/null
+          cat <<'POLEOF' | sudo tee "$TRUST_DIR/policies/smoke-tpm-policy.json" >/dev/null
           {
             "id": "smoke-tpm-policy",
             "description": "Layer 8 enforcing Secure Boot + swtpm measured-boot policy",
@@ -720,8 +706,20 @@
             "require_ek_cert": false
           }
           POLEOF
-          shoal attest policy put -id smoke-tpm-policy -file "$POL_JSON" | jq -e '.id == "smoke-tpm-policy"' >/dev/null
-          rm -f "$POL_JSON"
+          sudo systemctl restart shoal-lab.service
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != "1" ]]; then
+            echo "error: shoal-lab.service did not become ready after seeding Layer 8 trust material" >&2
+            sudo journalctl -u shoal-lab.service -n 80 --no-pager >&2 || true
+            exit 1
+          fi
 
           # 4. Boot shoal-secboot-1 (enforcing OVMF Secure Boot + swtpm TPM 2.0) into shoal-live
           START_JSON="$(shoal job start \
@@ -734,9 +732,15 @@
             -allow-destructive \
             -allow-sanitize)"
           JOB_ID="$(echo "$START_JSON" | jq -r '.job.job_id')"
-          trap 'shoal job cancel -job "$JOB_ID" -reason "layer8 cleanup" >/dev/null 2>&1 || true; shoal attest policy delete -id smoke-tpm-policy >/dev/null 2>&1 || true; shoal trust-bundle delete -id smoke-tb >/dev/null 2>&1 || true' EXIT
+          trap 'shoal job cancel -job "$JOB_ID" -reason "layer8 cleanup" >/dev/null 2>&1 || true' EXIT
 
-          shoal guest boot-live -job "$JOB_ID" -timeout 3m | jq -e '.hello.os == "linux"' >/dev/null
+          if ! BOOT_JSON="$(shoal guest boot-live -job "$JOB_ID" -timeout 5m)"; then
+            echo "error: shoal-secboot-1 guest boot-live failed" >&2
+            shoal events since -job "$JOB_ID" -json || true
+            ls -l "${SHOAL_SOL_DEBUG_DIR:-/srv/shoal-lab/debug/sol}" >&2 || true
+            exit 1
+          fi
+          echo "$BOOT_JSON" | jq -e '.hello.os == "linux"' >/dev/null
 
           # 5. Verify Redfish SecureBoot, dm-verity status, and enforcing secure_boot_state in-band check
           shoal redfish secure-boot -job "$JOB_ID" -action status | jq -e '
@@ -750,7 +754,14 @@
           ' >/dev/null
 
           # 6. Live TPM 2.0 measured-boot attestation against swtpm /dev/tpmrm0 (with TCG event-log replay)
-          ATT_JSON="$(shoal attest tpm -job "$JOB_ID" -policy smoke-tpm-policy -trust-bundle smoke-tb -pcr-bank sha256)"
+          ATT_JSON="$(shoal attest tpm -job "$JOB_ID" -policy smoke-tpm-policy -pcr-bank sha256)"
+          INLINE_POL="$(mktemp /tmp/shoal-inline-pol-XXXXXX.json)"
+          cat > "$INLINE_POL" <<'POLEOF'
+          {"id":"smoke-inline-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}
+          POLEOF
+          shoal attest tpm -job "$JOB_ID" -policy-file "$INLINE_POL" -pcr-bank sha256 | jq -e '.receipt.policy_id == "smoke-inline-policy"' >/dev/null
+          rm -f "$INLINE_POL"
+          shoal doctor -json -category security | jq -e '.checks | any(.id == "trust_dir")' >/dev/null
           echo "$ATT_JSON" | jq -e '
             .receipt.passed == true and
             .receipt.secure_boot_verified == true and
@@ -768,7 +779,7 @@
           shoal cc probe -job "$JOB_ID" | jq -e '.report.host_summary | length > 0' >/dev/null
 
           # 8. Live NIST SP 800-88 clear sanitization + platform TPM clear + Certificate of Sanitization
-          SAN_JSON="$(shoal sanitize run -job "$JOB_ID" -level clear -include-platform -sample-count 4)"
+          SAN_JSON="$(shoal guest sanitize -job "$JOB_ID" -level clear -include-platform -sample-count 4)"
           echo "$SAN_JSON" | jq -e '
             .certificate.passed == true and
             (.certificate.media | length) > 0 and
@@ -783,16 +794,11 @@
             | jq -e '.result.contents[0].text | fromjson | .passed == true' >/dev/null
 
           # 9. Verify D1/D2/D4 and Cloudbase Windows live-image tools (qemu-img, xzcat)
-          shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/agent/jobs/{id}/redfish/push-firmware"' >/dev/null
+          shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/jobs/{id}/redfish/push-firmware"' >/dev/null
           shoal guest exec -job "$JOB_ID" -- qemu-img --version | jq -e '.response.ok == true' >/dev/null
           shoal guest exec -job "$JOB_ID" -- xzcat --version | jq -e '.response.ok == true' >/dev/null
-          shoal script run -id deploy-windows-cloudbase -device shoal-uefi-1 -dry-run \
-            -param hostname=win-smoke \
-            -param image_src=https://example.invalid/win2022.qcow2.xz \
-            -param admin_password=SmokeTestOnly!123 \
-            -param transport=dual | jq -e '.status == "dry_run"' >/dev/null
           for kind in firmware bios storage network bmc; do
-            shoal device "$kind" -id shoal-uefi-1 | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and has($k)' >/dev/null
+            shoal device inventory -id shoal-uefi-1 -kind "$kind" | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and .kind == $k and has($k)' >/dev/null
           done
           curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
             -d '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"shoal://devices/shoal-uefi-1/inventory/bmc"}}' \
@@ -801,12 +807,17 @@
           curl -sfS "${SHOAL_API_URL}/v1/openapi.json" | jq -e '.openapi == "3.1.0"' >/dev/null
           shoal doctor -json -category config,storage,security,runtime | jq -e '.mode == "server" and (.checks | any(.id == "crypto_policy" and .status == "pass"))' >/dev/null
 
+          # 10. Phase 1 leased power/boot-override, optional intent, and ephemeral -device lease
+          shoal redfish map -device shoal-uefi-1 -system-id shoal-uefi-1 -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" | jq -e '.map.systems | length > 0' >/dev/null
+          PB_JOB="$(shoal job start -device shoal-uefi-1 -system-id shoal-uefi-1 -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -allow-disruptive | jq -r '.job.job_id')"
+          shoal redfish boot-override -job "$PB_JOB" -target none | jq -e '.enabled == "Disabled"' >/dev/null
+          shoal redfish power -job "$PB_JOB" -reset On | jq -e '.reset_type == "On"' >/dev/null
+          shoal job complete -job "$PB_JOB" -summary "phase1 leased power and boot-override check" | jq -e '.state == "completed"' >/dev/null
+
           shoal media eject -job "$JOB_ID" >/dev/null
           shoal verify bmc-hygiene -job "$JOB_ID" | jq -e '.assertion.passed == true' >/dev/null
           shoal job complete -job "$JOB_ID" -summary "Phase 5 security smoke test passed" | jq -e '.state == "completed"' >/dev/null
 
-          shoal attest policy delete -id smoke-tpm-policy >/dev/null
-          shoal trust-bundle delete -id smoke-tb >/dev/null
           trap - EXIT
           echo "Layer 8 Secure Boot, dm-verity, swtpm TPM 2.0 attestation, CC probe, and NIST SP 800-88 sanitization passed"
       register: layer8_result

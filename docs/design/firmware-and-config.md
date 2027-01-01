@@ -1,17 +1,17 @@
 # Design: Imperative Firmware Updates, BIOS/RAID Configuration & BMC Hygiene
 
-**Status:** Implemented (`redfish.*` including `redfish.rotate-password` and `redfish.push-firmware`, cached `/v1/devices/{id}/{firmware,bios,storage,network,bmc}`, `blob.expose`, `blob.pull-oci` `org.shoal.action.*` labels, `guest.exec -firmware-flash`, `flash_lock`)  
+**Status:** Implemented (`redfish.*` including `redfish.rotate-password` and `redfish.push-firmware`, cached `/v1/devices/{id}/inventory[/{kind}]`, `blob.expose`, `guest.exec -firmware-flash`, `flash_lock`)  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md)  
-**Scope:** Defining how out-of-band (Redfish) and in-band (`shoal-guestd` + air-gapped OCI containers + zero-copy `/cdrom/payloads/*`) firmware updates, BIOS tuning, RAID configuration, and BMC credential/service hygiene work cleanly on top of the **Primitives Kernel**, **Guidance Store (`quirks/`)**, and **Script Store (`scripts/`)**.
+**Scope:** Defining how out-of-band (Redfish) and in-band (`shoal-guestd` + staged container tarballs + zero-copy `/cdrom/payloads/*`) firmware updates, BIOS tuning, RAID configuration, and BMC credential/service hygiene work on top of the **Primitives Kernel**.
 
 ---
 
 ## 1. Design Philosophy
 
-1. **Strictly Imperative (No Desired-State Drift Engine Inside Shoal):** External CMDBs, operators, or AI agents inspect live hardware inventory via `shoal redfish map` / `request` (or `observe`), decide what to change, and execute an imperative leased job or Script.
+1. **Strictly Imperative (No Desired-State Drift Engine Inside Shoal):** External CMDBs, operators, or Ansible inspect live hardware inventory via `shoal redfish map` / `request` (or `observe`), decide what to change, and execute an imperative leased job.
 2. **Zero Special-Case Stage Engines:** Firmware, BIOS, RAID, and BMC operations compose the exact same primitives used for OS provisioning (`redfish.*`, `blob.*`, `media.*`, `guest.*`, `verify.*`).
-3. **Vendor Quirks Belong in `knowledge/quirks/` & Scripts, Not Hardcoded Go Branches:**
-   - Dell iDRAC requiring a follow-up `POST /Managers/iDRAC.Embedded.1/Jobs` after `PATCH .../Bios/Settings`, HPE iLO applying `Bios/Settings` automatically on next reset, or Supermicro returning `403` without an `SFT-OOB-LIC` license and falling back to an in-band container (`sum`/`fwupd`) are captured cleanly as tagged **Guidance Quirks** and vendor **Scripts** — updatable via `shoal bundle sync` without recompiling `shoal`.
+3. **Vendor Quirks Belong in `vendor_profile.v1.json`, Not Hardcoded Go Branches:**
+   - Dell iDRAC requiring a follow-up `POST /Managers/iDRAC.Embedded.1/Jobs` after `PATCH .../Bios/Settings`, HPE iLO applying `Bios/Settings` automatically on next reset, or Supermicro returning `403` without an `SFT-OOB-LIC` license and falling back to an in-band container (`sum`/`fwupd`) are captured in vendor profiles under `$SHOAL_VENDORS_DIR` without recompiling `shoal`.
 4. **Out-of-Band First When Supported, In-Band When Needed:**
    - **OOB Redfish (`redfish.*` + `blob.expose`):** Fastest path; BMC-only firmware updates and NTP/syslog/account updates require **zero host OS reboot**.
    - **In-Band `shoal-guestd` (`guest.boot-live` + Podman `-container` + `/cdrom/payloads/*`):** Handles Mellanox/Intel/Broadcom NICs (`flint`, `mlxconfig`), NVMe drives (`nvme fw-download`), HBA/RAID controllers (`perccli`, `storcli`, `ssacli`), Dell Linux DUPs, and unlicensed Supermicro BMCs.
@@ -43,29 +43,29 @@
   - Because agents and scripts **never** see plaintext BMC passwords (`secrets.Backend` zero-trust rule), rotating a BMC password requires `-allow-credential-mutation` and runs through a dedicated brokered Kernel call (`shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`) that updates `AccountService/Accounts/{id}` on the BMC **and** atomically persists the new credential into `secrets.Backend` so `shoal serve` never loses access.
 
 ### 2.4 Cached Read-Only Redfish Inventory (`/v1/devices/{id}/*` — Implemented)
-Alongside live `shoal redfish request` queries during a job, `observe/poll` caches read-only snapshots (`/v1/devices/{id}/{firmware,bios,storage,network,bmc}` in `telemetry_inventory_latest` and exposed via `shoal device <firmware|bios|storage|network|bmc>` + MCP resource `shoal://devices/{id}/inventory/{kind}`) so external dashboards, agents, and CLI callers can browse fleet inventory without opening a device lease.
+Alongside live `shoal redfish request` queries during a job, `observe/poll` caches read-only snapshots (`/v1/devices/{id}/inventory[/{kind}]` in `telemetry_inventory_latest` and exposed via `shoal device inventory` + MCP resource `shoal://devices/{id}/inventory/{kind}`) so external dashboards, agents, and CLI callers can browse fleet inventory without opening a device lease.
 
 ---
 
 ## 3. In-Band Firmware, RAID & NIC Operations (`shoal-guestd`)
 
 ### 3.1 Two Zero-Copy Ways to Deliver Tools & Payloads
-1. **OCI Hardware Action Containers (`shoal blob pull-oci` + `-overlay oci/tool.tar=<blob>`):**
-   - Pulls vendor tool containers (`perccli`, `storcli`, `ssacli`, `mft-tools`/`flint`/`mlxconfig`, `fwupd`) via pure-Go `ocipull` (surfacing `org.shoal.action.{description,params,outputs}` image labels) and runs them air-gapped via `shoal guest exec -container /cdrom/oci/tool.tar -- ...` under Podman's privileged `hardware` profile (`/dev`, `/sys`, `/run/udev`, `/lib/modules:ro`, `/shoal/work`).
+1. **Staged Hardware Action Containers (`shoal blob fetch` / `blob put` + `-overlay oci/tool.tar=<blob>`):**
+   - Stage vendor tool container tarballs (`perccli`, `storcli`, `ssacli`, `mft-tools`/`flint`/`mlxconfig`, `fwupd`) externally, then run them air-gapped via `shoal guest exec -container /cdrom/oci/tool.tar -- ...` under Podman's privileged `hardware` profile (`/dev`, `/sys`, `/run/udev`, `/lib/modules:ro`, `/shoal/work`).
 2. **Decoupled Zero-Copy Firmware Blobs (`-overlay payloads/fw.bin=<blob>`):**
    - Mounts arbitrary `.BIN`/`.bin`/`.cab`/`.fwpkg` files (including >4 GiB bundles via ISO9660 Level 3) directly at `/cdrom/payloads/*` so a single generic tool container (`mft-tools` or `nvme-cli`) can flash any firmware release without rebuilding the container image.
 
 ### 3.2 Anti-Bricking `flash_lock` & Cold `PowerCycle` Multi-Boot Flows
 - **In-Band `flash_lock`:** Running `shoal guest exec -job $JOB -firmware-flash -- ...` engages `job.FlashLock = true` in `Kernel` for the duration of the command, blocking `ForceOff`, `ForceRestart`, and `PowerCycle` (even if the job is canceled or times out!).
 - **Cold DC `PowerCycle` & Multi-Boot Verification:** Many NIC/CPLD/FPGA updates only activate after a full DC power cycle (`PowerCycle`), not a warm `ForceRestart`:
-  - In an agent session or `script.json`, multi-boot maintenance is a straightforward sequence:
+  - Multi-boot maintenance is a straightforward sequence of primitives:
     1. `guest.boot-live` (with `oci/mft.tar` + `payloads/connectx6.bin`) → `guest.exec -firmware-flash` (`flint ... burn`) → `media.eject`
     2. Cold `PowerCycle` *(with automatic Kernel fallback: if a BMC rejects `ResetType: "PowerCycle"`, execute `ForceOff` → poll `PowerState == "Off"` → 10s capacitor drain → `On`)*
     3. `guest.boot-live` → `guest.exec` (`flint ... query`) or `verify.redfish` → `verify.bmc-hygiene` → `job.complete`.
 
 ---
 
-## 4. Reference Vendor Quirks (Seeded in `knowledge/quirks/`)
+## 4. Reference Vendor Quirks (Seeded in vendor profiles)
 
 | Vendor | Scenario | Quirk & Proven Primitive Sequence |
 |---|---|---|

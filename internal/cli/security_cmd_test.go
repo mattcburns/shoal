@@ -17,10 +17,6 @@ func TestPhase5CLICommands(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/security/signing-key":
 			_, _ = w.Write([]byte(`{"enabled":false,"warnings":["receipt_signing_disabled"]}`))
-		case "/v1/attest/policies":
-			_, _ = w.Write([]byte(`{"policies":[]}`))
-		case "/v1/agent/trust-bundles":
-			_, _ = w.Write([]byte(`{"trust_bundles":[]}`))
 		case "/v1/sanitization/certificates":
 			_, _ = w.Write([]byte(`{"certificates":[]}`))
 		default:
@@ -34,9 +30,6 @@ func TestPhase5CLICommands(t *testing.T) {
 	cases := [][]string{
 		{"security", "signing-key", "-api", ts.URL},
 		{"security", "keygen", "-alg", "ml-dsa-87", "-out", keyPath, "-json"},
-		{"attest", "policy", "list", "-api", ts.URL},
-		{"trust-bundle", "list", "-api", ts.URL},
-		{"trust-bundle", "schema"},
 		{"sanitize", "cert", "list", "-api", ts.URL},
 	}
 	for _, args := range cases {

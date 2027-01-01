@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -83,6 +82,10 @@ type CertInstallResult struct {
 }
 
 func InspectLiveTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, timeout time.Duration, now time.Time) (CertInspectResult, error) {
+	return InspectLiveTLSForMode(ctx, endpoint, tlsCfg, tlsutil.PQCModeHybrid, timeout, now)
+}
+
+func InspectLiveTLSForMode(ctx context.Context, endpoint string, tlsCfg *tls.Config, mode tlsutil.PQCMode, timeout time.Duration, now time.Time) (CertInspectResult, error) {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
@@ -93,25 +96,30 @@ func InspectLiveTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, ti
 	if addr == "" {
 		return CertInspectResult{}, fmt.Errorf("redfish: invalid TLS endpoint %q", endpoint)
 	}
-	cfg := tlsCfg
-	if cfg == nil {
-		var cerr error
-		cfg, cerr = tlsutil.ClientConfig(tlsutil.ClientOptions{Surface: "bmc_cert_inspect"})
-		if cerr != nil {
-			return CertInspectResult{}, cerr
-		}
-	} else {
-		cfg = cfg.Clone()
+	host, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		host = addr
 	}
+	var rootCAs *x509.CertPool
+	var serverName string
+	if tlsCfg != nil {
+		rootCAs = tlsCfg.RootCAs
+		serverName = tlsCfg.ServerName
+	}
+	dialCfg, cerr := tlsutil.InspectTLSConfig(tlsCfg, mode)
+	if cerr != nil {
+		return CertInspectResult{}, cerr
+	}
+	if serverName == "" {
+		serverName = host
+	}
+	dialCfg.ServerName = serverName
 	dialer := tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: timeout},
-		Config:    cfg,
+		Config:    dialCfg,
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
-			return CertInspectResult{ChainValid: false, SelfSigned: true}, nil
-		}
 		return CertInspectResult{}, fmt.Errorf("redfish: live TLS handshake %s: %w", addr, err)
 	}
 	defer func() { _ = conn.Close() }()
@@ -124,9 +132,24 @@ func InspectLiveTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, ti
 	if len(state.PeerCertificates) == 0 {
 		return CertInspectResult{}, fmt.Errorf("redfish: peer returned no TLS certificates")
 	}
-	res := certInspectFromX509(state.PeerCertificates[0], now)
-	res.ChainValid = len(state.VerifiedChains) > 0
-	tlsVer, curveName, hsWarnings := tlsutil.AssessHandshakeCrypto(state.Version, state.CurveID)
+	leaf := state.PeerCertificates[0]
+	res := certInspectFromX509Mode(leaf, mode, now)
+
+	interPool := x509.NewCertPool()
+	for _, ic := range state.PeerCertificates[1:] {
+		interPool.AddCert(ic)
+	}
+	verifyOpts := x509.VerifyOptions{
+		DNSName:       serverName,
+		Roots:         rootCAs,
+		Intermediates: interPool,
+		CurrentTime:   now,
+	}
+	if _, verr := leaf.Verify(verifyOpts); verr == nil {
+		res.ChainValid = true
+	}
+
+	tlsVer, curveName, hsWarnings := tlsutil.AssessHandshakeCryptoForMode(state.Version, state.CurveID, mode)
 	res.TLSVersion = tlsVer
 	res.TLSCurveID = curveName
 	res.CryptoWarnings = append(res.CryptoWarnings, hsWarnings...)
@@ -149,6 +172,10 @@ func CertInspectFromPEM(rawPEM string, now time.Time) (CertInspectResult, error)
 }
 
 func certInspectFromX509(cert *x509.Certificate, now time.Time) CertInspectResult {
+	return certInspectFromX509Mode(cert, tlsutil.PQCModeHybrid, now)
+}
+
+func certInspectFromX509Mode(cert *x509.Certificate, mode tlsutil.PQCMode, now time.Time) CertInspectResult {
 	sum := sha256.Sum256(cert.Raw)
 	var sans []string
 	sans = append(sans, cert.DNSNames...)
@@ -156,7 +183,7 @@ func certInspectFromX509(cert *x509.Certificate, now time.Time) CertInspectResul
 		sans = append(sans, ip.String())
 	}
 	selfSigned := cert.CheckSignatureFrom(cert) == nil || (bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil)
-	cryptoInfo := tlsutil.AnalyzeCertCrypto(cert)
+	cryptoInfo := tlsutil.AnalyzeCertCryptoForMode(cert, mode)
 	return CertInspectResult{
 		Subject:            cert.Subject.String(),
 		SANs:               sans,
@@ -418,6 +445,21 @@ func InstallCert(ctx context.Context, rc RawClient, cfg profiles.CertificateConf
 		StatusCode:        resp.StatusCode,
 		TaskURI:           resp.Headers["Location"],
 	}, nil
+}
+
+func ValidateCertPEM(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("empty certificate PEM")
+	}
+	block, _ := pem.Decode([]byte(trimmed))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return fmt.Errorf("missing CERTIFICATE PEM block")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return fmt.Errorf("parse X.509 certificate: %w", err)
+	}
+	return nil
 }
 
 func hostPortFromEndpoint(raw string) string {

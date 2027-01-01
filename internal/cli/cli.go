@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -36,9 +37,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
-	"github.com/mattcburns/shoal/internal/primitives/bundle"
-	"github.com/mattcburns/shoal/internal/primitives/script"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 var Version = "0.8.0"
@@ -67,8 +66,6 @@ func Run(args []string) int {
 		return cmdAgentJob(args[1:])
 	case "events":
 		return cmdEvents(args[1:])
-	case "plan":
-		return cmdPlan(args[1:])
 	case "redfish":
 		return cmdRedfish(args[1:])
 	case "blob":
@@ -81,12 +78,6 @@ func Run(args []string) int {
 		return cmdGuest(args[1:])
 	case "verify":
 		return cmdVerify(args[1:])
-	case "guidance":
-		return cmdGuidance(args[1:])
-	case "script":
-		return cmdScript(args[1:])
-	case "bundle":
-		return cmdBundle(args[1:])
 	case "vendor":
 		return cmdVendor(args[1:])
 	case "device":
@@ -101,14 +92,10 @@ func Run(args []string) int {
 		return cmdAttest(args[1:])
 	case "sanitize":
 		return cmdSanitize(args[1:])
-	case "trust-bundle":
-		return cmdTrustBundle(args[1:])
 	case "cc":
 		return cmdCC(args[1:])
 	case "db":
 		return cmdDB(args[1:])
-	case "rotate":
-		return cmdRotate(args[1:])
 	case "openapi":
 		return cmdOpenAPI(args[1:])
 	case "doctor":
@@ -134,8 +121,8 @@ Usage:
 Commands:
   version    Print version and exit
   serve      Run the HTTP API (/v1/*) and built-in ISO/VirtualISO server (/iso/)
-  discover   Assets: probe | ingest
-  observe    Monitoring: status | poll | screenshot | power
+  discover   Assets: probe (offline BMC helper) | ingest
+  observe    Monitoring via shoal serve: status | poll
 
 Primitives Kernel (CLI -> shoal serve):
   guide      Single-command AI agent context loader (online + offline fallback)
@@ -143,26 +130,20 @@ Primitives Kernel (CLI -> shoal serve):
   primitives Self-discovery: list | describe <name>
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
-  plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
-  blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
+  redfish    Authenticated BMC access: map | request | power | boot-override | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
+  blob       Artifact & secret store: list | put | fetch | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
   guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file | sanitize
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence | confidential-compute
-  guidance   In-context memory: match | search | get | save | feedback | delete
-  script     Portable operator scripts: schema | list | show | validate | save | run | delete
-  bundle     Unextracted content bundles: list | export | import | sync | remove
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
-  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | firmware | bios | storage | network | bmc
+  device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | inventory
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
   security   Security signing keys & metadata: signing-key | keygen
-  attest     TPM 2.0 attestation: tpm | policy | receipt
-  sanitize   NIST SP 800-88 sanitization: run | redfish | cert
-  trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
+  attest     TPM 2.0 attestation: tpm | receipt
+  sanitize   NIST SP 800-88 certificates: cert
   cc         Confidential computing: configure | probe | attest
-  rotate     Bulk BMC rotation: passwords | certs | list | get | items | pause | resume | cancel | retry | delete
   db         SQLite operational stores: backup
   openapi    OpenAPI 3.1 spec: export | validate
   doctor     Preflight & live operational diagnostics (-local, -probe-bmcs, -strict, -json)
@@ -172,7 +153,7 @@ Examples:
   shoal guide
   shoal serve -addr :8088 -iso-dir ./isos
   shoal discover probe -bmc-url https://192.168.1.100 -bmc-user root -bmc-pass …
-  shoal observe poll -device-id node-1 -bmc-url https://192.168.1.100
+  shoal observe poll -device-id node-1
   shoal job start -device node-1 -intent "Provision Ubuntu 24.04" -allow-disruptive -allow-destructive
 `)
 }
@@ -247,6 +228,17 @@ func cmdServe(args []string) int {
 	}
 	srvAPI.WithVendors(vendorReg)
 	authStore := stores.auth
+	if raw := strings.TrimSpace(cfg.OIDCMappingsJSON); raw != "" {
+		var mappings []auth.OIDCMapping
+		if err := json.Unmarshal([]byte(raw), &mappings); err != nil {
+			log.Error("SHOAL_OIDC_MAPPINGS is invalid JSON", "err", err.Error())
+			return 1
+		}
+		if err := authStore.SetStaticOIDCMappings(mappings); err != nil {
+			log.Error("SHOAL_OIDC_MAPPINGS rejected", "err", err.Error())
+			return 1
+		}
+	}
 	var oidcVerifier *auth.OIDCVerifier
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
 		ov, oErr := auth.NewOIDCVerifier(auth.OIDCConfig{
@@ -299,7 +291,6 @@ func cmdServe(args []string) int {
 	srvAPI.WithDBBackup(stores.pair)
 	credsSvc := deviceCreds{secrets: secretBackend, dir: dirStore}
 	srvAPI.WithDeviceCredentials(credsSvc)
-	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC, vendorProfiles: vendorReg})
 	srvAPI.WithDirectory(dirStore)
 	var bgWG sync.WaitGroup
 	virtISOs := api.NewVirtualISORegistry()
@@ -312,18 +303,12 @@ func cmdServe(args []string) int {
 	srvAPI.WithDiscover(disc)
 	log.Info("discover API enabled")
 
-	imgPuller := openImagePuller(cfg)
-
 	evStore := stores.events
 	blobStore, bErr := openBlobStore(cfg)
 	if bErr != nil {
 		log.Warn("blob store unavailable", "err", bErr.Error())
 	} else {
 		virtISOs.SetBlobStore(blobStore)
-	}
-	guidStore, gErr := openGuidanceStore(cfg)
-	if gErr != nil {
-		log.Warn("guidance store unavailable", "err", gErr.Error())
 	}
 	tracer := observability.NewTracer(cfg.OTLPEndpoint, cfg.TraceRingSize, Version, log)
 	if err := tracer.SetTLSPQCMode(tlsutil.PQCMode(cfg.TLSPQCMode)); err != nil {
@@ -354,15 +339,20 @@ func cmdServe(args []string) int {
 	if !receiptSigner.Enabled() {
 		log.Warn(security.StartupSigningDisabledLog)
 	}
-	tbStore, tbErr := trustbundle.NewStore(cfg.TrustBundlesDir)
+	tbStore, tbErr := trustdir.Load(cfg.TrustDir)
 	if tbErr != nil {
-		log.Warn("trust bundle store unavailable", "err", tbErr.Error())
+		log.Warn("trust dir unavailable", "err", tbErr.Error())
 	}
 	attStore := stores.attest
-	attVer := attest.NewVerifier(attest.VerifierOptions{
+	attVer, verErr := attest.NewVerifier(attest.VerifierOptions{
+		Mode:        cfg.AttestVerifier,
 		ExternalURL: cfg.AttestVerifierURL,
 		ExternalCmd: cfg.AttestVerifierCmd,
 	})
+	if verErr != nil {
+		log.Error("attestation verifier configuration invalid", "err", verErr.Error())
+		return 1
+	}
 	sanStore := stores.sanitize
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                   log,
@@ -370,13 +360,11 @@ func cmdServe(args []string) int {
 		JobStore:              stores.jobs,
 		Events:                evStore,
 		Blobs:                 blobStore,
-		Guidance:              guidStore,
 		VendorProfiles:        vendorReg,
 		Secrets:               secretBackend,
 		Directory:             dirStore,
 		NewBMC:                redfish.NewBMC,
 		VirtualISOs:           virtISOs,
-		ImagePuller:           imgPuller,
 		ISOBaseURL:            cfg.ISOBaseURL,
 		ISODebugDir:           cfg.ISODebugDir,
 		HTTPListenAddr:        cfg.HTTPAddr,
@@ -389,13 +377,12 @@ func cmdServe(args []string) int {
 		GuestBaseURL:          cfg.GuestBaseURL,
 		GuestRPCMaxBytes:      cfg.GuestRPCMaxBytes,
 		TLSCertSHA256:         tlsCertSHA256,
-		CertSignerCmd:         cfg.CertSignerCmd,
-		CertSignerTimeout:     cfg.CertSignerTimeout,
 		SOLLinePace:           5 * time.Millisecond,
 		AuthMode:              cfg.RedfishAuthMode,
-		TLSMode:               cfg.RedfishTLSMode,
-		TLSPQCMode:            cfg.BMCTLSPQCMode,
+		RedfishInsecure:       cfg.RedfishInsecure,
+		TLSPQCMode:            cfg.TLSPQCMode,
 		CAFile:                cfg.RedfishCAFile,
+		CADir:                 bmcCADir(cfg),
 		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 		SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
@@ -403,13 +390,11 @@ func cmdServe(args []string) int {
 		DefaultBMCPassword:    cfg.BMCPassword,
 		Tracer:                tracer,
 		ReceiptSigner:         receiptSigner,
-		TrustBundles:          tbStore,
+		TrustDir:              tbStore,
 		AttestStore:           attStore,
 		AttestVerifier:        attVer,
 		SanitizeStore:         sanStore,
 		AuditStore:            auditStore,
-		RotationStore:         stores.rotations,
-		APIKeyRevoker:         authKeyRevokerAdapter{store: authStore},
 		HotTerminalJobs:       cfg.HotJobCache,
 		MaxConcurrentJobs:     cfg.MaxConcurrentJobs,
 		MaxConcurrentBoots:    cfg.MaxConcurrentBoots,
@@ -417,7 +402,6 @@ func cmdServe(args []string) int {
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
-		defer primKernel.StopRotations()
 		reconciled := primKernel.ReconcileOrphans(ctx)
 		if reconciled > 0 {
 			log.Info("reconciled orphaned agent leases on startup", "count", reconciled)
@@ -429,24 +413,6 @@ func cmdServe(args []string) int {
 		srvAPI.WithDrainHook(func() {
 			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
 		})
-		if scStore, scErr := script.NewStore(filepath.Join(cfg.DataDir, "scripts")); scErr != nil {
-			log.Warn("script store unavailable", "err", scErr.Error())
-		} else {
-			scRunner := &script.Runner{
-				Store:   scStore,
-				Kernel:  primKernel,
-				Secrets: secretBackend,
-			}
-			srvAPI.WithScripts(scStore, scRunner)
-			if bStore, bErr := bundle.NewStore(filepath.Join(cfg.DataDir, "bundles"), Version, scStore, guidStore); bErr != nil {
-				log.Warn("bundle store unavailable", "err", bErr.Error())
-			} else {
-				bStore.SetVendorRegistry(vendorReg)
-				srvAPI.WithBundles(bStore)
-				log.Info("bundle overlay store enabled", "bundles", len(bStore.List()))
-			}
-			log.Info("operator script store enabled", "count", len(scStore.List("")))
-		}
 		log.Info("primitives kernel enabled")
 	}
 
@@ -683,6 +649,13 @@ type leaseHoldingJobs interface {
 	ListLeaseHoldingJobs() []primitives.AgentJob
 }
 
+func bmcCADir(cfg config.Config) string {
+	if strings.TrimSpace(cfg.TrustDir) == "" {
+		return ""
+	}
+	return filepath.Join(cfg.TrustDir, "bmc-cas")
+}
+
 func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs leaseHoldingJobs, cfg config.Config, sec secrets.Backend, vendorReg *profiles.Registry) {
 	if p == nil {
 		return
@@ -694,9 +667,6 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 		}
 		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
 			return raw
-		}
-		if cfg.RedfishTLSMode == "off" {
-			return "http://" + raw
 		}
 		return "https://" + raw
 	}
@@ -729,9 +699,10 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 						Username:              user,
 						Password:              pass,
 						AuthMode:              cfg.RedfishAuthMode,
-						TLSMode:               cfg.RedfishTLSMode,
-						TLSPQCMode:            cfg.BMCTLSPQCMode,
+						InsecureSkipVerify:    cfg.RedfishInsecure,
+						TLSPQCMode:            cfg.TLSPQCMode,
 						CAFile:                cfg.RedfishCAFile,
+						CADir:                 bmcCADir(cfg),
 						SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 						SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 						SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
@@ -757,9 +728,10 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 					Username:              user,
 					Password:              pass,
 					AuthMode:              cfg.RedfishAuthMode,
-					TLSMode:               cfg.RedfishTLSMode,
-					TLSPQCMode:            cfg.BMCTLSPQCMode,
+					InsecureSkipVerify:    cfg.RedfishInsecure,
+					TLSPQCMode:            cfg.TLSPQCMode,
 					CAFile:                cfg.RedfishCAFile,
+					CADir:                 bmcCADir(cfg),
 					SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 					SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 					SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,

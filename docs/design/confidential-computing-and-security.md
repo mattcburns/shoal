@@ -110,20 +110,22 @@ Layer 0 Operator Script `deprovision-sanitize-nist800-88` composes `guest.boot-l
 
 ---
 
-## 5. Confidential Computing & Offline HW Trust Bundle
+## 5. Confidential Computing & Plain-File Trust Directory
 
-### 5.1 Offline HW Trust Bundle (`trust_bundle.v1.json` + `.tar.gz`)
-Extends Shoal's existing Layer 0/1/2 immutable `.tar.gz` bundle overlay (`internal/primitives/bundle`) for **100% air-gapped offline verification**:
+### 5.1 `$SHOAL_TRUST_DIR`
+Trust material is a plain directory, not a `.tar.gz` CRUD store:
 
 ```text
-trust-bundle-<id>@<ver>.tar.gz
-├── manifest.json          # $schema: shoal://schemas/trust_bundle.v1.json
-├── tpm_cas/               # TPM vendor EK root & intermediate PEMs
-├── amd_sev/               # Milan/Genoa/Turin ARK/ASK PEMs, VCEK cache, min TCB JSON
-├── intel_tdx/             # Intel SGX/TDX Root CA, PCK CRLs, TCB Info, QE Identity JSON
-├── nvidia_cc/             # GPU/NVSwitch SPDM root certs, OCSP/RIM bundles, golden vBIOS/driver
-├── tdisp/                 # PCIe IDE / CMA-SPDM device CA certs & golden descriptors
-└── secure_boot/           # Customer PK/KEK/db/dbx certs & golden PCR policies
+$SHOAL_TRUST_DIR/
+├── tpm-cas/*.pem          # TPM vendor EK root & intermediate PEMs
+├── amd-sev/*.pem          # Milan/Genoa/Turin ARK/ASK PEMs
+├── intel-tdx/*.pem        # Intel SGX/TDX Root CA PEMs
+├── nvidia-cc/*.pem        # GPU/NVSwitch SPDM root certs
+├── tdisp/*.pem            # PCIe IDE / CMA-SPDM device CA certs
+├── secure-boot/*.pem      # Customer PK/KEK/db/dbx certs
+├── bmc-cas/*.pem          # BMC TLS CAs
+├── policies/*.json        # Attestation policies
+└── tcb.json               # Optional TCB floor
 ```
 
 ### 5.2 Composable CC Primitives
@@ -131,12 +133,12 @@ trust-bundle-<id>@<ver>.tar.gz
 |---|---|---|
 | `cc.configure` | OOB Redfish (Vendor Profile) | Apply and verify BIOS/BMC attributes for `amd-sev-snp`, `intel-tdx`, `pcie-tdisp`, or `nvidia-cc`; reboot cleanly and confirm active values |
 | `cc.probe` | In-band (`shoal-live`) | Structured readiness telemetry:<br>• **AMD SEV-SNP:** `/sys/module/kvm_amd/parameters/sev_snp`, `/dev/sev` platform status, API version, current TCB, ASID capacity, RMP status<br>• **Intel TDX:** `/sys/module/kvm_intel/parameters/tdx`, TDX Module version/attributes, TME-MK key IDs, SEAMRR status<br>• **PCIe TDISP & IDE:** sysfs / PCIe extended config scan for **DOE** (Data Object Exchange), **IDE** (Link/Selective Integrity & Data Encryption), **CMA-SPDM**, ACS, and IOMMU isolation groups<br>• **NVIDIA CC:** GPU/NVSwitch CC mode (`nvidia-smi conf-compute -gcs`), PPCIE mode, driver/vBIOS versions, GPU PCIe IDE/TDISP link state |
-| `cc.attest` | In-band + Verifier | Collect & verify evidence against the offline HW Trust Bundle:<br>• **AMD SEV-SNP:** ARK → ASK → VCEK chain + `SNP_GET_REPORT` signature & TCB floor (pure Go)<br>• **Intel TDX:** DCAP/TDX quote, PCK chain, QE Identity & TCB status (pure Go)<br>• **PCIe TDISP:** SPDM device certs & measurements over PCIe DOE mailbox + active IDE link check<br>• **NVIDIA CC:** GPU + NVSwitch SPDM/RIM verification (via cached air-gapped `nvtrust` OCI container or pure-Go SPDM verifier) |
+| `cc.attest` | In-band + Verifier | Collect & verify evidence against `$SHOAL_TRUST_DIR`:<br>• **AMD SEV-SNP:** ARK → ASK → VCEK chain + `SNP_GET_REPORT` signature & TCB floor (pure Go)<br>• **Intel TDX:** DCAP/TDX quote, PCK chain, QE Identity & TCB status (pure Go)<br>• **PCIe TDISP:** SPDM device certs & measurements over PCIe DOE mailbox + active IDE link check<br>• **NVIDIA CC:** GPU + NVSwitch SPDM/RIM verification (via staged air-gapped `nvtrust` container tarball or pure-Go SPDM verifier) |
 | `verify.confidential-compute` | Kernel assertion | Emits a unified composite **Confidential Compute Attestation Receipt** combining Secure Boot + TPM 2.0 + CPU TEE (SEV-SNP/TDX) + PCIe TDISP + NVIDIA CC (with optional ML-DSA-87/65 signature or explicit unsigned warning) |
 
 ### 5.3 Live-Image Additions (Keeping `shoal-live` Lean)
 - **Add to `live-image/Dockerfile` / `build.sh`:** `cryptsetup-bin` (`veritysetup`), `hdparm`, `sg3-utils`, `mokutil`, `sbsigntool`, and kernel modules (`tpm_tis`, `tpm_crb`, `dm_verity`, `ccp`, `sev-guest`, `tdx-guest`).
-- **Keep external as cached OCI containers (`blob.pull-oci`):** Heavy vendor GPU/SPDM tooling (`nvtrust`, `nvidia-smi`, vendor firmware tools) remain air-gapped container tarballs rather than bloating the base ISO.
+- **Keep external as staged container tarballs (`blob.put` / `blob.fetch`):** Heavy vendor GPU/SPDM tooling (`nvtrust`, `nvidia-smi`, vendor firmware tools) remain air-gapped container tarballs rather than bloating the base ISO.
 
 ---
 
@@ -145,9 +147,10 @@ trust-bundle-<id>@<ver>.tar.gz
 | Variable | Default | Description |
 |---|---|---|
 | `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty — warns)* | Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 private key file (`shoal security keygen`) for signing Attestation Receipts & Sanitization Certificates |
-| `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives |
-| `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier endpoint (Keylime / Trustee / Intel Trust Authority) |
-| `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external verifier exec helper |
+| `SHOAL_TRUST_DIR` | `$SHOAL_DATA_DIR/trust` | Plain-file trust directory (`tpm-cas`, `secure-boot`, `amd-sev`, `intel-tdx`, `nvidia-cc`, `tdisp`, `bmc-cas`, `policies`, optional `tcb.json`) |
+| `SHOAL_ATTEST_VERIFIER` | `builtin` | Attestation verifier backend: `builtin`, `http`, or `exec` |
+| `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | HTTP attestation verifier endpoint when `SHOAL_ATTEST_VERIFIER=http` |
+| `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Exec attestation verifier command when `SHOAL_ATTEST_VERIFIER=exec` |
 
 ---
 
@@ -155,16 +158,16 @@ trust-bundle-<id>@<ver>.tar.gz
 
 ### REST API (`/v1/*`)
 - **Signing key:** `GET /v1/security/signing-key`
-- **Secure Boot:** `POST /v1/agent/jobs/{id}/redfish/secure-boot`
-- **Attestation & Policies:** `POST /v1/agent/jobs/{id}/attest/tpm`, `GET/POST /v1/attest/policies`, `GET/PUT/DELETE /v1/attest/policies/{id}`, `GET /v1/attest/receipts`, `GET /v1/attest/receipts/{id}`
-- **Sanitization & Certificates:** `POST /v1/agent/jobs/{id}/guest/sanitize`, `POST /v1/agent/jobs/{id}/redfish/sanitize`, `GET /v1/sanitization/certificates`, `GET /v1/sanitization/certificates/{id}` (`?format=json|markdown`)
-- **HW Trust Bundles:** `GET/POST /v1/agent/trust-bundles`, `GET/PUT/DELETE /v1/agent/trust-bundles/{id}`, `POST /v1/agent/trust-bundles/verify`, `GET /v1/agent/trust-bundles/{id}/export`
-- **Confidential Computing:** `POST /v1/agent/jobs/{id}/cc/configure`, `POST /v1/agent/jobs/{id}/cc/probe`, `POST /v1/agent/jobs/{id}/cc/attest`
+- **Secure Boot:** `POST /v1/jobs/{id}/redfish/secure-boot`
+- **Attestation:** `POST /v1/jobs/{id}/attest/tpm` (`policy_id` from `$SHOAL_TRUST_DIR/policies` or inline `policy`), `GET /v1/attest/receipts`, `GET /v1/attest/receipts/{id}`
+- **Sanitization & Certificates:** `POST /v1/jobs/{id}/guest/sanitize`, `POST /v1/jobs/{id}/redfish/sanitize`, `GET /v1/sanitization/certificates`, `GET /v1/sanitization/certificates/{id}` (`?format=json|markdown`)
+- **Trust material:** plain files under `$SHOAL_TRUST_DIR` (`tpm-cas`, `secure-boot`, `amd-sev`, `intel-tdx`, `nvidia-cc`, `tdisp`, `bmc-cas`, `policies/*.json`, optional `tcb.json`)
+- **Confidential Computing:** `POST /v1/jobs/{id}/cc/configure`, `POST /v1/jobs/{id}/cc/probe`, `POST /v1/jobs/{id}/cc/attest`
 
 ### CLI, MCP & `shoal guide`
-- CLI groups: `shoal attest tpm | policy ... | receipt ...`, `shoal sanitize run | cert list | cert get`, `shoal trust-bundle list | get | import | export | verify | delete`, `shoal redfish secure-boot`, `shoal cc configure | probe | attest`.
-- MCP: curated tools (`secure_boot`, `attest_verify`, `sanitize`, `cc_manage`) + resources (`shoal://trust-bundles/{id}`, `shoal://sanitization/{id}`, `shoal://attest/receipts/{id}`).
-- Update `primitives.Catalog()`, `shoal guide`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, and `README.md`.
+- CLI groups: `shoal attest tpm | receipt ...`, `shoal guest sanitize`, `shoal redfish sanitize`, `shoal sanitize cert list | cert get`, `shoal redfish secure-boot`, `shoal cc configure | probe | attest`.
+- MCP: curated tools (`secure_boot`, `attest_verify`, `sanitize`, `cc_manage`) + resources (`shoal://sanitization/{id}`, `shoal://attest/receipts/{id}`).
+- Update the OpenAPI-derived catalog, `shoal guide`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, and `README.md`.
 
 ---
 

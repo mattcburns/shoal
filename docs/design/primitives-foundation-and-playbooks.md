@@ -1,8 +1,8 @@
 # Design: Unifying on the Primitives Kernel, New-Hardware Agentic Onboarding & Distributed Script Store
 
-**Status:** Implemented (Milestones A, B & C — Kernel Hardening, Portable Script Store & Unextracted Bundle Overlay; OCI Registry Push/Pull Optional/Deferred)  
+**Status:** Implemented for kernel hardening. Operator scripts, bundles, and guidance were later removed; examples belong in external Ansible. See [simplification-review.md](./simplification-review.md).  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [os-provisioning-recipes.md](./os-provisioning-recipes.md), [firmware-and-config.md](./firmware-and-config.md), [resilience-and-failure-modes.md](./resilience-and-failure-modes.md), [app-observability.md](./app-observability.md)  
-**Scope:** Consolidating Shoal onto a single execution foundation (`internal/primitives.Kernel`), positioning **Agentic Mode + Guidance Store** as the primary workflow for onboarding unfamiliar hardware/BMCs/OSes, and introducing a **Portable Script / Playbook Store (`scripts.*` + Bundle Sync)** so proven agent runs can graduate into zero-LLM deterministic automation and sync across `shoal serve` instances without rebuilding the Go binary.
+**Scope:** Historical design of the Primitives Kernel. Shoal now exposes atomic primitives only; multi-step workflows compose those primitives from Ansible or other external automation.
 
 ---
 
@@ -30,7 +30,7 @@ flowchart LR
 
 ## 2. Pillar 1: Fleet Lifecycle & Resilience on the Single Primitives Kernel
 
-`shoal serve` runs on a **single execution foundation** (`internal/primitives.Kernel` + `/v1/agent/*` + `/v1/events/*`): lease/safety kernel, segmented `eventlog`, CAS/RAM `blobstore`, zero-copy `ComposeVirtualISO` overlays, full-duplex `shoal-guestd` SOL RPC, and `VerificationReceipt` verifiers.
+`shoal serve` runs on a **single execution foundation** (`internal/primitives.Kernel` + `/v1/*` + `/v1/events/*`): lease/safety kernel, segmented `eventlog`, CAS/RAM `blobstore`, zero-copy `ComposeVirtualISO` overlays, full-duplex `shoal-guestd` SOL RPC, and `VerificationReceipt` verifiers.
 
 ### Fleet Lifecycle & Kernel Hardening
 Every agentic and scripted job shares identical safety, resilience, and observability guarantees:
@@ -46,7 +46,7 @@ Every agentic and scripted job shares identical safety, resilience, and observab
    - Extend `shoal serve` startup reconciliation ([resilience-and-failure-modes.md](./resilience-and-failure-modes.md)) to scan active `AgentJob` leases interrupted by an unclean crash: re-attach persisted `redfish_task_uri` for in-flight OOB flashes; hold power untouched if `flash_lock == true`; otherwise run `CleanupMediaAndBoot`, append `lease.orphan_recovered` + `job.failed`, and release the lease.
    - Persist `cleanup_pending: true` + background retry sweeper if a BMC is temporarily unreachable at job exit, and integrate `VirtualISO` HTTP `Range` stream refcounts with `/readyz` graceful `SIGTERM` drain.
 3. **Pure-Go OTLP Tracing Powered by `PlanLedger` + `eventlog`:**
-   - Emit pure-Go W3C OTLP/HTTP spans + local 200-trace ring buffer (`GET /v1/agent/jobs/{id}/trace`) per `Kernel` primitive call and `shoal-guestd` RPC ([app-observability.md](./app-observability.md)).
+   - Emit pure-Go W3C OTLP/HTTP spans + local 200-trace ring buffer (`GET /v1/jobs/{id}/trace`) per `Kernel` primitive call and `shoal-guestd` RPC ([app-observability.md](./app-observability.md)).
 
 ---
 
@@ -106,7 +106,7 @@ Instead, a **Shoal Script** uses a **directory-per-script `script.json` + `files
 
 Because **AI agents** are the primary authors of `script.json`, defining an explicit, versioned **JSON Schema (`prompts/schemas/script.v1.json`, Draft 2020-12)** — matching Shoal's existing embedded schema pattern in [`prompts/embed.go`](../../prompts/embed.go) — pays off in two distinct ways:
 
-1. **Layer 1 — Embedded JSON Schema (`shoal script schema` / `GET /v1/agent/scripts/schema`):**
+1. **Layer 1 — Embedded JSON Schema (`shoal script schema` / `GET /v1/scripts/schema`):**
    - Agents (e.g. Gemini CLI) fetch the exact Draft 2020-12 schema in one command before generating a script, and built-in LLM calls (`Ollama` `format` / OpenAI & Gemini `response_format: json_schema`) can use **grammar-constrained decoding** so the model literally cannot emit invalid JSON keys, wrong field types, or invented primitive names.
    - Carries `"schema_version": 1` so future schema evolutions remain cleanly backwards-checkable across `shoal bundle` peers.
 2. **Layer 2 — Pure-Go Semantic Validator (`shoal script validate`, enforced on `save` & `bundle import`):**
@@ -265,7 +265,7 @@ Instead, **one canonical `.tar.gz` bundle format** (`manifest.json` + `scripts/<
 
 | Priority | Channel | CLI / API Surface | Extra Infra | Why & When to Use |
 |---|---|---|---|---|
-| **1. Primary (Build Now)** | **Peer HTTP Sync, File & URL Import/Export** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import [-file pack.tar.gz \| -url https://...]`<br>`shoal bundle sync -from https://lab-shoal:8088 [-tags ...]`<br>`shoal bundle list \| remove <bundle_id>` | **None** (`shoal serve` *is* already an HTTP server with `SHOAL_API_TOKEN` auth) | Covers laptop ↔ lab ↔ prod directly over HTTP (`/v1/agent/bundles*`), static hosting on S3 presigned URLs / GitHub Releases, and offline air-gap transfer via `scp`/USB (~120 LOC stdlib `archive/tar` + `gzip` + `net/http`). |
+| **1. Primary (Build Now)** | **Peer HTTP Sync, File & URL Import/Export** | `shoal bundle export [-tags ...] -out pack.tar.gz`<br>`shoal bundle import [-file pack.tar.gz \| -url https://...]`<br>`shoal bundle sync -from https://lab-shoal:8088 [-tags ...]`<br>`shoal bundle list \| remove <bundle_id>` | **None** (`shoal serve` *is* already an HTTP server with `SHOAL_API_TOKEN` auth) | Covers laptop ↔ lab ↔ prod directly over HTTP (`/v1/bundles*`), static hosting on S3 presigned URLs / GitHub Releases, and offline air-gap transfer via `scp`/USB (~120 LOC stdlib `archive/tar` + `gzip` + `net/http`). |
 | **2. Primary (Free by Layout)** | **Git-Native Local Layer** | `git pull` / PR workflow on `$SHOAL_DATA_DIR/{knowledge,scripts}` | Optional Git repo | Zero code cost: local writable `knowledge/*.md` and `scripts/<id>/{script.json,files/*}` stay deterministic plain-text files on disk for teams using GitOps. |
 | **3. Deferred / Optional** | **OCI Registry Push / Pull** | `shoal bundle push <registry>/<repo>:<tag>`<br>`shoal bundle pull <registry>/<repo>:<tag>` | Existing Harbor / Nexus / Artifactory / GHCR | **Defer until needed:** Only warranted for enterprises that mandate Nexus/Harbor as the sole artifact promotion gate into air-gapped prod. Because an OCI artifact simply wraps the exact same `.tar.gz` in a ~15-line manifest, deferring it costs zero rework later. |
 
@@ -321,7 +321,7 @@ Every `.tar.gz` bundle carries a root `manifest.json` tracking **three distinct 
   1. **Layer 2 (local writable)** overrides Layer 1 and Layer 0 for unpinned lookups.
   2. **Within Layer 1 (`bundles/*.tar.gz`):** If two *different* bundles define the same script/quirk `id`, highest `entries[].version` SemVer wins (breaking ties by `exported_at`, then lexical `bundle.id`); callers can also pin an exact version (`shoal script run -script ubuntu-2404-virtualmedia-sol@1.0.0`).
   3. **Layer 0 (`//go:embed` built-ins)** acts as fallback when neither Layer 2 nor Layer 1 defines the entry.
-- **Atomic Install, Provenance & Immutability:** `shoal bundle import` / `sync` validates the entire `.tar.gz` in memory (`bundle_manifest.v1.json` + `script.v1.json` + semantic validator + `internal/common/redact` secret scan + per-entry `sha256`) and commits via a single atomic `os.Rename` into `bundles/`. `shoal bundle list` (`GET /v1/agent/bundles`) reports `(id, version, archive_sha256, entry_count)` across instances, while local `guidance save` / `script save` (Layer 2) and `knowledge/.feedback.json` never mutate imported `.tar.gz` files.
+- **Atomic Install, Provenance & Immutability:** `shoal bundle import` / `sync` validates the entire `.tar.gz` in memory (`bundle_manifest.v1.json` + `script.v1.json` + semantic validator + `internal/common/redact` secret scan + per-entry `sha256`) and commits via a single atomic `os.Rename` into `bundles/`. `shoal bundle list` (`GET /v1/bundles`) reports `(id, version, archive_sha256, entry_count)` across instances, while local `guidance save` / `script save` (Layer 2) and `knowledge/.feedback.json` never mutate imported `.tar.gz` files.
 
 ---
 
@@ -330,13 +330,13 @@ Every `.tar.gz` bundle carries a root `manifest.json` tracking **three distinct 
 ### Milestone A — Kernel Consolidation, Resilience & Observability (Single Foundation)
 1. Add `DeviceIdentity` fleet resting states (`enroll`, `manageable`, `available`, `active`, `rescue`, `failed`) + `maintenance_mode` safety gate in `Kernel.StartJob`, wire `observe/poll` edge events into `eventlog`, and add `blobstore` LRU/free-space/SSRF guards + `org.shoal.action.*` OCI label surfacing on `blob.pull-oci`.
 2. Add startup orphan `AgentJob` lease recovery (`redfish_task_uri` re-attach + `flash_lock` guard), `cleanup_pending` background sweeper, `Idempotency-Key`, and graceful `SIGTERM` HTTP `Range` stream drain.
-3. Add pure-Go OTLP/HTTP tracing + local trace ring (`GET /v1/agent/jobs/{id}/trace`) across `Kernel` primitive calls and `shoal-guestd` RPCs.
+3. Add pure-Go OTLP/HTTP tracing + local trace ring (`GET /v1/jobs/{id}/trace`) across `Kernel` primitive calls and `shoal-guestd` RPCs.
 
 ### Milestone B — Portable Script Store (`shoal script`) & Target-OS Seed Packs
 1. Add embedded `prompts/schemas/script.v1.json` + `internal/primitives/script` (`script.json` + `files/` loader, two-layer schema + semantic DAG/capability validator, `{{param.*}}` / `{{var.*}}` / `{{secret.*}}` interpolation, pure-Go step runner on `Kernel`, and `-on-error pause` agent handoff).
-2. Expose `shoal script {schema,list,show,validate,save,run,delete}` and `/v1/agent/scripts*`.
+2. Expose `shoal script {schema,list,show,validate,save,run,delete}` and `/v1/scripts*`.
 3. Ship `Layer 0` (`//go:embed`) baseline scripts ([os-provisioning-recipes.md](./os-provisioning-recipes.md): `inspect-hardware`, `deprovision-wipe`, `deploy-ubuntu-cloud`, `deploy-esx`, `deploy-windows-cloudbase`, `deploy-flatcar`) overridden cleanly by local `Layer 2` (`$SHOAL_DATA_DIR/scripts/`).
 
 ### Milestone C — Unextracted Bundle Overlay (`shoal bundle`) + Enriched Onboarding *(OCI Deferred)*
-1. Add embedded `prompts/schemas/bundle_manifest.v1.json`, canonical `.tar.gz` bundle packager, SemVer-ordered in-memory `Layer 1` (`$SHOAL_DATA_DIR/bundles/<id>@<version>.tar.gz`) overlay index, `.feedback.json` sidecar, and `shoal bundle {list,export,import,sync,remove}` (`GET/POST/DELETE /v1/agent/bundles*`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
+1. Add embedded `prompts/schemas/bundle_manifest.v1.json`, canonical `.tar.gz` bundle packager, SemVer-ordered in-memory `Layer 1` (`$SHOAL_DATA_DIR/bundles/<id>@<version>.tar.gz`) overlay index, `.feedback.json` sidecar, and `shoal bundle {list,export,import,sync,remove}` (`GET/POST/DELETE /v1/bundles*`, plus `-file` and `-url` HTTP/S3 presigned URL support) with mandatory secret-scrubbing verification *(leaving OCI `push`/`pull` deferred as a future optional transport over the same `.tar.gz`)*.
 2. Enrich `guest.ready` / hardware discovery fingerprinting with storage & NIC PCI tags so `shoal guidance match` and `shoal script list -match-job <id>` auto-recommend both guidance and scripts for newly discovered hardware.

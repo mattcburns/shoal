@@ -106,18 +106,46 @@ type WatchSession struct {
 	CredentialRef   string        `json:"credential_ref,omitempty"`
 }
 
+const MaxPreviousCredentials = 3
+
+type CredentialHistoryEntry struct {
+	CredentialRef string    `json:"credential_ref"`
+	Username      string    `json:"username,omitempty"`
+	RotatedAt     time.Time `json:"rotated_at"`
+}
+
+func PushCredentialHistory(existing []CredentialHistoryEntry, entry CredentialHistoryEntry) []CredentialHistoryEntry {
+	ref := entry.CredentialRef
+	if ref == "" {
+		return existing
+	}
+	out := make([]CredentialHistoryEntry, 0, MaxPreviousCredentials)
+	out = append(out, entry)
+	for _, item := range existing {
+		if item.CredentialRef == "" || item.CredentialRef == ref {
+			continue
+		}
+		out = append(out, item)
+		if len(out) >= MaxPreviousCredentials {
+			break
+		}
+	}
+	return out
+}
+
 type DeviceIdentity struct {
-	ID                string            `json:"id,omitempty"`
-	Name              string            `json:"name,omitempty"`
-	Serial            string            `json:"serial"`
-	Vendor            string            `json:"vendor,omitempty"`
-	Model             string            `json:"model,omitempty"`
-	LifecycleState    LifecycleState    `json:"lifecycle_state"`
-	MaintenanceMode   bool              `json:"maintenance_mode,omitempty"`
-	MaintenanceReason string            `json:"maintenance_reason,omitempty"`
-	CleanupPending    bool              `json:"cleanup_pending,omitempty"`
-	CleanupReason     string            `json:"cleanup_reason,omitempty"`
-	CredentialRef     string            `json:"credential_ref"`
-	BMCIP             string            `json:"bmc_ip"`
-	Labels            map[string]string `json:"labels,omitempty"`
+	ID                  string                   `json:"id,omitempty"`
+	Name                string                   `json:"name,omitempty"`
+	Serial              string                   `json:"serial"`
+	Vendor              string                   `json:"vendor,omitempty"`
+	Model               string                   `json:"model,omitempty"`
+	LifecycleState      LifecycleState           `json:"lifecycle_state"`
+	MaintenanceMode     bool                     `json:"maintenance_mode,omitempty"`
+	MaintenanceReason   string                   `json:"maintenance_reason,omitempty"`
+	CleanupPending      bool                     `json:"cleanup_pending,omitempty"`
+	CleanupReason       string                   `json:"cleanup_reason,omitempty"`
+	CredentialRef       string                   `json:"credential_ref"`
+	PreviousCredentials []CredentialHistoryEntry `json:"previous_credentials,omitempty"`
+	BMCIP               string                   `json:"bmc_ip"`
+	Labels              map[string]string        `json:"labels,omitempty"`
 }

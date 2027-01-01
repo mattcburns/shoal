@@ -9,6 +9,7 @@ Shoal's bootable Linux live environment (`live-image/` + `cmd/shoal-agent`) is t
    - Bundles USB optical (`xhci_hcd`, `ehci_hcd`, `uhci_hcd`, `usb_storage`, `uas`, `sr_mod`, `isofs`), PCI/VirtIO (`virtio_pci`, `virtio_scsi`, `virtio_blk`), NVMe, SATA (`ahci`), and enterprise RAID (`megaraid_sas`, `mpt3sas`, HPE `smartpqi` & `hpsa`) kernel modules in `initrd.gz`.
    - Polls `/dev/sr0..sr3` for up to **30 seconds** so slow BMC emulated USB CD-ROMs and servers with an empty physical DVD drive at `/dev/sr0` (placing Virtual Media at `/dev/sr1`) always mount cleanly.
    - Configures Podman (`live-image/storage.conf`) with `driver = "vfs"` on `/run/containers/storage` (`tmpfs`), avoiding nested-`overlayfs` failures inside the live RAM-disk.
+   - On amd64 UEFI, GRUB loads the kernel with `linuxefi`/`initrdefi` so the kernel EFI stub runs even when Secure Boot is off. That handoff is what publishes the firmware TPM event log to `/sys/kernel/security/tpm0/binary_bios_measurements`. The initramfs and live init copy that log by reading it, because securityfs reports a zero `stat` size.
 4. **Unprivileged, Loop-Free Builds:** Built via `docker buildx` (`grub-mkstandalone` + `mtools` + `mksquashfs` + `xorriso`) with zero `--privileged` containers, zero `sudo`, and zero `mount -o loop`.
 
 ---
@@ -51,11 +52,10 @@ When `shoal guest boot-live` or `shoal media compose-iso` runs, Shoal (`internal
 
 To package proprietary vendor CLI tools (`perccli`, `storcli`, `mlxup`, custom hardware probes) without baking them into the base live image:
 
-1. Pull any OCI image into Shoal's local cache in pure Go (zero Docker/Podman needed on `shoal serve`):
+1. Stage the vendor tool container tarball with `blob.fetch` or `blob.put` (`oras`/`skopeo` can pull the image externally):
    ```bash
-   OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image nexus.local/shoal/perccli:1.2 | jq -r '.blob.blob_id')"
+   OCI_BLOB="$(shoal blob fetch -job "$JOB_ID" -source /path/to/perccli.tar | jq -r '.blob.blob_id')"
    ```
-   *(Configure `SHOAL_OCI_USERNAME`, `SHOAL_OCI_PASSWORD`, and optionally `SHOAL_OCI_INSECURE=true` for private or lab registries.)*
 2. Overlay the cached `.tar` onto the `VirtualISO` and execute it over SOL:
    ```bash
    shoal guest boot-live -job "$JOB_ID" -overlay "oci/perccli.tar=${OCI_BLOB}"

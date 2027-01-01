@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/models"
-	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/telemetry"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
@@ -81,22 +80,6 @@ func (s *Service) Status(ctx context.Context, deviceID string) (models.DeviceSta
 	return st, nil
 }
 
-func (s *Service) StatusWithPower(ctx context.Context, deviceID string, bmc redfish.BMC, systemID string) (models.DeviceStatus, error) {
-	st, err := s.Status(ctx, deviceID)
-	if err != nil {
-		return st, err
-	}
-	if bmc == nil {
-		return st, fmt.Errorf("observe: bmc required for power state")
-	}
-	sys, err := bmc.GetSystem(ctx, systemID)
-	if err != nil {
-		return st, fmt.Errorf("observe: power state: %w", err)
-	}
-	st.PowerState = sys.PowerState
-	return st, nil
-}
-
 func (s *Service) ListEvents(ctx context.Context, deviceID string, since time.Time, limit int) ([]models.NormalizedEvent, error) {
 	if s.Telemetry == nil {
 		return nil, fmt.Errorf("%w (set SHOAL_DATA_DIR)", ErrNotConfigured)
@@ -144,10 +127,6 @@ func (s *Service) ListSensors(ctx context.Context, deviceID string, since time.T
 
 type SensorReadingAlias = telemetry.SensorReading
 
-func (s *Service) Watching(deviceID string) bool {
-	return s.Watches != nil && s.Watches.HasWatch(deviceID)
-}
-
 func (s *Service) latestJob(deviceID string) (primitives.AgentJob, bool) {
 	if s.Jobs == nil {
 		return primitives.AgentJob{}, false
@@ -184,11 +163,6 @@ func mapJobLifecycleState(state string) models.LifecycleState {
 }
 
 func activeJobPhase(j primitives.AgentJob) string {
-	for _, t := range j.Plan.Tasks {
-		if t.Status == "in_progress" {
-			return t.Title
-		}
-	}
 	return j.Intent
 }
 

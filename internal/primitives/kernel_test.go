@@ -15,7 +15,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/seediso"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 type testVisoReg struct {
@@ -86,20 +85,12 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 
 	evStore := eventlog.NewMemoryStore(512)
 	blobs, _ := blobstore.New(blobstore.Options{Dir: t.TempDir()})
-	guid, _ := guidance.New(t.TempDir())
-	_, _ = guid.Save(guidance.Entry{
-		ID:   "dell-r750-vcd",
-		Kind: guidance.KindQuirk,
-		Tags: []string{"vendor:dell", "model:poweredge r750"},
-		Body: "# Dell R750\nUse OEM VCD-DVD BootOnce.",
-	})
 	visoReg := newTestVisoReg()
 
 	kern, err := NewKernel(KernelOptions{
 		JobsDir:     t.TempDir(),
 		Events:      evStore,
 		Blobs:       blobs,
-		Guidance:    guid,
 		VirtualISOs: visoReg,
 		NewBMC:      func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
 	})
@@ -116,10 +107,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartJob ro: %v", err)
 	}
-	if len(roStart.MatchedGuidance) < 1 || roStart.MatchedGuidance[0].ID != "dell-r750-vcd" {
-		t.Fatalf("expected auto-matched Dell R750 guidance first, got %+v", roStart.MatchedGuidance)
-	}
-
 	if _, err := kern.StartJob(ctx, StartJobInput{
 		DeviceID:    "r750-01",
 		BMCEndpoint: "https://10.0.0.50",
@@ -150,16 +137,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 		t.Fatalf("StartJob full: %v", err)
 	}
 	jobID := startRes.Job.ID
-
-	if _, err := kern.SetPlan(ctx, jobID, []PlanTask{
-		{ID: "t1", Title: "Flash BMC firmware"},
-		{ID: "t2", Title: "Boot composed ISO", Destructive: true},
-	}, "initial plan"); err != nil {
-		t.Fatalf("SetPlan: %v", err)
-	}
-	if _, err := kern.CheckpointTask(ctx, jobID, "t1", "in_progress", "starting SimpleUpdate"); err != nil {
-		t.Fatalf("CheckpointTask: %v", err)
-	}
 
 	_, _, err = kern.RedfishRequest(ctx, jobID, redfish.RawHTTPRequest{
 		Method: "POST",
@@ -235,15 +212,6 @@ func TestKernelEndToEndSafetyLeaseEventsVerificationAndGuidance(t *testing.T) {
 	hygAssert, err := kern.VerifyBMCHygiene(ctx, jobID)
 	if err != nil || !hygAssert.Passed {
 		t.Fatalf("VerifyBMCHygiene failed: %+v err=%v", hygAssert, err)
-	}
-
-	if _, err := kern.SaveGuidance(ctx, jobID, guidance.Entry{
-		ID:   "dell-r750-os-runbook",
-		Kind: guidance.KindRunbook,
-		Tags: []string{"vendor:dell", "model:poweredge r750"},
-		Body: "# Verified Runbook\n1. Flash via SimpleUpdate\n2. Compose & mount overlay ISO",
-	}); err != nil {
-		t.Fatalf("SaveGuidance runbook: %v", err)
 	}
 
 	doneJob, err := kern.CompleteJob(ctx, jobID, "provisioned cleanly", false)

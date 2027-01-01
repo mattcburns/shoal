@@ -48,7 +48,7 @@ SQLite alone will not remove Shoal's immediate scaling walls. Before changing pe
 7. **Unbounded Job RAM, JSON Cloning, Sync Script Runs & Audit `fsync` (`internal/primitives/kernel.go`, `internal/api/scripts.go`, `internal/common/audit/store.go`):**
    - `Kernel.loadJobs` loads every historical job JSON into `k.jobs` on startup and never evicts completed jobs.
    - `cloneJob` executes `json.Marshal` + `json.Unmarshal` while holding `k.mu.Lock()`.
-   - `POST /v1/agent/scripts/{id}/run` executes synchronously, holding the HTTP request open for multi-hour wipe or bulk provisioning workflows.
+   - `POST /v1/scripts/{id}/run` executes synchronously, holding the HTTP request open for multi-hour wipe or bulk provisioning workflows.
    - `audit.SegmentedFileStore.Append` calls `activeFile.Sync()` under a global mutex on every mutating HTTP request (~50–150 ops/s on switch eMMC or spinning disks).
    - `sanitize.Store` and `attest.Store` also retain all historical certificates and receipts in RAM without pagination or eviction.
 
@@ -114,7 +114,7 @@ Phase S2 lands **before** pagination and hot/cold caching so we build SQL querie
 | Category | Stores | Target Backing | Rationale |
 |---|---|---|---|
 | **Structured operational & queryable state** | `directory`, `jobs` (`JobStore` interface), `events`, `audit`, `telemetry`, `auth`, `attest`, `sanitize` | **SQLite (`modernc.org/sqlite`)** | Legacy JSON/JSONL stores deleted cleanly. Eliminates full-file rewrites, startup RAM scans, O(N) filtering, inode bloat, and manual JSONL rewrite pruning; delivers ACID multi-table writes, secondary indexes, cursor pagination, and single-file online backups. |
-| **Human-editable / Git-friendly / immutable overlays** | `scripts/`, `knowledge/`, `vendors/`, `bundles/*.tar.gz`, `trust-bundles/*.tar.gz` | **Keep as files** | Low cardinality (tens of files), human-editable Layer 2 overrides, Git-manageable, and atomic 1-file `.tar.gz` rollback. |
+| **Human-editable / Git-friendly overlays** | `vendors/`, `$SHOAL_TRUST_DIR` | **Keep as files** | Low cardinality (tens of files), human-editable Layer 2 overrides and trust material, Git-manageable. |
 | **Large binary blobs, raw console streams & secrets** | `blobs/sha256/*`, `oci-cache/*`, `jobs/*.sol.raw`, `secrets/` (`vault` / `exec` / `encrypted_file`) | **Keep as files / external** | `VirtualISO` relies on OS page cache and `io.ReaderAt` for multi-GiB ISOs; secrets stay pluggable and isolated from DB backups. |
 
 ### 4.2 Engine Selection & Dependency Trade-Off
@@ -180,18 +180,18 @@ Built directly on top of Phase S2's SQLite schema with clean, uniform API contra
 ### 5.1 Native SQL Keyset Cursor Pagination (Full-Surface Parity)
 - Implement uniform keyset cursor pagination (`?limit=<n>&cursor=<opaque>` returning `next_cursor`) directly in SQL across:
   - `GET /v1/devices`
-  - `GET /v1/agent/jobs` and `GET /v1/devices/{id}/jobs`
+  - `GET /v1/jobs` and `GET /v1/devices/{id}/jobs`
   - `GET /v1/audit`
   - `GET /v1/attest/receipts`
   - `GET /v1/sanitization/certificates`
-- Expose `-limit` / `-cursor` consistently in CLI commands, MCP tools/resources, `shoal guide`, `primitives.Catalog()`, and `docs/api.md`.
+- Expose `-limit` / `-cursor` consistently in CLI commands, MCP tools/resources, `shoal guide`, the OpenAPI-derived catalog, and `docs/api.md`.
 
 ### 5.2 Hot/Cold Job Memory Partition (`internal/primitives/`)
 - Keep only lease-holding (`active` / `awaiting_approval`) jobs plus a bounded LRU of recent terminal jobs (e.g., 500) hot in `Kernel.jobs`.
 - Serve older completed jobs directly on demand from the SQLite `JobStore`.
 
 ### 5.3 Async Script Execution & Admission Controls
-- Add optional `"async": true` on `POST /v1/agent/scripts/{id}/run`, returning `202 Accepted` with `job_id` and tracking background script goroutines inside graceful drain (`/readyz`, `/v1/admin/drain`).
+- Add optional `"async": true` on `POST /v1/scripts/{id}/run`, returning `202 Accepted` with `job_id` and tracking background script goroutines inside graceful drain (`/readyz`, `/v1/admin/drain`).
 - Add optional admission-control limits (`SHOAL_MAX_CONCURRENT_JOBS`, `SHOAL_MAX_CONCURRENT_BOOTS`) to protect BMC networks and ToR switch management uplinks from thundering-herd waves.
 
 ---

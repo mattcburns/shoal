@@ -33,10 +33,9 @@ type Config struct {
 	DataDir                   string
 	BackupDir                 string
 	RedfishAuthMode           string
-	RedfishTLSMode            string
+	RedfishInsecure           bool
 	RedfishCAFile             string
 	TLSPQCMode                string
-	BMCTLSPQCMode             string
 	TLSCertFile               string
 	TLSKeyFile                string
 	TLSClientCAFile           string
@@ -49,10 +48,6 @@ type Config struct {
 	ISODir                    string
 	LiveImageDir              string
 	ISODebugDir               string
-	OCICacheDir               string
-	OCIUsername               string
-	OCIPassword               string
-	OCIInsecure               bool
 	ArtifactCacheMaxGB        int64
 	ArtifactAllowedHosts      []string
 	ArtifactUser              string
@@ -81,7 +76,6 @@ type Config struct {
 	GuestBaseURL              string
 	GuestRPCMaxBytes          int64
 	BlobsDir                  string
-	KnowledgeDir              string
 	VendorsDir                string
 	AuthRequired              bool
 	MetricsPublic             bool
@@ -97,11 +91,11 @@ type Config struct {
 	AuditWebhookToken         string
 	AuditSyslogAddr           string
 	ReceiptSigningKeyFile     string
-	TrustBundlesDir           string
+	TrustDir                  string
+	AttestVerifier            string
 	AttestVerifierURL         string
 	AttestVerifierCmd         string
-	CertSignerCmd             string
-	CertSignerTimeout         time.Duration
+	OIDCMappingsJSON          string
 	APIToken                  string
 	DrainTimeout              time.Duration
 	OTLPEndpoint              string
@@ -144,10 +138,8 @@ func Load() (Config, error) {
 		DataDir:                  dataDir,
 		BackupDir:                sub("SHOAL_BACKUP_DIR", "backups"),
 		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
-		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),
 		TLSPQCMode:               strings.ToLower(envOr("SHOAL_TLS_PQC_MODE", "hybrid")),
-		BMCTLSPQCMode:            strings.ToLower(envOr("SHOAL_BMC_TLS_PQC_MODE", "hybrid")),
 		TLSCertFile:              strings.TrimSpace(os.Getenv("SHOAL_TLS_CERT_FILE")),
 		TLSKeyFile:               strings.TrimSpace(os.Getenv("SHOAL_TLS_KEY_FILE")),
 		TLSClientCAFile:          strings.TrimSpace(os.Getenv("SHOAL_TLS_CLIENT_CA_FILE")),
@@ -158,9 +150,6 @@ func Load() (Config, error) {
 		ISODir:                   strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
 		LiveImageDir:             strings.TrimSpace(os.Getenv("SHOAL_LIVE_IMAGE_DIR")),
 		ISODebugDir:              strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
-		OCICacheDir:              sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
-		OCIUsername:              os.Getenv("SHOAL_OCI_USERNAME"),
-		OCIPassword:              os.Getenv("SHOAL_OCI_PASSWORD"),
 		ArtifactUser:             os.Getenv("SHOAL_ARTIFACT_USER"),
 		ArtifactPass:             os.Getenv("SHOAL_ARTIFACT_PASS"),
 		ArtifactBearerToken:      os.Getenv("SHOAL_ARTIFACT_BEARER_TOKEN"),
@@ -186,7 +175,6 @@ func Load() (Config, error) {
 		GuestBaseURL:             strings.TrimSpace(os.Getenv("SHOAL_GUEST_BASE_URL")),
 		GuestRPCMaxBytes:         16 << 20,
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
-		KnowledgeDir:             sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
 		VendorsDir:               sub("SHOAL_VENDORS_DIR", "vendors"),
 		OIDCIssuer:               strings.TrimSpace(os.Getenv("SHOAL_OIDC_ISSUER")),
 		OIDCAudience:             strings.TrimSpace(os.Getenv("SHOAL_OIDC_AUDIENCE")),
@@ -199,11 +187,11 @@ func Load() (Config, error) {
 		AuditWebhookToken:        strings.TrimSpace(os.Getenv("SHOAL_AUDIT_WEBHOOK_TOKEN")),
 		AuditSyslogAddr:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_SYSLOG_ADDR")),
 		ReceiptSigningKeyFile:    strings.TrimSpace(os.Getenv("SHOAL_RECEIPT_SIGNING_KEY_FILE")),
-		TrustBundlesDir:          sub("SHOAL_TRUST_BUNDLES_DIR", "trust-bundles"),
+		TrustDir:                 sub("SHOAL_TRUST_DIR", "trust"),
+		AttestVerifier:           strings.ToLower(strings.TrimSpace(envOr("SHOAL_ATTEST_VERIFIER", "builtin"))),
 		AttestVerifierURL:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_URL")),
 		AttestVerifierCmd:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_CMD")),
-		CertSignerCmd:            strings.TrimSpace(os.Getenv("SHOAL_CERT_SIGNER_CMD")),
-		CertSignerTimeout:        30 * time.Second,
+		OIDCMappingsJSON:         strings.TrimSpace(os.Getenv("SHOAL_OIDC_MAPPINGS")),
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,
@@ -314,13 +302,6 @@ func Load() (Config, error) {
 	}
 	c.PollWatchInterval = watch
 
-	if v := os.Getenv("SHOAL_OCI_INSECURE"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("config: SHOAL_OCI_INSECURE: %w", err)
-		}
-		c.OCIInsecure = b
-	}
 	if v := os.Getenv("SHOAL_BMC_SSH_STRICT_HOST_KEY"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -387,15 +368,12 @@ func Load() (Config, error) {
 		}
 		c.SecretsCacheTTL = d
 	}
-	if raw := strings.TrimSpace(os.Getenv("SHOAL_CERT_SIGNER_TIMEOUT")); raw != "" {
-		d, err := time.ParseDuration(raw)
+	if v := strings.TrimSpace(os.Getenv("SHOAL_REDFISH_INSECURE")); v != "" {
+		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return Config{}, fmt.Errorf("config: invalid SHOAL_CERT_SIGNER_TIMEOUT %q: %w", raw, err)
+			return Config{}, fmt.Errorf("config: SHOAL_REDFISH_INSECURE: %w", err)
 		}
-		if d <= 0 {
-			return Config{}, fmt.Errorf("config: SHOAL_CERT_SIGNER_TIMEOUT must be > 0")
-		}
-		c.CertSignerTimeout = d
+		c.RedfishInsecure = b
 	}
 
 	if err := c.Validate(); err != nil {
@@ -475,23 +453,10 @@ func (c Config) validateBasics() error {
 	default:
 		return fmt.Errorf("config: invalid SHOAL_REDFISH_AUTH_MODE %q", c.RedfishAuthMode)
 	}
-	switch c.RedfishTLSMode {
-	case "off", "insecure", "custom_ca":
-	default:
-		return fmt.Errorf("config: invalid SHOAL_REDFISH_TLS_MODE %q", c.RedfishTLSMode)
-	}
-	if c.RedfishTLSMode == "custom_ca" && c.RedfishCAFile == "" {
-		return fmt.Errorf("config: SHOAL_REDFISH_CA_FILE required when TLS mode is custom_ca")
-	}
 	switch c.TLSPQCMode {
 	case "hybrid", "strict_pq", "cnsa2":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_TLS_PQC_MODE %q", c.TLSPQCMode)
-	}
-	switch c.BMCTLSPQCMode {
-	case "hybrid", "strict_pq", "cnsa2":
-	default:
-		return fmt.Errorf("config: invalid SHOAL_BMC_TLS_PQC_MODE %q", c.BMCTLSPQCMode)
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		return fmt.Errorf("config: SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE must both be set")

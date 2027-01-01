@@ -118,7 +118,7 @@ func TestSQLCursorPaginationSurfaces(t *testing.T) {
 	}
 
 	assertPaged("/v1/devices", "devices")
-	assertPaged("/v1/agent/jobs", "jobs")
+	assertPaged("/v1/jobs", "jobs")
 	assertPaged("/v1/devices/dev-0/jobs", "jobs")
 	assertPaged("/v1/audit", "events")
 	assertPaged("/v1/attest/receipts", "receipts")
@@ -153,7 +153,7 @@ func TestRBACPaginationDoesNotDropLastPageItems(t *testing.T) {
 	}
 	createdKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "scoped-reader",
-		Roles:  []string{auth.RoleViewer},
+		Roles:  []string{auth.RoleReadonly},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"team": "a"}}},
 	})
 	if err != nil {
@@ -234,7 +234,7 @@ func TestRBACPaginationDoesNotDropLastPageItems(t *testing.T) {
 	if len(gotDevs) != 3 {
 		t.Fatalf("HTTP RBAC devices dropped item: got %v, want 3", gotDevs)
 	}
-	gotJobs := collectHTTP("/v1/agent/jobs", "jobs")
+	gotJobs := collectHTTP("/v1/jobs", "jobs")
 	if len(gotJobs) != 3 {
 		t.Fatalf("HTTP RBAC jobs dropped item: got %v, want 3", gotJobs)
 	}
@@ -244,7 +244,7 @@ func TestRBACPaginationDoesNotDropLastPageItems(t *testing.T) {
 		var ids []string
 		cursor := ""
 		for range 10 {
-			args := map[string]any{"limit": 2}
+			args := map[string]any{"action": "list", "limit": 2}
 			if cursor != "" {
 				args["cursor"] = cursor
 			}
@@ -290,11 +290,11 @@ func TestRBACPaginationDoesNotDropLastPageItems(t *testing.T) {
 		return ids
 	}
 
-	gotMCPDevs := collectMCP("device_list", "devices", "id")
+	gotMCPDevs := collectMCP("device_manage", "devices", "id")
 	if len(gotMCPDevs) != 3 {
 		t.Fatalf("MCP RBAC devices dropped item: got %v, want 3", gotMCPDevs)
 	}
-	gotMCPJobs := collectMCP("job_list", "jobs", "job_id")
+	gotMCPJobs := collectMCP("job_manage", "jobs", "job_id")
 	if len(gotMCPJobs) != 3 {
 		t.Fatalf("MCP RBAC jobs dropped item: got %v, want 3", gotMCPJobs)
 	}

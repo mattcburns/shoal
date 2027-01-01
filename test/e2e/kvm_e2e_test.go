@@ -125,7 +125,7 @@ func startShoalDaemon(t *testing.T, cfg e2eConfig, dataDir, addr, token string) 
 		"SHOAL_ISO_BASE_URL=http://"+addr+"/iso",
 		"SHOAL_LIVE_IMAGE_DIR="+cfg.liveImageDir,
 		"SHOAL_SERIAL_TRANSPORT=tcp_sol",
-		"SHOAL_REDFISH_TLS_MODE=insecure",
+		"SHOAL_REDFISH_INSECURE=true",
 		"SHOAL_MCP_ENABLED=true",
 		"SHOAL_LOG_LEVEL=debug",
 	)
@@ -209,7 +209,7 @@ func dumpJobTraces(t *testing.T, apiURL, token, dstDir string) {
 		_ = resp.Body.Close()
 		return raw, resp.StatusCode
 	}
-	rawList, code := get(strings.TrimRight(apiURL, "/") + "/v1/agent/jobs?limit=50")
+	rawList, code := get(strings.TrimRight(apiURL, "/") + "/v1/jobs?limit=50")
 	if code != http.StatusOK {
 		return
 	}
@@ -230,7 +230,7 @@ func dumpJobTraces(t *testing.T, apiURL, token, dstDir string) {
 		if j.ID == "" {
 			continue
 		}
-		rawTrace, tcode := get(strings.TrimRight(apiURL, "/") + "/v1/agent/jobs/" + j.ID + "/trace")
+		rawTrace, tcode := get(strings.TrimRight(apiURL, "/") + "/v1/jobs/" + j.ID + "/trace")
 		if tcode == http.StatusOK {
 			_ = os.WriteFile(filepath.Join(traceDir, j.ID+".json"), rawTrace, 0o600)
 		}
@@ -494,14 +494,34 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			t.Fatalf("credentials-put failed code=%d err=%s", code, errOut)
 		}
 
-		args := []string{"script", "run", "-api", daemon.apiURL, "-token", daemon.token,
-			"-id", "inspect-hardware", "-device", devID, "-bmc", cfg.bmcURL}
+		startArgs := []string{"job", "start", "-api", daemon.apiURL, "-token", daemon.token,
+			"-device", devID, "-bmc-url", cfg.bmcURL}
 		if cfg.systemID != "" {
-			args = append(args, "-system", cfg.systemID)
+			startArgs = append(startArgs, "-system-id", cfg.systemID)
 		}
-		code, out, errOut = runShoal(t, cfg, args...)
+		code, out, errOut = runShoal(t, cfg, startArgs...)
+		if code != 0 {
+			t.Fatalf("inspect job start failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var started struct {
+			Job struct {
+				ID string `json:"job_id"`
+			} `json:"job"`
+		}
+		if err := json.Unmarshal([]byte(out), &started); err != nil || started.Job.ID == "" {
+			t.Fatalf("decode inspect job start: err=%v out=%s", err, out)
+		}
+		code, _, errOut = runShoal(t, cfg, "redfish", "map", "-api", daemon.apiURL, "-token", daemon.token, "-job", started.Job.ID)
+		if code != 0 {
+			t.Fatalf("inspect redfish map failed code=%d err=%s", code, errOut)
+		}
+		code, out, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", daemon.apiURL, "-token", daemon.token, "-job", started.Job.ID)
+		if code != 0 {
+			t.Fatalf("inspect bmc-hygiene failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", daemon.apiURL, "-token", daemon.token, "-job", started.Job.ID, "-summary", "inspect-hardware")
 		if code != 0 || !strings.Contains(out, `"completed"`) {
-			t.Fatalf("inspect-hardware failed code=%d err=%s out=%s", code, errOut, out)
+			t.Fatalf("inspect complete failed code=%d err=%s out=%s", code, errOut, out)
 		}
 	})
 
@@ -616,9 +636,10 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if cfg.systemID != "" {
 			startArgs["system_id"] = cfg.systemID
 		}
-		txt, isErr := postMCPTool(t, daemon, "job_start", startArgs)
+		startArgs["action"] = "start"
+		txt, isErr := postMCPTool(t, daemon, "job_manage", startArgs)
 		if isErr {
-			t.Fatalf("MCP job_start failed: %s", txt)
+			t.Fatalf("MCP job_manage start failed: %s", txt)
 		}
 		var started struct {
 			Job struct {
@@ -626,7 +647,7 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			} `json:"job"`
 		}
 		if err := json.Unmarshal([]byte(txt), &started); err != nil || started.Job.ID == "" {
-			t.Fatalf("decode MCP job_start: err=%v txt=%s", err, txt)
+			t.Fatalf("decode MCP job_manage start: err=%v txt=%s", err, txt)
 		}
 		jobID := started.Job.ID
 		t.Cleanup(func() {
@@ -719,20 +740,51 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		}); isErr || !strings.Contains(txt, `"passed":true`) {
 			t.Fatalf("MCP verify bmc_hygiene failed isErr=%t txt=%s", isErr, txt)
 		}
-		if txt, isErr = postMCPTool(t, daemon, "job_complete", map[string]any{
+		if txt, isErr = postMCPTool(t, daemon, "job_manage", map[string]any{
+			"action":  "complete",
 			"job_id":  jobID,
 			"summary": "mcp stream verified",
 		}); isErr {
 			t.Fatalf("MCP job_complete failed: %s", txt)
 		}
 
-		wipeArgs := []string{"script", "run", "-api", daemon.apiURL, "-token", daemon.token,
-			"-id", "deprovision-wipe", "-device", devID, "-bmc", cfg.bmcURL, "-serial", cfg.serialTarget}
+		wipeStart := []string{"job", "start", "-api", daemon.apiURL, "-token", daemon.token,
+			"-device", devID, "-bmc-url", cfg.bmcURL, "-serial-target", cfg.serialTarget,
+			"-allow-disruptive", "-allow-destructive"}
 		if cfg.systemID != "" {
-			wipeArgs = append(wipeArgs, "-system", cfg.systemID)
+			wipeStart = append(wipeStart, "-system-id", cfg.systemID)
 		}
-		if code, out, errOut := runShoal(t, cfg, wipeArgs...); code != 0 || !strings.Contains(out, `"completed"`) {
-			t.Fatalf("deprovision-wipe failed code=%d err=%s out=%s", code, errOut, out)
+		code, out, errOut := runShoal(t, cfg, wipeStart...)
+		if code != 0 {
+			t.Fatalf("deprovision job start failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var wipeJob struct {
+			Job struct {
+				ID string `json:"job_id"`
+			} `json:"job"`
+		}
+		if err := json.Unmarshal([]byte(out), &wipeJob); err != nil || wipeJob.Job.ID == "" {
+			t.Fatalf("decode deprovision job: err=%v out=%s", err, out)
+		}
+		wipeID := wipeJob.Job.ID
+		if code, _, errOut = runShoal(t, cfg, "guest", "boot-live", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "-timeout", "3m"); code != 0 {
+			t.Fatalf("deprovision boot-live failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "--",
+			"sh", "-ceu", `for d in $(lsblk -dnbo PATH,TYPE | awk '$2=="disk"{print $1}'); do wipefs -a "$d" || true; sgdisk --zap-all "$d" || dd if=/dev/zero of="$d" bs=1M count=8 conv=fsync; done; sync`); code != 0 {
+			t.Fatalf("deprovision wipe exec failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "media", "eject", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID); code != 0 {
+			t.Fatalf("deprovision media eject failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "redfish", "power", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "-reset", "ForceOff"); code != 0 {
+			t.Fatalf("deprovision power off failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID); code != 0 {
+			t.Fatalf("deprovision hygiene failed code=%d err=%s", code, errOut)
+		}
+		if code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "-summary", "deprovision-wipe"); code != 0 || !strings.Contains(out, `"completed"`) {
+			t.Fatalf("deprovision complete failed code=%d err=%s out=%s", code, errOut, out)
 		}
 	})
 
@@ -809,13 +861,13 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if readyResp.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 on /readyz while draining, got %d", readyResp.StatusCode)
 		}
-		newJobReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, daemon.apiURL+"/v1/agent/jobs",
+		newJobReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, daemon.apiURL+"/v1/jobs",
 			strings.NewReader(fmt.Sprintf(`{"device_id":%q,"intent":"blocked by drain"}`, devID)))
 		newJobReq.Header.Set("Authorization", "Bearer "+daemon.token)
 		newJobReq.Header.Set("Content-Type", "application/json")
 		newJobResp, err := client.Do(newJobReq)
 		if err != nil {
-			t.Fatalf("POST /v1/agent/jobs during drain: %v", err)
+			t.Fatalf("POST /v1/jobs during drain: %v", err)
 		}
 		_ = newJobResp.Body.Close()
 		if newJobResp.StatusCode != http.StatusServiceUnavailable {
@@ -829,6 +881,14 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		}
 		sbDataDir := t.TempDir()
 		sbToken := "e2e-sb-" + randomHex(12)
+		polDir := filepath.Join(sbDataDir, "trust", "policies")
+		if err := os.MkdirAll(polDir, 0o750); err != nil {
+			t.Fatalf("mkdir trust policies: %v", err)
+		}
+		polJSON := `{"id":"e2e-sb-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}`
+		if err := os.WriteFile(filepath.Join(polDir, "e2e-sb-policy.json"), []byte(polJSON), 0o600); err != nil {
+			t.Fatalf("write policy: %v", err)
+		}
 		sbDaemon := startShoalDaemon(t, cfg, sbDataDir, "", sbToken)
 		t.Cleanup(func() {
 			if t.Failed() {
@@ -839,15 +899,9 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		})
 
 		sbDev := "e2e-secboot-" + randomHex(4)
-		polFile := filepath.Join(t.TempDir(), "sb-pol.json")
-		polJSON := `{"id":"e2e-sb-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}`
-		if err := os.WriteFile(polFile, []byte(polJSON), 0o600); err != nil {
-			t.Fatalf("write policy: %v", err)
+		if code, out, errOut := runShoal(t, cfg, "redfish", "map", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL, "-bmc-user", cfg.bmcUser, "-bmc-pass", cfg.bmcPass); code != 0 {
+			t.Fatalf("ephemeral redfish map -device failed code=%d err=%s out=%s", code, errOut, out)
 		}
-		if code, out, errOut := runShoal(t, cfg, "attest", "policy", "put", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-id", "e2e-sb-policy", "-file", polFile); code != 0 {
-			t.Fatalf("attest policy put failed code=%d err=%s out=%s", code, errOut, out)
-		}
-
 		startArgs := []string{"job", "start", "-api", sbDaemon.apiURL, "-token", sbDaemon.token,
 			"-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL,
 			"-bmc-user", cfg.bmcUser, "-bmc-pass", cfg.bmcPass,
@@ -911,8 +965,8 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if !attOut.Receipt.Passed || !attOut.Receipt.SecureBootVerified || !attOut.Receipt.EventLogReplayed || attOut.Receipt.EventLogCount == 0 {
 			t.Fatalf("expected enforcing measured-boot attestation pass, got %+v raw=%s", attOut.Receipt, out)
 		}
-		if code, out, errOut = runShoal(t, cfg, "sanitize", "run", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-level", "clear", "-include-platform", "-sample-count", "4"); code != 0 {
-			t.Fatalf("secboot sanitize run failed code=%d err=%s out=%s", code, errOut, out)
+		if code, out, errOut = runShoal(t, cfg, "guest", "sanitize", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-job", jobID, "-level", "clear", "-include-platform", "-sample-count", "4"); code != 0 {
+			t.Fatalf("secboot guest sanitize failed code=%d err=%s out=%s", code, errOut, out)
 		}
 		var sanOut struct {
 			Certificate struct {
@@ -924,7 +978,7 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			} `json:"certificate"`
 		}
 		if err := json.Unmarshal([]byte(out), &sanOut); err != nil {
-			t.Fatalf("decode sanitize run: %v out=%s", err, out)
+			t.Fatalf("decode guest sanitize: %v out=%s", err, out)
 		}
 		if !sanOut.Certificate.Passed || len(sanOut.Certificate.Media) == 0 || sanOut.Certificate.Media[0].SamplesChecked == 0 || sanOut.Certificate.Media[0].NonZeroSamples != 0 {
 			t.Fatalf("expected clean sanitization certificate, got %+v raw=%s", sanOut.Certificate, out)

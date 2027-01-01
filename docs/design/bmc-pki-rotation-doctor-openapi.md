@@ -4,7 +4,7 @@
 
 This guide specifies the architecture, data models, API/CLI/MCP surfaces, security boundaries, `repoaudit` gates, and phased rollout plan for three initiatives promoted from [docs/napkins/](../napkins/):
 
-1. **BMC TLS Certificate & Password Rotation** (including **Emergency Bulk Rotation** for credential-breach response).
+1. **BMC TLS Certificate & Single-Device Password Rotation** (bulk fleet rotation was later removed).
 2. **`shoal doctor`** (unified preflight and live operational diagnostics).
 3. **Unified Error Handling & OpenAPI 3.1 Specification** (single `ErrorEnvelope`, exported sentinels & `redfish.HTTPError`, swallowed-error/CLI/MCP fixes, zero-dependency schema generation, committed `docs/openapi.json`, and `repoaudit` parity enforcement).
 
@@ -15,7 +15,7 @@ This guide specifies the architecture, data models, API/CLI/MCP surfaces, securi
 Every track must uphold Shoal's existing hard invariants:
 
 - **Single `CGO_ENABLED=0` binary** across Linux, macOS, and Windows with **zero new Go third-party dependencies** (stdlib + existing `golang.org/x/crypto`, `golang.org/x/sys`, `modernc.org/sqlite`).
-- **Full-surface parity** across HTTP JSON API (`/v1/*`), CLI (`internal/cli/` + `printUsage`), `shoal guide` / `primitives.Catalog()`, MCP (`POST /mcp` + `shoal mcp`), `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `scripts/repoaudit`.
+- **Full-surface parity** across HTTP JSON API (`/v1/*`), CLI (`internal/cli/` + `printUsage`), `shoal guide` / the OpenAPI-derived catalog, MCP (`POST /mcp` + `shoal mcp`), `docs/api.md`, `docs/primitives-kernel.md`, `README.md`, and `scripts/repoaudit`.
 - **Zero secrets in SQLite, events, audit logs, HTTP responses, or trace spans** (use `internal/common/redact` and opaque `secret_ref` handles; secret blobs stay RAM-only or in `secrets.Backend`).
 - **Hardware safety:** preserve `flash_lock`, `hold_state=rescue`, `maintenance_mode` gates, active device leases, and `allow_credential_mutation` capability ceilings.
 - **No prose comments or `//nolint` in `.go` files** (only `// SPDX-License-Identifier: AGPL-3.0-or-later` and standard Go compiler directives).
@@ -23,7 +23,7 @@ Every track must uphold Shoal's existing hard invariants:
 
 ---
 
-## Track 1: BMC TLS Certificate & Password Rotation (+ Emergency Bulk Rotation)
+## Track 1: BMC TLS Certificate & Single-Device Password Rotation
 
 ### 1.1 Vendor-Behavior-as-Data Extension (`CertificateConfig`)
 
@@ -72,19 +72,12 @@ Follow the exact leased-job pattern used by `redfish.rotate-password` and `redfi
 
 | Primitive | HTTP Endpoint | CLI | Purpose & Safety |
 |---|---|---|---|
-| `redfish.cert.inspect` | `GET /v1/agent/jobs/{id}/redfish/cert` | `shoal redfish cert inspect -job <id>` | Queries Redfish `CertificateService` collection AND performs a live TLS handshake via `internal/common/tlsutil`. Returns `subject`, `sans`, `issuer`, `sha256_fingerprint`, `not_before`, `not_after`, `days_remaining`, `chain_valid`, `self_signed`, and `certificate_uri`. Read-only; no mutation cap required. |
-| `redfish.cert.csr` | `POST /v1/agent/jobs/{id}/redfish/cert/csr` | `shoal redfish cert csr -job <id> ...` | Calls Redfish `GenerateCSR` (keeping private keys strictly inside the BMC). Accepts `common_name`, `alternative_names`, `organization`, `country`, `key_pair_algorithm`, `key_bit_length`. Returns `csr_pem` and `certificate_collection_uri`. Requires `allow_credential_mutation` + `PermDeviceAuthWrite`. |
-| `redfish.cert.install` | `POST /v1/agent/jobs/{id}/redfish/cert/install` | `shoal redfish cert install -job <id> ...` | Installs signed PEM cert (via `cert_pem` or `cert_blob_id`, plus optional `chain_pem` and RAM-only `private_key_secret_blob` for BMCs without `GenerateCSR`). Calls `ReplaceCertificate` (or `POST` collection fallback). Engages `flash_lock` when `requires_bmc_reset` is true, waits for HTTPS readiness (`wait_ready_timeout`), and executes a post-install TLS probe verifying the new SHA-256 fingerprint before clearing `flash_lock`. Requires `allow_credential_mutation` + `PermDeviceAuthWrite`. |
+| `redfish.cert.inspect` | `GET /v1/jobs/{id}/redfish/cert` | `shoal redfish cert inspect -job <id>` | Queries Redfish `CertificateService` collection AND performs a live TLS handshake via `internal/common/tlsutil`. Returns `subject`, `sans`, `issuer`, `sha256_fingerprint`, `not_before`, `not_after`, `days_remaining`, `chain_valid`, `self_signed`, and `certificate_uri`. Read-only; no mutation cap required. |
+| `redfish.cert.csr` | `POST /v1/jobs/{id}/redfish/cert/csr` | `shoal redfish cert csr -job <id> ...` | Calls Redfish `GenerateCSR` (keeping private keys strictly inside the BMC). Accepts `common_name`, `alternative_names`, `organization`, `country`, `key_pair_algorithm`, `key_bit_length`. Returns `csr_pem` and `certificate_collection_uri`. Requires `allow_credential_mutation` + `PermDeviceAuthWrite`. |
+| `redfish.cert.install` | `POST /v1/jobs/{id}/redfish/cert/install` | `shoal redfish cert install -job <id> ...` | Installs signed PEM cert (via `cert_pem` or `cert_blob_id`, plus optional `chain_pem` and RAM-only `private_key_secret_blob` for BMCs without `GenerateCSR`). Calls `ReplaceCertificate` (or `POST` collection fallback). Engages `flash_lock` when `requires_bmc_reset` is true, waits for HTTPS readiness (`wait_ready_timeout`), and executes a post-install TLS probe verifying the new SHA-256 fingerprint before clearing `flash_lock`. Requires `allow_credential_mutation` + `PermDeviceAuthWrite`. |
 
-#### Optional External CA Signer Hook (`SHOAL_CERT_SIGNER_CMD`)
-Mirror the exec-plugin contract in `internal/common/secrets/exec.go` (zero ACME/PKI Go dependencies; compatible with `step ca`, HashiCorp Vault PKI, CFSSL, and ADCS wrappers):
-
-- **Env vars:**
-  - `SHOAL_CERT_SIGNER_CMD` — command + args parsed via `secrets.ParseExecCommand`-style tokenizer (no shell invocation).
-  - `SHOAL_CERT_SIGNER_TIMEOUT` — default `30s`.
-- **Stdin JSON:** `{"device_id":"...","bmc_ip":"...","vendor":"...","csr_pem":"...","sans":["..."],"profile":"default"}`
-- **Stdout JSON:** `{"cert_pem":"...","chain_pem":"..."}`
-- **Non-zero exit:** redacted stderr snippet surfaced as `ErrHardware` / signer error (never logs key material or bearer tokens).
+#### External CSR Signing
+`SHOAL_CERT_SIGNER_CMD` / `SHOAL_CERT_SIGNER_TIMEOUT` and `auto_sign` were removed. Callers generate a CSR with `redfish.cert.csr`, sign it externally, and install the signed PEM with `redfish.cert.install`.
 
 ### 1.3 Hardened Two-Phase Single-Device Password Rotation
 
@@ -104,7 +97,11 @@ Extend `Kernel.RedfishRotatePassword` (`internal/primitives/kernel.go:1747`) to 
    - Delete `<finalRef>.pending.<run_id>`.
 6. **Record non-secret metadata:** append `redfish.password_rotated` event (no password values) and update device labels/metadata (`credential_compromised` cleared, `last_password_rotated_at` updated).
 
-### 1.4 Bulk Rotation Engine & Emergency Breach Response (`/v1/security/rotations`)
+### 1.4 Single-Device Password Rotation
+
+Bulk fleet rotation was removed. Callers rotate one device at a time with `POST /v1/jobs/{id}/redfish/rotate-password` / `shoal redfish rotate-password`. Each rotation allocates a new `credential_ref`, preserves the previous secret, and records the last 3 `previous_credentials` entries without plaintext passwords. Pointer-swap rollback uses `PUT /v1/devices/{id}/credentials` with `credential_ref`; BMC-side rollback uses `from_credential_ref`.
+
+The historical bulk-rotation notes below describe the removed engine and are retained only as design history.
 
 #### Threat Model: Credential / DB Breach Scenario
 When a secrets store, backup, or shared BMC credential leaks:
@@ -214,7 +211,7 @@ Extend `Kernel.ReconcileOrphans` (`internal/primitives/kernel.go:495`):
   - Curated tool `bmc_rotate` (actions: `cert_inspect`, `cert_csr`, `cert_install`, `run_create`, `run_get`, `run_retry`, `run_cancel`).
   - Resource `shoal://security/rotations/{id}`.
 - **KVM Lab (`lab/ansible/playbooks/rotation-test.yml`):**
-  - Single-device cert inspect → CSR → sign via local test CA script (`SHOAL_CERT_SIGNER_CMD`) → install → verify fingerprint via `tlsutil`.
+  - Single-device cert inspect → CSR → external sign → install → verify fingerprint via `tlsutil`.
   - Emergency bulk password rotation across multiple KVM `sushy-tools` BMCs sharing one initial `credential_ref`, with one BMC intentionally stopped: verify shared ref splits cleanly, reachable BMCs rotate and authenticate with new unique creds, stopped BMC is marked `skipped_offline` + `credential_compromised=true`, restart stopped BMC, call `retry`, confirm all succeed and old shared ref has 0 dependents.
 
 ---
@@ -279,7 +276,7 @@ Roll-up status: `fail` if any check is `fail`; else `warn` if any check is `warn
 | `runtime` | `cleanup_pending` | Counts devices with `cleanup_pending=true` and orphaned active jobs. |
 | `runtime` | `compromised_creds` | Counts devices labeled `credential_compromised=true` (ties directly into Track 1!). |
 | `runtime` | `poller_freshness` | Warns if background Redfish poller has not completed a cycle within `3×` poll interval. |
-| `runtime` | `store_validation` | Reports any schema/validation errors in local vendor profiles, scripts, or bundles. |
+| `runtime` | `store_validation` | Reports any schema/validation errors in local vendor profiles. |
 | `network` | `vrf_interfaces` | On Linux when `SHOAL_VRF_*` is configured, verifies each named VRF netdevice exists. |
 | `network` | `bmc_probes` | **Opt-in (`--probe-bmcs` / `?probe_bmcs=true`)**, bounded concurrency & timeout: probes Redfish root reachability and live BMC TLS cert expiry (`<30d` warn, `<7d`/expired fail, self-signed warn). |
 
@@ -295,7 +292,7 @@ Roll-up status: `fail` if any check is `fail`; else `warn` if any check is `warn
   - Exit codes: `0` (`pass`, or `warn` without `--strict`), `1` (`fail`), `2` (`warn` when `--strict` is set).
   - Supports running automatically against the configured server URL, falling back to `--local` when explicitly requested (e.g., before starting `shoal serve`).
 - **MCP:** Curated tool `doctor_check` (accepts optional `categories`, `probe_bmcs`).
-- **`shoal guide` & Docs:** Update `internal/primitives/guide.go`, `internal/primitives/spec.go`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
+- **`shoal guide` & Docs:** Update `internal/primitives/guide.go`, `openAPIOperations()`, `docs/api.md`, `docs/primitives-kernel.md`, `README.md`.
 
 ---
 
@@ -334,7 +331,7 @@ Build a pure-Go OpenAPI 3.1.0 generator inside `internal/api/` with zero externa
   - Deduplicates named structs into `#/components/schemas/<Pkg>_<Type>` (handling recursive structs via a visited-type guard).
 - **`internal/api/openapi_spec.go`:** Declarative `[]OperationSpec` catalog describing every HTTP route:
   - `Method`, `Path`, `OperationID`, `Summary`, `Tags`, `PathParams`, `QueryParams`, `RequestType`, `ResponseType`, `StatusCode`, `ErrorCodes`, `Permission`, `Capability`, `Primitive`, `Actionless`.
-  - Emits vendor extensions `x-shoal-permission`, `x-shoal-capability`, and `x-shoal-primitive` directly from `auth` constants and `primitives.Catalog()`.
+  - Emits vendor extensions `x-shoal-permission`, `x-shoal-capability`, and `x-shoal-primitive` directly from `auth` constants and `openAPIOperations()`.
   - Standard reusable components: `ErrorEnvelope`, `PageMeta` (`next_cursor`, `limit`), and `BearerAuth` (`type: http, scheme: bearer`).
 - **`internal/api/openapi.go`:**
   - Builds and caches the deterministic, key-sorted JSON document once per process (`sync.Once`), computes a weak `ETag` (SHA-256 prefix), and serves `GET /v1/openapi.json` with `Content-Type: application/openapi+json; charset=utf-8` and `If-None-Match` `304` handling.
@@ -372,7 +369,7 @@ Extend `scripts/repoaudit/parity.go` (or add `scripts/repoaudit/openapi_parity.g
 |---|---|---|---|
 | **Phase 1: Unified Error Handling & OpenAPI 3.1** | `ErrorEnvelope` + `writeAPIError`, `sqlite.ErrInvalidCursor`, `ErrNotConfigured`, `redfish.HTTPError`, swallowed-error/CLI/MCP fixes, `reflect` JSON Schema builder, `OperationSpec` registry, `GET /v1/openapi.json`, `shoal openapi export\|validate`, committed `docs/openapi.json`, `repoaudit` + CI zero-diff gate | `internal/api/errors.go`, `internal/common/redfish/rfclient.go`, `internal/common/sqlite/`, `internal/primitives/`, `internal/cli/`, `internal/api/mcp.go`, `internal/api/openapi*.go`, `internal/cli/openapi_cmd.go`, `docs/openapi.json`, `scripts/repoaudit/parity.go` | Full unit + HTTP + CLI + MCP tests; `repoaudit` enforces 1:1 route coverage & error-handling rules; CI verifies `docs/openapi.json` matches generator output byte-for-byte. |
 | **Phase 2: `shoal doctor`** | `internal/doctor/`, `GET /v1/admin/doctor`, `shoal doctor`, MCP `doctor_check`, `shoal guide` & docs | `internal/doctor/`, `internal/api/doctor.go`, `internal/cli/doctor_cmd.go`, `internal/api/mcp_tools.go` | Unit/HTTP/CLI/MCP tests covering pass/warn/fail/`--strict` exit codes and `--local` mode; live run in KVM lab (`smoke-test.yml`). |
-| **Phase 3: Single-Device PKI & Two-Phase Password Rotation** | `CertificateConfig` in `vendor_profile.v1.json`, `redfish.cert.inspect\|csr\|install`, `SHOAL_CERT_SIGNER_CMD`, two-phase `.pending.<run_id>` password rotation + `verify_login` + cache invalidation | `internal/common/redfish/profiles/`, `internal/common/redfish/cert.go`, `internal/primitives/kernel.go`, `internal/api/primitives.go`, `internal/cli/primitives_cmd.go` | Contract tests for Dell/HPE/Supermicro/OpenBMC/generic cert flows, exec signer tests, crash-recovery tests for partial password rotation, zero secret-leak assertions. |
+| **Phase 3: Single-Device PKI & Two-Phase Password Rotation** | `CertificateConfig` in `vendor_profile.v1.json`, `redfish.cert.inspect\|csr\|install`, two-phase `.pending.<run_id>` password rotation + `verify_login` + cache invalidation | `internal/common/redfish/profiles/`, `internal/common/redfish/cert.go`, `internal/primitives/redfish.go`, `internal/api/primitives.go`, `internal/cli/primitives_cmd.go` | Contract tests for Dell/HPE/Supermicro/OpenBMC/generic cert flows, crash-recovery tests for partial password rotation, zero secret-leak assertions. |
 | **Phase 4: Bulk Rotation Engine & Breach Mode** | SQLite `shoal.db` v2 migration (`rotation_runs`, `rotation_items`), shared `credential_ref` splitting, `canary` + `emergency` modes, `ReconcileOrphans` recovery, `/v1/security/rotations*`, `shoal rotate`, MCP `bmc_rotate`, `rotation-test.yml` | `internal/common/sqlite/schema.go`, `internal/primitives/rotation.go`, `internal/api/rotation_handlers.go`, `internal/cli/rotate_cmd.go`, `lab/ansible/playbooks/rotation-test.yml` | Full RBAC/scope-fail-closed tests, offline retry & `flash_lock` deferral tests, live `rotation-test.yml` against multiple KVM `sushy-tools` BMCs (incl. 1 stopped BMC). |
 
 ### Standard Verification Commands (Every Phase)

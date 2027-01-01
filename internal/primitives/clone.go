@@ -20,7 +20,6 @@ func cloneJob(j *AgentJob) AgentJob {
 	out.ActiveTransports = slices.Clone(j.ActiveTransports)
 	out.FingerprintTags = slices.Clone(j.FingerprintTags)
 	out.MatchedVendorProfile = cloneMatchSummary(j.MatchedVendorProfile)
-	out.Plan = clonePlan(j.Plan)
 	out.Mounts = slices.Clone(j.Mounts)
 	out.Assertions = cloneAssertions(j.Assertions)
 	out.Receipt = cloneReceipt(j.Receipt)
@@ -37,21 +36,6 @@ func cloneMatchSummary(in *profiles.MatchSummary) *profiles.MatchSummary {
 	}
 	cp := *in
 	return &cp
-}
-
-func clonePlan(in PlanLedger) PlanLedger {
-	out := in
-	out.Tasks = slices.Clone(in.Tasks)
-	out.ReplanLog = slices.Clone(in.ReplanLog)
-	if in.PendingApproval != nil {
-		ap := *in.PendingApproval
-		if in.PendingApproval.Approved != nil {
-			v := *in.PendingApproval.Approved
-			ap.Approved = &v
-		}
-		out.PendingApproval = &ap
-	}
-	return out
 }
 
 func cloneAssertions(in []VerificationAssertion) []VerificationAssertion {

@@ -145,8 +145,30 @@ mount -t devtmpfs none /dev || true
 mount -t proc none /proc 2>/dev/null || true
 mount -t sysfs none /sys 2>/dev/null || true
 modprobe efivarfs 2>/dev/null || true
+modprobe tpm 2>/dev/null || true
+modprobe tpm_tis 2>/dev/null || true
+modprobe tpm_tis_core 2>/dev/null || true
+modprobe tpm_crb 2>/dev/null || true
+modprobe e1000e 2>/dev/null || true
+modprobe virtio_net 2>/dev/null || true
 [ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
-[ -d /sys/kernel/security ] && mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+mkdir -p /sys/kernel/security
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+mkdir -p /var/lib/shoal
+if [ ! -s /var/lib/shoal/tpm-eventlog ]; then
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    for log in /sys/kernel/security/tpm*/binary_bios_measurements; do
+      if [ -r "\$log" ]; then
+        cat "\$log" > /var/lib/shoal/tpm-eventlog 2>/dev/null || true
+        if [ -s /var/lib/shoal/tpm-eventlog ]; then
+          break
+        fi
+      fi
+    done
+    [ -s /var/lib/shoal/tpm-eventlog ] && break
+    sleep 1
+  done
+fi
 mount -t tmpfs -o mode=0755,exec,dev,suid tmpfs /run 2>/dev/null || true
 mkdir -p /sys/fs/cgroup /dev/pts /dev/shm /run/udev /run/containers/storage /run/containers/runroot /tmp /shoal/work
 ln -sfn /mnt/cdrom /cdrom 2>/dev/null || true
@@ -158,7 +180,7 @@ mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
 if [ -x /lib/systemd/systemd-udevd ]; then
   /lib/systemd/systemd-udevd --daemon 2>/dev/null || true
   udevadm trigger --action=add 2>/dev/null || true
-  udevadm settle --timeout=15 2>/dev/null || true
+  udevadm settle --timeout=30 2>/dev/null || true
 fi
 
 # Optional host-networked servicing (enable with shoal.net=dhcp on kernel cmdline).
@@ -250,6 +272,8 @@ mount -t devtmpfs none /dev 2>/dev/null || true
 for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom loop squashfs overlay dm_mod dm_verity sha256_generic efivarfs tpm tpm_tis tpm_tis_core tpm_crb ccp sev-guest tdx-guest libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 btrfs e1000e igb ixgbe i40e ice tg3 bnxt_en mlx5_core virtio_net 8021q; do
   modprobe "$m" 2>/dev/null || true
 done
+mkdir -p /sys/kernel/security
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 
 # Poll up to 30s for BMC USB/SATA/SCSI virtual CD-ROM enumeration across all /dev/sr* devices.
 MOUNTED=0
@@ -308,6 +332,19 @@ if [ -n "$SQUASHFS_FILE" ] && [ -f "$SQUASHFS_FILE" ]; then
   mount -t overlay overlay -o lowerdir=/mnt/squash,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /newroot
   mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/etc /newroot/mnt/cdrom /newroot/mnt/seed
   printf 'dm_verity=%s\nroothash=%s\n' "$DM_VERITY_STATE" "$DM_VERITY_HASH" > /newroot/etc/shoal-verity.status 2>/dev/null || true
+  mkdir -p /newroot/var/lib/shoal
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    for log in /sys/kernel/security/tpm*/binary_bios_measurements; do
+      if [ -r "$log" ]; then
+        cat "$log" > /newroot/var/lib/shoal/tpm-eventlog 2>/dev/null || true
+        if [ -s /newroot/var/lib/shoal/tpm-eventlog ]; then
+          break
+        fi
+      fi
+    done
+    [ -s /newroot/var/lib/shoal/tpm-eventlog ] && break
+    sleep 1
+  done
   mount --move /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || mount --bind /mnt/cdrom /newroot/mnt/cdrom 2>/dev/null || true
   mount --move /mnt/seed /newroot/mnt/seed 2>/dev/null || mount --bind /mnt/seed /newroot/mnt/seed 2>/dev/null || true
   ln -sfn /mnt/cdrom /newroot/cdrom 2>/dev/null || true
@@ -350,8 +387,12 @@ mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev 2>/dev/null || true
 modprobe efivarfs 2>/dev/null || true
+modprobe tpm 2>/dev/null || true
+modprobe tpm_tis 2>/dev/null || true
+modprobe tpm_crb 2>/dev/null || true
 [ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
-[ -d /sys/kernel/security ] && mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+mkdir -p /sys/kernel/security
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 
 for m in xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd usb_storage uas isofs sr_mod cdrom libata libahci ahci nvme-core nvme scsi_mod sd_mod virtio_pci virtio_blk virtio_scsi megaraid_sas mpt3sas smartpqi hpsa vfat ext4 efivarfs; do
   modprobe "\$m" 2>/dev/null || true
@@ -396,14 +437,20 @@ cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
 cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
 mkdir -p "$ISO_ROOT/boot/grub"
 
+LINUX_CMD="linux"
+INITRD_CMD="initrd"
+if [[ "$ARCH" == "amd64" ]]; then
+  LINUX_CMD="linuxefi"
+  INITRD_CMD="initrdefi"
+fi
 cat > "$WORK/grub.cfg" <<EOF
 set timeout_style=hidden
 set timeout=0
 set default=0
 menuentry "Shoal Live Agent (${FLAVOR})" {
     search --no-floppy --file --set=root /boot/vmlinuz
-    linux /boot/vmlinuz ${CMDLINE}
-    initrd /boot/initrd.gz
+    ${LINUX_CMD} /boot/vmlinuz ${CMDLINE}
+    ${INITRD_CMD} /boot/initrd.gz
 }
 EOF
 cp "$WORK/grub.cfg" "$ISO_ROOT/boot/grub/grub.cfg"

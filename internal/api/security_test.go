@@ -18,11 +18,11 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
-	tbStore, err := trustbundle.NewStore(t.TempDir())
+	tbStore, err := trustdir.Load(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 		JobsDir:       t.TempDir(),
 		NewBMC:        func(_ redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
 		ReceiptSigner: security.NewDisabledSigner(),
-		TrustBundles:  tbStore,
+		TrustDir:      tbStore,
 		AttestStore:   attStore,
 		SanitizeStore: sanStore,
 	})
@@ -101,19 +101,6 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 		t.Fatalf("expected disabled key warning, got %+v", keyInfo)
 	}
 
-	tbPayload := `{"id":"api-tb","version":"1.0.0","files":[{"category":"amd_sev","path":"amd_sev/min_tcb.json","content":"{\"boot_loader\":1}"}]}`
-	tbResp := doReq(http.MethodPut, ts.URL+"/v1/agent/trust-bundles/api-tb", "application/json", tbPayload)
-	_ = tbResp.Body.Close()
-	if tbResp.StatusCode != http.StatusOK {
-		t.Fatalf("trust bundle put status=%d", tbResp.StatusCode)
-	}
-
-	polResp := doReq(http.MethodPost, ts.URL+"/v1/attest/policies", "application/json", `{"id":"pol-1","pcr_bank":"sha256"}`)
-	_ = polResp.Body.Close()
-	if polResp.StatusCode != http.StatusCreated {
-		t.Fatalf("policy create status=%d", polResp.StatusCode)
-	}
-
 	mdResp := doReq(http.MethodGet, ts.URL+"/v1/sanitization/certificates/"+cert.CertID+"?format=markdown", "", "")
 	defer func() { _ = mdResp.Body.Close() }()
 	var mdBuf bytes.Buffer
@@ -123,7 +110,6 @@ func TestSecurityHTTPAndMCPEndpoints(t *testing.T) {
 	}
 
 	for _, uri := range []string{
-		"shoal://trust-bundles/api-tb",
 		"shoal://sanitization/" + cert.CertID,
 		"shoal://attest/receipts/" + rcpt.ReceiptID,
 	} {

@@ -12,11 +12,9 @@ const (
 	SchemaVersion = 1
 
 	LayerBuiltin = "builtin"
-	LayerBundle  = "bundle"
 	LayerLocal   = "local"
 
 	LayerNumBuiltin = 0
-	LayerNumBundle  = 1
 	LayerNumLocal   = 2
 )
 
@@ -24,7 +22,6 @@ var (
 	ErrNotFound        = errors.New("vendor profile not found")
 	ErrValidation      = errors.New("vendor profile validation failed")
 	ErrBuiltinReadOnly = errors.New("cannot delete built-in vendor profile")
-	ErrBundleReadOnly  = errors.New("cannot delete vendor profile provided by an immutable bundle")
 )
 
 type Profile struct {
@@ -35,6 +32,8 @@ type Profile struct {
 	Priority      int                       `json:"priority"`
 	VendorHint    string                    `json:"vendor_hint,omitempty"`
 	Description   string                    `json:"description,omitempty"`
+	Notes         string                    `json:"notes,omitempty"`
+	Quirks        []string                  `json:"quirks,omitempty"`
 	Match         MatchRules                `json:"match,omitzero"`
 	Boot          BootConfig                `json:"boot,omitzero"`
 	SOL           SOLConfig                 `json:"sol,omitzero"`

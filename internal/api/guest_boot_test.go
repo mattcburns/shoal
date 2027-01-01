@@ -365,7 +365,7 @@ func TestGuestSessionIsolationAnd16MiBResult(t *testing.T) {
 		t.Fatalf("GuestBootLive(ipxe, https): %v", err)
 	}
 
-	for _, forbiddenPath := range []string{"/v1/agent/jobs", "/v1/devices", "/v1/audit", "/mcp"} {
+	for _, forbiddenPath := range []string{"/v1/jobs", "/v1/devices", "/v1/audit", "/mcp"} {
 		method := http.MethodGet
 		if forbiddenPath == "/mcp" {
 			method = http.MethodPost

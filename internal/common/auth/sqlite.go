@@ -18,12 +18,6 @@ func (s *Store) loadSQLite(ctx context.Context) error {
 	if err := loadJSONMap(ctx, s.db.Reader(), `SELECT key_id, data_json FROM auth_keys`, s.keys); err != nil {
 		return fmt.Errorf("auth store: load keys: %w", err)
 	}
-	if err := loadJSONMap(ctx, s.db.Reader(), `SELECT id, data_json FROM auth_roles`, s.roles); err != nil {
-		return fmt.Errorf("auth store: load roles: %w", err)
-	}
-	if err := loadJSONMap(ctx, s.db.Reader(), `SELECT id, data_json FROM auth_oidc_mappings`, s.oidcMappings); err != nil {
-		return fmt.Errorf("auth store: load oidc mappings: %w", err)
-	}
 	return nil
 }
 
@@ -76,38 +70,6 @@ func (s *Store) persistTableLocked(ctx context.Context, table string) error {
 				disabled = 1
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO auth_keys (key_id, disabled, expires_at, data_json) VALUES (?, ?, ?, ?)`, id, disabled, exp, string(raw)); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-		}
-	case "auth_roles":
-		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_roles`); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		for id, rec := range s.roles {
-			raw, err := json.Marshal(rec)
-			if err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO auth_roles (id, data_json) VALUES (?, ?)`, id, string(raw)); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-		}
-	case "auth_oidc_mappings":
-		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_oidc_mappings`); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		for id, rec := range s.oidcMappings {
-			raw, err := json.Marshal(rec)
-			if err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO auth_oidc_mappings (id, claim, data_json) VALUES (?, ?, ?)`, id, rec.Claim, string(raw)); err != nil {
 				_ = tx.Rollback()
 				return err
 			}

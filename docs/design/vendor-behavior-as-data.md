@@ -218,13 +218,13 @@ Extend `internal/primitives/bundle/store.go`:
 ### REST API (`/v1/*`) — Full CRUD + Validate/Match
 | Method | Path | Action |
 |---|---|---|
-| `GET` | `/v1/agent/vendors` | List effective vendor profiles across Layers 0/1/2 (optional `?layer=0\|1\|2`) |
-| `POST` | `/v1/agent/vendors` | Create a Layer 2 vendor profile |
-| `GET` | `/v1/agent/vendors/{id}` | Retrieve effective vendor profile JSON and layer metadata |
-| `PUT` | `/v1/agent/vendors/{id}` | Create or replace a Layer 2 vendor profile |
-| `DELETE` | `/v1/agent/vendors/{id}` | Delete a Layer 2 vendor profile (falls back to Layer 1/0 if present) |
-| `POST` | `/v1/agent/vendors/validate` | Validate a vendor profile document without saving |
-| `POST` | `/v1/agent/vendors/match` | Run deterministic matching against a supplied hardware fingerprint |
+| `GET` | `/v1/vendors` | List effective vendor profiles across Layers 0/2 (optional `?layer=0\|2`) |
+| `POST` | `/v1/vendors` | Create a Layer 2 vendor profile |
+| `GET` | `/v1/vendors/{id}` | Retrieve effective vendor profile JSON and layer metadata |
+| `PUT` | `/v1/vendors/{id}` | Create or replace a Layer 2 vendor profile |
+| `DELETE` | `/v1/vendors/{id}` | Delete a Layer 2 vendor profile (falls back to Layer 0 if present) |
+| `POST` | `/v1/vendors/validate` | Validate a vendor profile document without saving |
+| `POST` | `/v1/vendors/match` | Run deterministic matching against a supplied hardware fingerprint |
 
 ### CLI (`shoal vendor ...`)
 - `shoal vendor list [-layer 0|1|2] [-json]`
@@ -237,7 +237,7 @@ Extend `internal/primitives/bundle/store.go`:
 ### MCP & `shoal guide`
 - MCP resource `shoal://vendors/{id}` returns the effective profile JSON.
 - `job_start` response includes `matched_vendor_profile: {id, version, layer, match_reason}`.
-- Register all `vendor.*` specs in `primitives.Catalog()` (`internal/primitives/spec.go`) and document in `shoal guide` (`internal/primitives/guide.go`), `docs/api.md`, `docs/primitives-kernel.md`, and `README.md`.
+- Vendor operations are derived from `openAPIOperations()` and documented in `shoal guide`, `docs/api.md`, `docs/primitives-kernel.md`, and `README.md`.
 
 ---
 
@@ -246,5 +246,5 @@ Extend `internal/primitives/bundle/store.go`:
 1. Add `prompts/schemas/vendor_profile.v1.json` and `internal/common/redfish/profiles/` (validator, 3-layer registry, deterministic matcher).
 2. Author the 5 Layer 0 builtin profiles (`dell-idrac`, `hpe-ilo`, `supermicro`, `openbmc`, `generic-redfish`).
 3. Refactor `screenshot.go`, `sol.go`, `sol_ssh.go`, and `client.go` to execute profiles; verify all existing contract tests pass.
-4. Wire `bundle.Store` (`Kind = "vendor_profile"`), REST endpoints, CLI `shoal vendor`, MCP resource, `guide.go`, `spec.go`, and docs.
+4. Wire REST endpoints, CLI `shoal vendor`, MCP resource, `guide.go`, OpenAPI catalog, and docs.
 5. Pass `go run ./scripts/repoaudit`, `golangci-lint run ./...`, `go test -shuffle=on -count=1 ./...`, and `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...`.

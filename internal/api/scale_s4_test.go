@@ -127,7 +127,7 @@ func TestS4HTTPConcurrentAPIKeyClients(t *testing.T) {
 	for i := range clients {
 		created, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 			Name:  fmt.Sprintf("s4-http-%02d", i),
-			Roles: []string{auth.RoleViewer},
+			Roles: []string{auth.RoleReadonly},
 		})
 		if err != nil {
 			t.Fatal(err)

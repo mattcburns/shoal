@@ -345,21 +345,21 @@ func liveBMC(t *testing.T, ctx context.Context) (redfish.BMC, redfish.SystemInfo
 	if base == "" || user == "" || pass == "" {
 		t.Skip("SHOAL_BMC_URL / SHOAL_BMC_USERNAME / SHOAL_BMC_PASSWORD required")
 	}
-	tlsMode := os.Getenv("SHOAL_REDFISH_TLS_MODE")
-	if tlsMode == "" {
-		tlsMode = "insecure"
+	insecure := true
+	if raw := strings.TrimSpace(os.Getenv("SHOAL_REDFISH_INSECURE")); raw != "" {
+		insecure = strings.EqualFold(raw, "true") || raw == "1"
 	}
 	authMode := os.Getenv("SHOAL_REDFISH_AUTH_MODE")
 	if authMode == "" {
 		authMode = "basic"
 	}
 	bmc, err := redfish.NewBMC(redfish.Config{
-		BaseURL:       base,
-		Username:      user,
-		Password:      pass,
-		AuthMode:      authMode,
-		TLSMode:       tlsMode,
-		MaxConcurrent: 1,
+		BaseURL:            base,
+		Username:           user,
+		Password:           pass,
+		AuthMode:           authMode,
+		InsecureSkipVerify: insecure,
+		MaxConcurrent:      1,
 	})
 	if err != nil {
 		t.Fatal(err)

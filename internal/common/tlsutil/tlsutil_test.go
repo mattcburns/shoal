@@ -395,6 +395,24 @@ func TestPinnedCertSHA256Verification(t *testing.T) {
 	}
 }
 
+func TestClientConfigCADir(t *testing.T) {
+	dir := t.TempDir()
+	caPEM, _, _, _ := generateTestCert(t, nil, nil, true)
+	if err := os.WriteFile(filepath.Join(dir, "bmc-root.pem"), caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+		Surface: "ca_dir_test",
+		CADir:   dir,
+	})
+	if err != nil {
+		t.Fatalf("ClientConfig CADir: %v", err)
+	}
+	if cfg.RootCAs == nil {
+		t.Fatal("expected RootCAs populated from CADir")
+	}
+}
+
 func makeSelfSignedForTest(t *testing.T, pub, priv any) *x509.Certificate {
 	t.Helper()
 	tmpl := &x509.Certificate{
@@ -463,5 +481,31 @@ func TestAnalyzeCertCryptoAndHandshake(t *testing.T) {
 	_, _, warns = tlsutil.AssessHandshakeCrypto(tls.VersionTLS12, tls.CurveP256)
 	if len(warns) < 3 {
 		t.Fatalf("TLS1.2 P-256 expected non_tls13, non_pqc_kex, deprecated_ecc_kex warnings, got %v", warns)
+	}
+
+	_, _, hybridWarns := tlsutil.AssessHandshakeCryptoForMode(tls.VersionTLS13, tls.CurveP256, tlsutil.PQCModeHybrid)
+	if len(hybridWarns) != 0 {
+		t.Fatalf("hybrid mode should quiet PQC warnings on TLS 1.3 BMCs, got %v", hybridWarns)
+	}
+	_, _, hybridTLS12Warns := tlsutil.AssessHandshakeCryptoForMode(tls.VersionTLS12, tls.CurveP256, tlsutil.PQCModeHybrid)
+	if len(hybridTLS12Warns) != 1 || hybridTLS12Warns[0] != "non_tls13: negotiated TLS1.2" {
+		t.Fatalf("hybrid mode should still warn on TLS 1.2, got %v", hybridTLS12Warns)
+	}
+	_, _, strictWarns := tlsutil.AssessHandshakeCryptoForMode(tls.VersionTLS13, tls.CurveP256, tlsutil.PQCModeStrict)
+	if len(strictWarns) < 2 {
+		t.Fatalf("strict_pq mode should emit PQC warnings on classical TLS 1.3, got %v", strictWarns)
+	}
+	if got := tlsutil.AnalyzeCertCryptoForMode(makeSelfSignedForTest(t, &p256Priv.PublicKey, p256Priv), tlsutil.PQCModeHybrid); got.Severity != "ok" || len(got.Warnings) != 0 {
+		t.Fatalf("hybrid mode should quiet P-256 cert deprecation warning, got %+v", got)
+	}
+	if got := tlsutil.AnalyzeCertCryptoForMode(makeSelfSignedForTest(t, &rsa2048.PublicKey, rsa2048), tlsutil.PQCModeHybrid); got.Severity != "ok" || len(got.Warnings) != 0 {
+		t.Fatalf("hybrid mode should quiet RSA-2048 migration warning, got %+v", got)
+	}
+	rsa1024, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tlsutil.AnalyzeCertCryptoForMode(makeSelfSignedForTest(t, &rsa1024.PublicKey, rsa1024), tlsutil.PQCModeHybrid); got.Severity != "fail" {
+		t.Fatalf("hybrid mode must still fail weak RSA-1024, got %+v", got)
 	}
 }

@@ -87,28 +87,70 @@
       register: ephemeral_pubkey_cmd
       changed_when: false
 
+    - name: Remove leftover OS provisioning attestation policies
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+          sudo rm -f "$TRUST_DIR/policies/os-prov-secboot-tpm.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+      changed_when: false
+
     - name: Seed temporary TPM 2.0 attestation policies for measured-boot scenarios
       when: >-
         'ubuntu_secboot_sol' in selected_os_scenarios or
         'ubuntu_secboot_https' in selected_os_scenarios or
         'flatcar_sol' in selected_os_scenarios or
         'flatcar_dual' in selected_os_scenarios
-      ansible.builtin.shell:
-        executable: /bin/bash
-        cmd: |
-          set -euo pipefail
-          set -a && source /etc/shoal/lab.env && set +a
-          TMP_DIR="$(mktemp -d /tmp/shoal-os-prov-pol-XXXXXX)"
-          trap 'rm -rf "$TMP_DIR"' EXIT
-          cat >"${TMP_DIR}/secboot.json" <<'EOF'
-          {"id":"os-prov-secboot-tpm","description":"Enforcing Secure Boot + swtpm measured boot for OS provisioning","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}
-          EOF
-          cat >"${TMP_DIR}/measured.json" <<'EOF'
-          {"id":"os-prov-tpm-measured","description":"swtpm measured boot (non-Secure-Boot VM) for OS provisioning","pcr_bank":"sha256","require_secure_boot":false,"require_ek_cert":false}
-          EOF
-          shoal attest policy put -id os-prov-secboot-tpm -file "${TMP_DIR}/secboot.json" | jq -e '.id == "os-prov-secboot-tpm"' >/dev/null
-          shoal attest policy put -id os-prov-tpm-measured -file "${TMP_DIR}/measured.json" | jq -e '.id == "os-prov-tpm-measured"' >/dev/null
-      changed_when: false
+      block:
+        - name: Write trust-dir policies and wait for shoal-lab readiness
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -euo pipefail
+              set -a && source /etc/shoal/lab.env && set +a
+              export SHOAL_API_URL="${SHOAL_API_URL:-http://{{ lab_shoal_http_addr }}}"
+              TMP_DIR="$(mktemp -d /tmp/shoal-os-prov-pol-XXXXXX)"
+              trap 'rm -rf "$TMP_DIR"' EXIT
+              cat >"${TMP_DIR}/secboot.json" <<'EOF'
+              {"id":"os-prov-secboot-tpm","description":"Enforcing Secure Boot + swtpm measured boot for OS provisioning","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}
+              EOF
+              cat >"${TMP_DIR}/measured.json" <<'EOF'
+              {"id":"os-prov-tpm-measured","description":"swtpm measured boot (non-Secure-Boot VM) for OS provisioning","pcr_bank":"sha256","require_secure_boot":false,"require_ek_cert":false}
+              EOF
+              TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+              sudo mkdir -p "$TRUST_DIR/policies"
+              sudo cp "${TMP_DIR}/secboot.json" "$TRUST_DIR/policies/os-prov-secboot-tpm.json"
+              sudo cp "${TMP_DIR}/measured.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+              sudo systemctl restart shoal-lab.service
+              ready=0
+              for _ in $(seq 1 60); do
+                if curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null; then
+                  ready=1
+                  break
+                fi
+                sleep 1
+              done
+              if [[ "$ready" != "1" ]]; then
+                echo "error: shoal-lab.service did not become ready after seeding attestation policies" >&2
+                sudo journalctl -u shoal-lab.service -n 80 --no-pager >&2 || true
+                exit 1
+              fi
+          changed_when: false
+      rescue:
+        - name: Remove attestation policies after a failed seed
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -euo pipefail
+              set -a && source /etc/shoal/lab.env && set +a
+              TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+              sudo rm -f "$TRUST_DIR/policies/os-prov-secboot-tpm.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+          changed_when: false
+        - name: Fail after cleaning leftover attestation policies
+          ansible.builtin.fail:
+            msg: Seeding temporary TPM 2.0 attestation policies failed
 
     - name: Publish selected scenarios and ephemeral SSH public key
       ansible.builtin.set_fact:
@@ -140,19 +182,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4401" \
-            -param "hostname=${HOST}" \
-            -param "transport=sol" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4401" sol "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}")"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -208,22 +240,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4401" \
-            -param "hostname=${HOST}" \
-            -param "transport=https" \
-            -param "net_mode=static" \
-            -param "net_addr=192.168.124.51/24" \
-            -param "net_gw=192.168.124.1" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4401" https "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" false "" static 192.168.124.51/24 192.168.124.1)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -279,21 +298,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4403" \
-            -param "hostname=${HOST}" \
-            -param "transport=sol" \
-            -param "secure_boot=true" \
-            -param "attest_policy=os-prov-secboot-tpm" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4403" sol "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" true os-prov-secboot-tpm)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -360,24 +367,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4403" \
-            -param "hostname=${HOST}" \
-            -param "transport=https" \
-            -param "net_mode=static" \
-            -param "net_addr=192.168.124.53/24" \
-            -param "net_gw=192.168.124.1" \
-            -param "secure_boot=true" \
-            -param "attest_policy=os-prov-secboot-tpm" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4403" https "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" true os-prov-secboot-tpm static 192.168.124.53/24 192.168.124.1)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -445,20 +437,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-flatcar \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4402" \
-            -param "hostname=${HOST}" \
-            -param "transport=sol" \
-            -param "attest_policy=os-prov-tpm-measured" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_flatcar "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4402" sol "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" os-prov-tpm-measured)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -523,23 +504,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-flatcar \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4402" \
-            -param "hostname=${HOST}" \
-            -param "transport=dual" \
-            -param "net_mode=static" \
-            -param "net_addr=192.168.124.52/24" \
-            -param "net_gw=192.168.124.1" \
-            -param "attest_policy=os-prov-tpm-measured" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_flatcar "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4402" dual "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" os-prov-tpm-measured static 192.168.124.52/24 192.168.124.1)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -589,6 +556,6 @@
         cmd: |
           set -euo pipefail
           set -a && source /etc/shoal/lab.env && set +a
-          shoal attest policy delete -id os-prov-secboot-tpm >/dev/null 2>&1 || true
-          shoal attest policy delete -id os-prov-tpm-measured >/dev/null 2>&1 || true
+          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+          sudo rm -f "$TRUST_DIR/policies/os-prov-secboot-tpm.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
       changed_when: false

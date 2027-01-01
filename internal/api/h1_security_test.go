@@ -24,8 +24,7 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/script"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
@@ -57,10 +56,6 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scStore, err := script.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	virtISOs := api.NewVirtualISORegistry()
 	virtISOs.SetBlobStore(blobs)
 	authStore, err := auth.NewStore()
@@ -74,7 +69,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		AuthRequired:   true,
 		Store:          authStore,
 	})
-	tbStore, err := trustbundle.NewStore(t.TempDir())
+	tbStore, err := trustdir.Load(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +84,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		VirtualISOs:   virtISOs,
 		ISOBaseURL:    "http://192.0.2.1:8088/iso",
 		Tracer:        tracer,
-		TrustBundles:  tbStore,
+		TrustDir:      tbStore,
 		AttestStore:   attStore,
 		SanitizeStore: sanStore,
 		NewBMC:        func(redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
@@ -97,11 +92,9 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &script.Runner{Store: scStore, Kernel: kern}
 	srv := api.New(config.Config{APIToken: "root-admin-tok", AuthRequired: true}, nil).
 		WithDirectory(dir).
 		WithPrimitives(kern).
-		WithScripts(scStore, runner).
 		WithAuth(authStore, authenticator).
 		WithAudit(auditStore)
 	ts := httptest.NewServer(srv.Handler())
@@ -138,15 +131,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 
 	viewerKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "h1-viewer",
-		Roles:  []string{auth.RoleViewer},
-		Scopes: []auth.Scope{auth.WildcardScope()},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	auditorKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
-		Name:   "h1-auditor",
-		Roles:  []string{auth.RoleAuditor},
+		Roles:  []string{auth.RoleReadonly},
 		Scopes: []auth.Scope{auth.WildcardScope()},
 	})
 	if err != nil {
@@ -154,7 +139,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	}
 	secKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "h1-sec-r1",
-		Roles:  []string{auth.RoleSecurityOfficer},
+		Roles:  []string{auth.RoleOperator},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"rack": "r1"}}},
 	})
 	if err != nil {
@@ -162,19 +147,14 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	}
 	provR1Key, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "h1-prov-r1",
-		Roles:  []string{auth.RoleProvisioner},
+		Roles:  []string{auth.RoleOperator},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"rack": "r1"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tbPayload := `{"id":"tb-h1","version":"1.0.0","files":[{"category":"amd_sev","path":"amd_sev/min_tcb.json","content":"{\"snp\":1}"}]}`
-	if st, body := doReq("root-admin-tok", http.MethodPut, "/v1/agent/trust-bundles/tb-h1", tbPayload); st != http.StatusOK {
-		t.Fatalf("seed trust bundle failed st=%d body=%s", st, body)
-	}
-
-	st, r2StartBody := doReq("root-admin-tok", http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+r2ID+`","intent":"r2-job","allow_disruptive":true,"allow_sanitize":true}`)
+	st, r2StartBody := doReq("root-admin-tok", http.MethodPost, "/v1/jobs", `{"device_id":"`+r2ID+`","intent":"r2-job","allow_disruptive":true,"allow_sanitize":true}`)
 	if st != http.StatusCreated {
 		t.Fatalf("start r2 job failed st=%d body=%s", st, r2StartBody)
 	}
@@ -185,7 +165,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	r2JobID := r2Start.Job.ID
 	defer func() { _, _ = kern.CancelJob(t.Context(), r2JobID, "cleanup") }()
 
-	st, r1StartBody := doReq(secKey.Token, http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+r1ID+`","intent":"r1-job","allow_disruptive":true,"allow_sanitize":true}`)
+	st, r1StartBody := doReq(secKey.Token, http.MethodPost, "/v1/jobs", `{"device_id":"`+r1ID+`","intent":"r1-job","allow_disruptive":true,"allow_sanitize":true}`)
 	if st != http.StatusCreated {
 		t.Fatalf("start r1 job failed st=%d body=%s", st, r1StartBody)
 	}
@@ -219,20 +199,14 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	if st, body := doReq(viewerKey.Token, http.MethodGet, "/v1/sanitization/certificates", ""); st != http.StatusOK || !strings.Contains(body, r1Cert.CertID) {
 		t.Fatalf("viewer GET sanitize certs expected 200, got st=%d body=%s", st, body)
 	}
-	if st, body := doReq(viewerKey.Token, http.MethodGet, "/v1/agent/trust-bundles", ""); st != http.StatusOK || !strings.Contains(body, "tb-h1") {
-		t.Fatalf("viewer GET trust bundles expected 200, got st=%d body=%s", st, body)
+	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/jobs/"+r1JobID+"/attest/tpm", `{}`); st != http.StatusForbidden {
+		t.Fatalf("readonly POST attest/tpm expected 403, got %d", st)
 	}
-	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/attest/tpm", `{}`); st != http.StatusForbidden {
-		t.Fatalf("viewer POST attest/tpm expected 403, got %d", st)
+	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/jobs/"+r1JobID+"/cc/probe", `{}`); st != http.StatusForbidden {
+		t.Fatalf("readonly POST cc/probe expected 403, got %d", st)
 	}
-	if st, _ := doReq(auditorKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/attest/tpm", `{}`); st != http.StatusForbidden {
-		t.Fatalf("auditor POST attest/tpm expected 403, got %d", st)
-	}
-	if st, _ := doReq(auditorKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/cc/probe", `{}`); st != http.StatusForbidden {
-		t.Fatalf("auditor POST cc/probe expected 403, got %d", st)
-	}
-	if st, _ := doReq(auditorKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/guest/sanitize", `{}`); st != http.StatusForbidden {
-		t.Fatalf("auditor POST guest/sanitize expected 403, got %d", st)
+	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/jobs/"+r1JobID+"/guest/sanitize", `{}`); st != http.StatusForbidden {
+		t.Fatalf("readonly POST guest/sanitize expected 403, got %d", st)
 	}
 
 	if st, _ := doReq(provR1Key.Token, http.MethodPost, "/v1/devices", `{"name":"oos-new","serial":"SN-OOS","labels":{"rack":"r2"}}`); st != http.StatusForbidden {
@@ -247,11 +221,11 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/v1/agent/jobs/" + r2JobID + "/redfish/map", ``},
-		{http.MethodPost, "/v1/agent/blobs/put", `{"job_id":"` + r2JobID + `","filename":"x.txt","content_text":"hi"}`},
-		{http.MethodPost, "/v1/agent/jobs/" + r2JobID + "/media/compose-iso", `{"base":"empty","label":"X","overlays":[{"iso_path":"A.TXT","inline_text":"x"}]}`},
-		{http.MethodPost, "/v1/agent/jobs/" + r2JobID + "/verify/bmc-hygiene", `{}`},
-		{http.MethodPost, "/v1/agent/jobs/" + r2JobID + "/attest/tpm", `{}`},
+		{http.MethodGet, "/v1/jobs/" + r2JobID + "/redfish/map", ``},
+		{http.MethodPost, "/v1/blobs/put", `{"job_id":"` + r2JobID + `","filename":"x.txt","content_text":"hi"}`},
+		{http.MethodPost, "/v1/jobs/" + r2JobID + "/media/compose-iso", `{"base":"empty","label":"X","overlays":[{"iso_path":"A.TXT","inline_text":"x"}]}`},
+		{http.MethodPost, "/v1/jobs/" + r2JobID + "/verify/bmc-hygiene", `{}`},
+		{http.MethodPost, "/v1/jobs/" + r2JobID + "/attest/tpm", `{}`},
 	} {
 		tok := provR1Key.Token
 		if strings.HasSuffix(tc.path, "/attest/tpm") {
@@ -293,7 +267,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		t.Fatalf("events/since fleet filter mismatch st=%d body=%s", st, body)
 	}
 
-	st, putBody := doReq(provR1Key.Token, http.MethodPost, "/v1/agent/blobs/put", `{"job_id":"`+r1JobID+`","filename":"expose.txt","content_text":"hi"}`)
+	st, putBody := doReq(provR1Key.Token, http.MethodPost, "/v1/blobs/put", `{"job_id":"`+r1JobID+`","filename":"expose.txt","content_text":"hi"}`)
 	if st != http.StatusCreated {
 		t.Fatalf("r1 blob put failed st=%d body=%s", st, putBody)
 	}
@@ -305,7 +279,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	if err := json.Unmarshal([]byte(putBody), &putRes); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := doReq(provR1Key.Token, http.MethodPost, "/v1/agent/blobs/expose", `{"job_id":"`+r2JobID+`","blob_id":"`+putRes.Blob.ID+`"}`); st != http.StatusForbidden {
+	if st, _ := doReq(provR1Key.Token, http.MethodPost, "/v1/blobs/expose", `{"job_id":"`+r2JobID+`","blob_id":"`+putRes.Blob.ID+`"}`); st != http.StatusForbidden {
 		t.Fatalf("cross-scope blob expose expected 403, got %d", st)
 	}
 
@@ -314,14 +288,13 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{provR1Key.Token, "job_status", map[string]any{"job_id": r2JobID}},
-		{provR1Key.Token, "script_list", map[string]any{"match_job": r2JobID}},
+		{provR1Key.Token, "job_manage", map[string]any{"action": "status", "job_id": r2JobID}},
 		{provR1Key.Token, "events_wait", map[string]any{"job_id": r2JobID}},
 		{provR1Key.Token, "blob_stage", map[string]any{"action": "expose", "job_id": r2JobID, "blob_id": putRes.Blob.ID}},
 		{secKey.Token, "attest_verify", map[string]any{"action": "get_receipt", "receipt_id": r2Receipt.ReceiptID}},
 		{secKey.Token, "sanitize", map[string]any{"action": "get_cert", "cert_id": r2Cert.CertID}},
-		{auditorKey.Token, "attest_verify", map[string]any{"action": "tpm", "job_id": r1JobID}},
-		{auditorKey.Token, "sanitize", map[string]any{"action": "guest", "job_id": r1JobID}},
+		{viewerKey.Token, "attest_verify", map[string]any{"action": "attest_tpm", "job_id": r1JobID}},
+		{viewerKey.Token, "sanitize", map[string]any{"action": "guest", "job_id": r1JobID}},
 	} {
 		st, body := mcpCall(tc.tok, "tools/call", map[string]any{"name": tc.name, "arguments": tc.args})
 		if st != http.StatusOK || (!strings.Contains(body, `"isError":true`) && !strings.Contains(body, "forbidden")) {
@@ -346,23 +319,20 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 			t.Fatalf("mcp resource %s expected forbidden error, got st=%d body=%s", uri, st, body)
 		}
 	}
-	if st, body := mcpCall(viewerKey.Token, "resources/read", map[string]any{"uri": "shoal://trust-bundles/tb-h1"}); st != http.StatusOK || !strings.Contains(body, "tb-h1") {
-		t.Fatalf("viewer mcp trust-bundles resource expected 200, got st=%d body=%s", st, body)
-	}
-
 	if _, err := kern.CancelJob(t.Context(), r1JobID, "test allow_sanitize"); err != nil {
 		t.Fatal(err)
 	}
 	st, mcpStartBody := mcpCall(secKey.Token, "tools/call", map[string]any{
-		"name": "job_start",
+		"name": "job_manage",
 		"arguments": map[string]any{
+			"action":         "start",
 			"device_id":      r1ID,
 			"intent":         "mcp allow_sanitize check",
 			"allow_sanitize": true,
 		},
 	})
 	if st != http.StatusOK || strings.Contains(mcpStartBody, `"isError":true`) {
-		t.Fatalf("mcp job_start allow_sanitize failed st=%d body=%s", st, mcpStartBody)
+		t.Fatalf("mcp job_manage start allow_sanitize failed st=%d body=%s", st, mcpStartBody)
 	}
 	var mcpStartRPC struct {
 		Result struct {
@@ -380,7 +350,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	}
 	defer func() { _, _ = kern.CancelJob(t.Context(), mcpStartRes.Job.ID, "cleanup") }()
 	if !mcpStartRes.Job.AllowSanitize {
-		t.Fatalf("expected MCP job_start to forward allow_sanitize=true, got %+v", mcpStartRes.Job)
+		t.Fatalf("expected MCP job_manage start to forward allow_sanitize=true, got %+v", mcpStartRes.Job)
 	}
 
 	st, ccBody := mcpCall(secKey.Token, "tools/call", map[string]any{
@@ -410,7 +380,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		if rec.Surface == "http" && rec.JobID == r1JobID && rec.TraceID != "" && rec.DeviceID == r1ID {
 			foundHTTPTrace = true
 		}
-		if rec.Surface == "mcp" && rec.Action == "mcp:job_status" && rec.JobID == r2JobID && rec.DeviceID == r2ID && rec.TraceID != "" {
+		if rec.Surface == "mcp" && rec.Action == "mcp:job_manage" && rec.JobID == r2JobID && rec.DeviceID == r2ID && rec.TraceID != "" {
 			foundMCPDeviceJob = true
 		}
 	}

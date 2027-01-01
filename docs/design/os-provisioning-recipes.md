@@ -1,8 +1,8 @@
 # Design: Zero-Copy VirtualISO OS Provisioning Recipes (ESXi 8, ESX 9, Cloudbase Windows, Ubuntu 22.04+, Flatcar)
 
-**Status:** Implemented (`seediso`, `blobstore`, `shoal-guestd`, and `Layer 0` Seed Scripts in `internal/primitives/script/seeds/`)  
+**Status:** Implemented (`seediso`, `blobstore`, `shoal-guestd`). Layer 0 seed scripts were later removed; OS install sequences compose these primitives from external Ansible.  
 **Related:** [../primitives-kernel.md](../primitives-kernel.md), [primitives-foundation-and-playbooks.md](./primitives-foundation-and-playbooks.md), [../live-image.md](../live-image.md), [../sol-protocol.md](../sol-protocol.md)  
-**Scope:** Defining how all five primary bare-metal target OSes (**VMware ESXi 8**, **VMware ESX 9**, **Cloudbase Windows Server**, **Ubuntu 22.04+**, and **Flatcar Container Linux**) — plus pass-through firmware/diagnostic ISOs — provision over a **single Redfish Virtual Media CD + Serial-over-LAN (`SOL`)** using Shoal's `media.compose-iso` and `shoal-guestd` primitives, whether driven dynamically by an AI agent or deterministically via `Layer 0` seed scripts (`script.json` + `files/`).
+**Scope:** Defining how all five primary bare-metal target OSes (**VMware ESXi 8**, **VMware ESX 9**, **Cloudbase Windows Server**, **Ubuntu 22.04+**, and **Flatcar Container Linux**) — plus pass-through firmware/diagnostic ISOs — provision over a **single Redfish Virtual Media CD + Serial-over-LAN (`SOL`)** using Shoal's `media.compose-iso` and `shoal-guestd` primitives.
 
 ---
 

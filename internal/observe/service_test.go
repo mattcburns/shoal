@@ -39,9 +39,6 @@ func TestStatusAggregatesJobAndEvents(t *testing.T) {
 		State:     primitives.JobStateActive,
 		Intent:    "Deploy Ubuntu 24.04",
 		UpdatedAt: now,
-		Plan: primitives.PlanLedger{
-			Tasks: []primitives.PlanTask{{ID: "t1", Title: "IMAGE_WRITE", Status: "in_progress"}},
-		},
 	}}}
 	_ = store.WriteEvent(ctx, models.NormalizedEvent{
 		DeviceID: "node-1", Message: "fan degraded", Severity: "warning", Timestamp: now,
@@ -52,7 +49,7 @@ func TestStatusAggregatesJobAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.ActiveJobID != "agjob_1" || st.Phase != "IMAGE_WRITE" {
+	if st.ActiveJobID != "agjob_1" || st.Phase != "Deploy Ubuntu 24.04" {
 		t.Fatalf("%+v", st)
 	}
 	if st.LifecycleState != models.StateProvisioning {

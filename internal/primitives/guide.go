@@ -20,8 +20,6 @@ const (
 	GuideSectionExitCodes = "exit_codes"
 	GuideSectionConfig    = "config"
 	GuideSectionPrims     = "primitives"
-	GuideSectionScripts   = "scripts"
-	GuideSectionGuidance  = "guidance"
 	GuideSectionDevices   = "devices"
 	GuideSectionJob       = "job"
 	GuideSectionRuntime   = "runtime"
@@ -34,8 +32,6 @@ var allGuideSections = []string{
 	GuideSectionExitCodes,
 	GuideSectionConfig,
 	GuideSectionPrims,
-	GuideSectionScripts,
-	GuideSectionGuidance,
 	GuideSectionDevices,
 	GuideSectionJob,
 	GuideSectionRuntime,
@@ -49,29 +45,6 @@ type ConfigEnvSpec struct {
 	Name    string `json:"name"`
 	Default string `json:"default,omitempty"`
 	Purpose string `json:"purpose"`
-}
-
-type GuideScriptSummary struct {
-	ID                      string   `json:"id"`
-	Version                 string   `json:"version"`
-	Title                   string   `json:"title"`
-	Description             string   `json:"description,omitempty"`
-	Layer                   string   `json:"layer"`
-	Tags                    []string `json:"tags,omitempty"`
-	StepCount               int      `json:"step_count"`
-	AllowDisruptive         bool     `json:"allow_disruptive,omitempty"`
-	AllowDestructive        bool     `json:"allow_destructive,omitempty"`
-	AllowCredentialMutation bool     `json:"allow_credential_mutation,omitempty"`
-}
-
-type GuideMemorySummary struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	Title         string   `json:"title,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	VerifiedCount int      `json:"verified_count"`
-	Outdated      bool     `json:"outdated,omitempty"`
-	Body          string   `json:"body,omitempty"`
 }
 
 type GuideDeviceSummary struct {
@@ -102,9 +75,6 @@ type GuideJobSummary struct {
 	MatchedVendorProfile    *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
 	GuestTransport          string                 `json:"guest_transport,omitempty"`
 	ActiveTransports        []string               `json:"active_transports,omitempty"`
-	PlanRevision            int                    `json:"plan_revision,omitempty"`
-	PlanTotal               int                    `json:"plan_total,omitempty"`
-	PlanDone                int                    `json:"plan_done,omitempty"`
 }
 
 type GuideRuntimeStatus struct {
@@ -128,7 +98,6 @@ type GuideRuntimeStatus struct {
 	TrustBundleCount       int    `json:"trust_bundle_count,omitempty"`
 	ActiveJobs             int    `json:"active_jobs"`
 	TLSPQCMode             string `json:"tls_pqc_mode,omitempty"`
-	BMCTLSPQCMode          string `json:"bmc_tls_pqc_mode,omitempty"`
 	SecretsBackend         string `json:"secrets_backend,omitempty"`
 }
 
@@ -144,8 +113,6 @@ type GuideDocument struct {
 	ConfigEnv       []ConfigEnvSpec      `json:"config_env,omitempty"`
 	PrimitiveGroups []string             `json:"primitive_groups,omitempty"`
 	Primitives      []PrimitiveSpec      `json:"primitives,omitempty"`
-	Scripts         []GuideScriptSummary `json:"scripts,omitempty"`
-	Guidance        []GuideMemorySummary `json:"guidance,omitempty"`
 	Devices         []GuideDeviceSummary `json:"devices,omitempty"`
 	ActiveJob       *GuideJobSummary     `json:"active_job,omitempty"`
 	Runtime         *GuideRuntimeStatus  `json:"runtime,omitempty"`
@@ -156,8 +123,6 @@ type GuideBuildInput struct {
 	Mode         string
 	Sections     []string
 	Group        string
-	Scripts      []GuideScriptSummary
-	Guidance     []GuideMemorySummary
 	Devices      []GuideDeviceSummary
 	ActiveJob    *GuideJobSummary
 	Runtime      *GuideRuntimeStatus
@@ -165,13 +130,12 @@ type GuideBuildInput struct {
 
 func defaultGuideWorkflow() []string {
 	return []string{
-		"Inspect fleet devices, runtime status, and available scripts/guidance (shoal guide or shoal guide -device <id>).",
-		"Check for an existing Layer 0/1/2 operator script (shoal script list -match-job <id>) and relevant hardware quirks/runbooks (shoal guidance match -job <id>).",
-		"Start an exclusive job lease with minimal capability flags (shoal job start -device <id> -intent \"...\" [-allow-disruptive] [-allow-destructive]).",
-		"Map the BMC Redfish topology (shoal redfish map -job <id>) and initialize the plan ledger (shoal plan set -job <id> -tasks-json '[...]').",
-		"Execute via a validated script (shoal script run) or compose atomic primitives (redfish, blob, media, console, guest) while checkpointing tasks and watching events.",
-		"Run mandatory BMC hygiene proof (shoal verify bmc-hygiene -job <id>) plus any relevant OOB assertions (redfish, inband, boot-evidence).",
-		"Complete the job (shoal job complete -job <id> -summary \"...\") and persist newly discovered quirks or verified runbooks with shoal guidance save.",
+		"Inspect fleet devices and runtime status (shoal guide or shoal guide -device <id>).",
+		"Start an exclusive job lease with minimal capability flags (shoal job start -device <id> [-intent \"...\"] [-allow-disruptive] [-allow-destructive]).",
+		"Map the BMC Redfish topology (shoal redfish map -job <id>).",
+		"Compose atomic primitives (redfish, blob, media, console, guest) and watch events.",
+		"Run BMC hygiene proof after media or boot mutations (shoal verify bmc-hygiene -job <id>) plus any relevant OOB assertions (redfish, inband, boot-evidence).",
+		"Complete the job (shoal job complete -job <id> -summary \"...\").",
 	}
 }
 
@@ -182,14 +146,14 @@ func defaultGuideSafetyRules() []string {
 		"Maintenance gate: disruptive or destructive leases on active devices are blocked unless maintenance_mode=true or -maintenance-override is explicitly supplied.",
 		"Anti-bricking flash_lock: power-off, reset, and media eject actions are blocked while a firmware flash or UpdateService task is in progress (including on job cancel).",
 		"Zero-trust secrets: BMC passwords never cross the API/CLI/guide in plaintext; ephemeral customer secrets use shoal blob put -secret (RAM-only) and {{secret:name}} server-side interpolation.",
-		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/agent/* or /mcp) and revoked on job end.",
-		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion after the last media or boot mutation (unless -hold-rescue is requested).",
+		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/* or /mcp) and revoked on job end.",
+		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion only after a media or boot mutation (unless -hold-rescue is requested).",
 		"Switch pass-through invariant: under SHOAL_STORAGE_PROFILE=switch, local OS/ISO disk caching is disabled; large images and VirtualISO assets must stream over HTTP Range pass-through with zero flash writes.",
-		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, sanitization, and rotation runs/items persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir> into SHOAL_BACKUP_DIR.",
-		"Bulk rotation & breach response: use POST /v1/security/rotations (shoal rotate passwords|certs) with mode=canary or mode=emergency. Emergency mode splits shared credential_ref entries by default, skips unreachable BMCs as skipped_offline with label credential_compromised=true, defers leased/flash_lock devices as deferred_busy, and requires explicit POST /v1/security/rotations/{id}/retry to re-run failed/offline items.",
+		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, and sanitization persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir> into SHOAL_BACKUP_DIR.",
+		"Single-device password rotation: shoal redfish rotate-password allocates a new credential_ref, keeps the previous secret, and records the last 3 previous_credentials entries without plaintext passwords.",
 		"SQL cursor pagination: list devices, jobs, audit records, attestation receipts, and sanitization certificates with ?limit=&cursor= and follow next_cursor. Kernel.jobs keeps lease-holding jobs plus a bounded LRU of recent terminal jobs; older completed jobs load on demand from SQLite.",
-		"Async scripts and admission: POST /v1/agent/scripts/{id}/run with async=true returns 202 Accepted and job_id; background script goroutines stay counted during /readyz drain. Optional SHOAL_MAX_CONCURRENT_JOBS and SHOAL_MAX_CONCURRENT_BOOTS reject excess waves with HTTP 429.",
-		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, API request fields, and script params over hardcoded paths or assumptions.",
+		"Admission: optional SHOAL_MAX_CONCURRENT_JOBS and SHOAL_MAX_CONCURRENT_BOOTS reject excess waves with HTTP 429.",
+		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, and API request fields over hardcoded paths or assumptions.",
 	}
 }
 
@@ -212,7 +176,7 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_MAX_CONCURRENT_JOBS", Default: "0", Purpose: "Optional admission limit for concurrent lease-holding jobs (0 disables the limit)"},
 		{Name: "SHOAL_MAX_CONCURRENT_BOOTS", Default: "0", Purpose: "Optional admission limit for concurrent guest.boot-live / VirtualISO boot waves (0 disables the limit)"},
 		{Name: "SHOAL_HOT_JOB_CACHE", Default: "500", Purpose: "Max recent terminal jobs kept hot in Kernel.jobs; older completed jobs load on demand from SQLite"},
-		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for shoal.db, telemetry.db, jobs/*.sol.raw, blobs, scripts, bundles, vendors, knowledge, and secrets"},
+		{Name: "SHOAL_DATA_DIR", Default: "~/.shoal", Purpose: "Root directory for shoal.db, telemetry.db, jobs/*.sol.raw, blobs, vendors, and secrets"},
 		{Name: "SHOAL_BACKUP_DIR", Default: "$SHOAL_DATA_DIR/backups", Purpose: "Root directory that online VACUUM INTO backups must stay inside"},
 		{Name: "SHOAL_VENDORS_DIR", Default: "$SHOAL_DATA_DIR/vendors", Purpose: "Directory for Layer 2 local vendor_profile.v1.json overrides"},
 		{Name: "SHOAL_AUTH_REQUIRED", Default: "false", Purpose: "Fail closed when no API token, API keys, or OIDC issuer are configured"},
@@ -221,11 +185,11 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_OIDC_ALLOWED_ALGS", Purpose: "Optional comma-separated allowlist of accepted OIDC JWT algorithms (e.g., ES384,ES512,PS384,PS512)"},
 		{Name: "SHOAL_AUDIT_RETENTION_DAYS", Default: "365", Purpose: "Audit log retention days (0 disables pruning)"},
 		{Name: "SHOAL_RECEIPT_SIGNING_KEY_FILE", Purpose: "Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 private key file for signing attestation receipts and sanitization certificates (warns when unset)"},
-		{Name: "SHOAL_TRUST_BUNDLES_DIR", Default: "$SHOAL_DATA_DIR/trust-bundles", Purpose: "Directory for offline HW Trust Bundle .tar.gz archives"},
-		{Name: "SHOAL_ATTEST_VERIFIER_URL", Purpose: "Optional external attestation verifier endpoint"},
-		{Name: "SHOAL_ATTEST_VERIFIER_CMD", Purpose: "Optional external attestation verifier exec helper"},
-		{Name: "SHOAL_CERT_SIGNER_CMD", Purpose: "Optional external exec hook for signing BMC CSRs during redfish.cert.csr -auto-sign"},
-		{Name: "SHOAL_CERT_SIGNER_TIMEOUT", Default: "30s", Purpose: "Timeout for the external BMC certificate signer command"},
+		{Name: "SHOAL_ATTEST_VERIFIER", Default: "builtin", Purpose: "Attestation verifier backend: builtin, http, or exec"},
+		{Name: "SHOAL_ATTEST_VERIFIER_URL", Purpose: "HTTP attestation verifier endpoint when SHOAL_ATTEST_VERIFIER=http"},
+		{Name: "SHOAL_ATTEST_VERIFIER_CMD", Purpose: "Exec attestation verifier command when SHOAL_ATTEST_VERIFIER=exec"},
+		{Name: "SHOAL_TRUST_DIR", Default: "$SHOAL_DATA_DIR/trust", Purpose: "Plain-file trust directory (tpm-cas, secure-boot, amd-sev, intel-tdx, nvidia-cc, tdisp, bmc-cas, policies, tcb.json)"},
+		{Name: "SHOAL_OIDC_MAPPINGS", Purpose: "Optional static JSON array of OIDC claim-to-role mappings"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
 		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},
@@ -233,9 +197,9 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_GUEST_RPC_MAX_BYTES", Default: "16777216", Purpose: "Max HTTP request body size for POST /v1/guest/rpc/{id}/result (bytes)"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},
 		{Name: "SHOAL_SECRETS_BACKEND", Default: "encrypted_file", Purpose: "Secrets backend: encrypted_file, vault, or exec"},
-		{Name: "SHOAL_REDFISH_TLS_MODE", Default: "off", Purpose: "BMC Redfish TLS verification mode"},
-		{Name: "SHOAL_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for shoal serve and non-BMC clients (hybrid, strict_pq, or cnsa2)"},
-		{Name: "SHOAL_BMC_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for outbound BMC Redfish/WebSocket/SSH clients (hybrid, strict_pq, or cnsa2)"},
+		{Name: "SHOAL_REDFISH_INSECURE", Default: "false", Purpose: "Skip BMC Redfish TLS certificate verification (lab/factory self-signed BMCs only)"},
+		{Name: "SHOAL_REDFISH_CA_FILE", Purpose: "Optional PEM CA bundle for BMC Redfish TLS verification (combined with $SHOAL_TRUST_DIR/bmc-cas and system roots)"},
+		{Name: "SHOAL_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for shoal serve and outbound clients including BMCs (hybrid, strict_pq, or cnsa2)"},
 		{Name: "SHOAL_BMC_SSH_STRICT_HOST_KEY", Default: "false", Purpose: "Fail closed when BMC SSH host key pinning is not verified"},
 	}
 }
@@ -286,7 +250,7 @@ func BuildGuide(in GuideBuildInput) (GuideDocument, error) {
 		Sections:      ordered,
 	}
 	if selected[GuideSectionOverview] {
-		doc.Overview = "Shoal is a single-binary (CGO_ENABLED=0) bare-metal lifecycle capability kernel with Virtual Media + Serial-over-LAN (SOL) as its primary default transport and optional outbound-only HTTPS (dual or https mode) plus BYO-iPXE boot delivery for line-rate blob streaming and large RPC payloads. Deterministic safety leases, Redfish/SOL/guest transports, and zero-copy VirtualISO overlays live in shoal serve; AI agents and operators compose atomic primitives (/v1/*, shoal <group> <verb>), portable Operator Scripts (shoal script), and hardware/OS memory (shoal guidance)."
+		doc.Overview = "Shoal is a single-binary (CGO_ENABLED=0) bare-metal lifecycle capability kernel with Virtual Media + Serial-over-LAN (SOL) as its primary default transport and optional outbound-only HTTPS (dual or https mode) plus BYO-iPXE boot delivery for line-rate blob streaming and large RPC payloads. Deterministic safety leases, Redfish/SOL/guest transports, and zero-copy VirtualISO overlays live in shoal serve; AI agents and operators compose atomic primitives (/v1/*, shoal <group> <verb>)."
 	}
 	if selected[GuideSectionWorkflow] {
 		doc.Workflow = defaultGuideWorkflow()
@@ -320,12 +284,6 @@ func BuildGuide(in GuideBuildInput) (GuideDocument, error) {
 		doc.Primitives = filtered
 		doc.PrimitiveGroups = groups
 	}
-	if selected[GuideSectionScripts] && len(in.Scripts) > 0 {
-		doc.Scripts = slices.Clone(in.Scripts)
-	}
-	if selected[GuideSectionGuidance] && len(in.Guidance) > 0 {
-		doc.Guidance = slices.Clone(in.Guidance)
-	}
 	if selected[GuideSectionDevices] && len(in.Devices) > 0 {
 		doc.Devices = slices.Clone(in.Devices)
 	}
@@ -348,7 +306,7 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 	}
 	fmt.Fprintf(&b, "- **Mode:** `%s`\n", doc.Mode)
 	fmt.Fprintf(&b, "- **Schema:** `%s`\n", doc.SchemaVersion)
-	b.WriteString("- **Tip:** Use `shoal primitives describe <name>` for full flags/examples and `shoal guidance get -id <id>` for full quirk/runbook Markdown.\n")
+	b.WriteString("- **Tip:** Use `shoal primitives describe <name>` for full flags and examples.\n")
 
 	if doc.Overview != "" {
 		b.WriteString("\n## Overview\n\n")
@@ -376,8 +334,8 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 			fmt.Fprintf(&b, "- **Switch/VRF:** storage_profile=%s, telemetry_store=%s, split_iso_listener=%t, http_vrf=%q, iso_vrf=%q, bmc_vrf=%q, artifact_vrf=%q\n",
 				rt.StorageProfile, rt.TelemetryStore, rt.SplitISOListener, rt.HTTPVRF, rt.ISOHTTPVRF, rt.BMCVRF, rt.ArtifactVRF)
 		}
-		fmt.Fprintf(&b, "- **Security:** auth=%t, tls=%t, mcp=%t, tls_pqc=%s, bmc_tls_pqc=%s, secrets=%s\n",
-			rt.AuthEnabled, rt.TLSEnabled, rt.MCPEnabled, rt.TLSPQCMode, rt.BMCTLSPQCMode, rt.SecretsBackend)
+		fmt.Fprintf(&b, "- **Security:** auth=%t, tls=%t, mcp=%t, tls_pqc=%s, secrets=%s\n",
+			rt.AuthEnabled, rt.TLSEnabled, rt.MCPEnabled, rt.TLSPQCMode, rt.SecretsBackend)
 	}
 	if doc.ActiveJob != nil {
 		j := doc.ActiveJob
@@ -388,9 +346,6 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 			j.AllowDisruptive, j.AllowDestructive, j.AllowCredentialMutation, j.FlashLock)
 		if j.GuestTransport != "" || len(j.ActiveTransports) > 0 {
 			fmt.Fprintf(&b, "- **Guest Transport:** mode=%s, active=[%s]\n", j.GuestTransport, strings.Join(j.ActiveTransports, ", "))
-		}
-		if j.PlanTotal > 0 {
-			fmt.Fprintf(&b, "- **Plan:** rev %d (%d/%d tasks done)\n", j.PlanRevision, j.PlanDone, j.PlanTotal)
 		}
 		if len(j.FingerprintTags) > 0 {
 			fmt.Fprintf(&b, "- **Fingerprint Tags:** %s\n", strings.Join(j.FingerprintTags, ", "))
@@ -434,32 +389,6 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 			fmt.Fprintf(&b, "\n### %s\n\n", g)
 			for _, sp := range grouped[g] {
 				fmt.Fprintf(&b, "- **`%s`** (`%s %s`) — %s\n", sp.Name, sp.HTTPMethod, sp.HTTPPath, sp.Summary)
-			}
-		}
-	}
-	if len(doc.Scripts) > 0 {
-		b.WriteString("\n## Operator Scripts\n\n")
-		for _, sc := range doc.Scripts {
-			fmt.Fprintf(&b, "- **`%s`** (`v%s`, layer: `%s`, steps: %d) — %s\n", sc.ID, sc.Version, sc.Layer, sc.StepCount, sc.Title)
-		}
-	}
-	if len(doc.Guidance) > 0 {
-		b.WriteString("\n## In-Context Guidance\n\n")
-		for _, g := range doc.Guidance {
-			title := g.Title
-			if title == "" {
-				title = g.ID
-			}
-			fmt.Fprintf(&b, "- **`%s`** (`%s`, verified: %d, outdated: %t) — %s\n", g.ID, g.Kind, g.VerifiedCount, g.Outdated, title)
-			if len(g.Tags) > 0 {
-				fmt.Fprintf(&b, "  - Tags: %s\n", strings.Join(g.Tags, ", "))
-			}
-			if strings.TrimSpace(g.Body) != "" {
-				b.WriteString("\n")
-				for line := range strings.SplitSeq(strings.TrimRight(g.Body, "\n"), "\n") {
-					fmt.Fprintf(&b, "  > %s\n", line)
-				}
-				b.WriteString("\n")
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 # Shoal Ansible KVM Bare-Metal Virtual Lab
 
-Reproducible, idempotent Ansible automation that turns a dedicated **x86_64 Ubuntu (`apt`) or Arch/CachyOS (`pacman`) KVM host** into a full bare-metal lifecycle testbed — covering **Shoal's Primitives Kernel, `shoal-guestd` SOL RPC, Guidance Store, and every specification in [`docs/design/`](../docs/design/)**.
+Reproducible, idempotent Ansible automation that turns a dedicated **x86_64 Ubuntu (`apt`) or Arch/CachyOS (`pacman`) KVM host** into a full bare-metal lifecycle testbed — covering **Shoal's Primitives Kernel, `shoal-guestd` SOL RPC, and every specification in [`docs/design/`](../docs/design/)**.
 
 > **OS-Neutral Boundary:** Everything outside `lab/` (`cmd/`, `internal/`, `prompts/`, `live-image/`, CI) remains 100% OS-neutral (Windows, macOS, and Linux). Only `lab/` targets Ubuntu or Arch/CachyOS KVM hosts, and you can drive the lab either directly on the Linux host or remotely from a Windows/macOS/Linux workstation over SSH.
 
@@ -57,7 +57,7 @@ flowchart TB
     Browser -- "SSH -L Tunnel (:22)" --> OTel
     Shoal -- "Redfish Virtual Media + Power" --> Sushy
     Shoal -- "Pure-Go tcp_sol" --> SOL
-    Shoal -- "ocipull (HTTPS)" --> Reg
+    Shoal -- "blob fetch (HTTPS)" --> Reg
     Sushy -- "HTTP Range /iso/jobs/<id>.iso" --> Shoal
     Sushy -- "libvirtd (/var/run/libvirt)" --> VMs
 ```
@@ -174,9 +174,9 @@ $body = @{
   allow_destructive = $false
 } | ConvertTo-Json
 
-$res = Invoke-RestMethod -Method Post -Uri "http://localhost:8088/v1/agent/jobs" -ContentType "application/json" -Body $body
+$res = Invoke-RestMethod -Method Post -Uri "http://localhost:8088/v1/jobs" -ContentType "application/json" -Body $body
 $jobId = $res.job.job_id
-Invoke-RestMethod "http://localhost:8088/v1/agent/jobs/$jobId"
+Invoke-RestMethod "http://localhost:8088/v1/jobs/$jobId"
 ```
 
 **3. Optional — Run native Windows `shoal.exe` locally against the remote lab VMs:**
@@ -240,7 +240,7 @@ ssh -N -o ServerAliveInterval=30 \
 │   └── containers-<hash>/        # Content-addressed extracted shoal-live-image-amd64.tar.gz
 ├── live-image-current -> ...     # Atomic symlink backing SHOAL_LIVE_IMAGE_DIR
 ├── services/                     # Ansible-rendered docker-compose.yml, sushy-conf.py, auth.htpasswd
-├── shoal-data/                   # SHOAL_DATA_DIR (devices, jobs, events, knowledge/, scripts/, bundles/, caches)
+├── shoal-data/                   # SHOAL_DATA_DIR (devices, jobs, events, vendors/, trust/, caches)
 └── switch/                       # Linux VRF switch sandbox (role: switch_lab)
     ├── flash.img                 # 64 MiB loopback ext4 backing constrained switch flash
     ├── flash/                    # Mounted ext4 flash (ENOSPC-enforced)
@@ -255,7 +255,7 @@ ssh -N -o ServerAliveInterval=30 \
 | **`shoal-lab.service`** (`systemd`) | `192.168.124.1:8088` | Open *(or set `SHOAL_API_TOKEN`)* | Runs `shoal serve` (`/v1/*`, `/iso/*`, `VirtualISO`) |
 | **`shoal-sol-mux.service`** (`systemd`) | `127.0.0.1:4401..4405`, `:4414` | Loopback only | Always-on BMC SOL multiplexer bridging TCP `tcp_sol` to QEMU UNIX UART sockets across `PowerState=Off`, `ForceRestart`, and `PowerCycle` |
 | **`sushy-tools`** (Docker) | `127.0.0.1:8001`<br>`192.168.124.1:8001` | `admin` / `shoal-lab-password` | DMTF Redfish BMC emulator driving `libvirtd` Virtual Media, Boot Override & Power |
-| **`oci-registry`** (`registry:2` TLS) | `127.0.0.1:5000` | None *(TLS trusted via `/etc/docker/certs.d` + `SHOAL_OCI_INSECURE=true`)* | Hosts Tier-1 hardware action containers (seeded with `127.0.0.1:5000/shoal/mock-hw-tool:1.0`) |
+| **`oci-registry`** (`registry:2` TLS) | `127.0.0.1:5000` | None *(TLS trusted via `/etc/docker/certs.d`)* | Optional host for staging hardware-action container tarballs externally |
 | **`s3-store`** (`seaweedfs` S3, enabled by default) | `127.0.0.1:9000` (S3)<br>`127.0.0.1:9001` (Filer UI) | `shoaladmin` / `shoal-minio-password` | Bucket `shoal-artifacts` + `/usr/local/bin/shoal-s3-tool` for S3 SigV4 presigned URLs & `ETag` `ArtifactRef` caching |
 | **`otel-lgtm`** (Docker, enabled by default) | `127.0.0.1:4318` (OTLP/HTTP)<br>`127.0.0.1:3000` (Grafana) | `admin` / `admin` | OpenTelemetry Collector + Tempo + Prometheus + Loki + Grafana |
 | **`shoal-switch-lab-net.service`** (`systemd`) | `shoal-switch` netns (`vrf-ctrl` `10.60.1.0/24`, `mgmt` `10.60.2.0/24`, `vrf-art` `10.60.3.0/24`) | Isolated netns | Creates Linux VRFs (`tcp_l3mdev_accept=0`), `64 MiB` loopback `ext4` flash, and `128 MiB` `tmpfs` scratch |
@@ -270,7 +270,7 @@ ssh -N -o ServerAliveInterval=30 \
 | Node Name | Archetype | Firmware | vCPU / RAM | Storage & Optical Topology | NIC | TCP SOL (`127.0.0.1`) | Target Scenarios |
 |---|---|---|---|---|---|---|---|
 | **`shoal-uefi-1`** | `uefi` | OVMF UEFI | 4 / 4 GiB | 40G SATA (`ahci`) + SATA CD | `e1000e` | `:4401` (`ttyS0`) | Default smoke node; Ubuntu 24.04, Flatcar, Cloudbase Windows (inbox AHCI + Intel `e1000e` drivers) |
-| **`shoal-uefi-2`** | `uefi` | OVMF UEFI | 4 / 4 GiB | 40G VirtIO (`vda`) + SATA CD | `virtio` | `:4402` (`ttyS0`) | Concurrent multi-node & adaptive guidance/script replay testing; Linux VirtIO path |
+| **`shoal-uefi-2`** | `uefi` | OVMF UEFI | 4 / 4 GiB | 40G VirtIO (`vda`) + SATA CD | `virtio` | `:4402` (`ttyS0`) | Concurrent multi-node primitive testing; Linux VirtIO path |
 | **`shoal-secboot-1`** | `uefi-secboot` | OVMF **Secure Boot** (`.ms.fd` + SMM) | 4 / 8 GiB | 64G SATA (`ahci`) + SATA CD | `e1000e` | `:4403` (`ttyS0`) | **VMware ESXi 8 & ESX 9** (UEFI-only + Secure Boot + inbox `vmw_ahci`/`e1000e` — ESXi lacks VirtIO!) |
 | **`shoal-hw-1`** | `hw-realism` | OVMF UEFI | 4 / 6 GiB | • 32G SCSI (`DELL` / `DELLBOSS VD`)<br>• 120G SCSI (`HPE` / `LOGICAL VOLUME`)<br>• 200G PCIe **NVMe** (`/dev/nvme0n1`)<br>• Empty SATA DVD (`/dev/sr0`) + SCSI Virtual Media CD (`/dev/sr1`) | `e1000e` | `:4404` (`ttyS0`)<br>`:4414` (`ttyS1` / `COM2`) | `select_disk` (`model_glob`, `smallest`, `transport: nvme\|sas`), `/dev/sr1` optical polling, Dell iDRAC `COM2` (`ttyS1`) SOL, deep `inspect` |
 | **`shoal-bios-1`** | `bios` | Legacy SeaBIOS | 2 / 2 GiB | 20G VirtIO (`vda`) + SATA CD | `virtio` | `:4405` (`ttyS0`) | Legacy BIOS (`isolinux` Boot Info Table) El Torito regression testing |
@@ -306,7 +306,7 @@ ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory
 Runs 9 layers sequentially across unit/integration tests, live KVM provisioning (`shoal-uefi-1`), and Phases 1–6:
 1. `go vet ./...` + `go test ./...`
 2. `go test ./internal/common/redfish -tags=integration -count=1 -v` against live `sushy-tools`
-3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E job on `shoal-uefi-1`: leases an `AgentJob`, pulls `127.0.0.1:5000/shoal/mock-hw-tool:1.0` (`blob pull-oci`), stages `sparse-64m-test.raw.gz` (`blob fetch`), boots the zero-copy `VirtualISO` (`guest boot-live`), runs the air-gapped Podman container (`guest exec`), reads `/shoal/work/vars.json` (`guest get-file`), streams the `.raw.gz` image to the detected disk (`guest stream-image`), runs `verify inband` + `media eject` + `verify bmc-hygiene`, and completes with a `VerificationReceipt`
+3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E job on `shoal-uefi-1`: leases an `AgentJob`, stages a mock hardware-tool tarball (`blob fetch`), stages `sparse-64m-test.raw.gz` (`blob fetch`), boots the zero-copy `VirtualISO` (`guest boot-live`), runs the air-gapped Podman container (`guest exec`), reads `/shoal/work/vars.json` (`guest get-file`), streams the `.raw.gz` image to the detected disk (`guest stream-image`), runs `verify inband` + `media eject` + `verify bmc-hygiene`, and completes with a `VerificationReceipt`
 4. Phase 1 deterministic kernel API/MCP/CLI parity (`console_screenshot`, removed `/v1/discover/confirm`, `422` ingest validation)
 5. Phase 2 declarative vendor behavior profile CRUD, match, MCP resource (`shoal://vendors/{id}`), live hot-override & fallback
 6. Phase 3 scoped RBAC, device labels, MCP `whoami`/filtering, and append-only audit log verification
@@ -392,7 +392,7 @@ JOB_ID="$(shoal job start \
   -allow-disruptive \
   -allow-destructive | jq -r '.job.job_id')"
 
-OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image 127.0.0.1:5000/shoal/mock-hw-tool:1.0 | jq -r '.blob.blob_id')"
+OCI_BLOB="$(shoal blob fetch -job "$JOB_ID" -source /path/to/mock-hw-tool.tar | jq -r '.blob.blob_id')"
 IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source sparse-64m-test.raw.gz | jq -r '.blob.blob_id')"
 
 shoal guest boot-live -job "$JOB_ID" \
@@ -429,7 +429,7 @@ Every piece of infrastructure needed for [`docs/primitives-kernel.md`](../docs/p
 
 | Document | Lab Resources Ready to Test Against | How to Validate in This Lab |
 |---|---|---|
-| **[primitives-kernel.md](../docs/primitives-kernel.md)** & **[primitives-foundation-and-playbooks.md](../docs/design/primitives-foundation-and-playbooks.md)**<br>*(Capability Kernel, `shoal-guestd`, Event Log, Guidance Store & Script/Bundle Store)* | • `shoal-hw-1` (`32G DELLBOSS VD` + `120G LOGICAL VOLUME` + `200G NVMe`, `:4404` `tcp_sol`)<br>• `shoal-uefi-2` (`40G VirtIO` `/dev/vda`, `:4402` `tcp_sol`)<br>• `127.0.0.1:5000/shoal/mock-hw-tool:1.0` | Source `/etc/shoal/lab.env` and drive full provisioning via `shoal job start`, `shoal redfish map`, `shoal blob {fetch,pull-oci}`, `shoal guest boot-live`, `shoal guest exec` (`lsblk -J` + Podman `-container`), `shoal guest {stream-image,put-file,get-file}`, `shoal verify {inband,boot-evidence,bmc-hygiene}`, `shoal guidance {save,feedback}`, and `shoal job complete` (or point Gemini CLI directly at `shoal`). |
+| **[primitives-kernel.md](../docs/primitives-kernel.md)** & **[primitives-foundation-and-playbooks.md](../docs/design/primitives-foundation-and-playbooks.md)**<br>*(Capability Kernel, `shoal-guestd`, Event Log)* | • `shoal-hw-1` (`32G DELLBOSS VD` + `120G LOGICAL VOLUME` + `200G NVMe`, `:4404` `tcp_sol`)<br>• `shoal-uefi-2` (`40G VirtIO` `/dev/vda`, `:4402` `tcp_sol`)<br>• staged `mock-hw-tool.tar` | Source `/etc/shoal/lab.env` and drive full provisioning via `shoal job start`, `shoal redfish map`, `shoal blob fetch`, `shoal guest boot-live`, `shoal guest exec` (`lsblk -J` + Podman `-container`), `shoal guest {stream-image,put-file,get-file}`, `shoal verify {inband,boot-evidence,bmc-hygiene}`, and `shoal job complete`. |
 | **[os-provisioning-recipes.md](../docs/design/os-provisioning-recipes.md)**<br>*(ESXi 8, ESX 9, Cloudbase Windows, Ubuntu 24.04, Flatcar)* | • `shoal-secboot-1` (`OVMF_CODE_4M.ms.fd` + AHCI + `e1000e`)<br>• `/srv/shoal-lab/isos/ubuntu-24.04-live-server-amd64.iso`<br>• `/srv/shoal-lab/isos/ubuntu-24.04-cloudimg-amd64.raw.gz`<br>• `/srv/shoal-lab/isos/flatcar_production_image.bin.bz2`<br>• `/srv/shoal-lab/isos/sparse-5gib-multiextent.raw` (>4 GiB) | • **Vendor ISO Overlay:** Inspect & overlay ESXi 8 / ESX 9 or Ubuntu Subiquity ISOs via `shoal blob inspect-iso` + `shoal media compose-iso -base <blob>` and boot on `shoal-secboot-1`.<br>• **Live-Image Streaming:** Boot `shoal guest boot-live` with `sparse-5gib-multiextent.raw` (>4 GiB ISO9660 Level 3), `ubuntu-24.04-cloudimg-amd64.raw.gz` (`CIDATA`), or `flatcar_production_image.bin.bz2` (`PARTLABEL=OEM` `config.ign`). |
 | **[firmware-and-config.md](../docs/design/firmware-and-config.md)**<br>*(OOB Redfish + In-Band Payloads & `flash_lock`)* | • `/srv/shoal-lab/isos/firmware/mock-nic-fw-1.0.bin`<br>• `sushy-tools` `Bios` & `Systems.Reset` (`PowerCycle`)<br>• Pure-Go Redfish simulator (`internal/common/redfish/fake.go`) | • Test zero-copy `-overlay payloads/mock_nic_fw.bin=<blob>` + `shoal guest exec -firmware-flash` (verifying `flash_lock` rejects `ForceOff` mid-flash) and multi-boot `PowerCycle` flows.<br>• Use `blob.expose` + `redfish.request` + `redfish.wait-task -bmc-reboot-expected` against the Redfish simulator for vendor `SimpleUpdate` & BMC self-reset windows. |
 | **[resilience-and-failure-modes.md](../docs/design/resilience-and-failure-modes.md)**<br>*(Crash Recovery, Drain, Symlink Upgrades & `blobstore` Cache)* | • `shoal-lab.service` (`SIGTERM` / `SIGKILL` control)<br>• Versioned `/srv/shoal-lab/live-image-current` symlink<br>• `s3-store` (`http://127.0.0.1:9000`) + `/usr/local/bin/shoal-s3-tool` | • Mint AWS SigV4 presigned URLs via `shoal-s3-tool presign sparse-64m-test.raw.gz 3600` and test `shoal blob fetch` singleflight pull, `sha256` gating, and query-string redaction.<br>• Test `rebuild-shoal.yml -e force_live_image=true` atomic symlink swaps and `SIGKILL` / `SIGTERM` recovery on `shoal-lab.service`. |

@@ -7,21 +7,21 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
-	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
+	"github.com/mattcburns/shoal/internal/common/tlsutil"
 )
 
 func selfSignedCertPEM(t *testing.T, cn string, notAfter time.Time) string {
@@ -87,6 +87,37 @@ func TestInspectLiveTLSAndPEM(t *testing.T) {
 		t.Fatalf("unexpected inspect result: %+v", res)
 	}
 
+	untrusted, err := InspectLiveTLS(t.Context(), ts.URL, &tls.Config{}, 5*time.Second, time.Now())
+	if err != nil {
+		t.Fatalf("InspectLiveTLS untrusted self-signed: %v", err)
+	}
+	if untrusted.ChainValid {
+		t.Fatalf("expected ChainValid=false for untrusted cert, got %+v", untrusted)
+	}
+	if untrusted.Subject == "" || untrusted.SHA256Fingerprint == "" || untrusted.NotAfter.IsZero() || untrusted.PublicKeyAlgorithm == "" {
+		t.Fatalf("expected full cert metadata on untrusted self-signed BMC, got %+v", untrusted)
+	}
+
+	caDir := t.TempDir()
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	if err := os.WriteFile(filepath.Join(caDir, "lab-bmc.pem"), caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirTLS, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
+		Surface: "bmc_cert_inspect",
+		CADir:   caDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustedViaDir, err := InspectLiveTLS(t.Context(), ts.URL, dirTLS, 5*time.Second, time.Now())
+	if err != nil {
+		t.Fatalf("InspectLiveTLS via CADir: %v", err)
+	}
+	if !trustedViaDir.ChainValid {
+		t.Fatalf("expected ChainValid=true when CA loaded from CADir, got %+v", trustedViaDir)
+	}
+
 	certPEM := selfSignedCertPEM(t, "bmc.local", time.Now().Add(90*24*time.Hour))
 	pemRes, err := CertInspectFromPEM(certPEM, time.Now())
 	if err != nil {
@@ -149,44 +180,4 @@ func TestGenerateCSRAndInstallCert(t *testing.T) {
 	if postRes.Method != "post_collection" || postRes.CertificateURI == "" {
 		t.Fatalf("unexpected post fallback result: %+v", postRes)
 	}
-}
-
-func TestSignCSRWithExecHelper(t *testing.T) {
-	cmd := fmt.Sprintf(`%q -test.run=TestHelperCertSigner`, os.Args[0])
-	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
-	t.Setenv("SHOAL_HELPER_CERT_PEM", selfSignedCertPEM(t, "signed.local", time.Now().Add(30*24*time.Hour)))
-	resp, err := SignCSRWithExec(t.Context(), cmd, 10*time.Second, CertSignRequest{
-		DeviceID: "dev-1",
-		CSRPEM:   "-----BEGIN CERTIFICATE REQUEST-----\nTEST\n-----END CERTIFICATE REQUEST-----\n",
-	})
-	if err != nil {
-		t.Fatalf("SignCSRWithExec: %v", err)
-	}
-	if err := ValidateCertPEM(resp.CertPEM); err != nil {
-		t.Fatalf("returned cert invalid: %v", err)
-	}
-
-	t.Setenv("SHOAL_HELPER_FAIL", "1")
-	_, err = SignCSRWithExec(t.Context(), cmd, 10*time.Second, CertSignRequest{
-		DeviceID: "dev-1",
-		CSRPEM:   "-----BEGIN CERTIFICATE REQUEST-----\nTEST\n-----END CERTIFICATE REQUEST-----\n",
-	})
-	if err == nil || strings.Contains(err.Error(), "supersecret-token") {
-		t.Fatalf("expected redacted failure, got %v", err)
-	}
-}
-
-func TestHelperCertSigner(_ *testing.T) {
-	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
-		return
-	}
-	_, _ = io.ReadAll(os.Stdin)
-	if os.Getenv("SHOAL_HELPER_FAIL") == "1" {
-		_, _ = fmt.Fprintln(os.Stderr, "token=supersecret-token failed")
-		os.Exit(1)
-	}
-	_ = json.NewEncoder(os.Stdout).Encode(CertSignResponse{
-		CertPEM: os.Getenv("SHOAL_HELPER_CERT_PEM"),
-	})
-	os.Exit(0)
 }

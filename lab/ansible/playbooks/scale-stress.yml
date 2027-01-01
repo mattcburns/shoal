@@ -169,9 +169,8 @@
             local dev="$1"
             local system="$2"
             local out job
-            out="$(shoal script run -id inspect-hardware -device "$dev" -bmc "$BMC" -system "$system" -async -json)"
-            echo "$out" | jq -e '.status == "accepted" and .job_id != ""' >/dev/null
-            job="$(echo "$out" | jq -r '.job_id')"
+            source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+            job="$(shoal_inspect_device "$dev" "$system" "$BMC")"
             WAVE_JOBS+=("$job")
           }
           wait_inspect() {
@@ -201,7 +200,7 @@
           SAN_JOB="$(shoal job start -device s4-stress-4 -system-id shoal-uefi-2 -intent "s4 sanitize wave" -bmc-url "$BMC" -allow-sanitize -allow-destructive -json | jq -r '.job.job_id')"
           test -n "$SAN_JOB"
           test "$SAN_JOB" != "null"
-          SAN_OUT="$(shoal sanitize redfish -job "$SAN_JOB" -level clear -json 2>&1 || true)"
+          SAN_OUT="$(shoal redfish sanitize -job "$SAN_JOB" -level clear -json 2>&1 || true)"
           echo "$SAN_OUT" | grep -E 'cert_id|certificate|unsupported|not supported|Not Implemented|not implemented|404|501|hardware_error' >/dev/null
           shoal job cancel -job "$SAN_JOB" -reason "s4 sanitize wave complete" >/dev/null
 

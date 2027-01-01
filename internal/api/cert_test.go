@@ -37,7 +37,7 @@ func TestRedfishCertHTTPRBAC(t *testing.T) {
 	srv := api.New(config.Config{AuthRequired: true}, nil).WithPrimitives(k).WithAuth(store, authn)
 	h := srv.Handler()
 
-	csrReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs/agjob_1/redfish/cert/csr", bytes.NewBufferString(`{"common_name":"bmc.local"}`))
+	csrReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs/agjob_1/redfish/cert/csr", bytes.NewBufferString(`{"common_name":"bmc.local"}`))
 	csrReq.Header.Set("Authorization", "Bearer "+opKey.Token)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, csrReq)
@@ -45,7 +45,7 @@ func TestRedfishCertHTTPRBAC(t *testing.T) {
 		t.Fatalf("operator cert CSR expected 403 (missing device:credentials:write), got %d body=%s", w.Code, w.Body.String())
 	}
 
-	instReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs/agjob_1/redfish/cert/install", bytes.NewBufferString(`{"cert_pem":"bad"}`))
+	instReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs/agjob_1/redfish/cert/install", bytes.NewBufferString(`{"cert_pem":"bad"}`))
 	instReq.Header.Set("Authorization", "Bearer "+opKey.Token)
 	w2 := httptest.NewRecorder()
 	h.ServeHTTP(w2, instReq)

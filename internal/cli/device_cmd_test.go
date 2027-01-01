@@ -14,29 +14,15 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func TestCLIDeviceAndGuidanceCRUD(t *testing.T) {
 	dir := directory.NewMemory()
 	evStore := eventlog.NewMemoryStore(32)
 	defer func() { _ = evStore.Close() }()
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := guid.Save(guidance.Entry{
-		ID:   "cli-del-quirk",
-		Kind: guidance.KindQuirk,
-		Tags: []string{"vendor:dell"},
-		Body: "to be deleted",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
-		JobsDir:  t.TempDir(),
-		Events:   evStore,
-		Guidance: guid,
+		JobsDir: t.TempDir(),
+		Events:  evStore,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,11 +56,5 @@ func TestCLIDeviceAndGuidanceCRUD(t *testing.T) {
 	}
 	if code, _, _ = runCLI(t, "device", "get", "-api", ts.URL, "-id", dev.ID); code != 2 {
 		t.Fatalf("expected exit 2 for deleted device, got %d", code)
-	}
-	if code, _, errOut = runCLI(t, "guidance", "delete", "-api", ts.URL, "-id", "cli-del-quirk"); code != 0 {
-		t.Fatalf("guidance delete failed code=%d err=%s", code, errOut)
-	}
-	if code, _, _ = runCLI(t, "guidance", "delete", "-api", ts.URL, "-id", "cli-del-quirk"); code != 2 {
-		t.Fatalf("expected exit 2 for deleted guidance, got %d", code)
 	}
 }

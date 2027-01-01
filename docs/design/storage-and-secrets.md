@@ -8,9 +8,9 @@
 
 ## 1. Architectural Choice: Embedded Pure-Go SQLite Single-Site Engine
 
-Shoal is designed as an **autonomous single-site capability kernel** (`shoal serve`). Any future multi-site federation or global fleet control plane sits externally as a consumer of Shoal's standard northbound contracts (`GET /v1/events/since?after_seq=...`, `/v1/*`, `/v1/agent/bundles*`, and `POST /mcp`).
+Shoal is designed as an **autonomous single-site capability kernel** (`shoal serve`). Any future multi-site federation or global fleet control plane sits externally as a consumer of Shoal's standard northbound contracts (`GET /v1/events/since?after_seq=...`, `/v1/*`, `/v1/bundles*`, and `POST /mcp`).
 
-> **Note (Scaling Roadmap):** Phase S2 is a strict clean cutover. The 8 legacy JSON/JSONL operational stores were deleted with no importer, no dual-backend flag, and no file-format fallback. [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) keeps `blobs/`, `oci-cache/`, `jobs/*.sol.raw`, `scripts/`, `knowledge/`, `vendors/`, `bundles/`, `trust-bundles/`, and `secrets/` as files or external backends.
+> **Note (Scaling Roadmap):** Phase S2 is a strict clean cutover. The 8 legacy JSON/JSONL operational stores were deleted with no importer, no dual-backend flag, and no file-format fallback. [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md) keeps `blobs/`, `jobs/*.sol.raw`, `vendors/`, `$SHOAL_TRUST_DIR`, and `secrets/` as files or external backends.
 
 A single-site `shoal serve` instance manages facility-scoped state in SQLite WAL databases plus the remaining file/external stores:
 - **Phase S2 allowlists `modernc.org/sqlite`:** `scripts/repoaudit/main.go` permits `modernc.org/sqlite` and its exact pure-Go transitive modules (`modernc.org/libc`, `modernc.org/memory`, `modernc.org/mathutil`, `github.com/dustin/go-humanize`, `github.com/google/uuid`, `github.com/mattn/go-isatty`, `github.com/ncruces/go-strftime`, `github.com/remyoudompheng/bigfft`) alongside `golang.org/x/crypto` and `golang.org/x/sys`. Builds stay `CGO_ENABLED=0`.
@@ -86,7 +86,7 @@ Phase S2 stores live operational state in SQLite and deleted the JSON/JSONL oper
    - Replaced plaintext `secrets.File` with `secrets.NewEncryptedFile` (AES-256-GCM with `AAD = ref` and `os.OpenRoot`, plus `EncryptedFile.Rekey` and `shoal secrets rekey`), `secrets.NewVault` (stdlib HTTP KV v2 client with token/`token_file`/AppRole), `secrets.NewExec` (`os/exec` stdin/stdout JSON contract with exit `78` → `ErrReadOnly`), and `secrets.NewCached` (TTL RAM cache wrapper).
    - Wired `SHOAL_SECRETS_BACKEND` (`encrypted_file` | `vault` | `exec`) and `SHOAL_SECRETS_*` / `SHOAL_VAULT_*` configuration into `internal/common/config` and `internal/cli`.
 2. **Atomic `redfish.rotate-password` Primitive (`internal/primitives`):**
-   - Implemented `Kernel.RedfishRotatePassword` (`POST /v1/agent/jobs/{id}/redfish/rotate-password` and `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`, gated by `-allow-credential-mutation`) updating the BMC account password via Redfish `AccountService` and persisting the new credential to `secrets.Backend` with redacted events.
+   - Implemented `Kernel.RedfishRotatePassword` (`POST /v1/jobs/{id}/redfish/rotate-password` and `shoal redfish rotate-password -job $JOB [-generate | -from-secret <blob>]`, gated by `-allow-credential-mutation`) updating the BMC account password via Redfish `AccountService` and persisting the new credential to `secrets.Backend` with redacted events.
 3. **Event & Telemetry Retention Pruning (`internal/common/eventlog`, `internal/common/telemetry`):**
    - Implemented `PruneOlderThan` on the SQLite event and telemetry stores (respecting active-job `StartSeq`), invoked daily from `shoal serve` via `runRetentionPruner`, then checkpoint and incremental vacuum.
 4. **Phase S2 SQLite Persistence (`internal/common/sqlite`):**

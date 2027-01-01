@@ -92,3 +92,14 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+func endpointFromBMCIP(ip string) string {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return ""
+	}
+	if strings.HasPrefix(ip, "http://") || strings.HasPrefix(ip, "https://") {
+		return ip
+	}
+	return "https://" + ip
+}

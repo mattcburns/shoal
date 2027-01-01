@@ -3,7 +3,7 @@
 **Status:** Napkin (Unscheduled) · **Complexity:** Low–Medium
 
 ## Problem
-External UIs, agents, and operators currently poll `/v1/events/since` (or long-poll `/v1/events/wait`) and `/v1/agent/jobs/{id}/console/read` to track progress and debug hung BIOS or OS installer screens.
+External UIs, agents, and operators currently poll `/v1/events/since` (or long-poll `/v1/events/wait`) and `/v1/jobs/{id}/console/read` to track progress and debug hung BIOS or OS installer screens.
 
 ## Sketch
 - **SSE Event Stream:** Pure-stdlib `GET /v1/events/stream` (`text/event-stream`) + `shoal events watch` subscribing directly to the existing O(1) `eventlog` ring, with optional `device_id`, `job_id`, and `since_seq` filters plus `Last-Event-ID` reconnect support.

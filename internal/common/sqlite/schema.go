@@ -127,6 +127,21 @@ var shoalMigrations = []migration{
 			`CREATE INDEX rotation_items_run_state ON rotation_items(run_id, state)`,
 		},
 	},
+	{
+		version: 3,
+		stmts: []string{
+			`DROP TABLE IF EXISTS rotation_items`,
+			`DROP TABLE IF EXISTS rotation_runs`,
+		},
+	},
+	{
+		version: 4,
+		stmts: []string{
+			`DROP TABLE IF EXISTS auth_roles`,
+			`DROP TABLE IF EXISTS auth_oidc_mappings`,
+			`DROP TABLE IF EXISTS attest_policies`,
+		},
+	},
 }
 
 var telemetryMigrations = []migration{

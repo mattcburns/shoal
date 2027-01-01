@@ -142,11 +142,9 @@ func TestParseTraceparentContextHandlerAndMetrics(t *testing.T) {
 	observability.ResetMetrics()
 	observability.IncHTTPRequest("GET", "/healthz", "2xx")
 	observability.IncAgentJob("completed")
-	observability.ObserveScriptRun("inspect-hardware", "completed", 250*time.Millisecond)
 	observability.IncISORequest("virtual", "GET", "2xx")
 	observability.AddISOBytesServed("virtual", 4096)
 	observability.IncBlobPull("ok")
-	observability.IncOCIPull("ok")
 	observability.ObserveRedfishRequest("map", "generic-redfish", "ok", 50*time.Millisecond)
 	observability.AddSOLSession("tcp", 1)
 	observability.IncSOLReconnect()
@@ -158,12 +156,9 @@ func TestParseTraceparentContextHandlerAndMetrics(t *testing.T) {
 	for _, want := range []string{
 		`shoal_http_requests_total{method="GET",route="/healthz",status_class="2xx"} 1`,
 		`shoal_agent_jobs_total{outcome="completed"} 1`,
-		`shoal_script_runs_total{script="inspect-hardware",outcome="completed"} 1`,
-		`shoal_script_duration_seconds_count{script="inspect-hardware",outcome="completed"} 1`,
 		`shoal_iso_bytes_served_total{kind="virtual"} 4096`,
 		`shoal_iso_requests_total{kind="virtual",method="GET",status_class="2xx"} 1`,
 		`shoal_blob_pulls_total{outcome="ok"} 1`,
-		`shoal_oci_pulls_total{outcome="ok"} 1`,
 		`shoal_redfish_requests_total{op="map",vendor="generic-redfish",outcome="ok"} 1`,
 		`shoal_redfish_request_duration_seconds_count{op="map",vendor="generic-redfish"} 1`,
 		`shoal_sol_sessions_active{kind="tcp"} 1`,

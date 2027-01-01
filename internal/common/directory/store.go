@@ -58,5 +58,10 @@ func cloneDevice(d models.DeviceIdentity) models.DeviceIdentity {
 	if d.Labels != nil {
 		d.Labels = maps.Clone(d.Labels)
 	}
+	if len(d.PreviousCredentials) > 0 {
+		prev := make([]models.CredentialHistoryEntry, len(d.PreviousCredentials))
+		copy(prev, d.PreviousCredentials)
+		d.PreviousCredentials = prev
+	}
 	return d
 }

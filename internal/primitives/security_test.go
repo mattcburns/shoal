@@ -14,7 +14,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/security"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 func TestPhase5SecurityGatesAndSecureBoot(t *testing.T) {
@@ -75,21 +74,6 @@ func TestPhase5SecurityGatesAndSecureBoot(t *testing.T) {
 	}
 	if verRes.Receipt.Passed || !slices.Contains(verRes.Receipt.Warnings, security.ReceiptSigningDisabledWarning) {
 		t.Fatalf("expected unsigned failed composite receipt warning, got %+v", verRes.Receipt)
-	}
-
-	scStore, err := script.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	pkg, err := scStore.Get("deprovision-sanitize-nist800-88")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if errs := script.Validate(pkg); len(errs) > 0 {
-		t.Fatalf("deprovision-sanitize-nist800-88 validation failed: %v", errs)
-	}
-	if !pkg.Script.Capabilities.AllowSanitize {
-		t.Fatal("expected allow_sanitize=true on deprovision-sanitize-nist800-88")
 	}
 
 	raw, _ := json.Marshal(verRes.Receipt)

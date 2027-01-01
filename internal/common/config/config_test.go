@@ -13,7 +13,8 @@ import (
 func TestLoadDefaults(t *testing.T) {
 	for _, k := range []string{
 		"SHOAL_HTTP_ADDR", "SHOAL_LOG_LEVEL", "SHOAL_DATA_DIR",
-		"SHOAL_REDFISH_AUTH_MODE", "SHOAL_REDFISH_TLS_MODE", "SHOAL_REDFISH_CA_FILE",
+		"SHOAL_REDFISH_AUTH_MODE", "SHOAL_REDFISH_INSECURE", "SHOAL_REDFISH_CA_FILE",
+		"SHOAL_TRUST_DIR", "SHOAL_TLS_PQC_MODE",
 		"SHOAL_BMC_USERNAME", "SHOAL_BMC_PASSWORD", "SHOAL_ISO_BASE_URL",
 		"SHOAL_SECRETS_DIR", "SHOAL_JOBS_DIR",
 		"SHOAL_SERIAL_TRANSPORT",
@@ -34,6 +35,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.RedfishAuthMode != "basic" {
 		t.Fatalf("RedfishAuthMode=%q", c.RedfishAuthMode)
+	}
+	if c.RedfishInsecure {
+		t.Fatalf("RedfishInsecure=%v want false", c.RedfishInsecure)
+	}
+	if c.TLSPQCMode != "hybrid" {
+		t.Fatalf("TLSPQCMode=%q want hybrid", c.TLSPQCMode)
 	}
 	if c.SerialTransport != "redfish_sol" {
 		t.Fatalf("SerialTransport=%q", c.SerialTransport)
@@ -134,8 +141,23 @@ func TestLoadPhase5SecurityConfig(t *testing.T) {
 	if c.ReceiptSigningKeyFile != "/etc/shoal/signing.key" {
 		t.Fatalf("ReceiptSigningKeyFile=%q", c.ReceiptSigningKeyFile)
 	}
-	if c.TrustBundlesDir != filepath.Join(dataDir, "trust-bundles") {
-		t.Fatalf("TrustBundlesDir=%q", c.TrustBundlesDir)
+	if c.TrustDir != filepath.Join(dataDir, "trust") {
+		t.Fatalf("TrustDir=%q", c.TrustDir)
+	}
+	if c.AttestVerifier != "builtin" {
+		t.Fatalf("AttestVerifier=%q", c.AttestVerifier)
+	}
+	t.Setenv("SHOAL_REDFISH_INSECURE", "true")
+	c2, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load with SHOAL_REDFISH_INSECURE=true: %v", err)
+	}
+	if !c2.RedfishInsecure {
+		t.Fatal("expected RedfishInsecure=true")
+	}
+	t.Setenv("SHOAL_REDFISH_INSECURE", "notabool")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for invalid SHOAL_REDFISH_INSECURE")
 	}
 	if c.AttestVerifierURL != "https://verifier.example.com/v1/verify" {
 		t.Fatalf("AttestVerifierURL=%q", c.AttestVerifierURL)

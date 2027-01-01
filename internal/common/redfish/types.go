@@ -13,9 +13,10 @@ type Config struct {
 	Username              string
 	Password              string
 	AuthMode              string
-	TLSMode               string
+	InsecureSkipVerify    bool
 	TLSPQCMode            string
 	CAFile                string
+	CADir                 string
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
 	SSHRequirePQKEX       bool

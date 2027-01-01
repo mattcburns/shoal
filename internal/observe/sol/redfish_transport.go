@@ -17,9 +17,10 @@ type RedfishTransport struct {
 	NewBMC                redfish.Factory
 	VendorProfiles        *profiles.Registry
 	AuthMode              string
-	TLSMode               string
+	InsecureSkipVerify    bool
 	TLSPQCMode            string
 	CAFile                string
+	CADir                 string
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
 	SSHRequirePQKEX       bool
@@ -65,9 +66,10 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 		Username:              cred.Username,
 		Password:              cred.Password,
 		AuthMode:              t.AuthMode,
-		TLSMode:               t.TLSMode,
+		InsecureSkipVerify:    t.InsecureSkipVerify,
 		TLSPQCMode:            t.TLSPQCMode,
 		CAFile:                t.CAFile,
+		CADir:                 t.CADir,
 		SSHHostKeyFingerprint: t.SSHHostKeyFingerprint,
 		SSHStrictHostKey:      t.SSHStrictHostKey,
 		SSHRequirePQKEX:       t.SSHRequirePQKEX,

@@ -12,12 +12,32 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func ConfigureGuestNetwork(ctx context.Context, cfg *GuestNetworkConfig) error {
 	if cfg == nil {
 		return nil
 	}
+	deadline := time.Now().Add(60 * time.Second)
+	var lastErr error
+	for {
+		lastErr = configureGuestNetworkOnce(ctx, cfg)
+		if lastErr == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func configureGuestNetworkOnce(ctx context.Context, cfg *GuestNetworkConfig) error {
 	_ = exec.CommandContext(ctx, "ip", "link", "set", "lo", "up").Run()
 
 	iface := strings.TrimSpace(cfg.Interface)

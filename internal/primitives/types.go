@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 var (
@@ -56,36 +55,6 @@ const (
 	JobStateFailed           = "failed"
 	JobStateCanceled         = "canceled"
 )
-
-type PlanTask struct {
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Status      string    `json:"status"`
-	Destructive bool      `json:"destructive,omitempty"`
-	Evidence    string    `json:"evidence,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at,omitzero"`
-}
-
-type ReplanEntry struct {
-	Revision  int       `json:"revision"`
-	At        time.Time `json:"at"`
-	Rationale string    `json:"rationale"`
-}
-
-type ApprovalPrompt struct {
-	Prompt        string    `json:"prompt"`
-	DetectedState string    `json:"detected_state,omitempty"`
-	RequestedAt   time.Time `json:"requested_at"`
-	Approved      *bool     `json:"approved,omitempty"`
-	OperatorNote  string    `json:"operator_note,omitempty"`
-}
-
-type PlanLedger struct {
-	Revision        int             `json:"revision"`
-	Tasks           []PlanTask      `json:"tasks"`
-	ReplanLog       []ReplanEntry   `json:"replan_log,omitempty"`
-	PendingApproval *ApprovalPrompt `json:"pending_approval,omitempty"`
-}
 
 type VerificationAssertion struct {
 	ID        string         `json:"id"`
@@ -154,7 +123,6 @@ type AgentJob struct {
 	LatestSeq               uint64                  `json:"latest_seq"`
 	LastMediaBootMutSeq     uint64                  `json:"last_media_boot_mutation_seq,omitempty"`
 	HygieneVerifiedSeq      uint64                  `json:"hygiene_verified_seq,omitempty"`
-	Plan                    PlanLedger              `json:"plan"`
 	Mounts                  []MountedVirtualISO     `json:"mounts,omitempty"`
 	Assertions              []VerificationAssertion `json:"assertions,omitempty"`
 	Receipt                 *VerificationReceipt    `json:"receipt,omitempty"`
@@ -185,21 +153,44 @@ type StartJobInput struct {
 
 type StartJobResult struct {
 	Job                  AgentJob               `json:"job"`
-	MatchedGuidance      []guidance.Entry       `json:"matched_guidance"`
 	MatchedVendorProfile *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
 	LatestSeq            uint64                 `json:"latest_seq"`
 	Reused               bool                   `json:"reused,omitempty"`
 }
 
+type RedfishPowerRequest struct {
+	ResetType string `json:"reset_type"`
+}
+
+type RedfishPowerResult struct {
+	SystemID   string `json:"system_id"`
+	ResetType  string `json:"reset_type"`
+	PowerState string `json:"power_state,omitempty"`
+	LatestSeq  uint64 `json:"latest_seq"`
+}
+
+type RedfishBootOverrideRequest struct {
+	Target  string `json:"target"`
+	Enabled string `json:"enabled,omitempty"`
+}
+
+type RedfishBootOverrideResult struct {
+	SystemID  string `json:"system_id"`
+	Target    string `json:"target"`
+	Enabled   string `json:"enabled"`
+	LatestSeq uint64 `json:"latest_seq"`
+}
+
 type RedfishRotatePasswordRequest struct {
-	Username         string `json:"username,omitempty"`
-	AccountURI       string `json:"account_uri,omitempty"`
-	FromSecretBlob   string `json:"from_secret_blob,omitempty"`
-	Generate         bool   `json:"generate,omitempty"`
-	Length           int    `json:"length,omitempty"`
-	VerifyLogin      *bool  `json:"verify_login,omitempty"`
-	NewCredentialRef string `json:"new_credential_ref,omitempty"`
-	RunID            string `json:"run_id,omitempty"`
+	Username          string `json:"username,omitempty"`
+	AccountURI        string `json:"account_uri,omitempty"`
+	FromSecretBlob    string `json:"from_secret_blob,omitempty"`
+	FromCredentialRef string `json:"from_credential_ref,omitempty"`
+	Generate          bool   `json:"generate,omitempty"`
+	Length            int    `json:"length,omitempty"`
+	VerifyLogin       *bool  `json:"verify_login,omitempty"`
+	NewCredentialRef  string `json:"new_credential_ref,omitempty"`
+	RunID             string `json:"run_id,omitempty"`
 }
 
 type RedfishRotatePasswordResult struct {
@@ -246,16 +237,12 @@ type RedfishCertCSRRequest struct {
 	KeyPairAlgorithm   string   `json:"key_pair_algorithm,omitempty"`
 	KeyBitLength       int      `json:"key_bit_length,omitempty"`
 	CollectionURI      string   `json:"collection_uri,omitempty"`
-	AutoSign           bool     `json:"auto_sign,omitempty"`
-	SignProfile        string   `json:"sign_profile,omitempty"`
 }
 
 type RedfishCertCSRResult struct {
 	CSRPEM                   string `json:"csr_pem"`
 	CertificateCollectionURI string `json:"certificate_collection_uri,omitempty"`
 	ActionURI                string `json:"action_uri,omitempty"`
-	CertPEM                  string `json:"cert_pem,omitempty"`
-	ChainPEM                 string `json:"chain_pem,omitempty"`
 	StatusCode               int    `json:"status_code"`
 	LatestSeq                uint64 `json:"latest_seq"`
 }

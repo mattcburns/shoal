@@ -32,7 +32,6 @@ func TestLabRedfishVirtualMediaBootCleanup(t *testing.T) {
 		Username:      user,
 		Password:      pass,
 		AuthMode:      "basic",
-		TLSMode:       "off",
 		MaxConcurrent: 1,
 	})
 	if err != nil {
@@ -119,7 +118,7 @@ func TestLabListSELAndSensors(t *testing.T) {
 
 	bmc, err := redfish.NewBMC(redfish.Config{
 		BaseURL: base, Username: user, Password: pass,
-		AuthMode: "basic", TLSMode: "off", MaxConcurrent: 1,
+		AuthMode: "basic", MaxConcurrent: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +161,7 @@ func TestLabOpenSOLReportsUnsupported(t *testing.T) {
 
 	bmc, err := redfish.NewBMC(redfish.Config{
 		BaseURL: base, Username: user, Password: pass,
-		AuthMode: "basic", TLSMode: "off", MaxConcurrent: 1,
+		AuthMode: "basic", MaxConcurrent: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

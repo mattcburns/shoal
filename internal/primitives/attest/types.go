@@ -44,8 +44,8 @@ type Receipt struct {
 	Passed             bool                        `json:"passed"`
 	Checks             []CheckDetail               `json:"checks"`
 	PCRs               map[int]string              `json:"pcrs,omitempty"`
-	EventLogReplayed   bool                        `json:"event_log_replayed,omitempty"`
-	EventLogCount      int                         `json:"event_log_count,omitempty"`
+	EventLogReplayed   bool                        `json:"event_log_replayed"`
+	EventLogCount      int                         `json:"event_log_count"`
 	SecureBootVerified bool                        `json:"secure_boot_verified,omitempty"`
 	EKVerified         bool                        `json:"ek_verified,omitempty"`
 	EKSubject          string                      `json:"ek_subject,omitempty"`

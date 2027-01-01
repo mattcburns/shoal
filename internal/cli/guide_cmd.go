@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 func cmdGuide(args []string) int {
@@ -30,9 +29,8 @@ func cmdGuide(args []string) int {
 	online := fs.Bool("online", false, "require live shoal serve response (exit 6 if unreachable)")
 	sectionsCSV := fs.String("sections", "", "comma-separated guide sections to include")
 	group := fs.String("group", "", "filter primitives section to a single group")
-	device := fs.String("device", "", "scope devices, scripts, and guidance to a device ID")
-	job := fs.String("job", "", "scope active job, scripts, and guidance to a job ID")
-	includeBody := fs.Bool("include-body", false, "include full Markdown body text for matched guidance")
+	device := fs.String("device", "", "scope devices to a device ID")
+	job := fs.String("job", "", "scope active job to a job ID")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -77,9 +75,6 @@ func cmdGuide(args []string) int {
 	}
 	if j := strings.TrimSpace(*job); j != "" {
 		q.Set("job", j)
-	}
-	if *includeBody {
-		q.Set("include_body", "true")
 	}
 
 	endpoint := strings.TrimRight(strings.TrimSpace(*apiURL), "/") + "/v1/guide?" + q.Encode()
@@ -127,31 +122,11 @@ func cmdGuide(args []string) int {
 }
 
 func renderOfflineGuide(sections []string, group, format string) int {
-	var scripts []primitives.GuideScriptSummary
-	if st, err := script.NewStore(""); err == nil {
-		list := st.List("")
-		scripts = make([]primitives.GuideScriptSummary, 0, len(list))
-		for _, sc := range list {
-			scripts = append(scripts, primitives.GuideScriptSummary{
-				ID:                      sc.ID,
-				Version:                 sc.Version,
-				Title:                   sc.Title,
-				Description:             sc.Description,
-				Layer:                   sc.Layer,
-				Tags:                    sc.Tags,
-				StepCount:               sc.StepCount,
-				AllowDisruptive:         sc.Capabilities.AllowDisruptive,
-				AllowDestructive:        sc.Capabilities.AllowDestructive,
-				AllowCredentialMutation: sc.Capabilities.AllowCredentialMutation,
-			})
-		}
-	}
 	doc, err := primitives.BuildGuide(primitives.GuideBuildInput{
 		ShoalVersion: Version,
 		Mode:         "offline",
 		Sections:     sections,
 		Group:        group,
-		Scripts:      scripts,
 	})
 	if err != nil {
 		writeGuideErr(format, "validation_error", err.Error())

@@ -188,31 +188,13 @@ func TestDeterministicMatchRanking(t *testing.T) {
 	}
 }
 
-func TestThreeLayerCRUDAndFallback(t *testing.T) {
+func TestLocalCRUDAndFallback(t *testing.T) {
 	dir := t.TempDir()
 	reg, err := profiles.NewRegistry(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	bundleProfile := profiles.Profile{
-		SchemaVersion: 1,
-		ID:            "lenovo-xcc",
-		Version:       "1.0.0",
-		Priority:      100,
-		Match:         profiles.MatchRules{ManufacturerAny: []string{"lenovo"}},
-	}
-	reg.SetOverlay(func() map[string]profiles.Profile {
-		return map[string]profiles.Profile{"lenovo-xcc": bundleProfile}
-	})
-
-	rec, err := reg.Get("lenovo-xcc")
-	if err != nil || rec.Layer != profiles.LayerBundle {
-		t.Fatalf("expected bundle lenovo-xcc, got err=%v rec=%+v", err, rec)
-	}
-	if _, err := reg.Delete("lenovo-xcc"); !errors.Is(err, profiles.ErrBundleReadOnly) {
-		t.Fatalf("expected ErrBundleReadOnly, got %v", err)
-	}
 	if _, err := reg.Delete("dell-idrac"); !errors.Is(err, profiles.ErrBuiltinReadOnly) {
 		t.Fatalf("expected ErrBuiltinReadOnly, got %v", err)
 	}
@@ -220,27 +202,35 @@ func TestThreeLayerCRUDAndFallback(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 
-	override := bundleProfile
-	override.Version = "1.1.0"
+	override := profiles.Profile{
+		SchemaVersion: 1,
+		ID:            "dell-idrac",
+		Version:       "1.1.0",
+		Priority:      100,
+		Match:         profiles.MatchRules{ManufacturerAny: []string{"dell"}},
+	}
 	if _, err := reg.Save(override); err != nil {
 		t.Fatalf("Save local override: %v", err)
 	}
-	rec, err = reg.Get("lenovo-xcc")
+	rec, err := reg.Get("dell-idrac")
 	if err != nil || rec.Layer != profiles.LayerLocal || rec.Profile.Version != "1.1.0" {
 		t.Fatalf("expected local override v1.1.0, got err=%v rec=%+v", err, rec)
 	}
 
 	localOnly, err := reg.List("2")
-	if err != nil || len(localOnly) != 1 || localOnly[0].ID != "lenovo-xcc" {
+	if err != nil || len(localOnly) != 1 || localOnly[0].ID != "dell-idrac" {
 		t.Fatalf("List layer 2 unexpected: err=%v items=%+v", err, localOnly)
+	}
+	if _, err := reg.List("1"); !errors.Is(err, profiles.ErrValidation) {
+		t.Fatalf("expected ErrValidation on removed bundle layer filter, got %v", err)
 	}
 	if _, err := reg.List("bogus"); !errors.Is(err, profiles.ErrValidation) {
 		t.Fatalf("expected ErrValidation on bad layer filter, got %v", err)
 	}
 
-	delRes, err := reg.Delete("lenovo-xcc")
-	if err != nil || !delRes.FallbackActive || delRes.FallbackLayer != profiles.LayerBundle {
-		t.Fatalf("expected fallback to bundle, got err=%v res=%+v", err, delRes)
+	delRes, err := reg.Delete("dell-idrac")
+	if err != nil || !delRes.FallbackActive || delRes.FallbackLayer != profiles.LayerBuiltin {
+		t.Fatalf("expected fallback to builtin, got err=%v res=%+v", err, delRes)
 	}
 
 	rawOnDisk := `{"schema_version":1,"id":"disk-drop","version":"1.0.0","priority":90,"match":{"manufacturer_any":["acme"]}}`

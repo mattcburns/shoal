@@ -19,7 +19,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func (s *Server) WithPrimitives(k *primitives.Kernel) *Server {
@@ -35,57 +34,47 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("GET /v1/events/wait", s.handleEventsWait)
 	s.mux.HandleFunc("GET /v1/events/history", s.handleEventsHistory)
 
-	s.mux.HandleFunc("GET /v1/agent/jobs", s.handleAgentJobList)
-	s.mux.HandleFunc("POST /v1/agent/jobs", s.handleAgentJobStart)
-	s.mux.HandleFunc("GET /v1/agent/jobs/{id}", s.handleAgentJobGet)
-	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/trace", s.handleAgentJobTrace)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/complete", s.handleAgentJobComplete)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/cancel", s.handleAgentJobCancel)
+	s.mux.HandleFunc("GET /v1/jobs", s.handleAgentJobList)
+	s.mux.HandleFunc("POST /v1/jobs", s.handleAgentJobStart)
+	s.mux.HandleFunc("GET /v1/jobs/{id}", s.handleAgentJobGet)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/trace", s.handleAgentJobTrace)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/complete", s.handleAgentJobComplete)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/cancel", s.handleAgentJobCancel)
 
-	s.mux.HandleFunc("PUT /v1/agent/jobs/{id}/plan", s.handleAgentPlanSet)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/plan/checkpoint", s.handleAgentPlanCheckpoint)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/plan/pause", s.handleAgentPlanPause)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/power", s.handleAgentRedfishPower)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/boot-override", s.handleAgentRedfishBootOverride)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/redfish/cert", s.handleAgentRedfishCertInspect)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/cert/csr", s.handleAgentRedfishCertCSR)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/cert/install", s.handleAgentRedfishCertInstall)
 
-	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
-	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/cert", s.handleAgentRedfishCertInspect)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/cert/csr", s.handleAgentRedfishCertCSR)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/cert/install", s.handleAgentRedfishCertInstall)
+	s.mux.HandleFunc("GET /v1/blobs", s.handleAgentBlobList)
+	s.mux.HandleFunc("POST /v1/blobs/put", s.handleAgentBlobPut)
+	s.mux.HandleFunc("POST /v1/blobs/fetch", s.handleAgentBlobFetch)
+	s.mux.HandleFunc("GET /v1/blobs/{id}/inspect-iso", s.handleAgentBlobInspectISO)
+	s.mux.HandleFunc("DELETE /v1/blobs/{id}", s.handleAgentBlobEvict)
+	s.mux.HandleFunc("POST /v1/blobs/expose", s.handleAgentBlobExpose)
 
-	s.mux.HandleFunc("GET /v1/agent/blobs", s.handleAgentBlobList)
-	s.mux.HandleFunc("POST /v1/agent/blobs/put", s.handleAgentBlobPut)
-	s.mux.HandleFunc("POST /v1/agent/blobs/fetch", s.handleAgentBlobFetch)
-	s.mux.HandleFunc("POST /v1/agent/blobs/pull-oci", s.handleAgentBlobPullOCI)
-	s.mux.HandleFunc("GET /v1/agent/blobs/{id}/inspect-iso", s.handleAgentBlobInspectISO)
-	s.mux.HandleFunc("DELETE /v1/agent/blobs/{id}", s.handleAgentBlobEvict)
-	s.mux.HandleFunc("POST /v1/agent/blobs/expose", s.handleAgentBlobExpose)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/media/compose-iso", s.handleAgentMediaCompose)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/media/insert", s.handleAgentMediaInsert)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/media/eject", s.handleAgentMediaEject)
 
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/compose-iso", s.handleAgentMediaCompose)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/insert", s.handleAgentMediaInsert)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/media/eject", s.handleAgentMediaEject)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/console/read", s.handleAgentConsoleRead)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/console/expect", s.handleAgentConsoleExpect)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/console/send", s.handleAgentConsoleSend)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/console/screenshot", s.handleAgentConsoleScreenshot)
 
-	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/console/read", s.handleAgentConsoleRead)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/console/expect", s.handleAgentConsoleExpect)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/console/send", s.handleAgentConsoleSend)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/console/screenshot", s.handleAgentConsoleScreenshot)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/guest/boot-live", s.handleAgentGuestBootLive)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/guest/rpc", s.handleAgentGuestRPC)
 
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/guest/boot-live", s.handleAgentGuestBootLive)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/guest/rpc", s.handleAgentGuestRPC)
-
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/bmc-hygiene", s.handleAgentVerifyHygiene)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/redfish", s.handleAgentVerifyRedfish)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/inband", s.handleAgentVerifyInband)
-	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/verify/boot-evidence", s.handleAgentVerifyBoot)
-
-	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/guidance", s.handleAgentJobGuidance)
-	s.mux.HandleFunc("GET /v1/agent/guidance", s.handleAgentGuidanceSearch)
-	s.mux.HandleFunc("GET /v1/agent/guidance/{id}", s.handleAgentGuidanceGet)
-	s.mux.HandleFunc("POST /v1/agent/guidance", s.handleAgentGuidanceSave)
-	s.mux.HandleFunc("DELETE /v1/agent/guidance/{id}", s.handleAgentGuidanceDelete)
-	s.mux.HandleFunc("POST /v1/agent/guidance/{id}/feedback", s.handleAgentGuidanceFeedback)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/verify/bmc-hygiene", s.handleAgentVerifyHygiene)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/verify/redfish", s.handleAgentVerifyRedfish)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/verify/inband", s.handleAgentVerifyInband)
+	s.mux.HandleFunc("POST /v1/jobs/{id}/verify/boot-evidence", s.handleAgentVerifyBoot)
 }
 
 func (s *Server) requireKernel(w http.ResponseWriter) *primitives.Kernel {
@@ -449,70 +438,6 @@ func (s *Server) handleAgentJobCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, j)
 }
 
-func (s *Server) handleAgentPlanSet(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	var body struct {
-		Tasks     []primitives.PlanTask `json:"tasks"`
-		Rationale string                `json:"rationale"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	j, err := k.SetPlan(r.Context(), r.PathValue("id"), body.Tasks, body.Rationale)
-	if err != nil {
-		writePrimitiveErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, j)
-}
-
-func (s *Server) handleAgentPlanCheckpoint(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	var body struct {
-		TaskID   string `json:"task_id"`
-		Status   string `json:"status"`
-		Evidence string `json:"evidence"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	j, err := k.CheckpointTask(r.Context(), r.PathValue("id"), body.TaskID, body.Status, body.Evidence)
-	if err != nil {
-		writePrimitiveErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, j)
-}
-
-func (s *Server) handleAgentPlanPause(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	var body struct {
-		Prompt        string `json:"prompt"`
-		DetectedState string `json:"detected_state"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	j, err := k.PauseForApproval(r.Context(), r.PathValue("id"), body.Prompt, body.DetectedState)
-	if err != nil {
-		writePrimitiveErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, j)
-}
-
 func (s *Server) handleAgentRedfishMap(w http.ResponseWriter, r *http.Request) {
 	k := s.requireKernel(w)
 	if k == nil {
@@ -582,6 +507,42 @@ func (s *Server) handleAgentRedfishWaitTask(w http.ResponseWriter, r *http.Reque
 		"task":       taskDoc,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func (s *Server) handleAgentRedfishPower(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishPowerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.RedfishPower(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishBootOverride(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishBootOverrideRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.RedfishBootOverride(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http.Request) {
@@ -752,30 +713,6 @@ func (s *Server) handleAgentBlobFetch(w http.ResponseWriter, r *http.Request) {
 		Filename:       body.Filename,
 		Passthrough:    body.Passthrough,
 	})
-	if err != nil {
-		writePrimitiveErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"blob":       meta,
-		"latest_seq": k.Events().LatestSeq(),
-	})
-}
-
-func (s *Server) handleAgentBlobPullOCI(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	var body struct {
-		JobID    string `json:"job_id"`
-		ImageRef string `json:"image_ref"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	meta, err := k.BlobPullOCI(r.Context(), body.JobID, body.ImageRef)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return
@@ -1137,131 +1074,4 @@ func (s *Server) handleAgentVerifyBoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"assertion": a, "latest_seq": k.Events().LatestSeq()})
-}
-
-func (s *Server) handleAgentJobGuidance(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	j, err := k.GetJob(r.PathValue("id"))
-	if err != nil {
-		writePrimitiveErr(w, err)
-		return
-	}
-	matches := k.Guidance().Match(j.FingerprintTags, j.Intent, 10)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"guidance":   matches,
-		"latest_seq": k.Events().LatestSeq(),
-	})
-}
-
-func (s *Server) handleAgentGuidanceSearch(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	q := r.URL.Query()
-	incOutdated := strings.EqualFold(q.Get("include_outdated"), "true")
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	hits := k.Guidance().Search(q.Get("q"), parseCSVQuery(q.Get("tags")), incOutdated, limit)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"guidance":   hits,
-		"latest_seq": k.Events().LatestSeq(),
-	})
-}
-
-func (s *Server) handleAgentGuidanceGet(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	e, ok := k.Guidance().Get(r.PathValue("id"))
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "guidance entry not found", "code": "not_found"})
-		return
-	}
-	writeJSON(w, http.StatusOK, e)
-}
-
-func (s *Server) handleAgentGuidanceSave(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	var body struct {
-		JobID string   `json:"job_id"`
-		ID    string   `json:"id"`
-		Kind  string   `json:"kind"`
-		Title string   `json:"title"`
-		Tags  []string `json:"tags"`
-		Body  string   `json:"body"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	saved, err := k.SaveGuidance(r.Context(), body.JobID, guidance.Entry{
-		ID:    body.ID,
-		Kind:  body.Kind,
-		Title: body.Title,
-		Tags:  body.Tags,
-		Body:  body.Body,
-	})
-	if err != nil {
-		writePrimitiveErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"entry":      saved,
-		"latest_seq": k.Events().LatestSeq(),
-	})
-}
-
-func (s *Server) handleAgentGuidanceFeedback(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	var body struct {
-		JobID   string `json:"job_id"`
-		Outcome string `json:"outcome"`
-		Note    string `json:"note"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	updated, err := k.Guidance().Feedback(r.PathValue("id"), body.JobID, body.Outcome, body.Note)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"entry":      updated,
-		"latest_seq": k.Events().LatestSeq(),
-	})
-}
-
-func (s *Server) handleAgentGuidanceDelete(w http.ResponseWriter, r *http.Request) {
-	k := s.requireKernel(w)
-	if k == nil {
-		return
-	}
-	id := r.PathValue("id")
-	if err := k.Guidance().Delete(id); err != nil {
-		switch {
-		case errors.Is(err, guidance.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "not_found"})
-		case errors.Is(err, guidance.ErrBundleReadOnly):
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "conflict"})
-		default:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "validation_error"})
-		}
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted": true,
-		"id":      strings.ToLower(strings.TrimSpace(id)),
-	})
 }

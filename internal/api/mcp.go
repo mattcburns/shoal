@@ -20,8 +20,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 const (
@@ -111,13 +109,13 @@ func writeMCPRPC(w http.ResponseWriter, status int, id json.RawMessage, result a
 
 func mcpErrorCode(err error) string {
 	switch {
-	case errors.Is(err, primitives.ErrValidation), errors.Is(err, script.ErrValidation):
+	case errors.Is(err, primitives.ErrValidation):
 		return "validation_error"
 	case errors.Is(err, primitives.ErrPolicyBlocked):
 		return "policy_blocked"
 	case errors.Is(err, primitives.ErrLeaseConflict):
 		return "lease_conflict"
-	case errors.Is(err, primitives.ErrNotFound), errors.Is(err, script.ErrNotFound), errors.Is(err, directory.ErrNotFound), errors.Is(err, guidance.ErrNotFound):
+	case errors.Is(err, primitives.ErrNotFound), errors.Is(err, directory.ErrNotFound):
 		return "not_found"
 	case errors.Is(err, primitives.ErrTimeout):
 		return "timeout"
@@ -127,8 +125,6 @@ func mcpErrorCode(err error) string {
 		return "draining"
 	case errors.Is(err, secrets.ErrReadOnly):
 		return "read_only"
-	case errors.Is(err, guidance.ErrBundleReadOnly):
-		return "conflict"
 	default:
 		return "internal_error"
 	}
@@ -202,7 +198,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				{
 					URI:         "shoal://guide",
 					Name:        "Shoal Agent Guide",
-					Description: "Consolidated live Shoal agent context (workflow, safety invariants, primitives, scripts, guidance, devices, runtime)",
+					Description: "Consolidated live Shoal agent context (workflow, safety invariants, primitives, devices, runtime)",
 					MimeType:    "text/markdown",
 				},
 				{
@@ -217,18 +213,6 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	case "resources/templates/list":
 		writeMCPRPC(w, http.StatusOK, req.ID, map[string]any{
 			"resourceTemplates": []mcpResourceTemplate{
-				{
-					URITemplate: "shoal://scripts/{id}",
-					Name:        "Operator Script",
-					Description: "Full script.json package and companion files for a Layer 0/1/2 operator script",
-					MimeType:    "application/json",
-				},
-				{
-					URITemplate: "shoal://guidance/{id}",
-					Name:        "Guidance Entry",
-					Description: "Markdown hardware quirk or verified runbook from the guidance store",
-					MimeType:    "text/markdown",
-				},
 				{
 					URITemplate: "shoal://jobs/{id}/trace",
 					Name:        "Job Trace",
@@ -248,12 +232,6 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					MimeType:    "application/json",
 				},
 				{
-					URITemplate: "shoal://trust-bundles/{id}",
-					Name:        "HW Trust Bundle",
-					Description: "Offline hardware trust bundle metadata and manifest JSON",
-					MimeType:    "application/json",
-				},
-				{
 					URITemplate: "shoal://sanitization/{id}",
 					Name:        "Sanitization Certificate",
 					Description: "NIST SP 800-88 Appendix G Certificate of Sanitization JSON",
@@ -269,12 +247,6 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					URITemplate: "shoal://devices/{id}/inventory/{kind}",
 					Name:        "Cached Device Inventory",
 					Description: "Latest polled read-only Redfish inventory snapshot (firmware|bios|storage|network|bmc)",
-					MimeType:    "application/json",
-				},
-				{
-					URITemplate: "shoal://security/rotations/{id}",
-					Name:        "Bulk Rotation Run",
-					Description: "Bulk BMC password/TLS certificate rotation run summary and retired-ref readiness JSON",
 					MimeType:    "application/json",
 				},
 			},
@@ -399,7 +371,7 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		if err := requireMCPPermission(ctx, auth.PermDeviceRead); err != nil {
 			return mcpResourceContent{}, err
 		}
-		doc, err := s.buildGuideDocument(ctx, nil, "", "", "", false)
+		doc, err := s.buildGuideDocument(ctx, nil, "", "", "")
 		if err != nil {
 			return mcpResourceContent{}, err
 		}
@@ -422,43 +394,6 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			MimeType: "application/openapi+json",
 			Text:     string(raw),
 		}, nil
-
-	case strings.HasPrefix(uri, "shoal://scripts/"):
-		if err := requireMCPPermission(ctx, auth.PermScriptRead); err != nil {
-			return mcpResourceContent{}, err
-		}
-		id := strings.TrimPrefix(uri, "shoal://scripts/")
-		st := s.scriptStore
-		if st == nil {
-			builtin, err := script.NewStore("")
-			if err != nil {
-				return mcpResourceContent{}, err
-			}
-			st = builtin
-		}
-		pkg, err := st.Get(id)
-		if err != nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
-		}
-		raw, err := json.MarshalIndent(pkg, "", "  ")
-		if err != nil {
-			return mcpResourceContent{}, err
-		}
-		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
-
-	case strings.HasPrefix(uri, "shoal://guidance/"):
-		if err := requireMCPPermission(ctx, auth.PermGuidanceRead); err != nil {
-			return mcpResourceContent{}, err
-		}
-		id := strings.TrimPrefix(uri, "shoal://guidance/")
-		if s.primitives == nil || s.primitives.Guidance() == nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
-		}
-		entry, ok := s.primitives.Guidance().Get(id)
-		if !ok {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
-		}
-		return mcpResourceContent{URI: uri, MimeType: "text/markdown", Text: guidance.FormatMarkdown(entry)}, nil
 
 	case strings.HasPrefix(uri, "shoal://jobs/") && strings.HasSuffix(uri, "/trace"):
 		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
@@ -519,24 +454,6 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		}
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
-	case strings.HasPrefix(uri, "shoal://trust-bundles/"):
-		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
-			return mcpResourceContent{}, err
-		}
-		id := strings.TrimPrefix(uri, "shoal://trust-bundles/")
-		if s.primitives == nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
-		}
-		rec, err := s.primitives.TrustBundles().Get(id)
-		if err != nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
-		}
-		raw, err := json.MarshalIndent(rec, "", "  ")
-		if err != nil {
-			return mcpResourceContent{}, err
-		}
-		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
-
 	case strings.HasPrefix(uri, "shoal://sanitization/"):
 		if err := requireMCPPermission(ctx, auth.PermSecuritySanitizeRead); err != nil {
 			return mcpResourceContent{}, err
@@ -583,24 +500,6 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		}
 		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
 
-	case strings.HasPrefix(uri, "shoal://security/rotations/"):
-		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermDeviceAuthRead) && !p.HasPermission(auth.PermAuditRead) {
-			return mcpResourceContent{}, fmt.Errorf("%w: missing permission device:credentials:read or audit:read", auth.ErrForbidden)
-		}
-		id := strings.TrimPrefix(uri, "shoal://security/rotations/")
-		if s.primitives == nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
-		}
-		sum, err := s.primitives.GetRotationRun(ctx, id)
-		if err != nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
-		}
-		raw, err := json.MarshalIndent(sum, "", "  ")
-		if err != nil {
-			return mcpResourceContent{}, err
-		}
-		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
-
 	case strings.HasPrefix(uri, "shoal://devices/") && strings.Contains(uri, "/inventory/"):
 		if err := requireMCPPermission(ctx, auth.PermObserveRead); err != nil {
 			return mcpResourceContent{}, err
@@ -624,7 +523,11 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			if err != nil {
 				return mcpResourceContent{}, err
 			}
-			payload = map[string]any{"device_id": id, "kind": kind, "firmware": comps}
+			var ts any
+			if len(comps) > 0 {
+				ts = comps[0].TS
+			}
+			payload = map[string]any{"device_id": id, "kind": kind, "ts": ts, "firmware": comps}
 		} else {
 			snap, err := s.observe.GetInventory(ctx, id, kind)
 			if err != nil {

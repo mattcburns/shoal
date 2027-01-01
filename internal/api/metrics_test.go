@@ -64,7 +64,7 @@ func TestMetricsEndpoint(t *testing.T) {
 
 	const parentTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	const parentSpanID = "00f067aa0ba902b7"
-	startReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs", bytes.NewBufferString(`{"device_id":"`+devID+`","intent":"metrics trace check","maintenance_override":true}`))
+	startReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs", bytes.NewBufferString(`{"device_id":"`+devID+`","intent":"metrics trace check","maintenance_override":true}`))
 	startReq.Header.Set("Content-Type", "application/json")
 	startReq.Header.Set("traceparent", "00-"+parentTraceID+"-"+parentSpanID+"-01")
 	startRR := httptest.NewRecorder()
@@ -91,13 +91,13 @@ func TestMetricsEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancelRR := httptest.NewRecorder()
-	h.ServeHTTP(cancelRR, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/jobs/"+jobID+"/cancel", bytes.NewBufferString(`{"reason":"metrics test done"}`)))
+	h.ServeHTTP(cancelRR, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/jobs/"+jobID+"/cancel", bytes.NewBufferString(`{"reason":"metrics test done"}`)))
 	if cancelRR.Code != http.StatusOK {
 		t.Fatalf("cancel job status=%d body=%s", cancelRR.Code, cancelRR.Body.String())
 	}
 
 	traceRR := httptest.NewRecorder()
-	h.ServeHTTP(traceRR, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/agent/jobs/"+jobID+"/trace", http.NoBody))
+	h.ServeHTTP(traceRR, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/jobs/"+jobID+"/trace", http.NoBody))
 	if traceRR.Code != http.StatusOK {
 		t.Fatalf("trace status=%d body=%s", traceRR.Code, traceRR.Body.String())
 	}
@@ -146,9 +146,6 @@ func TestMetricsEndpoint(t *testing.T) {
 		`shoal_iso_bytes_served_total`,
 		`shoal_iso_requests_total`,
 		`shoal_blob_pulls_total`,
-		`shoal_oci_pulls_total`,
-		`shoal_script_runs_total`,
-		`shoal_script_duration_seconds`,
 		`shoal_sol_sessions_active`,
 		`shoal_sol_reconnects_total`,
 		`shoal_sol_nack_retransmits_total`,

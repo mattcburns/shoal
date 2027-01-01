@@ -47,9 +47,6 @@ func NewBMC(cfg Config) (BMC, error) {
 	if cfg.AuthMode == "" {
 		cfg.AuthMode = "basic"
 	}
-	if cfg.TLSMode == "" {
-		cfg.TLSMode = "off"
-	}
 	reg := cfg.VendorProfiles
 	if reg == nil {
 		reg = profiles.DefaultRegistry()
@@ -117,17 +114,12 @@ func (c *client) httpClient() (*http.Client, error) {
 		return nil, fmt.Errorf("redfish: %w", err)
 	}
 	tlsOpts := tlsutil.ClientOptions{
-		Surface: "redfish",
-		Mode:    pqcMode,
-	}
-	switch strings.ToLower(c.cfg.TLSMode) {
-	case "off", "":
-	case "insecure":
-		tlsOpts.InsecureSkipVerify = true
-	case "custom_ca":
-		tlsOpts.CAFile = c.cfg.CAFile
-	default:
-		return nil, fmt.Errorf("redfish: unknown TLS mode %q", c.cfg.TLSMode)
+		Surface:            "redfish",
+		Mode:               pqcMode,
+		CAFile:             c.cfg.CAFile,
+		CADir:              c.cfg.CADir,
+		InsecureSkipVerify: c.cfg.InsecureSkipVerify,
+		IncludeSystemRoots: true,
 	}
 	tlsCfg, err := tlsutil.ClientConfig(tlsOpts)
 	if err != nil {

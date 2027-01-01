@@ -36,6 +36,13 @@ func TestPutSecretRAMAndReleaseJob(t *testing.T) {
 	if !m.EphemeralRAM || !strings.HasPrefix(m.ID, "ram:") {
 		t.Fatalf("expected ram: ephemeral blob, got %+v", m)
 	}
+	templateSum := sha256.Sum256([]byte("rootpw --iscrypted {{secret:esx_hash}}\n"))
+	if m.SHA256 != hex.EncodeToString(templateSum[:]) {
+		t.Fatalf("secret blob digest = %s, want template content digest", m.SHA256)
+	}
+	if m.SizeBytes != int64(len("rootpw --iscrypted $6$rounds$hashed\n")) {
+		t.Fatalf("secret blob size = %d, want rendered length", m.SizeBytes)
+	}
 	res, err := st.Resolve(m.ID)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)

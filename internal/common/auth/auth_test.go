@@ -42,7 +42,7 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:      "ci-deploy",
-		Roles:     []string{auth.RoleProvisioner},
+		Roles:     []string{auth.RoleOperator},
 		Scopes:    []auth.Scope{{DeviceSelector: map[string]string{"site": "iad1", "env": "staging"}}},
 		ExpiresAt: &exp,
 		CreatedBy: "static:api-token",
@@ -71,7 +71,7 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthenticateKey: %v", err)
 	}
-	if p.ID != "key:"+created.Key.KeyID || !p.HasPermission(auth.PermScriptRun) {
+	if p.ID != "key:"+created.Key.KeyID || !p.HasPermission(auth.PermJobManage) {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
 	if !p.MatchesDevice(map[string]string{"site": "iad1", "env": "staging"}) {
@@ -107,7 +107,7 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 	}
 	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:  "cache-key",
-		Roles: []string{auth.RoleViewer},
+		Roles: []string{auth.RoleReadonly},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 
 	created2, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:  "delete-key",
-		Roles: []string{auth.RoleViewer},
+		Roles: []string{auth.RoleReadonly},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -171,44 +171,35 @@ func TestAPIKeyVerifiedCacheInvalidation(t *testing.T) {
 	}
 }
 
-func TestRoleCRUDAndScopeEvaluator(t *testing.T) {
+func TestBuiltinRolesAndScopeEvaluator(t *testing.T) {
 	st, err := auth.NewStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutRole(t.Context(), auth.Role{ID: auth.RoleAdmin, Permissions: []string{auth.PermDeviceRead}}); !errors.Is(err, auth.ErrBuiltinReadOnly) {
-		t.Fatalf("expected ErrBuiltinReadOnly modifying builtin, got %v", err)
+	roles := st.ListRoles()
+	if len(roles) != 3 {
+		t.Fatalf("expected 3 builtin roles, got %d", len(roles))
 	}
-	if err := st.DeleteRole(t.Context(), auth.RoleViewer); !errors.Is(err, auth.ErrBuiltinReadOnly) {
-		t.Fatalf("expected ErrBuiltinReadOnly deleting builtin, got %v", err)
-	}
-
-	custom, err := st.PutRole(t.Context(), auth.Role{
-		ID:              "rack-tech",
-		Description:     "Custom rack tech",
-		Permissions:     []string{auth.PermDeviceRead, auth.PermJobStart},
-		MaxCapabilities: []string{auth.CapDisruptive},
-	})
-	if err != nil || custom.ID != "rack-tech" {
-		t.Fatalf("PutRole: err=%v role=%+v", err, custom)
-	}
-	p := st.ResolvePrincipal("u1", "api_key", "tech", "api_key", []string{"rack-tech"}, []auth.Scope{
+	p := st.ResolvePrincipal("u1", "api_key", "tech", "api_key", []string{auth.RoleOperator}, []auth.Scope{
 		{DeviceSelector: map[string]string{}},
 	})
 	if p.MatchesDevice(map[string]string{"rack": "r1"}) {
 		t.Fatal("empty device_selector must fail closed")
 	}
-	p2 := st.ResolvePrincipal("u2", "api_key", "tech", "api_key", []string{"rack-tech"}, []auth.Scope{
-		{DeviceSelector: map[string]string{"rack": "r1"}, MaxCapabilities: []string{auth.CapDisruptive, auth.CapDestructive}},
+	p2 := st.ResolvePrincipal("u2", "api_key", "tech", "api_key", []string{auth.RoleReadonly}, []auth.Scope{
+		{DeviceSelector: map[string]string{"rack": "r1"}, MaxCapabilities: []string{auth.CapDisruptive}},
 	})
-	if ok, _ := p2.AllowsCapabilities(map[string]string{"rack": "r1"}, []string{auth.CapDisruptive}); !ok {
+	if ok, _ := p2.AllowsCapabilities(map[string]string{"rack": "r1"}, []string{auth.CapDisruptive}); ok {
+		t.Fatal("readonly must not allow disruptive")
+	}
+	p3 := st.ResolvePrincipal("u3", "api_key", "tech", "api_key", []string{auth.RoleOperator}, []auth.Scope{
+		{DeviceSelector: map[string]string{"rack": "r1"}, MaxCapabilities: []string{auth.CapDisruptive}},
+	})
+	if ok, _ := p3.AllowsCapabilities(map[string]string{"rack": "r1"}, []string{auth.CapDisruptive}); !ok {
 		t.Fatal("expected disruptive allowed")
 	}
-	if ok, _ := p2.AllowsCapabilities(map[string]string{"rack": "r1"}, []string{auth.CapDestructive}); ok {
-		t.Fatal("expected destructive blocked by role ceiling")
-	}
-	if err := st.DeleteRole(t.Context(), "rack-tech"); err != nil {
-		t.Fatal(err)
+	if ok, _ := p3.AllowsCapabilities(map[string]string{"rack": "r1"}, []string{auth.CapDestructive}); ok {
+		t.Fatal("expected destructive blocked by scope ceiling")
 	}
 }
 
@@ -290,13 +281,13 @@ func TestOIDCVerifierAlgorithmsRotationAndRejections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutOIDCMapping(t.Context(), auth.OIDCMapping{
+	if err := st.SetStaticOIDCMappings([]auth.OIDCMapping{{
 		ID:         "ci-group",
 		Claim:      "groups",
 		MatchValue: "baremetal-ci",
-		Roles:      []string{auth.RoleProvisioner},
+		Roles:      []string{auth.RoleOperator},
 		Scopes:     []auth.Scope{{DeviceSelector: map[string]string{"env": "lab"}}},
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -332,7 +323,7 @@ func TestOIDCVerifierAlgorithmsRotationAndRejections(t *testing.T) {
 		t.Fatalf("RS256 verify failed: %v", err)
 	}
 	p, err := verifier.MapClaimsToPrincipal(claims, st)
-	if err != nil || !p.HasPermission(auth.PermScriptRun) || !p.MatchesDevice(map[string]string{"env": "lab"}) {
+	if err != nil || !p.HasPermission(auth.PermJobManage) || !p.MatchesDevice(map[string]string{"env": "lab"}) {
 		t.Fatalf("unexpected mapped OIDC principal: err=%v p=%+v", err, p)
 	}
 
@@ -562,7 +553,7 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "reload", Roles: []string{auth.RoleViewer}})
+	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "reload", Roles: []string{auth.RoleReadonly}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +586,7 @@ func TestAPIKeyLastUsedPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "last-used", Roles: []string{auth.RoleViewer}})
+	created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "last-used", Roles: []string{auth.RoleReadonly}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +650,7 @@ func TestSecurityReadWritePermissionSplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewerKey, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "v", Roles: []string{auth.RoleViewer}})
+	viewerKey, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "v", Roles: []string{auth.RoleReadonly}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,18 +665,15 @@ func TestSecurityReadWritePermissionSplit(t *testing.T) {
 		t.Fatalf("viewer must not have mutating security permissions: %+v", vp.Permissions)
 	}
 
-	auditorKey, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "a", Roles: []string{auth.RoleAuditor}})
+	adminKey, err := st.CreateKey(t.Context(), auth.CreateKeyInput{Name: "a", Roles: []string{auth.RoleAdmin}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap, err := st.AuthenticateKey(auditorKey.Token, time.Now().UTC())
+	ap, err := st.AuthenticateKey(adminKey.Token, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ap.HasPermission(auth.PermSecurityAttestRead) || !ap.HasPermission(auth.PermSecuritySanitizeRead) || !ap.HasPermission(auth.PermAuditRead) {
-		t.Fatalf("auditor missing read permissions: %+v", ap.Permissions)
-	}
-	if ap.HasPermission(auth.PermSecurityAttest) || ap.HasPermission(auth.PermSecuritySanitize) {
-		t.Fatalf("auditor must not have mutating security permissions: %+v", ap.Permissions)
+	if !ap.HasPermission(auth.PermSecurityAttest) || !ap.HasPermission(auth.PermAuditRead) || !ap.Uncapped {
+		t.Fatalf("admin missing expected permissions: %+v", ap)
 	}
 }

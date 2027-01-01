@@ -138,6 +138,98 @@ func writeCLIError(w io.Writer, code, msg string) {
 	_, _ = fmt.Fprintf(w, "%s\n", b)
 }
 
+type ephemeralLeaseFlags struct {
+	jobID               *string
+	device              *string
+	systemID            *string
+	bmcURL              *string
+	bmcUser             *string
+	bmcPass             *string
+	maintenanceOverride *bool
+}
+
+func addLeaseFlags(fs *flag.FlagSet) ephemeralLeaseFlags {
+	return ephemeralLeaseFlags{
+		jobID:               fs.String("job", "", "existing job ID (or use -device for an ephemeral lease)"),
+		device:              fs.String("device", "", "device ID for an ephemeral one-shot lease when -job is omitted"),
+		systemID:            fs.String("system-id", "", "optional Redfish system ID for ephemeral lease"),
+		bmcURL:              fs.String("bmc-url", "", "optional BMC URL override for ephemeral lease"),
+		bmcUser:             fs.String("bmc-user", "", "optional BMC username override for ephemeral lease"),
+		bmcPass:             fs.String("bmc-pass", "", "optional BMC password override for ephemeral lease"),
+		maintenanceOverride: fs.Bool("maintenance-override", false, "override maintenance_mode gate for ephemeral disruptive lease"),
+	}
+}
+
+type leaseCaps struct {
+	allowDisruptive         bool
+	allowDestructive        bool
+	allowCredentialMutation bool
+}
+
+func withJobLease(c *primClient, lf ephemeralLeaseFlags, caps leaseCaps, summary string, fn func(jobID string) int) int {
+	if id := strings.TrimSpace(*lf.jobID); id != "" {
+		return fn(id)
+	}
+	dev := strings.TrimSpace(*lf.device)
+	if dev == "" {
+		writeCLIError(c.errOut, "validation_error", "either -job or -device is required")
+		return 2
+	}
+	startBody := map[string]any{
+		"device_id":                 dev,
+		"allow_disruptive":          caps.allowDisruptive,
+		"allow_destructive":         caps.allowDestructive,
+		"allow_credential_mutation": caps.allowCredentialMutation,
+		"maintenance_override":      *lf.maintenanceOverride,
+	}
+	if s := strings.TrimSpace(*lf.systemID); s != "" {
+		startBody["system_id"] = s
+	}
+	if s := strings.TrimSpace(*lf.bmcURL); s != "" {
+		startBody["bmc_endpoint"] = s
+	}
+	if s := strings.TrimSpace(*lf.bmcUser); s != "" {
+		startBody["bmc_username"] = s
+	}
+	if *lf.bmcPass != "" {
+		startBody["bmc_password"] = *lf.bmcPass
+	}
+	status, raw, err := c.callJSON(http.MethodPost, "/v1/jobs", startBody)
+	if err != nil {
+		writeCLIError(c.errOut, "daemon_unreachable", fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
+		return 6
+	}
+	if status < 200 || status >= 300 {
+		_, _ = c.errOut.Write(bytes.TrimSpace(raw))
+		_, _ = fmt.Fprintln(c.errOut)
+		return mapStatusToExitCode(status)
+	}
+	var started struct {
+		Job struct {
+			ID string `json:"job_id"`
+		} `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &started); err != nil || started.Job.ID == "" {
+		writeCLIError(c.errOut, "internal_error", "failed to decode started ephemeral job")
+		return 1
+	}
+	jobID := started.Job.ID
+	rc := fn(jobID)
+	esc := url.PathEscape(jobID)
+	if rc == 0 {
+		cs, _, cerr := c.callJSON(http.MethodPost, "/v1/jobs/"+esc+"/complete", map[string]any{
+			"summary": summary,
+		})
+		if cerr == nil && cs >= 200 && cs < 300 {
+			return 0
+		}
+	}
+	_, _, _ = c.callJSON(http.MethodPost, "/v1/jobs/"+esc+"/cancel", map[string]any{
+		"reason": "ephemeral lease cleanup",
+	})
+	return rc
+}
+
 func (c *primClient) doJSON(method, path string, reqBody any) int {
 	status, respBytes, err := c.callJSON(method, path, reqBody)
 	if err != nil {
@@ -188,7 +280,7 @@ func cmdPrimitives(args []string) int {
 	case "list":
 		fs := flag.NewFlagSet("primitives list", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		group := fs.String("group", "", "filter by primitive group (job, events, plan, redfish, blob, media, verify, guidance)")
+		group := fs.String("group", "", "filter by primitive group (job, events, redfish, blob, media, verify)")
 		_ = fs.Bool("json", true, "emit JSON")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -272,7 +364,7 @@ func cmdAgentJob(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs", primitives.StartJobInput{
+		return c.doJSON(http.MethodPost, "/v1/jobs", primitives.StartJobInput{
 			DeviceID:                *device,
 			BMCEndpoint:             *bmcURL,
 			BMCUsername:             *bmcUser,
@@ -298,7 +390,7 @@ func cmdAgentJob(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID), nil)
+		return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(*jobID), nil)
 
 	case "list":
 		fs := flag.NewFlagSet("job list", flag.ContinueOnError)
@@ -320,7 +412,7 @@ func cmdAgentJob(args []string) int {
 		if strings.TrimSpace(*cursor) != "" {
 			q.Set("cursor", strings.TrimSpace(*cursor))
 		}
-		path := "/v1/agent/jobs"
+		path := "/v1/jobs"
 		if enc := q.Encode(); enc != "" {
 			path += "?" + enc
 		}
@@ -339,7 +431,7 @@ func cmdAgentJob(args []string) int {
 			*jobID = fs.Arg(0)
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/trace", nil)
+		return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(*jobID)+"/trace", nil)
 
 	case "complete":
 		fs := flag.NewFlagSet("job complete", flag.ContinueOnError)
@@ -352,7 +444,7 @@ func cmdAgentJob(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/complete", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/complete", map[string]any{
 			"summary":     *summary,
 			"hold_rescue": *holdRescue,
 		})
@@ -367,7 +459,7 @@ func cmdAgentJob(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 45*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/cancel", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/cancel", map[string]any{
 			"reason": *reason,
 		})
 
@@ -476,76 +568,9 @@ func cmdEvents(args []string) int {
 	}
 }
 
-func cmdPlan(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal plan <set|checkpoint|pause> [flags]\n")
-		return 2
-	}
-	switch args[0] {
-	case "set":
-		fs := flag.NewFlagSet("plan set", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		tasksJSON := fs.String("tasks-json", "", "JSON array of plan tasks")
-		rationale := fs.String("rationale", "", "reason for initial plan or replan")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		var tasks []primitives.PlanTask
-		if err := json.Unmarshal([]byte(*tasksJSON), &tasks); err != nil {
-			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", "invalid -tasks-json: "+err.Error())
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPut, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/plan", map[string]any{
-			"tasks":     tasks,
-			"rationale": *rationale,
-		})
-
-	case "checkpoint":
-		fs := flag.NewFlagSet("plan checkpoint", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		taskID := fs.String("task", "", "task ID")
-		status := fs.String("status", "", "pending | in_progress | done | failed | skipped")
-		evidence := fs.String("evidence", "", "concise observation / proof")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/plan/checkpoint", map[string]any{
-			"task_id":  *taskID,
-			"status":   *status,
-			"evidence": *evidence,
-		})
-
-	case "pause", "pause-for-approval":
-		fs := flag.NewFlagSet("plan pause", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		prompt := fs.String("prompt", "", "question for human operator")
-		detected := fs.String("detected-state", "", "summary of unexpected hardware/disk state")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/plan/pause", map[string]any{
-			"prompt":         *prompt,
-			"detected_state": *detected,
-		})
-
-	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal plan <set|checkpoint|pause> [flags]\n")
-		return 2
-	}
-}
-
 func cmdRedfish(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|power|boot-override|wait-task|push-firmware|rotate-password|cert|secure-boot|sanitize> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -553,12 +578,48 @@ func cmdRedfish(args []string) int {
 		fs := flag.NewFlagSet("redfish map", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
+		lf := addLeaseFlags(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/map", nil)
+		return withJobLease(c, lf, leaseCaps{}, "ephemeral redfish.map", func(jobID string) int {
+			return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/map", nil)
+		})
+
+	case "power":
+		fs := flag.NewFlagSet("redfish power", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		lf := addLeaseFlags(fs)
+		resetType := fs.String("reset", "", "On | ForceOff | GracefulShutdown | GracefulRestart | ForceRestart | Nmi | ForceOn | PushPowerButton | PowerCycle")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 45*time.Second)
+		return withJobLease(c, lf, leaseCaps{allowDisruptive: true}, "ephemeral redfish.power", func(jobID string) int {
+			return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/power", map[string]any{
+				"reset_type": *resetType,
+			})
+		})
+
+	case "boot-override":
+		fs := flag.NewFlagSet("redfish boot-override", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		lf := addLeaseFlags(fs)
+		target := fs.String("target", "", "cd | pxe | hdd | bios-setup | none")
+		enabled := fs.String("enabled", "", "Once | Continuous | Disabled (optional)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 45*time.Second)
+		return withJobLease(c, lf, leaseCaps{allowDisruptive: true}, "ephemeral redfish.boot-override", func(jobID string) int {
+			return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/boot-override", map[string]any{
+				"target":  *target,
+				"enabled": *enabled,
+			})
+		})
 
 	case "request":
 		fs := flag.NewFlagSet("redfish request", flag.ContinueOnError)
@@ -591,7 +652,7 @@ func cmdRedfish(args []string) int {
 			payload["body"] = raw
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/request", payload)
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/redfish/request", payload)
 
 	case "wait-task":
 		fs := flag.NewFlagSet("redfish wait-task", flag.ContinueOnError)
@@ -608,7 +669,7 @@ func cmdRedfish(args []string) int {
 			*taskURI = fs.Arg(0)
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/wait-task", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/redfish/wait-task", map[string]any{
 			"task_uri":            *taskURI,
 			"bmc_reboot_expected": *bmcReboot,
 			"timeout":             timeout.String(),
@@ -618,9 +679,10 @@ func cmdRedfish(args []string) int {
 		fs := flag.NewFlagSet("redfish rotate-password", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
+		lf := addLeaseFlags(fs)
 		generate := fs.Bool("generate", false, "generate a random BMC password")
 		fromSecret := fs.String("from-secret", "", "ephemeral secret blob ID containing the new password")
+		fromCredRef := fs.String("from-credential-ref", "", "existing credential_ref to roll back onto the BMC")
 		username := fs.String("username", "", "optional BMC account username override")
 		accountURI := fs.String("account-uri", "", "optional explicit Redfish Account URI")
 		length := fs.Int("length", 24, "generated password length (16-64)")
@@ -630,14 +692,17 @@ func cmdRedfish(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/rotate-password", map[string]any{
-			"generate":           *generate,
-			"from_secret_blob":   *fromSecret,
-			"username":           *username,
-			"account_uri":        *accountURI,
-			"length":             *length,
-			"verify_login":       *verifyLogin,
-			"new_credential_ref": *newCredRef,
+		return withJobLease(c, lf, leaseCaps{allowCredentialMutation: true}, "ephemeral redfish.rotate-password", func(jobID string) int {
+			return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/rotate-password", map[string]any{
+				"generate":            *generate,
+				"from_secret_blob":    *fromSecret,
+				"from_credential_ref": *fromCredRef,
+				"username":            *username,
+				"account_uri":         *accountURI,
+				"length":              *length,
+				"verify_login":        *verifyLogin,
+				"new_credential_ref":  *newCredRef,
+			})
 		})
 
 	case "cert":
@@ -659,7 +724,7 @@ func cmdRedfish(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/push-firmware", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/redfish/push-firmware", map[string]any{
 			"blob_id":    *blobID,
 			"push_uri":   *pushURI,
 			"targets":    []string(targets),
@@ -691,7 +756,7 @@ func cmdRedfish(args []string) int {
 			certPEM = string(raw)
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/secure-boot", primitives.RedfishSecureBootRequest{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/redfish/secure-boot", primitives.RedfishSecureBootRequest{
 			Action:        *action,
 			ResetKeysType: *rkType,
 			Database:      *db,
@@ -700,10 +765,10 @@ func cmdRedfish(args []string) int {
 		})
 
 	case "sanitize":
-		return cmdSanitize(append([]string{"redfish"}, args[1:]...))
+		return cmdRedfishSanitize(args[1:])
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|wait-task|rotate-password|cert|secure-boot|sanitize> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|power|boot-override|wait-task|push-firmware|rotate-password|cert|secure-boot|sanitize> [flags]\n")
 		return 2
 	}
 }
@@ -718,25 +783,25 @@ func cmdRedfishCert(args []string) int {
 		fs := flag.NewFlagSet("redfish cert inspect", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
+		lf := addLeaseFlags(fs)
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/cert", nil)
+		return withJobLease(c, lf, leaseCaps{}, "ephemeral redfish.cert.inspect", func(jobID string) int {
+			return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/cert", nil)
+		})
 
 	case "csr":
 		fs := flag.NewFlagSet("redfish cert csr", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
+		lf := addLeaseFlags(fs)
 		cn := fs.String("cn", "", "certificate CommonName")
 		sans := fs.String("sans", "", "comma-separated Subject Alternative Names")
 		org := fs.String("org", "", "Organization")
 		country := fs.String("country", "", "two-letter Country code")
 		colURI := fs.String("collection-uri", "", "optional explicit certificate collection URI")
-		autoSign := fs.Bool("auto-sign", false, "sign generated CSR via SHOAL_CERT_SIGNER_CMD")
-		signProfile := fs.String("sign-profile", "", "optional CA signer profile name")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -747,21 +812,21 @@ func cmdRedfishCert(args []string) int {
 			}
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/cert/csr", map[string]any{
-			"common_name":       *cn,
-			"alternative_names": altNames,
-			"organization":      *org,
-			"country":           *country,
-			"collection_uri":    *colURI,
-			"auto_sign":         *autoSign,
-			"sign_profile":      *signProfile,
+		return withJobLease(c, lf, leaseCaps{allowCredentialMutation: true}, "ephemeral redfish.cert.csr", func(jobID string) int {
+			return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/cert/csr", map[string]any{
+				"common_name":       *cn,
+				"alternative_names": altNames,
+				"organization":      *org,
+				"country":           *country,
+				"collection_uri":    *colURI,
+			})
 		})
 
 	case "install":
 		fs := flag.NewFlagSet("redfish cert install", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
+		lf := addLeaseFlags(fs)
 		certFile := fs.String("cert-file", "", "path to signed certificate PEM file")
 		certBlob := fs.String("cert-blob", "", "blob ID containing signed certificate PEM")
 		chainFile := fs.String("chain-file", "", "optional path to CA chain PEM file")
@@ -793,16 +858,18 @@ func cmdRedfishCert(args []string) int {
 			chainPEM = string(raw)
 		}
 		c := newPrimClient(*apiURL, *tok, 90*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/redfish/cert/install", map[string]any{
-			"cert_pem":                certPEM,
-			"cert_blob_id":            *certBlob,
-			"chain_pem":               chainPEM,
-			"private_key_secret_blob": *privKeyBlob,
-			"certificate_uri":         *certURI,
-			"collection_uri":          *colURI,
-			"certificate_type":        *certType,
-			"wait_ready_timeout":      *waitReady,
-			"verify_tls":              *verifyTLS,
+		return withJobLease(c, lf, leaseCaps{allowCredentialMutation: true}, "ephemeral redfish.cert.install", func(jobID string) int {
+			return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/cert/install", map[string]any{
+				"cert_pem":                certPEM,
+				"cert_blob_id":            *certBlob,
+				"chain_pem":               chainPEM,
+				"private_key_secret_blob": *privKeyBlob,
+				"certificate_uri":         *certURI,
+				"collection_uri":          *colURI,
+				"certificate_type":        *certType,
+				"wait_ready_timeout":      *waitReady,
+				"verify_tls":              *verifyTLS,
+			})
 		})
 
 	default:
@@ -813,7 +880,7 @@ func cmdRedfishCert(args []string) int {
 
 func cmdBlob(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -825,7 +892,7 @@ func cmdBlob(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/blobs", nil)
+		return c.doJSON(http.MethodGet, "/v1/blobs", nil)
 
 	case "put":
 		fs := flag.NewFlagSet("blob put", flag.ContinueOnError)
@@ -860,7 +927,7 @@ func cmdBlob(args []string) int {
 			raw = []byte(*dataStr)
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/blobs/put", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/blobs/put", map[string]any{
 			"job_id":         *jobID,
 			"filename":       *name,
 			"content_base64": base64.StdEncoding.EncodeToString(raw),
@@ -883,30 +950,12 @@ func cmdBlob(args []string) int {
 			*source = fs.Arg(0)
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Minute)
-		return c.doJSON(http.MethodPost, "/v1/agent/blobs/fetch", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/blobs/fetch", map[string]any{
 			"job_id":      *jobID,
 			"source":      *source,
 			"sha256":      *sha,
 			"filename":    *name,
 			"passthrough": *passthrough,
-		})
-
-	case "pull-oci":
-		fs := flag.NewFlagSet("blob pull-oci", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "optional job ID")
-		img := fs.String("image", "", "OCI image reference")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *img == "" && fs.NArg() > 0 {
-			*img = fs.Arg(0)
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Minute)
-		return c.doJSON(http.MethodPost, "/v1/agent/blobs/pull-oci", map[string]any{
-			"job_id":    *jobID,
-			"image_ref": *img,
 		})
 
 	case "inspect-iso":
@@ -926,7 +975,7 @@ func cmdBlob(args []string) int {
 			q = "?read_path=" + url.QueryEscape(*readPath)
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/blobs/"+url.PathEscape(*blobID)+"/inspect-iso"+q, nil)
+		return c.doJSON(http.MethodGet, "/v1/blobs/"+url.PathEscape(*blobID)+"/inspect-iso"+q, nil)
 
 	case "expose":
 		fs := flag.NewFlagSet("blob expose", flag.ContinueOnError)
@@ -939,7 +988,7 @@ func cmdBlob(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/blobs/expose", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/blobs/expose", map[string]any{
 			"job_id":   *jobID,
 			"blob_id":  *blobID,
 			"filename": *name,
@@ -957,10 +1006,10 @@ func cmdBlob(args []string) int {
 			*blobID = fs.Arg(0)
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodDelete, "/v1/agent/blobs/"+url.PathEscape(*blobID), nil)
+		return c.doJSON(http.MethodDelete, "/v1/blobs/"+url.PathEscape(*blobID), nil)
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose|evict> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 }
@@ -1000,7 +1049,7 @@ func cmdMedia(args []string) int {
 			}
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/media/compose-iso", primitives.ComposeISORequest{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/media/compose-iso", primitives.ComposeISORequest{
 			Base:        *base,
 			Overlays:    specs,
 			VolumeLabel: *label,
@@ -1020,7 +1069,7 @@ func cmdMedia(args []string) int {
 			*mediaURL = fs.Arg(0)
 		}
 		c := newPrimClient(*apiURL, *tok, 45*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/media/insert", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/media/insert", map[string]any{
 			"url":       *mediaURL,
 			"boot_once": *bootOnce,
 		})
@@ -1034,7 +1083,7 @@ func cmdMedia(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 45*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/media/eject", map[string]any{})
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/media/eject", map[string]any{})
 
 	default:
 		fmt.Fprintf(os.Stderr, "usage: shoal media <compose-iso|insert|eject> [flags]\n")
@@ -1068,7 +1117,7 @@ func cmdConsole(args []string) int {
 			v.Set("serial_target", *serialTarget)
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/read?"+v.Encode(), nil)
+		return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/read?"+v.Encode(), nil)
 
 	case "expect":
 		fs := flag.NewFlagSet("console expect", flag.ContinueOnError)
@@ -1090,7 +1139,7 @@ func cmdConsole(args []string) int {
 			stallStr = stall.String()
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+10*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/expect", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/expect", map[string]any{
 			"patterns":       []string(patterns),
 			"error_patterns": []string(errPatterns),
 			"stall_timeout":  stallStr,
@@ -1110,7 +1159,7 @@ func cmdConsole(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/send", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/send", map[string]any{
 			"text":          *text,
 			"key":           *key,
 			"serial_target": *serialTarget,
@@ -1120,7 +1169,7 @@ func cmdConsole(args []string) int {
 		fs := flag.NewFlagSet("console screenshot", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
 		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
+		lf := addLeaseFlags(fs)
 		kind := fs.String("kind", "current", "current | last_crash")
 		inline := fs.Bool("inline", false, "include image_base64 in JSON output")
 		outFile := fs.String("out", "", "optional path to write raw PNG/JPEG image bytes")
@@ -1129,53 +1178,55 @@ func cmdConsole(args []string) int {
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
 		wantInline := *inline || *outFile != ""
-		code, body, err := c.callJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/console/screenshot", map[string]any{
-			"kind":   *kind,
-			"inline": wantInline,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
-				fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
-			return 6
-		}
-		if code >= 200 && code < 300 && *outFile != "" {
-			var parsed struct {
-				ImageBase64 string `json:"image_base64"`
+		return withJobLease(c, lf, leaseCaps{}, "ephemeral console.screenshot", func(jobID string) int {
+			code, body, err := c.callJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/console/screenshot", map[string]any{
+				"kind":   *kind,
+				"inline": wantInline,
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
+					fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
+				return 6
 			}
-			if jerr := json.Unmarshal(body, &parsed); jerr == nil && parsed.ImageBase64 != "" {
-				imgBytes, derr := base64.StdEncoding.DecodeString(parsed.ImageBase64)
-				if derr != nil {
-					fmt.Fprintf(os.Stderr, "decode screenshot: %v\n", derr)
-					return 1
+			if code >= 200 && code < 300 && *outFile != "" {
+				var parsed struct {
+					ImageBase64 string `json:"image_base64"`
 				}
-				if werr := os.WriteFile(*outFile, imgBytes, 0o600); werr != nil {
-					fmt.Fprintf(os.Stderr, "write %s: %v\n", *outFile, werr)
-					return 1
-				}
-				if !*inline {
-					var m map[string]any
-					if json.Unmarshal(body, &m) == nil {
-						delete(m, "image_base64")
-						if stripped, merr := json.MarshalIndent(m, "", "  "); merr == nil {
-							stripped = append(stripped, '\n')
-							body = stripped
+				if jerr := json.Unmarshal(body, &parsed); jerr == nil && parsed.ImageBase64 != "" {
+					imgBytes, derr := base64.StdEncoding.DecodeString(parsed.ImageBase64)
+					if derr != nil {
+						fmt.Fprintf(os.Stderr, "decode screenshot: %v\n", derr)
+						return 1
+					}
+					if werr := os.WriteFile(*outFile, imgBytes, 0o600); werr != nil {
+						fmt.Fprintf(os.Stderr, "write %s: %v\n", *outFile, werr)
+						return 1
+					}
+					if !*inline {
+						var m map[string]any
+						if json.Unmarshal(body, &m) == nil {
+							delete(m, "image_base64")
+							if stripped, merr := json.MarshalIndent(m, "", "  "); merr == nil {
+								stripped = append(stripped, '\n')
+								body = stripped
+							}
 						}
 					}
 				}
 			}
-		}
-		if code >= 200 && code < 300 {
-			var pretty bytes.Buffer
-			if json.Indent(&pretty, bytes.TrimSpace(body), "", "  ") == nil {
-				_, _ = fmt.Fprintln(c.out, pretty.String())
-			} else {
-				_, _ = c.out.Write(body)
+			if code >= 200 && code < 300 {
+				var pretty bytes.Buffer
+				if json.Indent(&pretty, bytes.TrimSpace(body), "", "  ") == nil {
+					_, _ = fmt.Fprintln(c.out, pretty.String())
+				} else {
+					_, _ = c.out.Write(body)
+				}
+				return 0
 			}
-			return 0
-		}
-		_, _ = c.errOut.Write(bytes.TrimSpace(body))
-		_, _ = fmt.Fprintln(c.errOut)
-		return mapStatusToExitCode(code)
+			_, _ = c.errOut.Write(bytes.TrimSpace(body))
+			_, _ = fmt.Fprintln(c.errOut)
+			return mapStatusToExitCode(code)
+		})
 
 	default:
 		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screenshot> [flags]\n")
@@ -1225,7 +1276,7 @@ func cmdGuest(args []string) int {
 			}
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/boot-live", primitives.GuestBootLiveRequest{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/guest/boot-live", primitives.GuestBootLiveRequest{
 			Base:         *base,
 			Overlays:     specs,
 			SerialTarget: *serialTarget,
@@ -1264,7 +1315,7 @@ func cmdGuest(args []string) int {
 			}
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
 			"firmware_flash": *fwFlash,
 			"serial_target":  *serialTarget,
 			"timeout":        timeout.String(),
@@ -1291,7 +1342,7 @@ func cmdGuest(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, *timeout+15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
 			"serial_target": *serialTarget,
 			"timeout":       timeout.String(),
 			"request": agent.GuestRPCRequest{
@@ -1336,7 +1387,7 @@ func cmdGuest(args []string) int {
 			raw = []byte(*dataStr)
 		}
 		c := newPrimClient(*apiURL, *tok, 2*time.Minute)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
 			"serial_target": *serialTarget,
 			"request": agent.GuestRPCRequest{
 				Method:        "put_file",
@@ -1358,7 +1409,7 @@ func cmdGuest(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 2*time.Minute)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/guest/rpc", map[string]any{
 			"serial_target": *serialTarget,
 			"request": agent.GuestRPCRequest{
 				Method:   "get_file",
@@ -1368,7 +1419,7 @@ func cmdGuest(args []string) int {
 		})
 
 	case "sanitize":
-		return cmdSanitize(append([]string{"run"}, args[1:]...))
+		return cmdGuestSanitize(args[1:])
 
 	default:
 		fmt.Fprintf(os.Stderr, "usage: shoal guest <boot-live|exec|stream-image|put-file|get-file|sanitize> [flags]\n")
@@ -1409,7 +1460,7 @@ func cmdVerify(args []string) int {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/bmc-hygiene", map[string]any{})
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/verify/bmc-hygiene", map[string]any{})
 
 	case "redfish":
 		fs := flag.NewFlagSet("verify redfish", flag.ContinueOnError)
@@ -1432,7 +1483,7 @@ func cmdVerify(args []string) int {
 			expMap[strings.TrimSpace(raw[:eq])] = raw[eq+1:]
 		}
 		c := newPrimClient(*apiURL, *tok, 30*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/redfish", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/verify/redfish", map[string]any{
 			"path":         *rfPath,
 			"expectations": expMap,
 		})
@@ -1465,7 +1516,7 @@ func cmdVerify(args []string) int {
 			specs = append(specs, sp)
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/inband", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/verify/inband", map[string]any{
 			"checks":        specs,
 			"serial_target": *serialTarget,
 		})
@@ -1485,7 +1536,7 @@ func cmdVerify(args []string) int {
 			effScheme = primitives.SchemeOOBSOL
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/boot-evidence", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/verify/boot-evidence", map[string]any{
 			"scheme":      effScheme,
 			"sol_pattern": *solPat,
 			"params":      map[string]any{},
@@ -1497,15 +1548,13 @@ func cmdVerify(args []string) int {
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		policyID := fs.String("policy", "", "optional attestation policy ID")
-		tbID := fs.String("trust-bundle", "", "optional trust bundle ID")
 		reqSB := fs.Bool("require-secure-boot", false, "require verified Secure Boot")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/confidential-compute", map[string]any{
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/verify/confidential-compute", map[string]any{
 			"policy_id":           *policyID,
-			"trust_bundle_id":     *tbID,
 			"require_secure_boot": *reqSB,
 		})
 
@@ -1549,150 +1598,4 @@ func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
 		}
 	}
 	return spec, nil
-}
-
-func cmdGuidance(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback|delete> [flags]\n")
-		return 2
-	}
-	switch args[0] {
-	case "match":
-		fs := flag.NewFlagSet("guidance match", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guidance", nil)
-
-	case "search":
-		fs := flag.NewFlagSet("guidance search", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		query := fs.String("query", "", "search keywords")
-		tags := fs.String("tags", "", "comma-separated tags")
-		incOutdated := fs.Bool("include-outdated", false, "include outdated entries")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *query == "" && fs.NArg() > 0 {
-			*query = strings.Join(fs.Args(), " ")
-		}
-		v := url.Values{}
-		if *query != "" {
-			v.Set("q", *query)
-		}
-		if *tags != "" {
-			v.Set("tags", *tags)
-		}
-		if *incOutdated {
-			v.Set("include_outdated", "true")
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/guidance?"+v.Encode(), nil)
-
-	case "get":
-		fs := flag.NewFlagSet("guidance get", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "guidance entry ID")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/guidance/"+url.PathEscape(*id), nil)
-
-	case "save":
-		fs := flag.NewFlagSet("guidance save", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID (required when -kind=runbook)")
-		id := fs.String("id", "", "slug ID (e.g. dell-r750-vcd-boot)")
-		kind := fs.String("kind", "quirk", "quirk | runbook")
-		title := fs.String("title", "", "optional title override")
-		tags := fs.String("tags", "", "comma-separated tags (e.g. vendor:dell,bmc:idrac9)")
-		bodyStr := fs.String("body", "", "inline Markdown body")
-		filePath := fs.String("file", "", "read Markdown body from file")
-		useStdin := fs.Bool("stdin", false, "read Markdown body from stdin")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		md := *bodyStr
-		if *filePath != "" {
-			b, err := os.ReadFile(*filePath)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
-				return 2
-			}
-			md = string(b)
-		} else if *useStdin {
-			b, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
-				return 2
-			}
-			md = string(b)
-		}
-		var tagList []string
-		for t := range strings.SplitSeq(*tags, ",") {
-			if st := strings.TrimSpace(t); st != "" {
-				tagList = append(tagList, st)
-			}
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/guidance", map[string]any{
-			"job_id": *jobID,
-			"id":     *id,
-			"kind":   *kind,
-			"title":  *title,
-			"tags":   tagList,
-			"body":   md,
-		})
-
-	case "feedback":
-		fs := flag.NewFlagSet("guidance feedback", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "guidance entry ID")
-		jobID := fs.String("job", "", "optional job ID")
-		outcome := fs.String("outcome", "helped", "helped | outdated")
-		note := fs.String("note", "", "optional note when outdated")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/guidance/"+url.PathEscape(*id)+"/feedback", map[string]any{
-			"job_id":  *jobID,
-			"outcome": *outcome,
-			"note":    *note,
-		})
-
-	case "delete":
-		fs := flag.NewFlagSet("guidance delete", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "guidance entry ID")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		if strings.TrimSpace(*id) == "" {
-			fmt.Fprintln(os.Stderr, "error: -id is required")
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodDelete, "/v1/agent/guidance/"+url.PathEscape(*id), nil)
-
-	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback|delete> [flags]\n")
-		return 2
-	}
 }

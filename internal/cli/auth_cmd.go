@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
@@ -215,7 +214,7 @@ func cmdAuthKey(args []string) int {
 
 func cmdAuthRole(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal auth role <list|get|put|delete> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal auth role <list|get> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -243,59 +242,15 @@ func cmdAuthRole(args []string) int {
 		}
 		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/auth/roles/"+url.PathEscape(strings.TrimSpace(*id)), nil)
 
-	case "put":
-		fs := flag.NewFlagSet("auth role put", flag.ContinueOnError)
-		apiURL, tok := addCommonPrimFlags(fs)
-		filePath := fs.String("file", "", "path to role JSON file")
-		id := fs.String("id", "", "optional role id override")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		raw, err := os.ReadFile(strings.TrimSpace(*filePath))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 2
-		}
-		var role auth.Role
-		if err := json.Unmarshal(raw, &role); err != nil {
-			fmt.Fprintf(os.Stderr, "error: invalid role json: %v\n", err)
-			return 2
-		}
-		targetID := strings.TrimSpace(*id)
-		if targetID == "" {
-			targetID = role.ID
-		}
-		if targetID == "" {
-			return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPost, "/v1/auth/roles", role)
-		}
-		role.ID = targetID
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPut, "/v1/auth/roles/"+url.PathEscape(targetID), role)
-
-	case "delete":
-		fs := flag.NewFlagSet("auth role delete", flag.ContinueOnError)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "role id")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		if strings.TrimSpace(*id) == "" {
-			fmt.Fprintln(os.Stderr, "error: role id is required")
-			return 2
-		}
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodDelete, "/v1/auth/roles/"+url.PathEscape(strings.TrimSpace(*id)), nil)
-
 	default:
-		fmt.Fprintln(os.Stderr, "usage: shoal auth role <list|get|put|delete> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal auth role <list|get> [flags]")
 		return 2
 	}
 }
 
 func cmdAuthOIDCMapping(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal auth oidc-mapping <list|get|put|delete> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal auth oidc-mapping <list|get> [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -323,52 +278,8 @@ func cmdAuthOIDCMapping(args []string) int {
 		}
 		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodGet, "/v1/auth/oidc-mappings/"+url.PathEscape(strings.TrimSpace(*id)), nil)
 
-	case "put":
-		fs := flag.NewFlagSet("auth oidc-mapping put", flag.ContinueOnError)
-		apiURL, tok := addCommonPrimFlags(fs)
-		filePath := fs.String("file", "", "path to oidc mapping JSON file")
-		id := fs.String("id", "", "optional mapping id override")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		raw, err := os.ReadFile(strings.TrimSpace(*filePath))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 2
-		}
-		var m auth.OIDCMapping
-		if err := json.Unmarshal(raw, &m); err != nil {
-			fmt.Fprintf(os.Stderr, "error: invalid oidc mapping json: %v\n", err)
-			return 2
-		}
-		targetID := strings.TrimSpace(*id)
-		if targetID == "" {
-			targetID = m.ID
-		}
-		if targetID == "" {
-			return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPost, "/v1/auth/oidc-mappings", m)
-		}
-		m.ID = targetID
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPut, "/v1/auth/oidc-mappings/"+url.PathEscape(targetID), m)
-
-	case "delete":
-		fs := flag.NewFlagSet("auth oidc-mapping delete", flag.ContinueOnError)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "oidc mapping id")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		if strings.TrimSpace(*id) == "" {
-			fmt.Fprintln(os.Stderr, "error: oidc mapping id is required")
-			return 2
-		}
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodDelete, "/v1/auth/oidc-mappings/"+url.PathEscape(strings.TrimSpace(*id)), nil)
-
 	default:
-		fmt.Fprintln(os.Stderr, "usage: shoal auth oidc-mapping <list|get|put|delete> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal auth oidc-mapping <list|get> [flags]")
 		return 2
 	}
 }

@@ -50,21 +50,16 @@ func routes(mux muxLike) {
 	mux.HandleFunc("GET /v1/widgets/{id}", nil)
 }
 `)
-	writeFixtureFile(t, dir, "internal/primitives/spec.go", `// SPDX-License-Identifier: AGPL-3.0-or-later
+	writeFixtureFile(t, dir, "internal/api/openapi_spec.go", `// SPDX-License-Identifier: AGPL-3.0-or-later
 
-package primitives
+package api
 
-type PrimitiveSpec struct {
-	Name       string
-	CLI        string
-	HTTPMethod string
-	HTTPPath   string
-}
+import "net/http"
 
-func Catalog() []PrimitiveSpec {
-	return []PrimitiveSpec{
-		{Name: "widget.list", CLI: "shoal widget list", HTTPMethod: "GET", HTTPPath: "/v1/widgets"},
-		{Name: "widget.ghost", CLI: "shoal widget bogus", HTTPMethod: "GET", HTTPPath: "/v1/missing"},
+func openAPIOperations() []OperationSpec {
+	return []OperationSpec{
+		{Method: http.MethodGet, Path: "/v1/widgets", OperationID: "widgetList", CLI: "shoal widget list"},
+		{Method: http.MethodGet, Path: "/v1/missing", OperationID: "widgetGhost", CLI: "shoal widget bogus"},
 	}
 }
 `)
@@ -125,12 +120,11 @@ func Load() string {
 	all := strings.Join(joined, "\n")
 
 	for _, want := range []string{
-		`API route "POST /v1/widgets" missing from internal/primitives/spec.go Catalog()`,
+		`API route "POST /v1/widgets" missing from openAPIOperations()`,
 		`API route path "/v1/widgets/{id}" missing from docs/api.md`,
-		`Catalog() entry "widget.ghost" references unregistered API route "GET /v1/missing"`,
+		`openAPIOperations() entry "widgetGhost" references unregistered API route "GET /v1/missing"`,
 		`CLI subcommand "widget" "create" missing from printUsage()`,
-		`CLI command "widget create" missing from Catalog()`,
-		`Catalog() entry "widget.ghost" references unknown CLI verb "bogus" for command "widget"`,
+		`openAPIOperations() entry "widgetGhost" references unknown CLI verb "bogus" for command "widget"`,
 		`SHOAL_* env var "SHOAL_UNDOCUMENTED_FLAG" is not documented in README.md`,
 		`resource collection "/v1/widgets" missing CRUD verb(s): DELETE`,
 	} {

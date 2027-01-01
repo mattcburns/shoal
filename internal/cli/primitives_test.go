@@ -25,7 +25,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -67,8 +66,12 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		t.Fatalf("primitives list code=%d out=%s err=%s", code, out, errOut)
 	}
 	code, out, errOut = runCLI(t, "primitives", "describe", "media.compose-iso")
-	if code != 0 || !strings.Contains(out, "/v1/agent/jobs/{id}/media/compose-iso") {
+	if code != 0 || !strings.Contains(out, "/v1/jobs/{id}/media/compose-iso") {
 		t.Fatalf("primitives describe code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, "primitives", "describe", "guest.exec")
+	if code != 0 || !strings.Contains(out, "shoal guest exec") {
+		t.Fatalf("primitives describe guest.exec code=%d out=%s err=%s", code, out, errOut)
 	}
 
 	fakeBMC := redfish.NewFake()
@@ -79,10 +82,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 	defer evStore.Close()
 
 	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	guid, err := guidance.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +103,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 		JobsDir:     t.TempDir(),
 		Events:      evStore,
 		Blobs:       blobs,
-		Guidance:    guid,
 		VirtualISOs: virtISOs,
 		ISOBaseURL:  ts.URL + "/iso",
 		NewBMC:      func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
@@ -135,17 +133,6 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 	code, _, _ = runCLI(t, "job", "start", "-device", "dl380-01", "-bmc-url", "https://10.1.1.20", "-intent", "conflict")
 	if code != 4 {
 		t.Fatalf("expected exit code 4 on lease conflict, got %d", code)
-	}
-
-	code, _, errOut = runCLI(t, "plan", "set", "-job", jobID,
-		"-rationale", "initial plan",
-		"-tasks-json", `[{"id":"t1","title":"Compose overlay ISO","destructive":true},{"id":"t2","title":"Verify hygiene"}]`)
-	if code != 0 {
-		t.Fatalf("plan set failed (%d): %s", code, errOut)
-	}
-	code, _, errOut = runCLI(t, "plan", "checkpoint", "-job", jobID, "-task", "t1", "-status", "in_progress", "-evidence", "building ISO")
-	if code != 0 {
-		t.Fatalf("plan checkpoint failed (%d): %s", code, errOut)
 	}
 
 	code, out, errOut = runCLI(t, "blob", "put", "-job", jobID, "-name", "KS.CFG", "-secret", "-data", "vmaccepteula\nreboot\n")
@@ -215,24 +202,8 @@ func TestCLIPrimitivesEndToEndAgentFlow(t *testing.T) {
 	if code, _, errOut = runCLI(t, "verify", "bmc-hygiene", "-job", jobID); code != 0 {
 		t.Fatalf("verify bmc-hygiene failed (%d): %s", code, errOut)
 	}
-	if code, _, errOut = runCLI(t, "guidance", "save",
-		"-job", jobID,
-		"-id", "hpe-dl380-gen11-overlay",
-		"-kind", "runbook",
-		"-tags", "vendor:hpe,model:proliant dl380 gen11",
-		"-body", "# HPE DL380 Gen11 Overlay Boot\nCompose overlay ISO and verify media.first_byte_read."); code != 0 {
-		t.Fatalf("guidance save failed (%d): %s", code, errOut)
-	}
 	if code, _, errOut = runCLI(t, "job", "complete", "-job", jobID, "-summary", "provisioned and verified"); code != 0 {
 		t.Fatalf("job complete failed (%d): %s", code, errOut)
-	}
-
-	code, out, errOut = runCLI(t, "job", "start",
-		"-device", "dl380-01",
-		"-bmc-url", "https://10.1.1.20",
-		"-intent", "Overlay kickstart on second node")
-	if code != 0 || !strings.Contains(out, "hpe-dl380-gen11-overlay") {
-		t.Fatalf("expected saved runbook in second job's matched_guidance (%d): out=%s err=%s", code, out, errOut)
 	}
 }
 
@@ -274,7 +245,6 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 
 	evStore := eventlog.NewMemoryStore(256)
 	blobs, _ := blobstore.New(blobstore.Options{Dir: t.TempDir()})
-	guid, _ := guidance.New(t.TempDir())
 	virtISOs := api.NewVirtualISORegistry()
 
 	cfg, _ := config.Load()
@@ -290,7 +260,6 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 		LiveImageDir: liveDir,
 		Events:       evStore,
 		Blobs:        blobs,
-		Guidance:     guid,
 		VirtualISOs:  virtISOs,
 		ISOBaseURL:   ts.URL + "/iso",
 		NewBMC:       func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
@@ -367,5 +336,50 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 	code, out, errOut = runCLI(t, "console", "read", "-job", jobID, "-tail", "10")
 	if code != 0 || !strings.Contains(out, "GUEST_READY") {
 		t.Fatalf("console read (%d): out=%s err=%s", code, out, errOut)
+	}
+}
+
+func TestCLIEphemeralDeviceLeasePowerAndMap(t *testing.T) {
+	fakeBMC := redfish.NewFake()
+	evStore := eventlog.NewMemoryStore(64)
+	defer func() { _ = evStore.Close() }()
+	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvAPI := api.New(cfg, nil)
+	ts := httptest.NewServer(srvAPI.Handler())
+	defer ts.Close()
+
+	kern, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir: t.TempDir(),
+		Events:  evStore,
+		Blobs:   blobs,
+		NewBMC:  func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvAPI.WithPrimitives(kern)
+	t.Setenv("SHOAL_API_URL", ts.URL)
+
+	code, out, errOut := runCLI(t, "redfish", "map", "-device", "ephem-1", "-bmc-url", "https://10.2.3.4")
+	if code != 0 || !strings.Contains(out, `"systems"`) {
+		t.Fatalf("ephemeral redfish map failed code=%d out=%s err=%s", code, out, errOut)
+	}
+	if active := kern.ActiveJobCount(); active != 0 {
+		t.Fatalf("expected 0 active jobs after ephemeral map, got %d", active)
+	}
+
+	code, out, errOut = runCLI(t, "redfish", "power", "-device", "ephem-1", "-bmc-url", "https://10.2.3.4", "-reset", "On")
+	if code != 0 || !strings.Contains(out, `"power_state": "On"`) {
+		t.Fatalf("ephemeral redfish power failed code=%d out=%s err=%s", code, out, errOut)
+	}
+	if active := kern.ActiveJobCount(); active != 0 {
+		t.Fatalf("expected 0 active jobs after ephemeral power, got %d", active)
 	}
 }

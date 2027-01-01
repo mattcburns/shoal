@@ -196,9 +196,10 @@ func sameBMCConfig(a, b redfish.Config) bool {
 		a.Username == b.Username &&
 		a.Password == b.Password &&
 		a.AuthMode == b.AuthMode &&
-		a.TLSMode == b.TLSMode &&
+		a.InsecureSkipVerify == b.InsecureSkipVerify &&
 		a.TLSPQCMode == b.TLSPQCMode &&
 		a.CAFile == b.CAFile &&
+		a.CADir == b.CADir &&
 		a.VRF == b.VRF &&
 		a.RequestTimeout == b.RequestTimeout &&
 		a.MaxConcurrent == b.MaxConcurrent &&

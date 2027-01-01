@@ -99,7 +99,7 @@ Shoal will **not** implement or manage a DHCP, TFTP, or iPXE server. That infras
 
 - **Pinned TLS (`ca_sha256`):** `shoal-guestd` pins Shoal's TLS CA/certificate SHA-256 fingerprint so transit-network MITM cannot intercept tokens or inject RPCs.
 - **Single-use bootstrap → session exchange:** `POST /v1/guest/ready` validates `gtok_...`, immediately burns it (preventing replay from `/proc/cmdline` or mounted seed files), and returns an in-memory `gsess_...` scoped strictly to `(job_id, device_id)`.
-- **Strict isolation from operator RBAC:** `gsess_...` tokens are valid **only** on `/v1/guest/*` for their own `(job_id, device_id)` and can never access `/v1/agent/*`, `/v1/devices/*`, `/v1/auth/*`, `/v1/audit`, or `/mcp`.
+- **Strict isolation from operator RBAC:** `gsess_...` tokens are valid **only** on `/v1/guest/*` for their own `(job_id, device_id)` and can never access `/v1/*`, `/v1/devices/*`, `/v1/auth/*`, `/v1/audit`, or `/mcp`.
 - **Automatic teardown:** Session tokens are revoked immediately on `job.complete`, `job.cancel`, or lease expiration.
 
 ---
@@ -113,9 +113,9 @@ Shoal will **not** implement or manage a DHCP, TFTP, or iPXE server. That infras
 | `SHOAL_GUEST_RPC_MAX_BYTES` | `16777216` (`16 MiB`) | Max HTTP body size for `/v1/guest/rpc/{id}/result` |
 
 ### Primitive, CLI, MCP & Guide Updates
-- `guest.boot-live` / `POST /v1/agent/jobs/{id}/guest/boot-live` / `shoal guest boot-live`: add `-transport sol|dual|https` and `-boot-delivery virtual-media|ipxe`.
+- `guest.boot-live` / `POST /v1/jobs/{id}/guest/boot-live` / `shoal guest boot-live`: add `-transport sol|dual|https` and `-boot-delivery virtual-media|ipxe`.
 - `job.status` reports `active_transports: ["sol", "https"]` and `guest.ready` events report `transports: ["sol", "https"]`.
-- Update `primitives.Catalog()`, `shoal guide`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, and `README.md`.
+- Update the OpenAPI-derived catalog, `shoal guide`, MCP `guest_boot_live`, `docs/api.md`, `docs/primitives-kernel.md`, `docs/live-image.md`, and `README.md`.
 
 ---
 
