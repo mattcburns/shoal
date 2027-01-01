@@ -158,9 +158,11 @@ mkdir -p /var/lib/shoal
 if [ ! -s /var/lib/shoal/tpm-eventlog ]; then
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     for log in /sys/kernel/security/tpm*/binary_bios_measurements; do
-      if [ -s "\$log" ]; then
-        cat "\$log" > /var/lib/shoal/tpm-eventlog
-        break
+      if [ -r "\$log" ]; then
+        cat "\$log" > /var/lib/shoal/tpm-eventlog 2>/dev/null || true
+        if [ -s /var/lib/shoal/tpm-eventlog ]; then
+          break
+        fi
       fi
     done
     [ -s /var/lib/shoal/tpm-eventlog ] && break
@@ -333,9 +335,11 @@ if [ -n "$SQUASHFS_FILE" ] && [ -f "$SQUASHFS_FILE" ]; then
   mkdir -p /newroot/var/lib/shoal
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     for log in /sys/kernel/security/tpm*/binary_bios_measurements; do
-      if [ -s "$log" ]; then
-        cat "$log" > /newroot/var/lib/shoal/tpm-eventlog
-        break
+      if [ -r "$log" ]; then
+        cat "$log" > /newroot/var/lib/shoal/tpm-eventlog 2>/dev/null || true
+        if [ -s /newroot/var/lib/shoal/tpm-eventlog ]; then
+          break
+        fi
       fi
     done
     [ -s /newroot/var/lib/shoal/tpm-eventlog ] && break
@@ -433,14 +437,20 @@ cp "$KERNEL" "$ISO_ROOT/boot/vmlinuz"
 cp "$WORK/initrd.gz" "$ISO_ROOT/boot/initrd.gz"
 mkdir -p "$ISO_ROOT/boot/grub"
 
+LINUX_CMD="linux"
+INITRD_CMD="initrd"
+if [[ "$ARCH" == "amd64" ]]; then
+  LINUX_CMD="linuxefi"
+  INITRD_CMD="initrdefi"
+fi
 cat > "$WORK/grub.cfg" <<EOF
 set timeout_style=hidden
 set timeout=0
 set default=0
 menuentry "Shoal Live Agent (${FLAVOR})" {
     search --no-floppy --file --set=root /boot/vmlinuz
-    linux /boot/vmlinuz ${CMDLINE}
-    initrd /boot/initrd.gz
+    ${LINUX_CMD} /boot/vmlinuz ${CMDLINE}
+    ${INITRD_CMD} /boot/initrd.gz
 }
 EOF
 cp "$WORK/grub.cfg" "$ISO_ROOT/boot/grub/grub.cfg"

@@ -9,6 +9,7 @@ Shoal's bootable Linux live environment (`live-image/` + `cmd/shoal-agent`) is t
    - Bundles USB optical (`xhci_hcd`, `ehci_hcd`, `uhci_hcd`, `usb_storage`, `uas`, `sr_mod`, `isofs`), PCI/VirtIO (`virtio_pci`, `virtio_scsi`, `virtio_blk`), NVMe, SATA (`ahci`), and enterprise RAID (`megaraid_sas`, `mpt3sas`, HPE `smartpqi` & `hpsa`) kernel modules in `initrd.gz`.
    - Polls `/dev/sr0..sr3` for up to **30 seconds** so slow BMC emulated USB CD-ROMs and servers with an empty physical DVD drive at `/dev/sr0` (placing Virtual Media at `/dev/sr1`) always mount cleanly.
    - Configures Podman (`live-image/storage.conf`) with `driver = "vfs"` on `/run/containers/storage` (`tmpfs`), avoiding nested-`overlayfs` failures inside the live RAM-disk.
+   - On amd64 UEFI, GRUB loads the kernel with `linuxefi`/`initrdefi` so the kernel EFI stub runs even when Secure Boot is off. That handoff is what publishes the firmware TPM event log to `/sys/kernel/security/tpm0/binary_bios_measurements`. The initramfs and live init copy that log by reading it, because securityfs reports a zero `stat` size.
 4. **Unprivileged, Loop-Free Builds:** Built via `docker buildx` (`grub-mkstandalone` + `mtools` + `mksquashfs` + `xorriso`) with zero `--privileged` containers, zero `sudo`, and zero `mount -o loop`.
 
 ---
