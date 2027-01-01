@@ -4,6 +4,12 @@ shoal_job_id() {
   jq -r '.job.job_id // .job_id // empty'
 }
 
+shoal_guest_first_disk() {
+  local job="$1"
+  shoal guest exec -job "$job" -- sh -ceu "lsblk -dnbo PATH,SIZE,TYPE | awk '{if (\$3 == \"disk\") print \$1}' | head -n1" \
+    | jq -r '.response.stdout' | tr -d '\r' | awk 'NF{print; exit}'
+}
+
 shoal_inspect_device() {
   local dev="$1"
   local system="$2"
@@ -87,7 +93,7 @@ shoal_provision_ubuntu() {
     shoal attest tpm -job "$job" -policy "$attest_policy" -pcr-bank sha256 | jq -e '.receipt.passed == true' >/dev/null
   fi
 
-  target_disk="$(shoal guest exec -job "$job" -- sh -ceu 'lsblk -dnbo PATH,SIZE,TYPE | awk '\''$3=="disk"{print $1}'\'' | head -n1' | jq -r '.response.stdout' | tr -d '\r' | awk 'NF{print; exit}')"
+  target_disk="$(shoal_guest_first_disk "$job")"
   if [[ -z "$target_disk" || "$target_disk" == "null" ]]; then
     echo "error: ubuntu target disk not detected" >&2
     return 1
@@ -195,7 +201,7 @@ shoal_provision_flatcar() {
     shoal attest tpm -job "$job" -policy "$attest_policy" -pcr-bank sha256 | jq -e '.receipt.passed == true' >/dev/null
   fi
 
-  target_disk="$(shoal guest exec -job "$job" -- sh -ceu 'lsblk -dnbo PATH,SIZE,TYPE | awk '\''$3=="disk"{print $1}'\'' | head -n1' | jq -r '.response.stdout' | tr -d '\r' | awk 'NF{print; exit}')"
+  target_disk="$(shoal_guest_first_disk "$job")"
   if [[ -z "$target_disk" || "$target_disk" == "null" ]]; then
     echo "error: flatcar target disk not detected" >&2
     return 1
