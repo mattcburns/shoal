@@ -5,16 +5,25 @@ package attest_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/mattcburns/shoal/internal/agent/tpm"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("SHOAL_ATTEST_EXEC_HELPER") == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		_, _ = os.Stdout.WriteString(`{"verifier":"lab-exec","passed":true,"detail":"ok"}`)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func TestVerifierModeBuiltinIgnoresExternal(t *testing.T) {
 	v, err := attest.NewVerifier(attest.VerifierOptions{Mode: "builtin", ExternalURL: "http://127.0.0.1:1"})
@@ -54,12 +63,8 @@ func TestVerifierHTTPBackend(t *testing.T) {
 }
 
 func TestVerifierExecBackend(t *testing.T) {
-	dir := t.TempDir()
-	script := filepath.Join(dir, "verify.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"verifier\":\"lab-exec\",\"passed\":true,\"detail\":\"ok\"}'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	v, err := attest.NewVerifier(attest.VerifierOptions{Mode: "exec", ExternalCmd: script})
+	t.Setenv("SHOAL_ATTEST_EXEC_HELPER", "1")
+	v, err := attest.NewVerifier(attest.VerifierOptions{Mode: "exec", ExternalCmd: os.Args[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
