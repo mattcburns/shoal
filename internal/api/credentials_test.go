@@ -170,20 +170,13 @@ func TestDeviceCredentialsUnavailable(t *testing.T) {
 	}
 }
 
-func TestDevicePowerUsesStoredCredentials(t *testing.T) {
-	fp := &fakePower{}
-	fc := &fakeCreds{u: "idrac", p: "stored"}
-	s := New(config.Config{BMCUsername: "env", BMCPassword: "envpass"}, nil).
-		WithDeviceCredentials(fc).WithDevicePower(fp)
-	body, _ := json.Marshal(DevicePowerRequest{ResetType: "On", BMCEndpoint: "https://bmc"})
+func TestUnleasedDevicePowerRouteRemoved(t *testing.T) {
+	s := New(config.Config{BMCUsername: "env", BMCPassword: "envpass"}, nil)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", bytes.NewReader([]byte(`{"reset_type":"On"}`)))
 	s.Handler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
+	if rr.Code != http.StatusNotFound && rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
-	}
-	if fp.lastReq.BMCUsername != "idrac" || fp.lastReq.BMCPassword != "stored" {
-		t.Fatalf("want stored creds, got %+v", fp.lastReq)
 	}
 }
 

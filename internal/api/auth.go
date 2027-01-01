@@ -141,11 +141,6 @@ func requiredPermission(method, path string) string {
 		return auth.PermAuditRead
 	case path == "/v1/security/signing-key":
 		return auth.PermDeviceRead
-	case strings.HasPrefix(path, "/v1/security/rotations"):
-		if method == http.MethodGet {
-			return ""
-		}
-		return auth.PermDeviceAuthWrite
 	case strings.HasPrefix(path, "/v1/attest/policies"):
 		if method == http.MethodGet {
 			return auth.PermSecurityAttestRead
@@ -183,27 +178,6 @@ func requiredPermission(method, path string) string {
 			return auth.PermVendorRead
 		}
 		return auth.PermVendorWrite
-	case strings.HasPrefix(path, "/v1/agent/bundles"):
-		if method == http.MethodGet {
-			return auth.PermBundleRead
-		}
-		return auth.PermBundleWrite
-	case strings.HasPrefix(path, "/v1/agent/scripts"):
-		if method == http.MethodGet || strings.HasSuffix(path, "/validate") {
-			return auth.PermScriptRead
-		}
-		if strings.HasSuffix(path, "/run") {
-			return auth.PermScriptRun
-		}
-		return auth.PermScriptWrite
-	case strings.HasPrefix(path, "/v1/agent/guidance"):
-		if method == http.MethodGet {
-			return auth.PermGuidanceRead
-		}
-		if strings.HasSuffix(path, "/feedback") {
-			return auth.PermGuidanceFeedback
-		}
-		return auth.PermGuidanceWrite
 	case strings.HasPrefix(path, "/v1/agent/blobs"):
 		if method == http.MethodGet {
 			return auth.PermJobRead
@@ -231,8 +205,6 @@ func requiredPermission(method, path string) string {
 				return auth.PermDeviceAuthRead
 			}
 			return auth.PermDeviceAuthWrite
-		case strings.HasSuffix(path, "/power"):
-			return auth.PermDevicePower
 		case strings.HasSuffix(path, "/poll"):
 			return auth.PermObservePoll
 		case strings.HasSuffix(path, "/state"):

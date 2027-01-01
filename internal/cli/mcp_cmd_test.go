@@ -13,20 +13,14 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func TestRunMCPBridge(t *testing.T) {
 	evStore := eventlog.NewMemoryStore(64)
 	defer func() { _ = evStore.Close() }()
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
-		JobsDir:  t.TempDir(),
-		Events:   evStore,
-		Guidance: guid,
+		JobsDir: t.TempDir(),
+		Events:  evStore,
 	})
 	if err != nil {
 		t.Fatal(err)

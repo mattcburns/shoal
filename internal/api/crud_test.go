@@ -14,7 +14,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 func TestDeviceAndGuidanceCRUD(t *testing.T) {
@@ -31,27 +30,9 @@ func TestDeviceAndGuidanceCRUD(t *testing.T) {
 	}
 	evStore := eventlog.NewMemoryStore(64)
 	t.Cleanup(func() { _ = evStore.Close() })
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := guid.Save(guidance.Entry{
-		ID:   "crud-quirk",
-		Kind: guidance.KindQuirk,
-		Tags: []string{"vendor:dell"},
-		Body: "delete me",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	guid.SetOverlay(func() map[string]guidance.Entry {
-		return map[string]guidance.Entry{
-			"ro-bundle-quirk": {ID: "ro-bundle-quirk", Kind: guidance.KindQuirk, Body: "read only"},
-		}
-	})
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
-		JobsDir:  t.TempDir(),
-		Events:   evStore,
-		Guidance: guid,
+		JobsDir: t.TempDir(),
+		Events:  evStore,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,15 +68,6 @@ func TestDeviceAndGuidanceCRUD(t *testing.T) {
 		t.Fatalf("DELETE missing device status=%d", st)
 	}
 
-	if st := doReq(http.MethodDelete, "/v1/agent/guidance/crud-quirk"); st != http.StatusOK {
-		t.Fatalf("DELETE guidance status=%d", st)
-	}
-	if st := doReq(http.MethodDelete, "/v1/agent/guidance/crud-quirk"); st != http.StatusNotFound {
-		t.Fatalf("DELETE deleted guidance status=%d", st)
-	}
-	if st := doReq(http.MethodDelete, "/v1/agent/guidance/ro-bundle-quirk"); st != http.StatusConflict {
-		t.Fatalf("DELETE bundle guidance status=%d", st)
-	}
 	if !strings.HasPrefix(ts.URL, "http") {
 		t.Fatal("unexpected server url")
 	}

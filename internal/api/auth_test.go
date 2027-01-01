@@ -91,17 +91,17 @@ func TestAPIAuthProtectsV1Routes(t *testing.T) {
 	}
 }
 
-func TestAPIAuthProtectsDevicePower(t *testing.T) {
+func TestAPIAuthProtectsDevicePoll(t *testing.T) {
 	s := api.New(config.Config{APIToken: "secret-token"}, nil)
-	body := strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`)
+	body := strings.NewReader(`{"bmc_endpoint":"https://bmc"}`)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", body)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", body)
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("want 401 without bearer, got %d", rr.Code)
 	}
 	rr = httptest.NewRecorder()
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/power", strings.NewReader(`{"reset_type":"On","bmc_endpoint":"https://bmc"}`))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/devices/6/poll", strings.NewReader(`{"bmc_endpoint":"https://bmc"}`))
 	req.Header.Set("Authorization", "Bearer secret-token")
 	s.Handler().ServeHTTP(rr, req)
 	if rr.Code == http.StatusUnauthorized {

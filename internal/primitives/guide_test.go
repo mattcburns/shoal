@@ -34,7 +34,7 @@ func TestCatalogCompletenessAndUniqueness(t *testing.T) {
 	if !slices.IsSorted(groups) {
 		t.Fatalf("CatalogGroups not sorted: %v", groups)
 	}
-	for _, want := range []string{"admin", "blob", "bundle", "console", "device", "discover", "events", "guest", "guidance", "guide", "job", "mcp", "media", "observe", "plan", "primitives", "redfish", "script", "secrets", "verify"} {
+	for _, want := range []string{"admin", "blob", "console", "device", "discover", "events", "guest", "guide", "job", "mcp", "media", "observe", "primitives", "redfish", "secrets", "verify"} {
 		if !slices.Contains(groups, want) {
 			t.Errorf("missing catalog group %q in %v", want, groups)
 		}
@@ -45,18 +45,12 @@ func TestBuildGuideAndRenderMarkdown(t *testing.T) {
 	doc, err := primitives.BuildGuide(primitives.GuideBuildInput{
 		ShoalVersion: "1.2.3",
 		Mode:         "online",
-		Scripts: []primitives.GuideScriptSummary{
-			{ID: "inspect-hardware", Version: "1.0.0", Title: "Inspect Hardware", Layer: "builtin", StepCount: 3},
-		},
-		Guidance: []primitives.GuideMemorySummary{
-			{ID: "dell-r750-vcd", Kind: "quirk", Title: "Dell iDRAC9 Virtual CD", Tags: []string{"vendor:dell"}, VerifiedCount: 2, Body: "Use FirstBootDevice=VCD-DVD."},
-		},
 		Devices: []primitives.GuideDeviceSummary{
 			{ID: "node-1", Name: "r750-01", Vendor: "Dell", Model: "R750", LifecycleState: "available", HasBMCIP: true},
 		},
 		ActiveJob: &primitives.GuideJobSummary{
 			ID: "agjob_1", DeviceID: "node-1", State: "active", Intent: "Inspect", LatestSeq: 9,
-			FingerprintTags: []string{"vendor:dell"}, PlanRevision: 1, PlanTotal: 2, PlanDone: 1,
+			FingerprintTags: []string{"vendor:dell"},
 		},
 		Runtime: &primitives.GuideRuntimeStatus{
 			LiveImageConfigured: true, ActiveJobs: 1, TLSPQCMode: "hybrid", SecretsBackend: "encrypted_file",
@@ -83,10 +77,6 @@ func TestBuildGuideAndRenderMarkdown(t *testing.T) {
 		"## Exit Codes",
 		"## Configuration (SHOAL_*)",
 		"## Primitives & Commands",
-		"## Operator Scripts",
-		"inspect-hardware",
-		"## In-Context Guidance",
-		"Use FirstBootDevice=VCD-DVD.",
 		"## Devices",
 		"node-1 (r750-01)",
 	} {

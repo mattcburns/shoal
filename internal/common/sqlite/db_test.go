@@ -28,14 +28,14 @@ func TestOpenAppliesWALPragmasAndMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("user_version=%d, want 2", version)
+	if version != 3 {
+		t.Fatalf("user_version=%d, want 3", version)
 	}
 	assertTable(t, db.Reader(), "devices")
 	assertTable(t, db.Reader(), "jobs")
 	assertTable(t, db.Reader(), "events")
-	assertTable(t, db.Reader(), "rotation_runs")
-	assertTable(t, db.Reader(), "rotation_items")
+	assertNoTable(t, db.Reader(), "rotation_runs")
+	assertNoTable(t, db.Reader(), "rotation_items")
 }
 
 func TestOpenTelemetrySchema(t *testing.T) {
@@ -126,6 +126,50 @@ func TestConcurrentReaders(t *testing.T) {
 	}
 }
 
+func TestMigrateV2DropsRotationTables(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shoal.db")
+	raw, err := sql.Open(driverName, buildWriterDSN(path, false))
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	if err := applyWriterPragmas(t.Context(), raw, false); err != nil {
+		_ = raw.Close()
+		t.Fatalf("pragmas: %v", err)
+	}
+	for _, step := range shoalMigrations {
+		if step.version > 2 {
+			break
+		}
+		if err := applyMigration(t.Context(), raw, step); err != nil {
+			_ = raw.Close()
+			t.Fatalf("apply v%d: %v", step.version, err)
+		}
+	}
+	if _, err := raw.ExecContext(t.Context(), `INSERT INTO rotation_runs(id, kind, mode, state, created_at, updated_at, data_json) VALUES ('run-1', 'password', 'canary', 'completed', 't', 't', '{}')`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert rotation run: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+
+	db, err := Open(t.Context(), Options{Path: path, Kind: KindShoal})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	version, err := db.UserVersion(t.Context())
+	if err != nil {
+		t.Fatalf("UserVersion: %v", err)
+	}
+	if version != 3 {
+		t.Fatalf("user_version=%d, want 3", version)
+	}
+	assertNoTable(t, db.Reader(), "rotation_runs")
+	assertNoTable(t, db.Reader(), "rotation_items")
+}
+
 func TestReopenKeepsSchemaVersion(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "shoal.db")
@@ -145,8 +189,8 @@ func TestReopenKeepsSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("user_version=%d, want 2", version)
+	if version != 3 {
+		t.Fatalf("user_version=%d, want 3", version)
 	}
 }
 
@@ -260,5 +304,17 @@ func assertTable(t *testing.T, db *sql.DB, name string) {
 	err := db.QueryRowContext(t.Context(), `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&got)
 	if err != nil {
 		t.Fatalf("table %s: %v", name, err)
+	}
+}
+
+func assertNoTable(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	var got string
+	err := db.QueryRowContext(t.Context(), `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&got)
+	if err == nil {
+		t.Fatalf("table %s still exists", name)
+	}
+	if err != sql.ErrNoRows {
+		t.Fatalf("table %s lookup: %v", name, err)
 	}
 }

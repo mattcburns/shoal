@@ -18,8 +18,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 func newGuideTestServer(t *testing.T, apiToken string) (*httptest.Server, *primitives.Kernel, string) {
@@ -48,28 +46,10 @@ func newGuideTestServer(t *testing.T, apiToken string) (*httptest.Server, *primi
 	if err != nil {
 		t.Fatal(err)
 	}
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := guid.Save(guidance.Entry{
-		ID:    "dell-r750-vcd",
-		Kind:  guidance.KindQuirk,
-		Title: "Dell R750 VCD quirk",
-		Tags:  []string{"vendor:dell", "model:poweredge r750"},
-		Body:  "Use FirstBootDevice=VCD-DVD on iDRAC9.",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	scStore, err := script.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
 		JobsDir:   t.TempDir(),
 		Events:    evStore,
 		Blobs:     blobs,
-		Guidance:  guid,
 		Directory: dir,
 		NewBMC: func(_ redfish.Config) (redfish.BMC, error) {
 			return fakeBMC, nil
@@ -87,8 +67,7 @@ func newGuideTestServer(t *testing.T, apiToken string) (*httptest.Server, *primi
 	srv := api.New(cfg, nil).
 		WithVersion("0.9.9").
 		WithDirectory(dir).
-		WithPrimitives(kern).
-		WithScripts(scStore, nil)
+		WithPrimitives(kern)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, kern, devID
@@ -139,11 +118,8 @@ func TestGuideEndpointFormatsFiltersAndRedaction(t *testing.T) {
 	if doc.Mode != "online" || doc.ShoalVersion != "0.9.9" || doc.Runtime == nil || !doc.Runtime.LiveImageConfigured || !doc.Runtime.AuthEnabled {
 		t.Fatalf("unexpected doc metadata/runtime: %+v", doc)
 	}
-	if len(doc.Devices) != 1 || !doc.Devices[0].HasBMCIP || len(doc.Scripts) == 0 || len(doc.Guidance) != 4 {
-		t.Fatalf("unexpected doc contents: devices=%d scripts=%d guidance=%d", len(doc.Devices), len(doc.Scripts), len(doc.Guidance))
-	}
-	if doc.Guidance[0].Body != "" {
-		t.Fatalf("expected guidance body omitted by default, got %q", doc.Guidance[0].Body)
+	if len(doc.Devices) != 1 || !doc.Devices[0].HasBMCIP {
+		t.Fatalf("unexpected doc contents: devices=%d", len(doc.Devices))
 	}
 
 	status, ct, md := doGuideGet(t, ts.URL+"/v1/guide?format=markdown", "tok-secret-123", "")
@@ -196,7 +172,7 @@ func TestGuideEndpointFormatsFiltersAndRedaction(t *testing.T) {
 	}
 	defer func() { _, _ = kern.CancelJob(t.Context(), started.Job.ID, "test cleanup") }()
 
-	status, _, body = doGuideGet(t, ts.URL+"/v1/guide?job="+started.Job.ID+"&include_body=true", "tok-secret-123", "")
+	status, _, body = doGuideGet(t, ts.URL+"/v1/guide?job="+started.Job.ID, "tok-secret-123", "")
 	if status != http.StatusOK {
 		t.Fatalf("job-scoped guide failed: %d %s", status, body)
 	}
@@ -206,8 +182,5 @@ func TestGuideEndpointFormatsFiltersAndRedaction(t *testing.T) {
 	}
 	if jobDoc.ActiveJob == nil || jobDoc.ActiveJob.ID != started.Job.ID {
 		t.Fatalf("expected active job %s, got %+v", started.Job.ID, jobDoc.ActiveJob)
-	}
-	if len(jobDoc.Guidance) == 0 || !strings.Contains(jobDoc.Guidance[0].Body, "VCD-DVD") {
-		t.Fatalf("expected guidance body included, got %+v", jobDoc.Guidance)
 	}
 }

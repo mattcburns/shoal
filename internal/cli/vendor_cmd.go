@@ -45,7 +45,7 @@ func cmdVendor(args []string) int {
 	case "list":
 		flags := flag.NewFlagSet("vendor list", flag.ContinueOnError)
 		apiURL, token := addCommonPrimFlags(flags)
-		layer := flags.String("layer", "", "optional layer filter (0|1|2|builtin|bundle|local)")
+		layer := flags.String("layer", "", "optional layer filter (0|2|builtin|local)")
 		if flags.Parse(rest) != nil {
 			return 2
 		}

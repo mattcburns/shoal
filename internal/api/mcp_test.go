@@ -19,8 +19,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 type mcpTestEnv struct {
@@ -61,30 +59,12 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := guid.Save(guidance.Entry{
-		ID:    "mcp-dell-quirk",
-		Kind:  guidance.KindQuirk,
-		Title: "MCP Dell Quirk",
-		Tags:  []string{"vendor:dell"},
-		Body:  "Use VCD-DVD override.",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	scStore, err := script.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	virtISOs := api.NewVirtualISORegistry()
 	virtISOs.SetBlobStore(blobs)
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
 		JobsDir:     t.TempDir(),
 		Events:      evStore,
 		Blobs:       blobs,
-		Guidance:    guid,
 		Directory:   dir,
 		VirtualISOs: virtISOs,
 		ISOBaseURL:  "http://192.0.2.1:8088/iso",
@@ -95,7 +75,6 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &script.Runner{Store: scStore, Kernel: kern}
 	cfg := config.Config{
 		APIToken:       apiToken,
 		MCPDisabled:    mcpDisabled,
@@ -105,8 +84,7 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 	srv := api.New(cfg, nil).
 		WithVersion("1.2.3").
 		WithDirectory(dir).
-		WithPrimitives(kern).
-		WithScripts(scStore, runner)
+		WithPrimitives(kern)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return mcpTestEnv{ts: ts, kern: kern, devID: devID}
@@ -221,8 +199,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 30 {
-		t.Fatalf("expected 30 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 28 {
+		t.Fatalf("expected 28 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 
@@ -246,20 +224,6 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 	})
 	if isErr || !strings.Contains(txt, `"maintenance_mode":true`) {
 		t.Fatalf("device_set_state failed isErr=%t txt=%s", isErr, txt)
-	}
-
-	txt, isErr = callMCPToolReq(t, env, "tok", "script_list", nil)
-	if isErr || !strings.Contains(txt, "inspect-hardware") {
-		t.Fatalf("script_list failed isErr=%t txt=%s", isErr, txt)
-	}
-
-	txt, isErr = callMCPToolReq(t, env, "tok", "script_run", map[string]any{
-		"script_id": "inspect-hardware",
-		"device_id": env.devID,
-		"dry_run":   true,
-	})
-	if isErr || !strings.Contains(txt, `"dry_run"`) {
-		t.Fatalf("script_run dry_run failed isErr=%t txt=%s", isErr, txt)
 	}
 
 	txt, isErr = callMCPToolReq(t, env, "tok", "job_start", map[string]any{
@@ -403,7 +367,7 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":10,"method":"resources/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://guide") {
 		t.Fatalf("resources/list failed st=%d body=%s", st, body)
 	}
-	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://scripts/{id}") || !strings.Contains(body, "shoal://vendors/{id}") || !strings.Contains(body, "shoal://devices/{id}/inventory/{kind}") {
+	if st, _, body := postMCP(t, env.ts.URL, "tok", "", `{"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}`); st != http.StatusOK || !strings.Contains(body, "shoal://vendors/{id}") || !strings.Contains(body, "shoal://devices/{id}/inventory/{kind}") {
 		t.Fatalf("resources/templates/list failed st=%d body=%s", st, body)
 	}
 
@@ -412,8 +376,6 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 		want string
 	}{
 		{"shoal://guide", "# Shoal Agent Guide"},
-		{"shoal://scripts/inspect-hardware", "inspect-hardware"},
-		{"shoal://guidance/mcp-dell-quirk", "VCD-DVD"},
 		{"shoal://jobs/" + jobID + "/trace", "trace_id"},
 		{"shoal://primitives/job.start", "/v1/agent/jobs"},
 		{"shoal://vendors/dell-idrac", "dell_export_server_screenshot"},

@@ -24,15 +24,3 @@ func TestDevicePoll(t *testing.T) {
 		t.Fatal("expected missing endpoint")
 	}
 }
-
-func TestDevicePower(t *testing.T) {
-	if err := validateDevicePower("On", "https://bmc"); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateDevicePower("Explode", "https://bmc"); err == nil {
-		t.Fatal("expected bad reset_type")
-	}
-	if err := validateDevicePower("On", ""); err == nil {
-		t.Fatal("expected missing endpoint")
-	}
-}

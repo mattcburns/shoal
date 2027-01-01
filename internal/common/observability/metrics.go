@@ -13,20 +13,14 @@ import (
 )
 
 var (
-	processStartTime     = time.Now()
-	scriptDurationBounds = []float64{0.1, 0.5, 1, 5, 15, 30, 60, 180, 600}
-	redfishDurBounds     = []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15}
+	processStartTime = time.Now()
+	redfishDurBounds = []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15}
 )
 
 type httpReqKey struct {
 	method      string
 	route       string
 	statusClass string
-}
-
-type scriptKey struct {
-	script  string
-	outcome string
 }
 
 type isoReqKey struct {
@@ -77,12 +71,9 @@ type metricsRegistry struct {
 	mu               sync.Mutex
 	httpReqs         map[httpReqKey]uint64
 	agentJobs        map[string]uint64
-	scriptRuns       map[scriptKey]uint64
-	scriptDur        map[scriptKey]*histogram
 	isoBytes         map[string]uint64
 	isoReqs          map[isoReqKey]uint64
 	blobPulls        map[string]uint64
-	ociPulls         map[string]uint64
 	persistErrors    map[string]uint64
 	redfishReqs      map[redfishKey]uint64
 	redfishDur       map[redfishDurKey]*histogram
@@ -95,12 +86,9 @@ func newMetricsRegistry() *metricsRegistry {
 	return &metricsRegistry{
 		httpReqs:      make(map[httpReqKey]uint64),
 		agentJobs:     make(map[string]uint64),
-		scriptRuns:    make(map[scriptKey]uint64),
-		scriptDur:     make(map[scriptKey]*histogram),
 		isoBytes:      make(map[string]uint64),
 		isoReqs:       make(map[isoReqKey]uint64),
 		blobPulls:     make(map[string]uint64),
-		ociPulls:      make(map[string]uint64),
 		persistErrors: make(map[string]uint64),
 		redfishReqs:   make(map[redfishKey]uint64),
 		redfishDur:    make(map[redfishDurKey]*histogram),
@@ -114,12 +102,9 @@ func ResetMetrics() {
 	defaultMetrics.mu.Lock()
 	clear(defaultMetrics.httpReqs)
 	clear(defaultMetrics.agentJobs)
-	clear(defaultMetrics.scriptRuns)
-	clear(defaultMetrics.scriptDur)
 	clear(defaultMetrics.isoBytes)
 	clear(defaultMetrics.isoReqs)
 	clear(defaultMetrics.blobPulls)
-	clear(defaultMetrics.ociPulls)
 	clear(defaultMetrics.persistErrors)
 	clear(defaultMetrics.redfishReqs)
 	clear(defaultMetrics.redfishDur)
@@ -148,19 +133,6 @@ func IncAgentJob(outcome string) {
 	defaultMetrics.mu.Unlock()
 }
 
-func ObserveScriptRun(script, outcome string, d time.Duration) {
-	k := scriptKey{script: script, outcome: outcome}
-	defaultMetrics.mu.Lock()
-	defaultMetrics.scriptRuns[k]++
-	h := defaultMetrics.scriptDur[k]
-	if h == nil {
-		h = newHistogram(scriptDurationBounds)
-		defaultMetrics.scriptDur[k] = h
-	}
-	h.observe(d.Seconds())
-	defaultMetrics.mu.Unlock()
-}
-
 func AddISOBytesServed(kind string, n uint64) {
 	if n == 0 {
 		return
@@ -179,12 +151,6 @@ func IncISORequest(kind, method, statusClass string) {
 func IncBlobPull(outcome string) {
 	defaultMetrics.mu.Lock()
 	defaultMetrics.blobPulls[outcome]++
-	defaultMetrics.mu.Unlock()
-}
-
-func IncOCIPull(outcome string) {
-	defaultMetrics.mu.Lock()
-	defaultMetrics.ociPulls[outcome]++
 	defaultMetrics.mu.Unlock()
 }
 
@@ -258,23 +224,6 @@ func WritePrometheusMetrics(w io.Writer) {
 		jobVals[i] = defaultMetrics.agentJobs[k]
 	}
 
-	scriptKeys := make([]scriptKey, 0, len(defaultMetrics.scriptRuns))
-	for k := range defaultMetrics.scriptRuns {
-		scriptKeys = append(scriptKeys, k)
-	}
-	sort.Slice(scriptKeys, func(i, j int) bool {
-		if scriptKeys[i].script != scriptKeys[j].script {
-			return scriptKeys[i].script < scriptKeys[j].script
-		}
-		return scriptKeys[i].outcome < scriptKeys[j].outcome
-	})
-	scriptRunVals := make([]uint64, len(scriptKeys))
-	scriptHistSnap := make([]histSnap, len(scriptKeys))
-	for i, k := range scriptKeys {
-		scriptRunVals[i] = defaultMetrics.scriptRuns[k]
-		scriptHistSnap[i] = cloneHist(defaultMetrics.scriptDur[k])
-	}
-
 	isoByteKeys := sortedKeys(defaultMetrics.isoBytes)
 	isoByteVals := make([]uint64, len(isoByteKeys))
 	for i, k := range isoByteKeys {
@@ -303,12 +252,6 @@ func WritePrometheusMetrics(w io.Writer) {
 	blobVals := make([]uint64, len(blobKeys))
 	for i, k := range blobKeys {
 		blobVals[i] = defaultMetrics.blobPulls[k]
-	}
-
-	ociKeys := sortedKeys(defaultMetrics.ociPulls)
-	ociVals := make([]uint64, len(ociKeys))
-	for i, k := range ociKeys {
-		ociVals[i] = defaultMetrics.ociPulls[k]
 	}
 
 	persistErrKeys := sortedKeys(defaultMetrics.persistErrors)
@@ -373,18 +316,6 @@ func WritePrometheusMetrics(w io.Writer) {
 		_, _ = fmt.Fprintf(w, "shoal_agent_jobs_total{outcome=%q} %d\n", k, jobVals[i])
 	}
 
-	_, _ = fmt.Fprintln(w, "# HELP shoal_script_runs_total Total operator script runs by script and outcome.")
-	_, _ = fmt.Fprintln(w, "# TYPE shoal_script_runs_total counter")
-	for i, k := range scriptKeys {
-		_, _ = fmt.Fprintf(w, "shoal_script_runs_total{script=%q,outcome=%q} %d\n", k.script, k.outcome, scriptRunVals[i])
-	}
-
-	_, _ = fmt.Fprintln(w, "# HELP shoal_script_duration_seconds Operator script run durations in seconds.")
-	_, _ = fmt.Fprintln(w, "# TYPE shoal_script_duration_seconds histogram")
-	for i, k := range scriptKeys {
-		writeHist(w, "shoal_script_duration_seconds", fmt.Sprintf("script=%q,outcome=%q", k.script, k.outcome), scriptHistSnap[i])
-	}
-
 	_, _ = fmt.Fprintln(w, "# HELP shoal_iso_bytes_served_total Total bytes served over /iso/* by asset kind.")
 	_, _ = fmt.Fprintln(w, "# TYPE shoal_iso_bytes_served_total counter")
 	for i, k := range isoByteKeys {
@@ -401,12 +332,6 @@ func WritePrometheusMetrics(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "# TYPE shoal_blob_pulls_total counter")
 	for i, k := range blobKeys {
 		_, _ = fmt.Fprintf(w, "shoal_blob_pulls_total{outcome=%q} %d\n", k, blobVals[i])
-	}
-
-	_, _ = fmt.Fprintln(w, "# HELP shoal_oci_pulls_total Total OCI image pulls by outcome.")
-	_, _ = fmt.Fprintln(w, "# TYPE shoal_oci_pulls_total counter")
-	for i, k := range ociKeys {
-		_, _ = fmt.Fprintf(w, "shoal_oci_pulls_total{outcome=%q} %d\n", k, ociVals[i])
 	}
 
 	_, _ = fmt.Fprintln(w, "# HELP shoal_internal_persistence_errors_total Total best-effort persistence or event append errors.")

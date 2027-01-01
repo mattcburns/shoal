@@ -24,7 +24,7 @@ import (
 
 func cmdDiscover(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal discover <probe|ingest> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: shoal discover <probe|ingest> [flags]  (probe is an offline BMC helper; ingest talks to shoal serve)")
 		return 2
 	}
 	switch args[0] {
@@ -57,7 +57,7 @@ func cmdDiscoverProbe(args []string) int {
 		return 2
 	}
 	if strings.TrimSpace(*bmcURL) == "" {
-		fmt.Fprintln(os.Stderr, "discover probe requires -bmc-url")
+		fmt.Fprintln(os.Stderr, "discover probe requires -bmc-url (offline BMC helper; does not use shoal serve)")
 		return 2
 	}
 	ip := strings.TrimSpace(*bmcIP)

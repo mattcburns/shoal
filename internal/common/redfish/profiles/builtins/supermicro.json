@@ -6,6 +6,10 @@
   "priority": 100,
   "vendor_hint": "supermicro",
   "description": "Supermicro X11/X12/X13 Redfish, WebSocket SOL, 2-step screenshot, Secure Boot, CC BIOS, and sanitize profile",
+  "notes": "Supermicro BIOS/firmware Redfish mutations require SFT-OOB-LIC.",
+  "quirks": [
+    "Supermicro BMCs return HTTP 403 on Redfish BIOS and firmware mutations when an SFT-OOB-LIC or SFT-DCMS-SINGLE license key is not installed. Verify license status before retrying Bios/Settings or SimpleUpdate."
+  ],
   "match": {
     "manufacturer_any": ["supermicro", "super micro", "smci"],
     "manager_any": ["supermicro", "smci"],

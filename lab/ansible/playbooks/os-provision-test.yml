@@ -140,19 +140,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4401" \
-            -param "hostname=${HOST}" \
-            -param "transport=sol" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4401" sol "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}")"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -208,22 +198,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4401" \
-            -param "hostname=${HOST}" \
-            -param "transport=https" \
-            -param "net_mode=static" \
-            -param "net_addr=192.168.124.51/24" \
-            -param "net_gw=192.168.124.1" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4401" https "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" false "" static 192.168.124.51/24 192.168.124.1)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -279,21 +256,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4403" \
-            -param "hostname=${HOST}" \
-            -param "transport=sol" \
-            -param "secure_boot=true" \
-            -param "attest_policy=os-prov-secboot-tpm" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4403" sol "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" true os-prov-secboot-tpm)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -360,24 +325,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-ubuntu-cloud \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4403" \
-            -param "hostname=${HOST}" \
-            -param "transport=https" \
-            -param "net_mode=static" \
-            -param "net_addr=192.168.124.53/24" \
-            -param "net_gw=192.168.124.1" \
-            -param "secure_boot=true" \
-            -param "attest_policy=os-prov-secboot-tpm" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_ubuntu "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4403" https "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" true os-prov-secboot-tpm static 192.168.124.53/24 192.168.124.1)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -445,20 +395,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-flatcar \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4402" \
-            -param "hostname=${HOST}" \
-            -param "transport=sol" \
-            -param "attest_policy=os-prov-tpm-measured" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_flatcar "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4402" sol "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" os-prov-tpm-measured)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '
@@ -523,23 +462,9 @@
           if shoal device get -id "$NODE" >/dev/null 2>&1; then
             shoal device set-state -id "$NODE" -maintenance true >/dev/null 2>&1 || true
           fi
-          RUN_JSON="$(shoal script run \
-            -id deploy-flatcar \
-            -device "$NODE" \
-            -bmc "http://127.0.0.1:{{ lab_bmc_port }}" \
-            -system "$NODE" \
-            -serial "{{ lab_serial_bind_ip }}:4402" \
-            -param "hostname=${HOST}" \
-            -param "transport=dual" \
-            -param "net_mode=static" \
-            -param "net_addr=192.168.124.52/24" \
-            -param "net_gw=192.168.124.1" \
-            -param "attest_policy=os-prov-tpm-measured" \
-            -param "ssh_pubkey={{ os_prov_pubkey }}" \
-            -param "boot_timeout=3m" \
-            -param "login_timeout=5m")"
-          echo "$RUN_JSON" | jq -e '.status == "completed" and (.job_id | length > 0)' >/dev/null
-          JOB_ID="$(echo "$RUN_JSON" | jq -r '.job_id')"
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          JOB_ID="$(shoal_provision_flatcar "$NODE" "$HOST" "{{ lab_serial_bind_ip }}:4402" dual "{{ os_prov_pubkey }}" "{{ playbook_dir }}/../files/os-provision" "http://127.0.0.1:{{ lab_bmc_port }}" os-prov-tpm-measured static 192.168.124.52/24 192.168.124.1)"
+          test -n "$JOB_ID"
 
           STATUS_JSON="$(shoal job status -job "$JOB_ID")"
           echo "$STATUS_JSON" | jq -e '

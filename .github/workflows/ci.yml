@@ -132,7 +132,8 @@ jobs:
             scripts/e2e-switch-setup.sh \
             live-image/build.sh \
             lab/bootstrap.sh \
-            internal/primitives/script/seeds/deploy-ubuntu-cloud/files/seed-cidata.sh
+            lab/ansible/files/os-provision/seed-cidata.sh \
+            lab/ansible/files/os-provision/helpers.sh
       - name: Validate switch packaging JSON and POSIX installer syntax
         run: |
           sh -n scripts/install.sh
@@ -245,8 +246,6 @@ jobs:
           go test -run='^$' -fuzz='^FuzzParseLine$' -fuzztime=5s ./internal/observe/sol
           go test -run='^$' -fuzz='^FuzzParseUplinkDataDetail$' -fuzztime=5s ./internal/agent
           go test -run='^$' -fuzz='^FuzzDecodeUplinkChunks$' -fuzztime=5s ./internal/agent
-          go test -run='^$' -fuzz='^FuzzParseAndValidateBundle$' -fuzztime=5s ./internal/primitives/bundle
-          go test -run='^$' -fuzz='^FuzzParseAndValidateScript$' -fuzztime=5s ./internal/primitives/script
           go test -run='^$' -fuzz='^FuzzRedact$' -fuzztime=5s ./internal/common/redact
           go test -run='^$' -fuzz='^FuzzDecodeEncryptedBlob$' -fuzztime=5s ./internal/common/secrets
 

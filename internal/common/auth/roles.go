@@ -31,28 +31,19 @@ func builtinRoles() map[string]Role {
 		PermJobRead,
 		PermEventRead,
 		PermObserveRead,
-		PermScriptRead,
-		PermGuidanceRead,
 		PermVendorRead,
-		PermBundleRead,
 		PermMetricsRead,
 		PermSecurityAttestRead,
 		PermSecuritySanitizeRead,
 	}
 	operatorPerms := append(slices.Clone(viewerPerms),
 		PermObservePoll,
-		PermDevicePower,
 		PermDeviceWrite,
 		PermDiscoverWrite,
 		PermJobStart,
 		PermJobManage,
-		PermGuidanceFeedback,
-		PermGuidanceWrite,
 	)
-	provisionerPerms := append(slices.Clone(operatorPerms),
-		PermScriptRun,
-		PermScriptWrite,
-	)
+	provisionerPerms := slices.Clone(operatorPerms)
 	secOfficerPerms := append(slices.Clone(viewerPerms),
 		PermJobStart,
 		PermJobManage,
@@ -68,20 +59,20 @@ func builtinRoles() map[string]Role {
 	return map[string]Role{
 		RoleViewer: {
 			ID:          RoleViewer,
-			Description: "Read-only access to fleet inventory, events, jobs, traces, scripts, guidance, vendors, and bundles",
+			Description: "Read-only access to fleet inventory, events, jobs, traces, and vendors",
 			Builtin:     true,
 			Permissions: viewerPerms,
 		},
 		RoleOperator: {
 			ID:              RoleOperator,
-			Description:     "Viewer plus polling, power actions, non-destructive jobs, rescue console, and guidance writes",
+			Description:     "Viewer plus polling, power actions, non-destructive jobs, and rescue console",
 			Builtin:         true,
 			Permissions:     operatorPerms,
 			MaxCapabilities: []string{CapDisruptive},
 		},
 		RoleProvisioner: {
 			ID:              RoleProvisioner,
-			Description:     "Operator plus OS provisioning, script execution, and destructive jobs",
+			Description:     "Operator plus OS provisioning and destructive jobs",
 			Builtin:         true,
 			Permissions:     provisionerPerms,
 			MaxCapabilities: []string{CapDisruptive, CapDestructive},

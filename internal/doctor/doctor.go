@@ -29,7 +29,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
@@ -82,7 +81,6 @@ type Options struct {
 	SecretsBackend secrets.Backend
 	TrustBundles   *trustbundle.Store
 	VendorProfiles *profiles.Registry
-	ScriptStore    *script.Store
 	HTTPClient     *http.Client
 	Now            func() time.Time
 }
@@ -231,26 +229,21 @@ func Run(ctx context.Context, opts Options) Report {
 		}
 		details := map[string]any{"compromised_count": count}
 		if count > 0 {
-			return StatusWarn, fmt.Sprintf("%d device(s) flagged credential_compromised=true", count), details, "Run bulk password rotation to clear compromised device credentials."
+			return StatusWarn, fmt.Sprintf("%d device(s) flagged credential_compromised=true", count), details, "Rotate each compromised device with shoal redfish rotate-password, then clear the credential_compromised label."
 		}
 		return StatusPass, "no devices flagged credential_compromised", details, ""
 	})
 	add("store_validation", "runtime", func() (Status, string, map[string]any, string) {
-		if mode == "local" || (opts.VendorProfiles == nil && opts.ScriptStore == nil) {
+		if mode == "local" || opts.VendorProfiles == nil {
 			return StatusSkip, "store validation check skipped in local mode", nil, ""
 		}
 		details := make(map[string]any)
-		if opts.VendorProfiles != nil {
-			vs, err := opts.VendorProfiles.List("")
-			if err != nil {
-				return StatusFail, fmt.Sprintf("vendor profiles error: %v", err), details, "Fix invalid local vendor profile JSON files."
-			}
-			details["vendor_profiles"] = len(vs)
+		vs, err := opts.VendorProfiles.List("")
+		if err != nil {
+			return StatusFail, fmt.Sprintf("vendor profiles error: %v", err), details, "Fix invalid local vendor profile JSON files."
 		}
-		if opts.ScriptStore != nil {
-			details["scripts"] = len(opts.ScriptStore.List(""))
-		}
-		return StatusPass, "vendor profile and script registries loaded cleanly", details, ""
+		details["vendor_profiles"] = len(vs)
+		return StatusPass, "vendor profile registry loaded cleanly", details, ""
 	})
 
 	add("vrf_interfaces", "network", func() (Status, string, map[string]any, string) {

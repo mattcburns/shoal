@@ -137,7 +137,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `shoal.db`, `telemetry.db`, `jobs/*.sol.raw`, `blobs`, `vendors`, `knowledge`, `scripts`, `bundles`, `secrets`, and `oci-cache`. Override individually with `SHOAL_JOBS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, `SHOAL_KNOWLEDGE_DIR`, or `SHOAL_SECRETS_DIR`. |
+| `SHOAL_DATA_DIR` | `~/.shoal` | Root directory for `shoal.db`, `telemetry.db`, `jobs/*.sol.raw`, `blobs`, `vendors`, and `secrets`. Override individually with `SHOAL_JOBS_DIR`, `SHOAL_BLOBS_DIR`, `SHOAL_VENDORS_DIR`, or `SHOAL_SECRETS_DIR`. |
 | `SHOAL_BACKUP_DIR` | `$SHOAL_DATA_DIR/backups` | Root directory that `shoal db backup -out` destinations must resolve inside. |
 | `SHOAL_VENDORS_DIR` | `$SHOAL_DATA_DIR/vendors` | Directory for Layer 2 local `vendor_profile.v1.json` overrides (`Layer 2 local > Layer 1 bundles > Layer 0 builtins`). |
 | `SHOAL_AUTH_REQUIRED` | `false` | Fail closed with `401` on `/v1/*` and `/mcp` when no API token, API keys, or OIDC issuer are configured. |
@@ -173,9 +173,6 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_GUEST_BASE_URL` | *(origin of `SHOAL_ISO_BASE_URL`)* | Distinct in-band HTTPS base URL reachable from the host transit NIC for `dual`/`https` and BYO-iPXE boot. |
 | `SHOAL_GUEST_RPC_MAX_BYTES` | `16777216` | Maximum HTTP body size (`16 MiB` default) accepted on `POST /v1/guest/rpc/{id}/result`. |
 | `SHOAL_ISO_DEBUG_DIR` | *(empty)* | Opt-in global debug directory (off by default) dumping `<mount_id>.iso` + `<mount_id>.map.json` sector maps (logs a `WARN` when `{{secret:...}}` is interpolated). |
-| `SHOAL_OCI_CACHE_DIR` | `~/.shoal/oci-cache` | Local cache for pure-Go pulled OCI container `.tar` archives bundled into per-job VirtualISOs. |
-| `SHOAL_OCI_USERNAME` / `SHOAL_OCI_PASSWORD` | *(empty)* | Optional registry credentials (Basic or Bearer token exchange) for private Nexus / OCI registries. |
-| `SHOAL_OCI_INSECURE` | `false` | Allow insecure TLS / self-signed certificates for lab OCI registries. |
 | `SHOAL_ARTIFACT_ALLOWED_HOSTS` | *(empty)* | Comma-separated host allowlist for remote `blob.fetch` artifact downloads (SSRF guard). |
 | `SHOAL_ARTIFACT_CACHE_MAX_GB` | `0` | Maximum CAS blob cache size in GiB before LRU eviction (`0` disables cap). |
 | `SHOAL_ARTIFACT_USER` / `SHOAL_ARTIFACT_PASS` / `SHOAL_ARTIFACT_BEARER_TOKEN` / `SHOAL_ARTIFACT_CA_FILE` | *(empty)* | Optional authentication credentials and custom CA PEM bundle for remote artifact downloads. |

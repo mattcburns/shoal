@@ -36,8 +36,6 @@ import (
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
-	"github.com/mattcburns/shoal/internal/primitives/bundle"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
@@ -67,8 +65,6 @@ func Run(args []string) int {
 		return cmdAgentJob(args[1:])
 	case "events":
 		return cmdEvents(args[1:])
-	case "plan":
-		return cmdPlan(args[1:])
 	case "redfish":
 		return cmdRedfish(args[1:])
 	case "blob":
@@ -81,12 +77,6 @@ func Run(args []string) int {
 		return cmdGuest(args[1:])
 	case "verify":
 		return cmdVerify(args[1:])
-	case "guidance":
-		return cmdGuidance(args[1:])
-	case "script":
-		return cmdScript(args[1:])
-	case "bundle":
-		return cmdBundle(args[1:])
 	case "vendor":
 		return cmdVendor(args[1:])
 	case "device":
@@ -107,8 +97,6 @@ func Run(args []string) int {
 		return cmdCC(args[1:])
 	case "db":
 		return cmdDB(args[1:])
-	case "rotate":
-		return cmdRotate(args[1:])
 	case "openapi":
 		return cmdOpenAPI(args[1:])
 	case "doctor":
@@ -134,8 +122,8 @@ Usage:
 Commands:
   version    Print version and exit
   serve      Run the HTTP API (/v1/*) and built-in ISO/VirtualISO server (/iso/)
-  discover   Assets: probe | ingest
-  observe    Monitoring: status | poll | screenshot | power
+  discover   Assets: probe (offline BMC helper) | ingest
+  observe    Monitoring via shoal serve: status | poll
 
 Primitives Kernel (CLI -> shoal serve):
   guide      Single-command AI agent context loader (online + offline fallback)
@@ -143,16 +131,12 @@ Primitives Kernel (CLI -> shoal serve):
   primitives Self-discovery: list | describe <name>
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
-  plan       Dynamic plan ledger: set | checkpoint | pause
   redfish    Authenticated BMC access: map | request | power | boot-override | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
-  blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
+  blob       Artifact & secret store: list | put | fetch | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
   guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file | sanitize
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence | confidential-compute
-  guidance   In-context memory: match | search | get | save | feedback | delete
-  script     Portable operator scripts: schema | list | show | validate | save | run | delete
-  bundle     Unextracted content bundles: list | export | import | sync | remove
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match
   device     Device inventory & credentials: list | get | upsert | delete | set-state | credentials-get | credentials-put | firmware | bios | storage | network | bmc
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
@@ -162,7 +146,6 @@ Primitives Kernel (CLI -> shoal serve):
   sanitize   NIST SP 800-88 sanitization: run | redfish | cert
   trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
   cc         Confidential computing: configure | probe | attest
-  rotate     Bulk BMC rotation: passwords | certs | list | get | items | pause | resume | cancel | retry | delete
   db         SQLite operational stores: backup
   openapi    OpenAPI 3.1 spec: export | validate
   doctor     Preflight & live operational diagnostics (-local, -probe-bmcs, -strict, -json)
@@ -172,7 +155,7 @@ Examples:
   shoal guide
   shoal serve -addr :8088 -iso-dir ./isos
   shoal discover probe -bmc-url https://192.168.1.100 -bmc-user root -bmc-pass …
-  shoal observe poll -device-id node-1 -bmc-url https://192.168.1.100
+  shoal observe poll -device-id node-1
   shoal job start -device node-1 -intent "Provision Ubuntu 24.04" -allow-disruptive -allow-destructive
 `)
 }
@@ -299,7 +282,6 @@ func cmdServe(args []string) int {
 	srvAPI.WithDBBackup(stores.pair)
 	credsSvc := deviceCreds{secrets: secretBackend, dir: dirStore}
 	srvAPI.WithDeviceCredentials(credsSvc)
-	srvAPI.WithDevicePower(devicePower{cfg: cfg, newBMC: redfish.NewBMC, vendorProfiles: vendorReg})
 	srvAPI.WithDirectory(dirStore)
 	var bgWG sync.WaitGroup
 	virtISOs := api.NewVirtualISORegistry()
@@ -312,18 +294,12 @@ func cmdServe(args []string) int {
 	srvAPI.WithDiscover(disc)
 	log.Info("discover API enabled")
 
-	imgPuller := openImagePuller(cfg)
-
 	evStore := stores.events
 	blobStore, bErr := openBlobStore(cfg)
 	if bErr != nil {
 		log.Warn("blob store unavailable", "err", bErr.Error())
 	} else {
 		virtISOs.SetBlobStore(blobStore)
-	}
-	guidStore, gErr := openGuidanceStore(cfg)
-	if gErr != nil {
-		log.Warn("guidance store unavailable", "err", gErr.Error())
 	}
 	tracer := observability.NewTracer(cfg.OTLPEndpoint, cfg.TraceRingSize, Version, log)
 	if err := tracer.SetTLSPQCMode(tlsutil.PQCMode(cfg.TLSPQCMode)); err != nil {
@@ -370,13 +346,11 @@ func cmdServe(args []string) int {
 		JobStore:              stores.jobs,
 		Events:                evStore,
 		Blobs:                 blobStore,
-		Guidance:              guidStore,
 		VendorProfiles:        vendorReg,
 		Secrets:               secretBackend,
 		Directory:             dirStore,
 		NewBMC:                redfish.NewBMC,
 		VirtualISOs:           virtISOs,
-		ImagePuller:           imgPuller,
 		ISOBaseURL:            cfg.ISOBaseURL,
 		ISODebugDir:           cfg.ISODebugDir,
 		HTTPListenAddr:        cfg.HTTPAddr,
@@ -407,8 +381,6 @@ func cmdServe(args []string) int {
 		AttestVerifier:        attVer,
 		SanitizeStore:         sanStore,
 		AuditStore:            auditStore,
-		RotationStore:         stores.rotations,
-		APIKeyRevoker:         authKeyRevokerAdapter{store: authStore},
 		HotTerminalJobs:       cfg.HotJobCache,
 		MaxConcurrentJobs:     cfg.MaxConcurrentJobs,
 		MaxConcurrentBoots:    cfg.MaxConcurrentBoots,
@@ -416,7 +388,6 @@ func cmdServe(args []string) int {
 	if pkErr != nil {
 		log.Warn("primitives kernel unavailable", "err", pkErr.Error())
 	} else {
-		defer primKernel.StopRotations()
 		reconciled := primKernel.ReconcileOrphans(ctx)
 		if reconciled > 0 {
 			log.Info("reconciled orphaned agent leases on startup", "count", reconciled)
@@ -428,24 +399,6 @@ func cmdServe(args []string) int {
 		srvAPI.WithDrainHook(func() {
 			log.Info("admin drain triggered via API", "active_jobs", primKernel.ActiveJobCount())
 		})
-		if scStore, scErr := script.NewStore(filepath.Join(cfg.DataDir, "scripts")); scErr != nil {
-			log.Warn("script store unavailable", "err", scErr.Error())
-		} else {
-			scRunner := &script.Runner{
-				Store:   scStore,
-				Kernel:  primKernel,
-				Secrets: secretBackend,
-			}
-			srvAPI.WithScripts(scStore, scRunner)
-			if bStore, bErr := bundle.NewStore(filepath.Join(cfg.DataDir, "bundles"), Version, scStore, guidStore); bErr != nil {
-				log.Warn("bundle store unavailable", "err", bErr.Error())
-			} else {
-				bStore.SetVendorRegistry(vendorReg)
-				srvAPI.WithBundles(bStore)
-				log.Info("bundle overlay store enabled", "bundles", len(bStore.List()))
-			}
-			log.Info("operator script store enabled", "count", len(scStore.List("")))
-		}
 		log.Info("primitives kernel enabled")
 	}
 

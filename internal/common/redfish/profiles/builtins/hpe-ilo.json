@@ -6,6 +6,10 @@
   "priority": 100,
   "vendor_hint": "hpe",
   "description": "HPE ProLiant iLO 5/6 Redfish, VSP SSH SOL, Secure Boot, CC BIOS, and sanitize profile",
+  "notes": "HPE iLO SimpleUpdate expects .fwpkg bundles and If-Match ETag headers.",
+  "quirks": [
+    "HPE iLO UpdateService.SimpleUpdate expects signed .fwpkg packages rather than raw .bin files. Mutating Redfish PATCH requests commonly require If-Match ETag headers (428 Precondition Required if omitted)."
+  ],
   "match": {
     "manufacturer_any": ["hpe", "hewlett", "proliant"],
     "manager_any": ["ilo"],

@@ -494,14 +494,34 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			t.Fatalf("credentials-put failed code=%d err=%s", code, errOut)
 		}
 
-		args := []string{"script", "run", "-api", daemon.apiURL, "-token", daemon.token,
-			"-id", "inspect-hardware", "-device", devID, "-bmc", cfg.bmcURL}
+		startArgs := []string{"job", "start", "-api", daemon.apiURL, "-token", daemon.token,
+			"-device", devID, "-bmc-url", cfg.bmcURL}
 		if cfg.systemID != "" {
-			args = append(args, "-system", cfg.systemID)
+			startArgs = append(startArgs, "-system-id", cfg.systemID)
 		}
-		code, out, errOut = runShoal(t, cfg, args...)
+		code, out, errOut = runShoal(t, cfg, startArgs...)
+		if code != 0 {
+			t.Fatalf("inspect job start failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var started struct {
+			Job struct {
+				ID string `json:"job_id"`
+			} `json:"job"`
+		}
+		if err := json.Unmarshal([]byte(out), &started); err != nil || started.Job.ID == "" {
+			t.Fatalf("decode inspect job start: err=%v out=%s", err, out)
+		}
+		code, _, errOut = runShoal(t, cfg, "redfish", "map", "-api", daemon.apiURL, "-token", daemon.token, "-job", started.Job.ID)
+		if code != 0 {
+			t.Fatalf("inspect redfish map failed code=%d err=%s", code, errOut)
+		}
+		code, out, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", daemon.apiURL, "-token", daemon.token, "-job", started.Job.ID)
+		if code != 0 {
+			t.Fatalf("inspect bmc-hygiene failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", daemon.apiURL, "-token", daemon.token, "-job", started.Job.ID, "-summary", "inspect-hardware")
 		if code != 0 || !strings.Contains(out, `"completed"`) {
-			t.Fatalf("inspect-hardware failed code=%d err=%s out=%s", code, errOut, out)
+			t.Fatalf("inspect complete failed code=%d err=%s out=%s", code, errOut, out)
 		}
 	})
 
@@ -726,13 +746,43 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 			t.Fatalf("MCP job_complete failed: %s", txt)
 		}
 
-		wipeArgs := []string{"script", "run", "-api", daemon.apiURL, "-token", daemon.token,
-			"-id", "deprovision-wipe", "-device", devID, "-bmc", cfg.bmcURL, "-serial", cfg.serialTarget}
+		wipeStart := []string{"job", "start", "-api", daemon.apiURL, "-token", daemon.token,
+			"-device", devID, "-bmc-url", cfg.bmcURL, "-serial-target", cfg.serialTarget,
+			"-allow-disruptive", "-allow-destructive"}
 		if cfg.systemID != "" {
-			wipeArgs = append(wipeArgs, "-system", cfg.systemID)
+			wipeStart = append(wipeStart, "-system-id", cfg.systemID)
 		}
-		if code, out, errOut := runShoal(t, cfg, wipeArgs...); code != 0 || !strings.Contains(out, `"completed"`) {
-			t.Fatalf("deprovision-wipe failed code=%d err=%s out=%s", code, errOut, out)
+		code, out, errOut := runShoal(t, cfg, wipeStart...)
+		if code != 0 {
+			t.Fatalf("deprovision job start failed code=%d err=%s out=%s", code, errOut, out)
+		}
+		var wipeJob struct {
+			Job struct {
+				ID string `json:"job_id"`
+			} `json:"job"`
+		}
+		if err := json.Unmarshal([]byte(out), &wipeJob); err != nil || wipeJob.Job.ID == "" {
+			t.Fatalf("decode deprovision job: err=%v out=%s", err, out)
+		}
+		wipeID := wipeJob.Job.ID
+		if code, _, errOut = runShoal(t, cfg, "guest", "boot-live", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "-timeout", "3m"); code != 0 {
+			t.Fatalf("deprovision boot-live failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "guest", "exec", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "--",
+			"sh", "-ceu", `for d in $(lsblk -dnbo PATH,TYPE | awk '$2=="disk"{print $1}'); do wipefs -a "$d" || true; sgdisk --zap-all "$d" || dd if=/dev/zero of="$d" bs=1M count=8 conv=fsync; done; sync`); code != 0 {
+			t.Fatalf("deprovision wipe exec failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "media", "eject", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID); code != 0 {
+			t.Fatalf("deprovision media eject failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "redfish", "power", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "-reset", "ForceOff"); code != 0 {
+			t.Fatalf("deprovision power off failed code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut = runShoal(t, cfg, "verify", "bmc-hygiene", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID); code != 0 {
+			t.Fatalf("deprovision hygiene failed code=%d err=%s", code, errOut)
+		}
+		if code, out, errOut = runShoal(t, cfg, "job", "complete", "-api", daemon.apiURL, "-token", daemon.token, "-job", wipeID, "-summary", "deprovision-wipe"); code != 0 || !strings.Contains(out, `"completed"`) {
+			t.Fatalf("deprovision complete failed code=%d err=%s out=%s", code, errOut, out)
 		}
 	})
 

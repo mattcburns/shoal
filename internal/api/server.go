@@ -17,8 +17,6 @@ import (
 	"github.com/mattcburns/shoal/internal/discover"
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/bundle"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 const maxListLimit = 200
@@ -29,14 +27,10 @@ type Server struct {
 	mux            *http.ServeMux
 	discover       *discover.Service
 	observe        *observe.Service
-	power          DevicePower
 	creds          DeviceCredentials
 	poll           DevicePoll
 	directory      directory.Store
 	primitives     *primitives.Kernel
-	scriptStore    *script.Store
-	scriptRunner   *script.Runner
-	bundleStore    *bundle.Store
 	vendorProfiles *profiles.Registry
 	authStore      *auth.Store
 	authenticator  *auth.Authenticator
@@ -125,7 +119,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/devices/{id}/storage", s.handleDeviceInventory("storage"))
 	s.mux.HandleFunc("GET /v1/devices/{id}/network", s.handleDeviceInventory("network"))
 	s.mux.HandleFunc("GET /v1/devices/{id}/bmc", s.handleDeviceInventory("bmc"))
-	s.mux.HandleFunc("POST /v1/devices/{id}/power", s.handleDevicePower)
 	s.mux.HandleFunc("POST /v1/devices/{id}/poll", s.handleDevicePoll)
 	s.mux.HandleFunc("GET /v1/devices/{id}/credentials", s.handleDeviceCredentialsGet)
 	s.mux.HandleFunc("PUT /v1/devices/{id}/credentials", s.handleDeviceCredentialsPut)
@@ -133,15 +126,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/drain", s.handleAdminDrain)
 	s.mux.HandleFunc("POST /v1/admin/db/backup", s.handleDBBackup)
 	s.registerPrimitiveRoutes()
-	s.registerScriptRoutes()
-	s.registerBundleRoutes()
 	s.registerVendorRoutes()
 	s.registerAuthRoutes()
 	s.registerAuditRoutes()
 	s.registerGuestRoutes()
 	s.registerBootRoutes()
 	s.registerSecurityRoutes()
-	s.registerRotationRoutes()
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

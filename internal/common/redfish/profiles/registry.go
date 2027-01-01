@@ -37,7 +37,6 @@ type Registry struct {
 	dir      string
 	mu       sync.RWMutex
 	builtins map[string]Record
-	overlay  func() map[string]Profile
 }
 
 func NewRegistry(dir string) (*Registry, error) {
@@ -55,12 +54,6 @@ func NewRegistry(dir string) (*Registry, error) {
 		return nil, err
 	}
 	return r, nil
-}
-
-func (r *Registry) SetOverlay(fn func() map[string]Profile) {
-	r.mu.Lock()
-	r.overlay = fn
-	r.mu.Unlock()
 }
 
 func (r *Registry) Schema() string {
@@ -102,21 +95,7 @@ func (r *Registry) mergedRecords() map[string]Record {
 	for id, rec := range r.builtins {
 		merged[id] = cloneRecord(rec)
 	}
-	overlayFn := r.overlay
 	r.mu.RUnlock()
-
-	if overlayFn != nil {
-		for id, p := range overlayFn() {
-			if p.ID == "" {
-				p.ID = id
-			}
-			merged[p.ID] = Record{
-				Profile:  cloneProfile(p),
-				Layer:    LayerBundle,
-				LayerNum: LayerNumBundle,
-			}
-		}
-	}
 
 	if r.dir != "" {
 		if root, err := os.OpenRoot(r.dir); err == nil {
@@ -166,12 +145,10 @@ func parseLayerFilter(raw string) (layerNum int, ok bool, err error) {
 		return -1, false, nil
 	case "0", LayerBuiltin:
 		return LayerNumBuiltin, true, nil
-	case "1", LayerBundle:
-		return LayerNumBundle, true, nil
 	case "2", LayerLocal:
 		return LayerNumLocal, true, nil
 	default:
-		return -1, false, fmt.Errorf("%w: invalid layer filter %q (want 0, 1, 2, builtin, bundle, or local)", ErrValidation, raw)
+		return -1, false, fmt.Errorf("%w: invalid layer filter %q (want 0, 2, builtin, or local)", ErrValidation, raw)
 	}
 }
 
@@ -233,22 +210,9 @@ func (r *Registry) Get(id string) (Record, error) {
 		}
 	}
 	r.mu.RLock()
-	overlayFn := r.overlay
 	builtinRec, isBuiltin := r.builtins[id]
 	r.mu.RUnlock()
 
-	if overlayFn != nil {
-		if p, ok := overlayFn()[id]; ok {
-			if p.ID == "" {
-				p.ID = id
-			}
-			return Record{
-				Profile:  cloneProfile(p),
-				Layer:    LayerBundle,
-				LayerNum: LayerNumBundle,
-			}, nil
-		}
-	}
 	if isBuiltin {
 		return cloneRecord(builtinRec), nil
 	}
@@ -316,15 +280,9 @@ func (r *Registry) Delete(id string) (DeleteResult, error) {
 		}
 	}
 	r.mu.RLock()
-	overlayFn := r.overlay
 	_, isBuiltin := r.builtins[id]
 	r.mu.RUnlock()
 
-	if overlayFn != nil {
-		if _, ok := overlayFn()[id]; ok {
-			return DeleteResult{}, fmt.Errorf("%w: %q", ErrBundleReadOnly, id)
-		}
-	}
 	if isBuiltin {
 		return DeleteResult{}, fmt.Errorf("%w: %q", ErrBuiltinReadOnly, id)
 	}

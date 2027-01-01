@@ -21,10 +21,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
-	"github.com/mattcburns/shoal/internal/primitives/bundle"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
@@ -82,10 +79,8 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 	switch {
 	case errors.Is(err, sqlite.ErrInvalidCursor),
 		errors.Is(err, primitives.ErrValidation),
-		errors.Is(err, bundle.ErrValidation),
 		errors.Is(err, profiles.ErrValidation),
 		errors.Is(err, auth.ErrValidation),
-		errors.Is(err, script.ErrValidation),
 		errors.Is(err, attest.ErrValidation),
 		errors.Is(err, trustbundle.ErrValidation),
 		errors.Is(err, sqlite.ErrBackupValidation):
@@ -96,16 +91,11 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 	case errors.Is(err, primitives.ErrPolicyBlocked),
 		errors.Is(err, auth.ErrForbidden),
 		errors.Is(err, profiles.ErrBuiltinReadOnly),
-		errors.Is(err, guidance.ErrBundleReadOnly),
-		errors.Is(err, script.ErrBuiltinReadOnly),
 		errors.Is(err, auth.ErrBuiltinReadOnly):
 		return http.StatusForbidden, ErrorEnvelope{Code: "policy_blocked", Error: err.Error()}
 	case errors.Is(err, primitives.ErrNotFound),
 		errors.Is(err, directory.ErrNotFound),
-		errors.Is(err, bundle.ErrNotFound),
 		errors.Is(err, profiles.ErrNotFound),
-		errors.Is(err, guidance.ErrNotFound),
-		errors.Is(err, script.ErrNotFound),
 		errors.Is(err, auth.ErrNotFound),
 		errors.Is(err, secrets.ErrNotFound),
 		errors.Is(err, attest.ErrNotFound),
@@ -116,10 +106,7 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 		return http.StatusConflict, ErrorEnvelope{Code: "lease_conflict", Error: err.Error()}
 	case errors.Is(err, primitives.ErrFlashLocked):
 		return http.StatusConflict, ErrorEnvelope{Code: "flash_lock_active", Error: err.Error(), Retryable: true}
-	case errors.Is(err, bundle.ErrIncompatible):
-		return http.StatusConflict, ErrorEnvelope{Code: "incompatible", Error: err.Error()}
-	case errors.Is(err, profiles.ErrBundleReadOnly),
-		errors.Is(err, blobstore.ErrBlobPinned):
+	case errors.Is(err, blobstore.ErrBlobPinned):
 		return http.StatusConflict, ErrorEnvelope{Code: "conflict", Error: err.Error()}
 	case errors.Is(err, blobstore.ErrBlobTooLarge):
 		return http.StatusRequestEntityTooLarge, ErrorEnvelope{Code: "payload_too_large", Error: err.Error()}

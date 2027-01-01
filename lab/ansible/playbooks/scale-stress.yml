@@ -169,9 +169,8 @@
             local dev="$1"
             local system="$2"
             local out job
-            out="$(shoal script run -id inspect-hardware -device "$dev" -bmc "$BMC" -system "$system" -async -json)"
-            echo "$out" | jq -e '.status == "accepted" and .job_id != ""' >/dev/null
-            job="$(echo "$out" | jq -r '.job_id')"
+            source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+            job="$(shoal_inspect_device "$dev" "$system" "$BMC")"
             WAVE_JOBS+=("$job")
           }
           wait_inspect() {

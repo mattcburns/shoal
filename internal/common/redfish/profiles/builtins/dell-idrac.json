@@ -6,6 +6,10 @@
   "priority": 100,
   "vendor_hint": "dell",
   "description": "Dell PowerEdge iDRAC 8/9/10 Redfish, SOL, screenshot, Secure Boot, CC BIOS, and sanitize profile",
+  "notes": "Dell iDRAC Bios/Settings requires a targeted /Oem/Dell/Jobs entry after staging attributes.",
+  "quirks": [
+    "PATCHing /redfish/v1/Systems/System.Embedded.1/Bios/Settings stages attributes only. Create a targeted job in /redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/Jobs with TargetSettingsURI set to the Bios/Settings URI, poll the returned JID_* URI to Completed, and reboot the host."
+  ],
   "match": {
     "manufacturer_any": ["dell", "idrac"],
     "manager_any": ["idrac"],

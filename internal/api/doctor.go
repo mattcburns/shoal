@@ -32,7 +32,6 @@ func (s *Server) doctorOptions(categories []string, probeBMCs bool) doctor.Optio
 		AuthActive:     s.authActive(),
 		TrustBundles:   tb,
 		VendorProfiles: s.vendorProfiles,
-		ScriptStore:    s.scriptStore,
 	}
 }
 

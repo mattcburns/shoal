@@ -25,7 +25,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/cc"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 type mcpToolSpec struct {
@@ -74,31 +73,6 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, nil),
 		},
 		{
-			Name:        "script_list",
-			Description: "List available Layer 0/1/2 operator scripts (supports tag filter or match_job ranking).",
-			InputSchema: objSchema(map[string]any{
-				"tag":       strProp("Optional tag filter"),
-				"match_job": strProp("Optional job ID to rank matching scripts"),
-			}, nil),
-		},
-		{
-			Name:        "script_run",
-			Description: "Execute a validated operator script on the Primitives Kernel with params, on_error, and optional dry_run.",
-			InputSchema: objSchema(map[string]any{
-				"script_id":            strProp("Operator script ID"),
-				"device_id":            strProp("Target device ID"),
-				"bmc_endpoint":         strProp("Optional BMC endpoint URL override"),
-				"system_id":            strProp("Optional Redfish ComputerSystem ID or Name"),
-				"serial_target":        strProp("Optional host:port for tcp_sol"),
-				"params":               objProp("Optional script parameter key/value map"),
-				"on_error":             strProp("cleanup_and_fail or pause"),
-				"maintenance_override": boolProp("Bypass active-host maintenance_mode gate"),
-				"idempotency_key":      strProp("Optional idempotency key"),
-				"dry_run":              boolProp("Validate script and params without acquiring a lease"),
-				"async":                boolProp("Return immediately with job_id while the script continues in the background"),
-			}, []string{"script_id", "device_id"}),
-		},
-		{
 			Name:        "job_list",
 			Description: "List agent jobs with optional device filter and keyset cursor pagination.",
 			InputSchema: objSchema(map[string]any{
@@ -109,7 +83,7 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "job_start",
-			Description: "Acquire an exclusive device lease, probe Redfish hardware fingerprint, and return Turn-0 matched_guidance.",
+			Description: "Acquire an exclusive device lease and probe the Redfish hardware fingerprint.",
 			InputSchema: objSchema(map[string]any{
 				"device_id":                 strProp("Device ID, serial, or hostname"),
 				"intent":                    strProp("Provisioning or inspection goal"),
@@ -126,7 +100,7 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "job_status",
-			Description: "Inspect job state, PlanLedger, assertions, receipt, mounts, and latest_seq.",
+			Description: "Inspect job state, assertions, receipt, mounts, and latest_seq.",
 			InputSchema: objSchema(map[string]any{
 				"job_id": strProp("Job ID"),
 			}, []string{"job_id"}),
@@ -213,9 +187,9 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "blob_stage",
-			Description: "Manage CAS/RAM blobs: fetch, put, pull_oci, expose, list, inspect_iso, or evict.",
+			Description: "Manage CAS/RAM blobs: fetch, put, expose, list, inspect_iso, or evict.",
 			InputSchema: objSchema(map[string]any{
-				"action":         strProp("fetch | put | pull_oci | expose | list | inspect_iso | evict"),
+				"action":         strProp("fetch | put | expose | list | inspect_iso | evict"),
 				"job_id":         strProp("Optional job ID (required for expose and secret put)"),
 				"source":         strProp("Local SHOAL_ISO_DIR filename or http(s):// URL for fetch"),
 				"sha256":         strProp("Optional expected SHA-256 hex digest for fetch"),
@@ -224,7 +198,6 @@ func mcpToolCatalog() []mcpToolSpec {
 				"content":        strProp("Inline UTF-8 content for put"),
 				"content_base64": strProp("Base64 content for put"),
 				"secret":         boolProp("Store strictly in daemon RAM for put"),
-				"image_ref":      strProp("OCI image reference for pull_oci"),
 				"blob_id":        strProp("Blob ID for expose, inspect_iso, or evict"),
 				"read_path":      strProp("Optional file path inside ISO for inspect_iso"),
 			}, []string{"action"}),
@@ -374,23 +347,15 @@ func mcpToolCatalog() []mcpToolSpec {
 			}, nil),
 		},
 		{
-			Name:        "bmc_rotate",
-			Description: "Inspect/generate/install BMC TLS certificates on a leased job or create, inspect, retry, and cancel bulk password/TLS rotation runs (including emergency breach mode).",
+			Name:        "redfish_cert",
+			Description: "Inspect, generate a CSR for, or install a BMC TLS certificate on a leased job.",
 			InputSchema: objSchema(map[string]any{
-				"action":            strProp("cert_inspect | cert_csr | cert_install | run_create | run_get | run_retry | run_cancel"),
-				"job_id":            strProp("Active job ID (for cert_* actions)"),
-				"run_id":            strProp("Rotation run ID (for run_get | run_retry | run_cancel)"),
-				"kind":              strProp("password | cert | both (for run_create)"),
-				"mode":              strProp("canary | emergency (for run_create)"),
-				"device_ids":        strArrayProp("Optional explicit device IDs (for run_create | run_retry)"),
-				"selector":          objProp("Optional device label selector map (for run_create)"),
-				"split_shared_refs": boolProp("Split shared credential_ref entries into per-device unique refs"),
-				"dry_run":           boolProp("Preview shared-ref split plan without mutating BMCs"),
-				"reason":            strProp("Audit reason for the rotation run"),
-				"common_name":       strProp("Certificate CN (for cert_csr)"),
-				"cert_pem":          strProp("Signed PEM certificate (for cert_install)"),
-				"cert_blob_id":      strProp("Blob ID containing signed PEM cert (for cert_install)"),
-			}, []string{"action"}),
+				"action":       strProp("cert_inspect | cert_csr | cert_install"),
+				"job_id":       strProp("Active job ID"),
+				"common_name":  strProp("Certificate CN (for cert_csr)"),
+				"cert_pem":     strProp("Signed PEM certificate (for cert_install)"),
+				"cert_blob_id": strProp("Blob ID containing signed PEM cert (for cert_install)"),
+			}, []string{"action", "job_id"}),
 		},
 	}
 }
@@ -458,10 +423,6 @@ func mcpToolPermission(name string) string {
 		return auth.PermDeviceRead
 	case "device_set_state":
 		return auth.PermDeviceWrite
-	case "script_list":
-		return auth.PermScriptRead
-	case "script_run":
-		return auth.PermScriptRun
 	case "job_start":
 		return auth.PermJobStart
 	case "job_list", "job_status", "redfish_map":
@@ -478,7 +439,7 @@ func mcpToolPermission(name string) string {
 		return auth.PermAdminDrain
 	case "doctor_check":
 		return auth.PermObserveRead
-	case "bmc_rotate":
+	case "redfish_cert":
 		return ""
 	case "audit_query":
 		return auth.PermAuditRead
@@ -504,10 +465,6 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpDeviceList(ctx, rawArgs)
 	case "device_set_state":
 		res, err = s.mcpDeviceSetState(ctx, rawArgs)
-	case "script_list":
-		res, err = s.mcpScriptList(ctx, rawArgs)
-	case "script_run":
-		res, err = s.mcpScriptRun(ctx, rawArgs)
 	case "job_start":
 		res, err = s.mcpJobStart(ctx, rawArgs)
 	case "job_list":
@@ -554,8 +511,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpDBBackup(ctx, rawArgs)
 	case "doctor_check":
 		res, err = s.mcpDoctorCheck(ctx, rawArgs)
-	case "bmc_rotate":
-		res, err = s.mcpBMCRotate(ctx, rawArgs)
+	case "redfish_cert":
+		res, err = s.mcpRedfishCert(ctx, rawArgs)
 	case "audit_query":
 		res, err = s.mcpAuditQuery(ctx, rawArgs)
 	default:
@@ -752,53 +709,6 @@ func (s *Server) mcpDeviceSetState(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 	return toGuideDeviceSummary(dev), nil
-}
-
-func (s *Server) mcpScriptList(ctx context.Context, raw json.RawMessage) (any, error) {
-	st := s.scriptStore
-	if st == nil {
-		builtin, err := script.NewStore("")
-		if err != nil {
-			return nil, err
-		}
-		st = builtin
-	}
-	var args struct {
-		Tag      string `json:"tag"`
-		MatchJob string `json:"match_job"`
-	}
-	if err := decodeToolArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	if jobID := strings.TrimSpace(args.MatchJob); jobID != "" {
-		if err := s.primitives.AuthorizeJob(ctx, jobID); err != nil {
-			return nil, err
-		}
-		j, err := s.primitives.GetJob(jobID)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"job_id":           j.ID,
-			"fingerprint_tags": j.FingerprintTags,
-			"scripts":          st.Match(j.FingerprintTags, j.Intent, 10),
-		}, nil
-	}
-	return map[string]any{"scripts": st.List(args.Tag)}, nil
-}
-
-func (s *Server) mcpScriptRun(ctx context.Context, raw json.RawMessage) (any, error) {
-	if s.scriptRunner == nil {
-		return nil, fmt.Errorf("%w: script runner is not configured", primitives.ErrDraining)
-	}
-	var req script.RunRequest
-	if err := decodeToolArgs(raw, &req); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.ScriptID) == "" || strings.TrimSpace(req.DeviceID) == "" {
-		return nil, fmt.Errorf("%w: script_id and device_id are required", primitives.ErrValidation)
-	}
-	return s.scriptRunner.Run(ctx, req)
 }
 
 func (s *Server) mcpJobStart(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1069,12 +979,6 @@ func (s *Server) mcpBlobStage(ctx context.Context, raw json.RawMessage) (any, er
 			return nil, err
 		}
 		return map[string]any{"blob": meta, "latest_seq": s.primitives.Events().LatestSeq()}, nil
-	case "pull_oci":
-		meta, err := s.primitives.BlobPullOCI(ctx, args.JobID, args.ImageRef)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"blob": meta, "latest_seq": s.primitives.Events().LatestSeq()}, nil
 	case "expose":
 		if err := s.primitives.AuthorizeJob(ctx, args.JobID); err != nil {
 			return nil, err
@@ -1101,7 +1005,7 @@ func (s *Server) mcpBlobStage(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		return map[string]any{"evicted": true, "blob_id": args.BlobID}, nil
 	default:
-		return nil, fmt.Errorf("%w: invalid blob_stage action %q (want fetch|put|pull_oci|expose|list|inspect_iso|evict)", primitives.ErrValidation, args.Action)
+		return nil, fmt.Errorf("%w: invalid blob_stage action %q (want fetch|put|expose|list|inspect_iso|evict)", primitives.ErrValidation, args.Action)
 	}
 }
 
@@ -1573,24 +1477,16 @@ func (s *Server) mcpAuditQuery(ctx context.Context, raw json.RawMessage) (any, e
 	return map[string]any{"events": page.Records, "next_cursor": page.NextCursor}, nil
 }
 
-func (s *Server) mcpBMCRotate(ctx context.Context, raw json.RawMessage) (any, error) {
+func (s *Server) mcpRedfishCert(ctx context.Context, raw json.RawMessage) (any, error) {
 	if s.primitives == nil {
 		return nil, fmt.Errorf("%w: primitives kernel not configured", primitives.ErrDraining)
 	}
 	var args struct {
-		Action          string            `json:"action"`
-		JobID           string            `json:"job_id"`
-		RunID           string            `json:"run_id"`
-		Kind            string            `json:"kind"`
-		Mode            string            `json:"mode"`
-		DeviceIDs       []string          `json:"device_ids"`
-		Selector        map[string]string `json:"selector"`
-		SplitSharedRefs *bool             `json:"split_shared_refs"`
-		DryRun          bool              `json:"dry_run"`
-		Reason          string            `json:"reason"`
-		CommonName      string            `json:"common_name"`
-		CertPEM         string            `json:"cert_pem"`
-		CertBlobID      string            `json:"cert_blob_id"`
+		Action     string `json:"action"`
+		JobID      string `json:"job_id"`
+		CommonName string `json:"common_name"`
+		CertPEM    string `json:"cert_pem"`
+		CertBlobID string `json:"cert_blob_id"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
@@ -1616,79 +1512,7 @@ func (s *Server) mcpBMCRotate(ctx context.Context, raw json.RawMessage) (any, er
 			CertPEM:    args.CertPEM,
 			CertBlobID: args.CertBlobID,
 		})
-	case "run_create":
-		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
-			return nil, err
-		}
-		req := primitives.CreateRotationRequest{
-			Kind:            args.Kind,
-			Mode:            args.Mode,
-			DeviceIDs:       args.DeviceIDs,
-			Selector:        args.Selector,
-			SplitSharedRefs: args.SplitSharedRefs,
-			DryRun:          args.DryRun,
-			Reason:          args.Reason,
-		}
-		targets, err := s.primitives.ResolveRotationTargets(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		if p, ok := auth.PrincipalFromContext(ctx); ok {
-			for _, dev := range targets {
-				if !p.MatchesDevice(dev.Labels) {
-					return nil, fmt.Errorf("%w: principal scope excludes one or more target devices", primitives.ErrPolicyBlocked)
-				}
-				if ok, reason := p.AllowsCapabilities(dev.Labels, []string{auth.CapBMCAuthMutation}); !ok {
-					return nil, fmt.Errorf("%w: %s", primitives.ErrPolicyBlocked, reason)
-				}
-			}
-		}
-		return s.primitives.CreateRotationRun(ctx, req)
-	case "run_get":
-		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermDeviceAuthRead) && !p.HasPermission(auth.PermAuditRead) {
-			return nil, fmt.Errorf("%w: missing permission device:credentials:read or audit:read", primitives.ErrPolicyBlocked)
-		}
-		return s.primitives.GetRotationRun(ctx, strings.TrimSpace(args.RunID))
-	case "run_retry":
-		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
-			return nil, err
-		}
-		if err := s.authorizeMCPRotationRun(ctx, strings.TrimSpace(args.RunID)); err != nil {
-			return nil, err
-		}
-		return s.primitives.RetryRotationRun(ctx, strings.TrimSpace(args.RunID), args.DeviceIDs)
-	case "run_cancel":
-		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
-			return nil, err
-		}
-		if err := s.authorizeMCPRotationRun(ctx, strings.TrimSpace(args.RunID)); err != nil {
-			return nil, err
-		}
-		return s.primitives.CancelRotationRun(ctx, strings.TrimSpace(args.RunID))
 	default:
-		return nil, fmt.Errorf("%w: unknown bmc_rotate action %q", primitives.ErrValidation, args.Action)
+		return nil, fmt.Errorf("%w: unknown redfish_cert action %q", primitives.ErrValidation, args.Action)
 	}
-}
-
-func (s *Server) authorizeMCPRotationRun(ctx context.Context, runID string) error {
-	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok {
-		return nil
-	}
-	sum, err := s.primitives.GetRotationRun(ctx, runID)
-	if err != nil {
-		return err
-	}
-	if s.directory != nil {
-		for _, id := range sum.Run.DeviceIDs {
-			dev, derr := s.directory.GetDevice(ctx, id)
-			if derr != nil || !p.MatchesDevice(dev.Labels) {
-				return fmt.Errorf("%w: principal scope excludes one or more target devices", primitives.ErrPolicyBlocked)
-			}
-			if ok, reason := p.AllowsCapabilities(dev.Labels, []string{auth.CapBMCAuthMutation}); !ok {
-				return fmt.Errorf("%w: %s", primitives.ErrPolicyBlocked, reason)
-			}
-		}
-	}
-	return nil
 }

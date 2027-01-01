@@ -48,10 +48,6 @@ type Config struct {
 	ISODir                    string
 	LiveImageDir              string
 	ISODebugDir               string
-	OCICacheDir               string
-	OCIUsername               string
-	OCIPassword               string
-	OCIInsecure               bool
 	ArtifactCacheMaxGB        int64
 	ArtifactAllowedHosts      []string
 	ArtifactUser              string
@@ -80,7 +76,6 @@ type Config struct {
 	GuestBaseURL              string
 	GuestRPCMaxBytes          int64
 	BlobsDir                  string
-	KnowledgeDir              string
 	VendorsDir                string
 	AuthRequired              bool
 	MetricsPublic             bool
@@ -154,9 +149,6 @@ func Load() (Config, error) {
 		ISODir:                   strings.TrimSpace(os.Getenv("SHOAL_ISO_DIR")),
 		LiveImageDir:             strings.TrimSpace(os.Getenv("SHOAL_LIVE_IMAGE_DIR")),
 		ISODebugDir:              strings.TrimSpace(os.Getenv("SHOAL_ISO_DEBUG_DIR")),
-		OCICacheDir:              sub("SHOAL_OCI_CACHE_DIR", "oci-cache"),
-		OCIUsername:              os.Getenv("SHOAL_OCI_USERNAME"),
-		OCIPassword:              os.Getenv("SHOAL_OCI_PASSWORD"),
 		ArtifactUser:             os.Getenv("SHOAL_ARTIFACT_USER"),
 		ArtifactPass:             os.Getenv("SHOAL_ARTIFACT_PASS"),
 		ArtifactBearerToken:      os.Getenv("SHOAL_ARTIFACT_BEARER_TOKEN"),
@@ -182,7 +174,6 @@ func Load() (Config, error) {
 		GuestBaseURL:             strings.TrimSpace(os.Getenv("SHOAL_GUEST_BASE_URL")),
 		GuestRPCMaxBytes:         16 << 20,
 		BlobsDir:                 sub("SHOAL_BLOBS_DIR", "blobs"),
-		KnowledgeDir:             sub("SHOAL_KNOWLEDGE_DIR", "knowledge"),
 		VendorsDir:               sub("SHOAL_VENDORS_DIR", "vendors"),
 		OIDCIssuer:               strings.TrimSpace(os.Getenv("SHOAL_OIDC_ISSUER")),
 		OIDCAudience:             strings.TrimSpace(os.Getenv("SHOAL_OIDC_AUDIENCE")),
@@ -309,13 +300,6 @@ func Load() (Config, error) {
 	}
 	c.PollWatchInterval = watch
 
-	if v := os.Getenv("SHOAL_OCI_INSECURE"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("config: SHOAL_OCI_INSECURE: %w", err)
-		}
-		c.OCIInsecure = b
-	}
 	if v := os.Getenv("SHOAL_BMC_SSH_STRICT_HOST_KEY"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {

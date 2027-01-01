@@ -19,7 +19,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/observe/sol"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 var validTinyPNG = []byte{
@@ -79,10 +78,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	visoReg := newTestVisoReg()
 
 	fakeBMC := redfish.NewFake()
@@ -117,7 +112,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 		LiveImageDir:    liveDir,
 		Events:          evStore,
 		Blobs:           blobs,
-		Guidance:        guid,
 		VirtualISOs:     visoReg,
 		NewBMC:          func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
 		NewSOLTransport: newDuplex,
@@ -135,9 +129,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 	})
 	if err != nil {
 		t.Fatalf("Run #1 StartJob: %v", err)
-	}
-	if len(run1.MatchedGuidance) != 1 || run1.MatchedGuidance[0].ID != "supermicro-sft-oob-lic" {
-		t.Fatalf("expected only builtin supermicro-sft-oob-lic guidance on cold Run #1, got %+v", run1.MatchedGuidance)
 	}
 	j1 := run1.Job.ID
 
@@ -190,23 +181,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 		t.Fatalf("VerifyBMCHygiene: %+v err=%v", hyg1, err)
 	}
 
-	if _, err := kern.SaveGuidance(ctx, j1, guidance.Entry{
-		ID:   "smci-x12-oob-bios-lic",
-		Kind: guidance.KindQuirk,
-		Tags: []string{"vendor:supermicro", "model:sys-120u-tnr"},
-		Body: "# Supermicro SYS-120U-TNR\nRequires SFT-OOB-LIC for Redfish BIOS flash; use shoal-guestd in-band tools when unlicensed.",
-	}); err != nil {
-		t.Fatalf("SaveGuidance quirk: %v", err)
-	}
-	if _, err := kern.SaveGuidance(ctx, j1, guidance.Entry{
-		ID:   "smci-120u-ubuntu24-cloud",
-		Kind: guidance.KindRunbook,
-		Tags: []string{"vendor:supermicro", "model:sys-120u-tnr", "os:ubuntu"},
-		Body: "# Proven Runbook: Ubuntu 24.04 on SYS-120U-TNR\n1. Boot shoal-live\n2. stream-image + put-file meta_data.json\n3. verify inband (gpt_or_mbr + json_valid)\n4. eject + verify bmc-hygiene",
-	}); err != nil {
-		t.Fatalf("SaveGuidance runbook: %v", err)
-	}
-
 	done1, err := kern.CompleteJob(ctx, j1, "Run #1 cold discovery provisioned and verified", false)
 	if err != nil || done1.Receipt == nil || len(done1.Receipt.Assertions) != 2 {
 		t.Fatalf("CompleteJob Run #1 unexpected receipt: %+v err=%v", done1, err)
@@ -221,9 +195,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 	})
 	if err != nil {
 		t.Fatalf("Run #2 StartJob: %v", err)
-	}
-	if len(run2.MatchedGuidance) != 3 {
-		t.Fatalf("expected 3 matched guidance entries on Run #2 (2 saved + builtin), got %+v", run2.MatchedGuidance)
 	}
 	j2 := run2.Job.ID
 
@@ -248,10 +219,6 @@ func TestMultiRunColdDiscoveryToGuidedReplayWithInbandAndScreenshot(t *testing.T
 	}
 	_, _ = kern.VerifyBMCHygiene(ctx, j2)
 
-	fb, err := kern.Guidance().Feedback("smci-120u-ubuntu24-cloud", j2, "helped", "")
-	if err != nil || fb.VerifiedCount != 2 {
-		t.Fatalf("expected VerifiedCount=2 after Run #2 feedback, got %+v err=%v", fb, err)
-	}
 	if _, err := kern.CompleteJob(ctx, j2, "Run #2 guided adaptive provision complete", false); err != nil {
 		t.Fatalf("CompleteJob Run #2: %v", err)
 	}

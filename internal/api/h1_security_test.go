@@ -24,7 +24,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
@@ -54,10 +53,6 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	ev := eventlog.NewMemoryStore(128)
 	defer func() { _ = ev.Close() }()
 	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	scStore, err := script.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,11 +92,9 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &script.Runner{Store: scStore, Kernel: kern}
 	srv := api.New(config.Config{APIToken: "root-admin-tok", AuthRequired: true}, nil).
 		WithDirectory(dir).
 		WithPrimitives(kern).
-		WithScripts(scStore, runner).
 		WithAuth(authStore, authenticator).
 		WithAudit(auditStore)
 	ts := httptest.NewServer(srv.Handler())
@@ -315,7 +308,6 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		args map[string]any
 	}{
 		{provR1Key.Token, "job_status", map[string]any{"job_id": r2JobID}},
-		{provR1Key.Token, "script_list", map[string]any{"match_job": r2JobID}},
 		{provR1Key.Token, "events_wait", map[string]any{"job_id": r2JobID}},
 		{provR1Key.Token, "blob_stage", map[string]any{"action": "expose", "job_id": r2JobID, "blob_id": putRes.Blob.ID}},
 		{secKey.Token, "attest_verify", map[string]any{"action": "get_receipt", "receipt_id": r2Receipt.ReceiptID}},

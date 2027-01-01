@@ -20,7 +20,6 @@ const (
 	PermDeviceRead           = "device:read"
 	PermDeviceWrite          = "device:write"
 	PermDeviceDelete         = "device:delete"
-	PermDevicePower          = "device:power"
 	PermDeviceAuthRead       = "device:credentials:read"
 	PermDeviceAuthWrite      = "device:credentials:write"
 	PermJobRead              = "job:read"
@@ -30,16 +29,8 @@ const (
 	PermDiscoverWrite        = "discover:write"
 	PermObserveRead          = "observe:read"
 	PermObservePoll          = "observe:poll"
-	PermScriptRead           = "script:read"
-	PermScriptWrite          = "script:write"
-	PermScriptRun            = "script:run"
-	PermGuidanceRead         = "guidance:read"
-	PermGuidanceWrite        = "guidance:write"
-	PermGuidanceFeedback     = "guidance:feedback"
 	PermVendorRead           = "vendor:read"
 	PermVendorWrite          = "vendor:write"
-	PermBundleRead           = "bundle:read"
-	PermBundleWrite          = "bundle:write"
 	PermAuditRead            = "audit:read"
 	PermAuthRead             = "auth:read"
 	PermAuthManage           = "auth:manage"
@@ -75,7 +66,6 @@ func AllPermissions() []string {
 		PermDeviceRead,
 		PermDeviceWrite,
 		PermDeviceDelete,
-		PermDevicePower,
 		PermDeviceAuthRead,
 		PermDeviceAuthWrite,
 		PermJobRead,
@@ -85,16 +75,8 @@ func AllPermissions() []string {
 		PermDiscoverWrite,
 		PermObserveRead,
 		PermObservePoll,
-		PermScriptRead,
-		PermScriptWrite,
-		PermScriptRun,
-		PermGuidanceRead,
-		PermGuidanceWrite,
-		PermGuidanceFeedback,
 		PermVendorRead,
 		PermVendorWrite,
-		PermBundleRead,
-		PermBundleWrite,
 		PermAuditRead,
 		PermAuthRead,
 		PermAuthManage,

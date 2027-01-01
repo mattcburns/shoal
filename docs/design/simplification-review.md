@@ -4,7 +4,7 @@ This review is based on the current `mattcburns/shoal` tree at `master` (`e23b66
 
 ## Recorded decisions (2026-12-31)
 
-These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab); Phases 2–5 remain planned.**
+These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phase 2 is implemented and verified in CI; live KVM lab playbooks still need the laptop lab. Phases 3–5 remain planned.**
 
 1. **Repo & scope:** Shoal stays on `mattcburns/shoal` as a single-site BMC lifecycle capability kernel. Fleet orchestration, rolling batches, desired-state hardware profiles, and embedded UI napkins remain unscheduled.
 2. **Operator scripts & examples:** Remove operator scripts, the script runner, and all shipped seeds (`internal/primitives/script/`, API, CLI, MCP). Shoal exposes primitives only; examples belong in a separate Ansible repo. *(Note: in-daemon `{{secret:<ref>}}` interpolation already lives in `Kernel.BlobPut` / `media.compose-iso` and stays even without the script runner.)*
@@ -241,7 +241,7 @@ Operator scripts, shipped seeds, bulk rotation, `PlanLedger`, `bundle`, `guidanc
 
 ## Phased implementation plan
 
-> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phases 2–5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
+> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phase 2 complete in CI** (KVM lab playbooks still need the laptop lab); **Phases 3–5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
 
 ### Phase 1 — Safety, rollback & primitive foundations (Done)
 
@@ -259,22 +259,22 @@ Build the replacements and safety fixes before deleting legacy surfaces so calle
 
 **Gate:** [x] CI (`repoaudit`, `go vet`, `golangci-lint`, `deadcode`, `govulncheck`, `go mod tidy -diff`, `go test -race -shuffle=on`, Windows `CGO_ENABLED=0` build) and live KVM lab (`rebuild-shoal.yml`, `smoke-test.yml`, `rotation-test.yml`) all green.
 
-### Phase 2 — Major subsystem removals (Planned)
+### Phase 2 — Major subsystem removals (Done in CI; KVM lab pending)
 
 Migrate callers and lock in removal ("tombstone") tests first, then delete subsystems that duplicate external tools or were replaced in Phase 1:
 
 - **Tests first (CI + KVM lab):**
-  - Migrate `lab/ansible/playbooks/os-provision-test.yml`, `scale-stress.yml`, and `smoke-test.yml` off `shoal script run` and unleased `power` onto Phase 1 leased primitives, and **verify them green before deleting anything** (this stress-tests primitive composability and produces tested material for the separate Ansible examples repo).
-  - Add removal ("tombstone") tests asserting deleted HTTP routes return `404`, deleted CLI commands exit `2`, and deleted MCP tools are absent (`script`, bulk `rotate`, `plan`, `bundle`, `guidance`, unleased `/power`, direct-BMC `observe`, `blob.pull-oci`).
+  - [x] Migrated `lab/ansible/playbooks/os-provision-test.yml`, `scale-stress.yml`, and `smoke-test.yml` off `shoal script run` and unleased `power` onto Phase 1 leased primitives. Live KVM verification of those playbooks still needs the laptop lab.
+  - [x] Added removal ("tombstone") tests asserting deleted HTTP routes return `404`/`405`, deleted CLI commands exit `2`, and deleted MCP tools are absent (`script`, bulk `rotate`, `plan`, `bundle`, `guidance`, unleased `/power`, direct-BMC `observe`, `blob.pull-oci`).
 - **Implementation:**
-  - **Operator scripts & seeds:** Delete `internal/primitives/script/`, `internal/api/scripts.go`, `internal/cli/script_cmd.go`, script schema in `prompts/schemas/`, and MCP `script_list` / `script_run` / `shoal://scripts/{id}`. Keep `{{secret:<ref>}}` interpolation in `Kernel.BlobPut` / `media.compose-iso`.
-  - **Bulk rotation engine:** Delete `internal/primitives/rotation.go`, `internal/primitives/rotation_store.go`, `internal/api/rotation_handlers.go`, `internal/cli/rotate_cmd.go`, MCP `bmc_rotate`, `shoal://security/rotations/{id}`, and `rotation_runs` / `rotation_items` schema tables in `internal/common/sqlite/`.
-  - **Plan ledger:** Remove `PlanLedger` fields/methods, `PUT .../plan`, `POST .../plan/checkpoint`, `POST .../plan/pause`, and `shoal plan` (optionally retaining a single `POST /v1/jobs/{id}/pause` endpoint if manual approval holds are needed).
-  - **Bundles & Guidance:** Delete `internal/primitives/bundle/`, `internal/api/bundles.go`, `internal/cli/bundle_cmd.go`, `internal/primitives/guidance/`, and guidance routes/CLI. Fold the 3 built-in hardware quirks (`dell-idrac-bios-jobs`, `hpe-ilo-fwpkg`, `supermicro-sft-oob-lic`) into `vendor_profile.v1.json` notes/quirks.
-  - **Unleased BMC bypasses:** Delete `internal/api/power.go` (`POST /v1/devices/{id}/power`), `internal/cli/power.go`, and direct-BMC paths in `internal/cli/observe.go` (`observe power|screenshot`); make remaining `observe` verbs thin HTTP clients to `shoal serve`; label `shoal discover probe` as explicitly offline.
-  - **OCI puller:** Delete `internal/common/ocipull/`, `blob.pull-oci` route/CLI, and `SHOAL_OCI_*` config vars.
+  - [x] **Operator scripts & seeds:** Deleted `internal/primitives/script/`, `internal/api/scripts.go`, `internal/cli/script_cmd.go`, script schema in `prompts/schemas/`, and MCP `script_list` / `script_run` / `shoal://scripts/{id}`. Kept `{{secret:<ref>}}` interpolation in `Kernel.BlobPut` / `media.compose-iso`.
+  - [x] **Bulk rotation engine:** Deleted `internal/primitives/rotation.go`, `internal/primitives/rotation_store.go`, `internal/api/rotation_handlers.go`, `internal/cli/rotate_cmd.go`, MCP `bmc_rotate`, `shoal://security/rotations/{id}`, and `rotation_runs` / `rotation_items` via `shoal.db` `user_version` 3.
+  - [x] **Plan ledger:** Removed `PlanLedger` fields/methods, `PUT .../plan`, `POST .../plan/checkpoint`, `POST .../plan/pause`, and `shoal plan`. Manual job cancel remains; no separate pause verb was retained.
+  - [x] **Bundles & Guidance:** Deleted `internal/primitives/bundle/`, `internal/api/bundles.go`, `internal/cli/bundle_cmd.go`, `internal/primitives/guidance/`, and guidance routes/CLI. Folded the 3 built-in hardware quirks (`dell-idrac-bios-jobs`, `hpe-ilo-fwpkg`, `supermicro-sft-oob-lic`) into `vendor_profile.v1.json` notes/quirks. Vendor profiles now overlay Layer 0 builtins with Layer 2 `$SHOAL_VENDORS_DIR`.
+  - [x] **Unleased BMC bypasses:** Deleted `internal/api/power.go` (`POST /v1/devices/{id}/power`), `internal/cli/power.go`, and direct-BMC paths in `internal/cli/observe.go` (`observe power|screenshot`); remaining `observe` verbs are thin HTTP clients to `shoal serve`; `shoal discover probe` is labeled offline.
+  - [x] **OCI puller:** Deleted `internal/common/ocipull/`, `blob.pull-oci` route/CLI, and `SHOAL_OCI_*` config vars.
 
-**Gate:** Clean build, zero dead code (`deadcode -test ./...`), `repoaudit`, `go test -race ./...`, tombstone tests green, and live KVM lab (`smoke-test.yml`, `os-provision-test.yml`, `scale-stress.yml`) green.
+**Gate:** [x] CI (`repoaudit`, `go vet`, `golangci-lint`, `deadcode`, `govulncheck`, `go mod tidy -diff`, `go test -race -shuffle=on`, Windows `CGO_ENABLED=0` build, tombstone tests). [ ] Live KVM lab (`smoke-test.yml`, `os-provision-test.yml`, `scale-stress.yml`) still needs the laptop lab.
 
 ### Phase 3 — Trust/attestation & auth simplification (Planned)
 

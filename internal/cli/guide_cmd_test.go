@@ -14,8 +14,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
-	"github.com/mattcburns/shoal/internal/primitives/script"
 )
 
 func TestCLIGuideOfflineAndValidation(t *testing.T) {
@@ -23,7 +21,7 @@ func TestCLIGuideOfflineAndValidation(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("guide -offline failed code=%d err=%s", code, errOut)
 	}
-	for _, want := range []string{"# Shoal Agent Guide", "job.start", "deploy-ubuntu-cloud"} {
+	for _, want := range []string{"# Shoal Agent Guide", "job.start"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("offline guide missing %q", want)
 		}
@@ -91,20 +89,11 @@ func TestCLIGuideFallbackAndOnlineAndNewSubcommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guid, err := guidance.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	scStore, err := script.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	fakeBMC := redfish.NewFake()
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
-		JobsDir:  t.TempDir(),
-		Events:   evStore,
-		Blobs:    blobs,
-		Guidance: guid,
+		JobsDir: t.TempDir(),
+		Events:  evStore,
+		Blobs:   blobs,
 		NewBMC: func(_ redfish.Config) (redfish.BMC, error) {
 			return fakeBMC, nil
 		},
@@ -114,8 +103,7 @@ func TestCLIGuideFallbackAndOnlineAndNewSubcommands(t *testing.T) {
 	}
 	srv := api.New(config.Config{APIToken: "tok-1"}, nil).
 		WithVersion("1.0.0").
-		WithPrimitives(kern).
-		WithScripts(scStore, nil)
+		WithPrimitives(kern)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

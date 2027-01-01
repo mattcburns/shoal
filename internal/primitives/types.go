@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 )
 
 var (
@@ -56,36 +55,6 @@ const (
 	JobStateFailed           = "failed"
 	JobStateCanceled         = "canceled"
 )
-
-type PlanTask struct {
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Status      string    `json:"status"`
-	Destructive bool      `json:"destructive,omitempty"`
-	Evidence    string    `json:"evidence,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at,omitzero"`
-}
-
-type ReplanEntry struct {
-	Revision  int       `json:"revision"`
-	At        time.Time `json:"at"`
-	Rationale string    `json:"rationale"`
-}
-
-type ApprovalPrompt struct {
-	Prompt        string    `json:"prompt"`
-	DetectedState string    `json:"detected_state,omitempty"`
-	RequestedAt   time.Time `json:"requested_at"`
-	Approved      *bool     `json:"approved,omitempty"`
-	OperatorNote  string    `json:"operator_note,omitempty"`
-}
-
-type PlanLedger struct {
-	Revision        int             `json:"revision"`
-	Tasks           []PlanTask      `json:"tasks"`
-	ReplanLog       []ReplanEntry   `json:"replan_log,omitempty"`
-	PendingApproval *ApprovalPrompt `json:"pending_approval,omitempty"`
-}
 
 type VerificationAssertion struct {
 	ID        string         `json:"id"`
@@ -154,7 +123,6 @@ type AgentJob struct {
 	LatestSeq               uint64                  `json:"latest_seq"`
 	LastMediaBootMutSeq     uint64                  `json:"last_media_boot_mutation_seq,omitempty"`
 	HygieneVerifiedSeq      uint64                  `json:"hygiene_verified_seq,omitempty"`
-	Plan                    PlanLedger              `json:"plan"`
 	Mounts                  []MountedVirtualISO     `json:"mounts,omitempty"`
 	Assertions              []VerificationAssertion `json:"assertions,omitempty"`
 	Receipt                 *VerificationReceipt    `json:"receipt,omitempty"`
@@ -185,7 +153,6 @@ type StartJobInput struct {
 
 type StartJobResult struct {
 	Job                  AgentJob               `json:"job"`
-	MatchedGuidance      []guidance.Entry       `json:"matched_guidance"`
 	MatchedVendorProfile *profiles.MatchSummary `json:"matched_vendor_profile,omitempty"`
 	LatestSeq            uint64                 `json:"latest_seq"`
 	Reused               bool                   `json:"reused,omitempty"`

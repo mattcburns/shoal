@@ -16,7 +16,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
-	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
@@ -24,21 +23,19 @@ import (
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 )
 
 type runtimeStores struct {
-	pair      *sqlite.Pair
-	dir       directory.Store
-	events    eventlog.Store
-	auth      *auth.Store
-	audit     audit.Store
-	attest    *attest.Store
-	sanitize  *sanitize.Store
-	jobs      primitives.JobStore
-	rotations primitives.RotationStore
-	telem     telemetry.Store
+	pair     *sqlite.Pair
+	dir      directory.Store
+	events   eventlog.Store
+	auth     *auth.Store
+	audit    audit.Store
+	attest   *attest.Store
+	sanitize *sanitize.Store
+	jobs     primitives.JobStore
+	telem    telemetry.Store
 }
 
 func defaultDataSubdir(name string) string {
@@ -115,12 +112,6 @@ func openRuntimeStores(cfg config.Config, log *slog.Logger) (*runtimeStores, err
 		return nil, err
 	}
 	rs.jobs = jobStore
-	rotStore, err := primitives.NewSQLiteRotationStore(pair.Shoal)
-	if err != nil {
-		_ = pair.Close()
-		return nil, err
-	}
-	rs.rotations = rotStore
 	if cfg.TelemetryStore == "memory" {
 		rs.telem = telemetry.NewMemory()
 	} else {
@@ -203,28 +194,6 @@ func openSecrets(cfg config.Config, log *slog.Logger) (secrets.Backend, error) {
 	}
 }
 
-func openImagePuller(cfg config.Config) primitives.ImagePuller {
-	dir := cfg.OCICacheDir
-	if cfg.StorageProfile == "switch" && cfg.EphemeralDir != "" {
-		dir = filepath.Join(cfg.EphemeralDir, "oci-cache")
-	}
-	if dir == "" {
-		dir = defaultDataSubdir("oci-cache")
-	}
-	c, err := ocipull.New(ocipull.Config{
-		CacheDir:   dir,
-		Username:   cfg.OCIUsername,
-		Password:   cfg.OCIPassword,
-		Insecure:   cfg.OCIInsecure,
-		TLSPQCMode: tlsutil.PQCMode(cfg.TLSPQCMode),
-		VRF:        cfg.ArtifactVRF,
-	})
-	if err != nil {
-		return nil
-	}
-	return c
-}
-
 func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 	dir := cfg.BlobsDir
 	if cfg.StorageProfile != "switch" && dir == "" {
@@ -245,14 +214,6 @@ func openBlobStore(cfg config.Config) (*blobstore.Store, error) {
 		CAFile:              cfg.ArtifactCAFile,
 		TLSPQCMode:          tlsutil.PQCMode(cfg.TLSPQCMode),
 	})
-}
-
-func openGuidanceStore(cfg config.Config) (*guidance.Store, error) {
-	dir := cfg.KnowledgeDir
-	if dir == "" {
-		dir = defaultDataSubdir("knowledge")
-	}
-	return guidance.New(dir)
 }
 
 func openVendorRegistry(cfg config.Config) (*profiles.Registry, error) {

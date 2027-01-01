@@ -5,7 +5,7 @@
 #   2. Live Redfish + libvirt `-tags=integration` suite against `sushy-tools`
 #   3. Live Primitives Kernel + `shoal-guestd` SOL RPC E2E provisioning:
 #      - Lease job (`shoal job start`)
-#      - Pull local TLS OCI hardware container (`shoal blob pull-oci`) + stage OS image (`shoal blob fetch`)
+#      - Stage a docker-saved OCI hardware container tarball (`shoal blob put`) + OS image (`shoal blob fetch`)
 #      - Boot zero-copy VirtualISO over Redfish Virtual Media (`shoal guest boot-live`)
 #      - Execute air-gapped Podman hardware container over chunked SOL RPC (`shoal guest exec`)
 #      - Read `/shoal/work/vars.json` (`shoal guest get-file`) & stream `.raw.gz` image (`shoal guest stream-image`)
@@ -20,7 +20,7 @@
 #      offline HW trust bundle + MCP resources, and NIST SP 800-88 sanitization certificate
 #   9. Phase 6 Switch VRF Test Lab (VRF isolation, flash ENOSPC, ETag drift, and live KVM pass-through boot)
 #  10. Phase S2B SQLite serve, live db backup, and restart recovery
-#  11. Phase S3 SQL cursor pagination, hot/cold job reads, and async script execution
+#  11. Phase S3 SQL cursor pagination, hot/cold job reads, and leased inspect jobs
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/smoke-test.yml
@@ -89,7 +89,7 @@
           echo "S2B sqlite serve, backup, and restart recovery passed (devices=${AFTER})"
       changed_when: false
 
-    - name: "S3: Verify SQL pagination, hot/cold job reads, and async script execution"
+    - name: "S3: Verify SQL pagination, hot/cold job reads, and leased inspect jobs"
       ansible.builtin.shell:
         executable: /bin/bash
         cmd: |
@@ -148,17 +148,10 @@
           shoal audit query -limit 1 -json | jq -e '.events != null and has("next_cursor")'
           shoal attest receipt list -limit 1 -json | jq -e '.receipts != null and has("next_cursor")'
           shoal sanitize cert list -limit 1 -json | jq -e '.certificates != null and has("next_cursor")'
-          ASYNC="$(shoal script run -id inspect-hardware -device s3-page-a -bmc "http://127.0.0.1:{{ lab_bmc_port }}" -system "{{ smoke_node }}" -async -json)"
-          echo "$ASYNC" | jq -e '.status == "accepted" and .job_id != ""'
-          ASYNC_JOB="$(echo "$ASYNC" | jq -r '.job_id')"
-          STATE=""
-          for _ in $(seq 1 90); do
-            STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
-            if [[ "$STATE" == "completed" || "$STATE" == "failed" || "$STATE" == "canceled" || "$STATE" == "awaiting_approval" ]]; then
-              break
-            fi
-            sleep 1
-          done
+          source "{{ playbook_dir }}/../files/os-provision/helpers.sh"
+          ASYNC_JOB="$(shoal_inspect_device s3-page-a "{{ smoke_node }}" "http://127.0.0.1:{{ lab_bmc_port }}")"
+          test -n "$ASYNC_JOB"
+          STATE="$(shoal job status -job "$ASYNC_JOB" -json | jq -r '.state')"
           test "$STATE" = "completed"
           JOBS="$(shoal job list -limit 1 -json)"
           echo "$JOBS" | jq -e '.jobs | length == 1'
@@ -180,7 +173,7 @@
             fi
           fi
           trap - EXIT
-          echo "S3 pagination, hot/cold job read, and async script passed"
+          echo "S3 pagination, hot/cold job read, and leased inspect passed"
       changed_when: false
 
     - name: "Layer 2: Run Redfish + sushy-tools integration test suite"
@@ -223,7 +216,10 @@
           trap 'shoal job cancel -job "$JOB_ID" -reason "smoke-test cleanup" >/dev/null 2>&1 || true' EXIT
           echo "Leased job: $JOB_ID"
 
-          OCI_BLOB="$(shoal blob pull-oci -job "$JOB_ID" -image "{{ lab_mock_oci_image }}" | jq -r '.blob.blob_id')"
+          OCI_TAR="$(mktemp /tmp/shoal-mock-hw-XXXXXX.tar)"
+          docker save "{{ lab_mock_oci_image }}" -o "$OCI_TAR"
+          OCI_BLOB="$(shoal blob put -job "$JOB_ID" -name mock_hw_tool.tar -file "$OCI_TAR" | jq -r '.blob.blob_id')"
+          rm -f "$OCI_TAR"
           IMG_BLOB="$(shoal blob fetch -job "$JOB_ID" -source sparse-64m-test.raw.gz | jq -r '.blob.blob_id')"
           echo "Staged blobs: oci=$OCI_BLOB image=$IMG_BLOB"
 
@@ -312,7 +308,7 @@
           fi
           jq -e '(.missing_fields | index("serial") != null) and (.redacted_input.Password != "leak-me")' "$INGEST_TMP" >/dev/null
 
-          shoal primitives list | jq -e 'any(.primitives[]; .name == "observe.screenshot") and (any(.primitives[]; .name == "observe.ocr") | not) and (any(.primitives[]; .name == "discover.confirm") | not)' >/dev/null
+          shoal primitives list | jq -e 'any(.primitives[]; .name == "console.screenshot") and (any(.primitives[]; .name == "observe.ocr") | not) and (any(.primitives[]; .name == "discover.confirm") | not) and (any(.primitives[]; .name == "script.run") | not)' >/dev/null
           shoal guide -online -sections overview,config >/dev/null
           echo "Layer 4 deterministic API/MCP/CLI checks passed (confirm=${CONFIRM_CODE}, incomplete_ingest=${INGEST_CODE}, mcp_tools=$(echo "$MCP_OUT" | jq -r '.result.tools | length'))"
       register: layer4_result
@@ -786,11 +782,6 @@
           shoal primitives describe redfish.push-firmware | jq -e '.http_path == "/v1/agent/jobs/{id}/redfish/push-firmware"' >/dev/null
           shoal guest exec -job "$JOB_ID" -- qemu-img --version | jq -e '.response.ok == true' >/dev/null
           shoal guest exec -job "$JOB_ID" -- xzcat --version | jq -e '.response.ok == true' >/dev/null
-          shoal script run -id deploy-windows-cloudbase -device shoal-uefi-1 -dry-run \
-            -param hostname=win-smoke \
-            -param image_src=https://example.invalid/win2022.qcow2.xz \
-            -param admin_password=SmokeTestOnly!123 \
-            -param transport=dual | jq -e '.status == "dry_run"' >/dev/null
           for kind in firmware bios storage network bmc; do
             shoal device "$kind" -id shoal-uefi-1 | jq -e --arg k "$kind" '.device_id == "shoal-uefi-1" and has($k)' >/dev/null
           done

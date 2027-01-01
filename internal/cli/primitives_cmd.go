@@ -280,7 +280,7 @@ func cmdPrimitives(args []string) int {
 	case "list":
 		fs := flag.NewFlagSet("primitives list", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
-		group := fs.String("group", "", "filter by primitive group (job, events, plan, redfish, blob, media, verify, guidance)")
+		group := fs.String("group", "", "filter by primitive group (job, events, redfish, blob, media, verify)")
 		_ = fs.Bool("json", true, "emit JSON")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -564,73 +564,6 @@ func cmdEvents(args []string) int {
 
 	default:
 		fmt.Fprintf(os.Stderr, "usage: shoal events <since|wait|history> [flags]\n")
-		return 2
-	}
-}
-
-func cmdPlan(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal plan <set|checkpoint|pause> [flags]\n")
-		return 2
-	}
-	switch args[0] {
-	case "set":
-		fs := flag.NewFlagSet("plan set", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		tasksJSON := fs.String("tasks-json", "", "JSON array of plan tasks")
-		rationale := fs.String("rationale", "", "reason for initial plan or replan")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		var tasks []primitives.PlanTask
-		if err := json.Unmarshal([]byte(*tasksJSON), &tasks); err != nil {
-			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", "invalid -tasks-json: "+err.Error())
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPut, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/plan", map[string]any{
-			"tasks":     tasks,
-			"rationale": *rationale,
-		})
-
-	case "checkpoint":
-		fs := flag.NewFlagSet("plan checkpoint", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		taskID := fs.String("task", "", "task ID")
-		status := fs.String("status", "", "pending | in_progress | done | failed | skipped")
-		evidence := fs.String("evidence", "", "concise observation / proof")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/plan/checkpoint", map[string]any{
-			"task_id":  *taskID,
-			"status":   *status,
-			"evidence": *evidence,
-		})
-
-	case "pause", "pause-for-approval":
-		fs := flag.NewFlagSet("plan pause", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		prompt := fs.String("prompt", "", "question for human operator")
-		detected := fs.String("detected-state", "", "summary of unexpected hardware/disk state")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/plan/pause", map[string]any{
-			"prompt":         *prompt,
-			"detected_state": *detected,
-		})
-
-	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal plan <set|checkpoint|pause> [flags]\n")
 		return 2
 	}
 }
@@ -947,7 +880,7 @@ func cmdRedfishCert(args []string) int {
 
 func cmdBlob(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 	switch args[0] {
@@ -1025,24 +958,6 @@ func cmdBlob(args []string) int {
 			"passthrough": *passthrough,
 		})
 
-	case "pull-oci":
-		fs := flag.NewFlagSet("blob pull-oci", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "optional job ID")
-		img := fs.String("image", "", "OCI image reference")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *img == "" && fs.NArg() > 0 {
-			*img = fs.Arg(0)
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Minute)
-		return c.doJSON(http.MethodPost, "/v1/agent/blobs/pull-oci", map[string]any{
-			"job_id":    *jobID,
-			"image_ref": *img,
-		})
-
 	case "inspect-iso":
 		fs := flag.NewFlagSet("blob inspect-iso", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
@@ -1094,7 +1009,7 @@ func cmdBlob(args []string) int {
 		return c.doJSON(http.MethodDelete, "/v1/agent/blobs/"+url.PathEscape(*blobID), nil)
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|pull-oci|inspect-iso|expose|evict> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal blob <list|put|fetch|inspect-iso|expose|evict> [flags]\n")
 		return 2
 	}
 }
@@ -1685,150 +1600,4 @@ func parseInbandCheckFlag(raw string) (agent.InbandCheckSpec, error) {
 		}
 	}
 	return spec, nil
-}
-
-func cmdGuidance(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback|delete> [flags]\n")
-		return 2
-	}
-	switch args[0] {
-	case "match":
-		fs := flag.NewFlagSet("guidance match", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/guidance", nil)
-
-	case "search":
-		fs := flag.NewFlagSet("guidance search", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		query := fs.String("query", "", "search keywords")
-		tags := fs.String("tags", "", "comma-separated tags")
-		incOutdated := fs.Bool("include-outdated", false, "include outdated entries")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *query == "" && fs.NArg() > 0 {
-			*query = strings.Join(fs.Args(), " ")
-		}
-		v := url.Values{}
-		if *query != "" {
-			v.Set("q", *query)
-		}
-		if *tags != "" {
-			v.Set("tags", *tags)
-		}
-		if *incOutdated {
-			v.Set("include_outdated", "true")
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/guidance?"+v.Encode(), nil)
-
-	case "get":
-		fs := flag.NewFlagSet("guidance get", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "guidance entry ID")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodGet, "/v1/agent/guidance/"+url.PathEscape(*id), nil)
-
-	case "save":
-		fs := flag.NewFlagSet("guidance save", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		jobID := fs.String("job", "", "job ID (required when -kind=runbook)")
-		id := fs.String("id", "", "slug ID (e.g. dell-r750-vcd-boot)")
-		kind := fs.String("kind", "quirk", "quirk | runbook")
-		title := fs.String("title", "", "optional title override")
-		tags := fs.String("tags", "", "comma-separated tags (e.g. vendor:dell,bmc:idrac9)")
-		bodyStr := fs.String("body", "", "inline Markdown body")
-		filePath := fs.String("file", "", "read Markdown body from file")
-		useStdin := fs.Bool("stdin", false, "read Markdown body from stdin")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		md := *bodyStr
-		if *filePath != "" {
-			b, err := os.ReadFile(*filePath)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
-				return 2
-			}
-			md = string(b)
-		} else if *useStdin {
-			b, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"validation_error"}`+"\n", err.Error())
-				return 2
-			}
-			md = string(b)
-		}
-		var tagList []string
-		for t := range strings.SplitSeq(*tags, ",") {
-			if st := strings.TrimSpace(t); st != "" {
-				tagList = append(tagList, st)
-			}
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/guidance", map[string]any{
-			"job_id": *jobID,
-			"id":     *id,
-			"kind":   *kind,
-			"title":  *title,
-			"tags":   tagList,
-			"body":   md,
-		})
-
-	case "feedback":
-		fs := flag.NewFlagSet("guidance feedback", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "guidance entry ID")
-		jobID := fs.String("job", "", "optional job ID")
-		outcome := fs.String("outcome", "helped", "helped | outdated")
-		note := fs.String("note", "", "optional note when outdated")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/agent/guidance/"+url.PathEscape(*id)+"/feedback", map[string]any{
-			"job_id":  *jobID,
-			"outcome": *outcome,
-			"note":    *note,
-		})
-
-	case "delete":
-		fs := flag.NewFlagSet("guidance delete", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		apiURL, tok := addCommonPrimFlags(fs)
-		id := fs.String("id", "", "guidance entry ID")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		if strings.TrimSpace(*id) == "" {
-			fmt.Fprintln(os.Stderr, "error: -id is required")
-			return 2
-		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodDelete, "/v1/agent/guidance/"+url.PathEscape(*id), nil)
-
-	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal guidance <match|search|get|save|feedback|delete> [flags]\n")
-		return 2
-	}
 }

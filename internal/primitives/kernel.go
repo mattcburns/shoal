@@ -30,7 +30,6 @@ import (
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/observability"
-	"github.com/mattcburns/shoal/internal/common/ocipull"
 	"github.com/mattcburns/shoal/internal/common/redact"
 	"github.com/mattcburns/shoal/internal/common/redfish"
 	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
@@ -40,14 +39,9 @@ import (
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
-	"github.com/mattcburns/shoal/internal/primitives/guidance"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
 	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
-
-type ImagePuller interface {
-	PullToCache(ctx context.Context, imageRef string) (string, error)
-}
 
 type ReadObservedVirtualISORegistrar interface {
 	RegisterObserved(name string, iso *seediso.VirtualISO, onRead func(offset int64, n int))
@@ -61,14 +55,12 @@ type KernelOptions struct {
 	JobStore              JobStore
 	Events                eventlog.Store
 	Blobs                 *blobstore.Store
-	Guidance              *guidance.Store
 	VendorProfiles        *profiles.Registry
 	Secrets               secrets.Backend
 	Directory             directory.Store
 	NewBMC                redfish.Factory
 	NewSOLTransport       func(models.WatchSession) sol.Transport
 	VirtualISOs           ReadObservedVirtualISORegistrar
-	ImagePuller           ImagePuller
 	ISOBaseURL            string
 	ISODebugDir           string
 	HTTPListenAddr        string
@@ -102,8 +94,6 @@ type KernelOptions struct {
 	AttestVerifier        *attest.Verifier
 	SanitizeStore         *sanitize.Store
 	AuditStore            audit.Store
-	RotationStore         RotationStore
-	APIKeyRevoker         APIKeyRevoker
 	HotTerminalJobs       int
 	MaxConcurrentJobs     int
 	MaxConcurrentBoots    int
@@ -144,14 +134,12 @@ type Kernel struct {
 	jobStore                 JobStore
 	events                   eventlog.Store
 	blobs                    *blobstore.Store
-	guidance                 *guidance.Store
 	vendorProfiles           *profiles.Registry
 	secrets                  secrets.Backend
 	dir                      directory.Store
 	newBMC                   redfish.Factory
 	newSOLTransport          func(models.WatchSession) sol.Transport
 	virtualISOs              ReadObservedVirtualISORegistrar
-	imagePuller              ImagePuller
 	isoBaseURL               string
 	isoDebugDir              string
 	httpAddr                 string
@@ -185,12 +173,6 @@ type Kernel struct {
 	attestVerifier           *attest.Verifier
 	sanitizeStore            *sanitize.Store
 	auditStore               audit.Store
-	rotations                RotationStore
-	keyRevoker               APIKeyRevoker
-
-	rotationMu      sync.Mutex
-	rotationWG      sync.WaitGroup
-	rotationCancels map[string]context.CancelFunc
 
 	mu                 sync.Mutex
 	draining           bool
@@ -224,10 +206,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	blobs := opts.Blobs
 	if blobs == nil {
 		blobs, _ = blobstore.New(blobstore.Options{})
-	}
-	guid := opts.Guidance
-	if guid == nil {
-		guid, _ = guidance.New("")
 	}
 	vp := opts.VendorProfiles
 	if vp == nil {
@@ -276,25 +254,18 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if sanStore == nil {
 		sanStore = sanitize.NewStore()
 	}
-	rotStore := opts.RotationStore
-	if rotStore == nil {
-		rotStore = NewMemoryRotationStore()
-	}
-
 	k := &Kernel{
 		log:                      log,
 		jobsDir:                  jobsDir,
 		jobStore:                 opts.JobStore,
 		events:                   ev,
 		blobs:                    blobs,
-		guidance:                 guid,
 		vendorProfiles:           vp,
 		secrets:                  sec,
 		dir:                      opts.Directory,
 		newBMC:                   newBMC,
 		newSOLTransport:          opts.NewSOLTransport,
 		virtualISOs:              opts.VirtualISOs,
-		imagePuller:              opts.ImagePuller,
 		isoBaseURL:               strings.TrimRight(strings.TrimSpace(opts.ISOBaseURL), "/"),
 		isoDebugDir:              strings.TrimSpace(opts.ISODebugDir),
 		httpAddr:                 strings.TrimSpace(opts.HTTPListenAddr),
@@ -328,9 +299,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		attestVerifier:           attVer,
 		sanitizeStore:            sanStore,
 		auditStore:               opts.AuditStore,
-		rotations:                rotStore,
-		keyRevoker:               opts.APIKeyRevoker,
-		rotationCancels:          make(map[string]context.CancelFunc),
 		hotTerminalJobs:          opts.HotTerminalJobs,
 		maxConcurrentJobs:        opts.MaxConcurrentJobs,
 		maxConcurrentBoots:       opts.MaxConcurrentBoots,
@@ -370,8 +338,6 @@ func (k *Kernel) RegisterVerifier(v VerifierProvider) {
 func (k *Kernel) Events() eventlog.Store { return k.events }
 
 func (k *Kernel) Blobs() *blobstore.Store { return k.blobs }
-
-func (k *Kernel) Guidance() *guidance.Store { return k.guidance }
 
 func (k *Kernel) VendorProfiles() *profiles.Registry { return k.vendorProfiles }
 
@@ -607,7 +573,6 @@ func (k *Kernel) ReconcileOrphans(ctx context.Context) int {
 		})
 		k.events.UnpinJob(orig.ID)
 	}
-	recovered += k.reconcileRotationOrphans(ctx)
 	return recovered
 }
 
@@ -853,10 +818,8 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
 	if idemKey != "" {
 		if snap, ok := k.findIdempotentJob(devID, idemKey); ok {
-			matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
 			return StartJobResult{
 				Job:                  snap,
-				MatchedGuidance:      matched,
 				MatchedVendorProfile: snap.MatchedVendorProfile,
 				LatestSeq:            k.events.LatestSeq(),
 				Reused:               true,
@@ -872,10 +835,8 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 			k.foldMountStatsLocked(existing)
 			snap := cloneJob(existing)
 			k.mu.Unlock()
-			matched := k.guidance.Match(snap.FingerprintTags, snap.Intent, 10)
 			return StartJobResult{
 				Job:                  snap,
-				MatchedGuidance:      matched,
 				MatchedVendorProfile: snap.MatchedVendorProfile,
 				LatestSeq:            k.events.LatestSeq(),
 				Reused:               true,
@@ -924,7 +885,6 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 		TraceID:                 traceID,
 		RootSpanID:              rootSpanID,
 		ParentSpanID:            parentSpanID,
-		Plan:                    PlanLedger{Revision: 0, Tasks: []PlanTask{}},
 		CreatedAt:               now,
 		UpdatedAt:               now,
 	}
@@ -982,10 +942,8 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	snap := cloneJob(j)
 	k.mu.Unlock()
 
-	matched := k.guidance.Match(fpTags, intent, 10)
 	return StartJobResult{
 		Job:                  snap,
-		MatchedGuidance:      matched,
 		MatchedVendorProfile: snap.MatchedVendorProfile,
 		LatestSeq:            k.events.LatestSeq(),
 	}, nil
@@ -1083,174 +1041,6 @@ func (k *Kernel) foldMountStatsLocked(j *AgentJob) {
 		j.Mounts[i].BytesServed = tr.served.Load()
 		j.Mounts[i].LastMilestonePct = int(tr.lastBucket.Load())
 	}
-}
-
-func (k *Kernel) SetPlan(ctx context.Context, jobID string, tasks []PlanTask, rationale string) (AgentJob, error) {
-	if len(tasks) == 0 {
-		return AgentJob{}, fmt.Errorf("%w: at least one plan task is required", ErrValidation)
-	}
-	now := time.Now().UTC()
-	seen := map[string]bool{}
-	cleanTasks := make([]PlanTask, 0, len(tasks))
-	for _, t := range tasks {
-		t.ID = strings.TrimSpace(t.ID)
-		t.Title = strings.TrimSpace(t.Title)
-		if t.ID == "" || t.Title == "" {
-			return AgentJob{}, fmt.Errorf("%w: every plan task requires id and title", ErrValidation)
-		}
-		if seen[t.ID] {
-			return AgentJob{}, fmt.Errorf("%w: duplicate task id %q", ErrValidation, t.ID)
-		}
-		seen[t.ID] = true
-		if t.Status == "" {
-			t.Status = "pending"
-		}
-		if !validTaskStatus(t.Status) {
-			return AgentJob{}, fmt.Errorf("%w: invalid task status %q", ErrValidation, t.Status)
-		}
-		t.UpdatedAt = now
-		cleanTasks = append(cleanTasks, t)
-	}
-
-	if err := k.AuthorizeJob(ctx, jobID); err != nil {
-		return AgentJob{}, err
-	}
-	k.mu.Lock()
-	j, err := k.requireActiveJobLocked(jobID)
-	if err != nil {
-		k.mu.Unlock()
-		return AgentJob{}, err
-	}
-	for _, t := range cleanTasks {
-		if t.Destructive && t.Status == "in_progress" && !j.AllowDestructive {
-			k.mu.Unlock()
-			return AgentJob{}, fmt.Errorf("%w: task %q is destructive but job lacks allow_destructive", ErrPolicyBlocked, t.ID)
-		}
-	}
-	j.Plan.Revision++
-	rev := j.Plan.Revision
-	j.Plan.Tasks = cleanTasks
-	if rev > 1 || strings.TrimSpace(rationale) != "" {
-		j.Plan.ReplanLog = append(j.Plan.ReplanLog, ReplanEntry{
-			Revision:  rev,
-			At:        now,
-			Rationale: strings.TrimSpace(rationale),
-		})
-	}
-	j.UpdatedAt = now
-	_ = k.persistJobLocked(j)
-	devID := j.DeviceID
-	k.mu.Unlock()
-
-	ev, _ := k.events.Append(ctx, eventlog.Event{
-		DeviceID: devID,
-		JobID:    jobID,
-		Source:   "plan",
-		Type:     "plan.revised",
-		Summary:  fmt.Sprintf("plan revision %d (%d tasks): %s", rev, len(cleanTasks), strings.TrimSpace(rationale)),
-		Data:     map[string]any{"revision": rev, "task_count": len(cleanTasks), "rationale": rationale},
-	})
-
-	k.mu.Lock()
-	j.LatestSeq = ev.Seq
-	snap := cloneJob(j)
-	k.mu.Unlock()
-	return snap, nil
-}
-
-func (k *Kernel) CheckpointTask(ctx context.Context, jobID, taskID, status, evidence string) (AgentJob, error) {
-	status = strings.ToLower(strings.TrimSpace(status))
-	if !validTaskStatus(status) {
-		return AgentJob{}, fmt.Errorf("%w: invalid task status %q", ErrValidation, status)
-	}
-
-	if err := k.AuthorizeJob(ctx, jobID); err != nil {
-		return AgentJob{}, err
-	}
-	k.mu.Lock()
-	j, err := k.requireActiveJobLocked(jobID)
-	if err != nil {
-		k.mu.Unlock()
-		return AgentJob{}, err
-	}
-	idx := -1
-	for i := range j.Plan.Tasks {
-		if j.Plan.Tasks[i].ID == taskID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		k.mu.Unlock()
-		return AgentJob{}, fmt.Errorf("%w: task %q not found in plan", ErrNotFound, taskID)
-	}
-	if j.Plan.Tasks[idx].Destructive && status == "in_progress" && !j.AllowDestructive {
-		k.mu.Unlock()
-		return AgentJob{}, fmt.Errorf("%w: task %q is destructive but job lacks allow_destructive", ErrPolicyBlocked, taskID)
-	}
-	now := time.Now().UTC()
-	j.Plan.Tasks[idx].Status = status
-	if strings.TrimSpace(evidence) != "" {
-		j.Plan.Tasks[idx].Evidence = strings.TrimSpace(evidence)
-	}
-	j.Plan.Tasks[idx].UpdatedAt = now
-	j.UpdatedAt = now
-	title := j.Plan.Tasks[idx].Title
-	devID := j.DeviceID
-	_ = k.persistJobLocked(j)
-	k.mu.Unlock()
-
-	ev, _ := k.events.Append(ctx, eventlog.Event{
-		DeviceID: devID,
-		JobID:    jobID,
-		Source:   "plan",
-		Type:     "plan.task_updated",
-		Summary:  fmt.Sprintf("task %s (%s) -> %s", taskID, title, status),
-		Data:     map[string]any{"task_id": taskID, "status": status, "evidence": evidence},
-	})
-
-	k.mu.Lock()
-	j.LatestSeq = ev.Seq
-	snap := cloneJob(j)
-	k.mu.Unlock()
-	return snap, nil
-}
-
-func (k *Kernel) PauseForApproval(ctx context.Context, jobID, prompt, detectedState string) (AgentJob, error) {
-	if strings.TrimSpace(prompt) == "" {
-		return AgentJob{}, fmt.Errorf("%w: approval prompt is required", ErrValidation)
-	}
-	if err := k.AuthorizeJob(ctx, jobID); err != nil {
-		return AgentJob{}, err
-	}
-	k.mu.Lock()
-	j, err := k.requireActiveJobLocked(jobID)
-	if err != nil {
-		k.mu.Unlock()
-		return AgentJob{}, err
-	}
-	now := time.Now().UTC()
-	j.State = JobStateAwaitingApproval
-	j.Plan.PendingApproval = &ApprovalPrompt{
-		Prompt:        strings.TrimSpace(prompt),
-		DetectedState: strings.TrimSpace(detectedState),
-		RequestedAt:   now,
-	}
-	j.UpdatedAt = now
-	devID := j.DeviceID
-	_ = k.persistJobLocked(j)
-	k.mu.Unlock()
-
-	_, _ = k.events.Append(ctx, eventlog.Event{
-		DeviceID: devID,
-		JobID:    jobID,
-		Source:   "plan",
-		Type:     "plan.awaiting_approval",
-		Severity: eventlog.SeverityWarn,
-		Summary:  prompt,
-		Data:     map[string]any{"detected_state": detectedState},
-	})
-	return k.GetJob(jobID)
 }
 
 func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (_ redfish.ResourceMap, retErr error) {
@@ -2477,31 +2267,6 @@ func (k *Kernel) BlobFetchWithOptions(ctx context.Context, req blobstore.FetchRe
 	return m, nil
 }
 
-func (k *Kernel) BlobPullOCI(ctx context.Context, jobID, imageRef string) (_ blobstore.Meta, retErr error) {
-	sp := k.startSpan(jobID, "blob.pull_oci", "CLIENT", map[string]string{"shoal.image_ref": imageRef})
-	defer func() { sp.End(retErr) }()
-	if k.imagePuller == nil {
-		return blobstore.Meta{}, fmt.Errorf("%w: OCI image puller not configured", ErrValidation)
-	}
-	tarPath, err := k.imagePuller.PullToCache(ctx, strings.TrimSpace(imageRef))
-	if err != nil {
-		observability.IncOCIPull("error")
-		return blobstore.Meta{}, fmt.Errorf("%w: oci pull %q: %w", ErrHardware, imageRef, err)
-	}
-	observability.IncOCIPull("ok")
-	m, err := k.blobs.RegisterDiskFile(tarPath, filepath.Base(tarPath), "oci")
-	if err != nil {
-		return blobstore.Meta{}, err
-	}
-	if labels := ocipull.InspectActionLabels(tarPath); len(labels) > 0 {
-		m = k.blobs.SetLabels(m.ID, labels)
-	}
-	if jobID != "" {
-		k.blobs.Pin(jobID, m.ID)
-	}
-	return m, nil
-}
-
 func (k *Kernel) BlobEvict(blobID string) error {
 	if err := k.blobs.Evict(blobID); err != nil {
 		if errors.Is(err, blobstore.ErrBlobPinned) {
@@ -3177,40 +2942,6 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 	return k.GetJob(jobID)
 }
 
-func (k *Kernel) finishInternalJob(ctx context.Context, jobID, state, summary string) {
-	now := time.Now().UTC()
-	k.mu.Lock()
-	j := k.jobs[jobID]
-	if j == nil || !isLeaseHoldingState(j.State) {
-		k.mu.Unlock()
-		return
-	}
-	j.State = state
-	j.CompletedAt = &now
-	j.UpdatedAt = now
-	devID := j.DeviceID
-	delete(k.deviceLeases, devID)
-	_ = k.persistJobLocked(j)
-	k.mu.Unlock()
-
-	k.teardownJobEphemeral(jobID, nil)
-	evType := "job.completed"
-	sev := eventlog.SeverityInfo
-	if state == JobStateFailed {
-		evType = "job.failed"
-		sev = eventlog.SeverityWarn
-	}
-	_, _ = k.events.Append(ctx, eventlog.Event{
-		DeviceID: devID,
-		JobID:    jobID,
-		Source:   "rotation",
-		Type:     evType,
-		Severity: sev,
-		Summary:  summary,
-	})
-	k.events.UnpinJob(jobID)
-}
-
 func (k *Kernel) MarkDeviceFailed(ctx context.Context, deviceID string) {
 	k.setDeviceRestingState(ctx, deviceID, models.StateFailed)
 }
@@ -3359,50 +3090,6 @@ func (k *Kernel) CancelJob(ctx context.Context, jobID, reason string) (_ AgentJo
 	})
 	k.events.UnpinJob(jobID)
 	return k.GetJob(jobID)
-}
-
-func (k *Kernel) SaveGuidance(ctx context.Context, jobID string, entry guidance.Entry) (guidance.Entry, error) {
-	var devID string
-	if strings.EqualFold(entry.Kind, guidance.KindRunbook) {
-		if strings.TrimSpace(jobID) == "" {
-			return guidance.Entry{}, fmt.Errorf("%w: saving a runbook requires -job referencing a job with verified assertions", ErrPolicyBlocked)
-		}
-		j, err := k.GetJob(jobID)
-		if err != nil {
-			return guidance.Entry{}, err
-		}
-		devID = j.DeviceID
-		hasPassed := false
-		for _, a := range j.Assertions {
-			if a.Passed {
-				hasPassed = true
-				break
-			}
-		}
-		if !hasPassed {
-			return guidance.Entry{}, fmt.Errorf("%w: saving a runbook requires at least one passed verify.* assertion on job %q", ErrPolicyBlocked, jobID)
-		}
-		entry.LastVerifiedJob = jobID
-	} else if strings.TrimSpace(jobID) != "" {
-		if j, err := k.GetJob(jobID); err == nil {
-			devID = j.DeviceID
-			entry.LastVerifiedJob = jobID
-		}
-	}
-
-	saved, err := k.guidance.Save(entry)
-	if err != nil {
-		return guidance.Entry{}, fmt.Errorf("%w: %w", ErrValidation, err)
-	}
-	_, _ = k.events.Append(ctx, eventlog.Event{
-		DeviceID: devID,
-		JobID:    jobID,
-		Source:   "guidance",
-		Type:     "guidance.saved",
-		Summary:  fmt.Sprintf("saved %s %q", saved.Kind, saved.ID),
-		Data:     map[string]any{"id": saved.ID, "kind": saved.Kind, "tags": saved.Tags},
-	})
-	return saved, nil
 }
 
 func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) {
@@ -3638,14 +3325,6 @@ func (k *Kernel) buildISOURL(relPath string) string {
 		addr = "localhost" + addr
 	}
 	return "http://" + addr + "/iso/" + relPath
-}
-
-func validTaskStatus(s string) bool {
-	switch s {
-	case "pending", "in_progress", "done", "failed", "skipped":
-		return true
-	}
-	return false
 }
 
 func lookupDotPath(doc map[string]any, dotPath string) (string, bool) {

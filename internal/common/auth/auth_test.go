@@ -71,7 +71,7 @@ func TestAPIKeyLifecycleAndStorageHygiene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthenticateKey: %v", err)
 	}
-	if p.ID != "key:"+created.Key.KeyID || !p.HasPermission(auth.PermScriptRun) {
+	if p.ID != "key:"+created.Key.KeyID || !p.HasPermission(auth.PermJobManage) {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
 	if !p.MatchesDevice(map[string]string{"site": "iad1", "env": "staging"}) {
@@ -332,7 +332,7 @@ func TestOIDCVerifierAlgorithmsRotationAndRejections(t *testing.T) {
 		t.Fatalf("RS256 verify failed: %v", err)
 	}
 	p, err := verifier.MapClaimsToPrincipal(claims, st)
-	if err != nil || !p.HasPermission(auth.PermScriptRun) || !p.MatchesDevice(map[string]string{"env": "lab"}) {
+	if err != nil || !p.HasPermission(auth.PermJobManage) || !p.MatchesDevice(map[string]string{"env": "lab"}) {
 		t.Fatalf("unexpected mapped OIDC principal: err=%v p=%+v", err, p)
 	}
 
