@@ -9,14 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
-	eventLogPath    = "/sys/kernel/security/tpm0/binary_bios_measurements"
-	eventLogPathRM  = "/sys/kernel/security/tpmrm0/binary_bios_measurements"
+	eventLogStash   = "/var/lib/shoal/tpm-eventlog"
 	securityFSPath  = "/sys/kernel/security"
 	secureBootEFIV  = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
 	setupModeEFIV   = "/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -84,11 +84,20 @@ func ensureSecurityFS() {
 	_ = unix.Mount("securityfs", securityFSPath, "securityfs", 0, "")
 }
 
+func eventLogCandidates() []string {
+	out := []string{eventLogStash}
+	matches, err := filepath.Glob("/sys/kernel/security/tpm*/binary_bios_measurements")
+	if err == nil {
+		out = append(out, matches...)
+	}
+	return out
+}
+
 func readEventLog() ([]byte, error) {
 	ensureSecurityFS()
 	var lastErr error
 	for range eventLogRetries {
-		for _, path := range []string{eventLogPath, eventLogPathRM} {
+		for _, path := range eventLogCandidates() {
 			b, err := os.ReadFile(path)
 			if err == nil && len(b) > 0 {
 				return b, nil
