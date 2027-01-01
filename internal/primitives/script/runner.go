@@ -327,33 +327,13 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		if err != nil {
 			return nil, err
 		}
-		if resetType == "" {
-			resetType = "ForceRestart"
-		}
-		j, err := r.Kernel.GetJob(jobID)
-		if err != nil {
-			return nil, err
-		}
-		sysID := j.SystemID
-		if sysID == "" {
-			rm, merr := r.Kernel.RedfishMap(ctx, jobID)
-			if merr == nil && len(rm.Systems) > 0 {
-				sysID = rm.Systems[0].ID
-			}
-		}
-		if sysID == "" {
-			return nil, fmt.Errorf("redfish.power: unable to determine target SystemID")
-		}
-		body, _ := json.Marshal(map[string]string{"ResetType": resetType})
-		resp, _, err := r.Kernel.RedfishRequest(ctx, jobID, redfish.RawHTTPRequest{
-			Method: "POST",
-			Path:   fmt.Sprintf("/redfish/v1/Systems/%s/Actions/ComputerSystem.Reset", sysID),
-			Body:   body,
+		res, err := r.Kernel.RedfishPower(ctx, jobID, primitives.RedfishPowerRequest{
+			ResetType: resetType,
 		})
 		if err != nil {
 			return nil, err
 		}
-		return toMap(map[string]any{"response": resp}), nil
+		return toMap(res), nil
 
 	case "redfish.secure-boot":
 		action, _ := strField("action")
@@ -578,15 +558,12 @@ func (r *Runner) execStep(ctx context.Context, jobID, serialTarget string, pkg P
 		org, _ := strField("organization")
 		country, _ := strField("country")
 		colURI, _ := strField("collection_uri")
-		signProfile, _ := strField("sign_profile")
 		res, err := r.Kernel.RedfishCertCSR(ctx, jobID, primitives.RedfishCertCSRRequest{
 			CommonName:       cn,
 			AlternativeNames: altNames,
 			Organization:     org,
 			Country:          country,
 			CollectionURI:    colURI,
-			AutoSign:         boolField("auto_sign", false),
-			SignProfile:      signProfile,
 		})
 		if err != nil {
 			return nil, err

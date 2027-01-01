@@ -7,12 +7,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -145,9 +148,11 @@ func TestRedfishCertPrimitivesPolicyAndNoKeyLeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifyFalse := false
 	instRes, err := k.RedfishCertInstall(ctx, allowedJob.Job.ID, primitives.RedfishCertInstallRequest{
 		CertPEM:              makeTestCertPEM(t),
 		PrivateKeySecretBlob: privBlob.ID,
+		VerifyTLS:            &verifyFalse,
 	})
 	if err != nil || instRes.Method != "replace_certificate" {
 		t.Fatalf("RedfishCertInstall: res=%+v err=%v", instRes, err)
@@ -160,5 +165,53 @@ func TestRedfishCertPrimitivesPolicyAndNoKeyLeak(t *testing.T) {
 		if strings.Contains(e.Summary, "SECRET-PRIVATE-KEY-MATERIAL") {
 			t.Fatalf("private key leaked in event summary: %+v", e)
 		}
+	}
+}
+
+func TestRedfishCertInstallDefaultVerifyTLS(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	leaf := ts.Certificate()
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
+	sum := sha256.Sum256(leaf.Raw)
+	wantFP := hex.EncodeToString(sum[:])
+
+	ctx := t.Context()
+	ev := eventlog.NewMemoryStore(64)
+	defer func() { _ = ev.Close() }()
+	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir: t.TempDir(),
+		Events:  ev,
+		Blobs:   blobs,
+		NewBMC: func(_ redfish.Config) (redfish.BMC, error) {
+			return &certFakeBMC{Fake: redfish.NewFake()}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobRes, err := k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:                "node-cert-tls",
+		BMCEndpoint:             ts.URL,
+		AllowCredentialMutation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instRes, err := k.RedfishCertInstall(ctx, jobRes.Job.ID, primitives.RedfishCertInstallRequest{
+		CertPEM:          certPEM,
+		WaitReadyTimeout: "3s",
+	})
+	if err != nil {
+		t.Fatalf("RedfishCertInstall: %v", err)
+	}
+	if !instRes.VerifiedTLS || instRes.SHA256Fingerprint != wantFP {
+		t.Fatalf("expected default VerifyTLS=true to succeed with fp %s, got %+v", wantFP, instRes)
 	}
 }

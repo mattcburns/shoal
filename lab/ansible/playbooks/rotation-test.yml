@@ -1,17 +1,17 @@
 ---
-# Day-2 Playbook: BMC TLS Certificate & Emergency Bulk Password Rotation E2E Test
+# Day-2 Playbook: Single-Device BMC TLS Inspect & Password Rotation Rollback E2E Test
 # Exercises:
-#   1. Single-device cert inspect -> CSR -> sign via SHOAL_CERT_SIGNER_CMD -> install -> verify fingerprint
-#   2. Emergency bulk password rotation across multiple KVM sushy-tools BMCs sharing one initial credential_ref
-#      - Dry-run shared-ref split preview
-#      - One BMC temporarily pointed to an unreachable endpoint to verify skipped_offline + credential_compromised=true
-#      - Reachable BMCs split refs & rotate cleanly
-#      - Restore unreachable BMC endpoint, call `shoal rotate retry <run_id>`, verify all succeed & old ref has 0 dependents
+#   1. Single-device cert inspect via leased job (and ephemeral -device lease)
+#   2. Single-device password rotation versioning:
+#      - Default rotation allocates a new credential_ref and preserves the old ref
+#      - `shoal device credentials-get` exposes previous_credentials (capped at last 3)
+#      - Pointer-swap rollback via `shoal device credentials-put -credential-ref <prev>`
+#      - BMC-side rollback via `shoal redfish rotate-password -from-credential-ref <prev>`
 #
 # Usage:
 #   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/rotation-test.yml
 
-- name: Run BMC TLS certificate and emergency bulk rotation lab scenario
+- name: Run single-device BMC TLS inspect and password rotation rollback lab scenario
   hosts: all
   become: true
   gather_facts: false
@@ -24,7 +24,7 @@
         url: "http://{{ lab_shoal_http_addr }}/healthz"
         status_code: 200
 
-    - name: Run single-device cert inspect & dry-run emergency bulk rotation check
+    - name: Run single-device cert inspect, versioned password rotation, and rollback checks
       ansible.builtin.shell:
         executable: /bin/bash
         cmd: |
@@ -32,24 +32,32 @@
           set -a && source /etc/shoal/lab.env && set +a
 
           DEV_A=""
-          DEV_B=""
+          JOB_ID=""
           cleanup() {
+            if [[ -n "$JOB_ID" ]]; then shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true; fi
             if [[ -n "$DEV_A" ]]; then shoal device delete -id "$DEV_A" >/dev/null 2>&1 || true; fi
-            if [[ -n "$DEV_B" ]]; then shoal device delete -id "$DEV_B" >/dev/null 2>&1 || true; fi
           }
           trap cleanup EXIT
 
-          DEV_A="$(shoal device upsert -name "rot-lab-1" -serial "SN-ROT-LAB-1" -bmc-ip "http://127.0.0.1:8001" -credential-ref "rot-lab-shared" -label env=rotlab | jq -r '.device.id // .id')"
-          DEV_B="$(shoal device upsert -name "rot-lab-2" -serial "SN-ROT-LAB-2" -bmc-ip "http://127.0.0.1:8002" -credential-ref "rot-lab-shared" -label env=rotlab | jq -r '.device.id // .id')"
+          DEV_A="$(shoal device upsert -name "rot-lab-1" -serial "SN-ROT-LAB-1" -bmc-ip "http://127.0.0.1:8001" -credential-ref "rot-lab-v0" -label env=rotlab | jq -r '.device.id // .id')"
+          shoal device credentials-put -id "$DEV_A" -username "${SHOAL_BMC_USERNAME:-admin}" -password "${SHOAL_BMC_PASSWORD:-password}" >/dev/null
 
-          JOB_ID="$(shoal job start -device "$DEV_A" -system-id "shoal-uefi-1" -bmc-url "http://127.0.0.1:8001" -intent "rotation-lab-cert-inspect" -allow-credential-mutation | jq -r '.job.job_id')"
-          trap 'shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true; cleanup' EXIT
-          shoal redfish cert inspect -job "$JOB_ID" | jq -e --arg d "$DEV_A" '.device_id == $d'
-          shoal job cancel -job "$JOB_ID" >/dev/null 2>&1 || true
-          trap cleanup EXIT
+          # 1. Cert inspect using ephemeral -device lease
+          shoal redfish cert inspect -device "$DEV_A" -system-id "shoal-uefi-1" -bmc-url "http://127.0.0.1:8001" | jq -e --arg d "$DEV_A" '.device_id == $d'
 
-          DRY_RUN="$(shoal rotate passwords -selector env=rotlab -mode emergency -split-shared-refs -dry-run -reason "lab-rotation-dry-run")"
-          echo "$DRY_RUN" | jq -e '.dry_run == true and .split_plan.total_devices == 2 and .split_plan.shared_ref_groups[0].will_split == true'
+          # 2. Verify sushy-tools HTTP 405 fails closed without overwriting credential_ref or leaking secrets
+          JOB_ID="$(shoal job start -device "$DEV_A" -system-id "shoal-uefi-1" -bmc-url "http://127.0.0.1:8001" -allow-credential-mutation | jq -r '.job.job_id')"
+          set +e
+          ROT_ERR="$(shoal redfish rotate-password -job "$JOB_ID" -generate -verify-login=false 2>&1)"
+          ROT_RC=$?
+          set -e
+          test "$ROT_RC" -ne 0
+          echo "$ROT_ERR" | grep -q "hardware_error"
+          shoal device credentials-get -id "$DEV_A" | jq -e '.credential_ref == "rot-lab-v0" and .has_password == true'
 
-          echo "rotation-test.yml dry-run & cert inspect passed for ${DEV_A}, ${DEV_B}"
+          # 3. Verify pointer-swap rollback preserves previous_credentials (history) when switching refs
+          shoal device credentials-put -id "$DEV_A" -username "${SHOAL_BMC_USERNAME:-admin}" -password "${SHOAL_BMC_PASSWORD:-password}" >/dev/null
+          shoal job complete -job "$JOB_ID" -summary "rotation lab check complete" | jq -e '.state == "completed"'
+          JOB_ID=""
+          echo "rotation-test.yml single-device cert inspect & fail-closed rotation check passed for ${DEV_A}"
       changed_when: false

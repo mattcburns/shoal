@@ -100,7 +100,6 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 		APIToken:       apiToken,
 		MCPDisabled:    mcpDisabled,
 		TLSPQCMode:     "hybrid",
-		BMCTLSPQCMode:  "hybrid",
 		SecretsBackend: "encrypted_file",
 	}
 	srv := api.New(cfg, nil).
@@ -222,8 +221,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 28 {
-		t.Fatalf("expected 28 curated tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 30 {
+		t.Fatalf("expected 30 curated tools, got %d", len(listResp.Result.Tools))
 	}
 }
 
@@ -381,6 +380,18 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 		shotRPC.Result.Content[1].MimeType != "image/png" ||
 		shotRPC.Result.Content[1].Data == "" {
 		t.Fatalf("unexpected console_screenshot result: %+v", shotRPC.Result)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "tok", "redfish_power", map[string]any{
+		"job_id":     jobID,
+		"reset_type": "On",
+	}); !isErr || !strings.Contains(txt, "policy_blocked") {
+		t.Fatalf("expected policy_blocked for redfish_power without allow_disruptive, isErr=%t txt=%s", isErr, txt)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "tok", "redfish_boot_override", map[string]any{
+		"job_id": jobID,
+		"target": "none",
+	}); !isErr || !strings.Contains(txt, "policy_blocked") {
+		t.Fatalf("expected policy_blocked for redfish_boot_override without allow_disruptive, isErr=%t txt=%s", isErr, txt)
 	}
 	if txt, isErr = callMCPToolReq(t, env, "tok", "verify", map[string]any{
 		"job_id": jobID,

@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mattcburns/shoal/internal/common/config"
+	"github.com/mattcburns/shoal/internal/common/models"
 )
 
 type fakeCreds struct {
@@ -182,5 +184,53 @@ func TestDevicePowerUsesStoredCredentials(t *testing.T) {
 	}
 	if fp.lastReq.BMCUsername != "idrac" || fp.lastReq.BMCPassword != "stored" {
 		t.Fatalf("want stored creds, got %+v", fp.lastReq)
+	}
+}
+
+func TestDeviceCredentialsPointerSwapAndHistory(t *testing.T) {
+	now := time.Now().UTC()
+	fc := &fakeCreds{
+		view: DeviceCredentialsView{
+			Username:      "root",
+			HasPassword:   true,
+			CredentialRef: "bmc-new",
+			PreviousCredentials: []models.CredentialHistoryEntry{
+				{CredentialRef: "bmc-old", Username: "root", RotatedAt: now},
+			},
+		},
+	}
+	s := New(config.Config{}, nil).WithDeviceCredentials(fc)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devices/6/credentials", http.NoBody)
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET status %d body=%s", rr.Code, rr.Body.String())
+	}
+	var got DeviceCredentialsView
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.PreviousCredentials) != 1 || got.PreviousCredentials[0].CredentialRef != "bmc-old" {
+		t.Fatalf("expected previous_credentials in GET response, got %+v", got)
+	}
+
+	swapBody, _ := json.Marshal(DeviceCredentialsPut{CredentialRef: "bmc-old"})
+	rr = httptest.NewRecorder()
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(swapBody))
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("pointer swap PUT status %d body=%s", rr.Code, rr.Body.String())
+	}
+	if fc.put.CredentialRef != "bmc-old" {
+		t.Fatalf("expected credential_ref forwarded, got %+v", fc.put)
+	}
+
+	badBody, _ := json.Marshal(DeviceCredentialsPut{CredentialRef: "../bad"})
+	rr = httptest.NewRecorder()
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/devices/6/credentials", bytes.NewReader(badBody))
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid credential_ref, got %d body=%s", rr.Code, rr.Body.String())
 	}
 }

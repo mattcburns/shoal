@@ -63,10 +63,11 @@ func (k *Kernel) RedfishCertInspect(ctx context.Context, jobID string) (_ Redfis
 			Surface:            "bmc_cert_inspect",
 			Mode:               pqcMode,
 			CAFile:             k.caFile,
+			CADir:              k.caDir,
 			IncludeSystemRoots: true,
 		})
 		if terr == nil {
-			if tlsRes, lerr := redfish.InspectLiveTLS(ctx, j.BMCEndpoint, tlsCfg, 5*time.Second, time.Now()); lerr == nil {
+			if tlsRes, lerr := redfish.InspectLiveTLSForMode(ctx, j.BMCEndpoint, tlsCfg, pqcMode, 5*time.Second, time.Now()); lerr == nil {
 				out.Subject = tlsRes.Subject
 				out.SANs = tlsRes.SANs
 				out.Issuer = tlsRes.Issuer
@@ -137,9 +138,6 @@ func (k *Kernel) RedfishCertCSR(ctx context.Context, jobID string, req RedfishCe
 	if strings.TrimSpace(req.CommonName) == "" {
 		return RedfishCertCSRResult{}, fmt.Errorf("%w: common_name is required", ErrValidation)
 	}
-	if req.AutoSign && k.certSignerCmd == "" {
-		return RedfishCertCSRResult{}, fmt.Errorf("%w: auto_sign requires SHOAL_CERT_SIGNER_CMD", ErrValidation)
-	}
 
 	cfg, vars := k.jobCertificateConfig(j)
 	bmc, err := k.openJobBMC(ctx, j)
@@ -173,21 +171,6 @@ func (k *Kernel) RedfishCertCSR(ctx context.Context, jobID string, req RedfishCe
 		ActionURI:                csrRes.ActionURI,
 		StatusCode:               csrRes.StatusCode,
 	}
-	if req.AutoSign {
-		signed, serr := redfish.SignCSRWithExec(ctx, k.certSignerCmd, k.certSignerTimeout, redfish.CertSignRequest{
-			DeviceID: j.DeviceID,
-			BMCIP:    j.BMCEndpoint,
-			Vendor:   vendor,
-			CSRPEM:   csrRes.CSRPEM,
-			SANs:     req.AlternativeNames,
-			Profile:  req.SignProfile,
-		})
-		if serr != nil {
-			return RedfishCertCSRResult{}, fmt.Errorf("%w: %w", ErrHardware, serr)
-		}
-		out.CertPEM = signed.CertPEM
-		out.ChainPEM = signed.ChainPEM
-	}
 
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: j.DeviceID,
@@ -199,7 +182,6 @@ func (k *Kernel) RedfishCertCSR(ctx context.Context, jobID string, req RedfishCe
 		Data: map[string]any{
 			"common_name":                req.CommonName,
 			"certificate_collection_uri": out.CertificateCollectionURI,
-			"auto_signed":                req.AutoSign,
 		},
 	})
 	out.LatestSeq = ev.Seq
@@ -290,7 +272,10 @@ func (k *Kernel) RedfishCertInstall(ctx context.Context, jobID string, req Redfi
 		return RedfishCertInstallResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
 	}
 
-	verifyTLS := req.VerifyTLS != nil && *req.VerifyTLS
+	verifyTLS := true
+	if req.VerifyTLS != nil {
+		verifyTLS = *req.VerifyTLS
+	}
 	verifiedTLS := false
 	if verifyTLS && strings.TrimSpace(j.BMCEndpoint) != "" {
 		waitDur := 30 * time.Second
@@ -307,12 +292,13 @@ func (k *Kernel) RedfishCertInstall(ctx context.Context, jobID string, req Redfi
 			Surface:            "bmc_cert_verify",
 			Mode:               pqcMode,
 			CAFile:             k.caFile,
+			CADir:              k.caDir,
 			IncludeSystemRoots: true,
 		})
 		if terr == nil {
 			deadline := time.Now().Add(waitDur)
 			for {
-				res, lerr := redfish.InspectLiveTLS(ctx, j.BMCEndpoint, tlsCfg, 5*time.Second, time.Now())
+				res, lerr := redfish.InspectLiveTLSForMode(ctx, j.BMCEndpoint, tlsCfg, pqcMode, 5*time.Second, time.Now())
 				if lerr == nil && res.SHA256Fingerprint == instRes.SHA256Fingerprint {
 					verifiedTLS = true
 					break

@@ -4,20 +4,9 @@ package primitives_test
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"fmt"
-	"io"
-	"math/big"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -86,7 +75,7 @@ func closedLoopbackAddr(t *testing.T) string {
 	return addr
 }
 
-func newRotationTestEnv(t *testing.T, useSQLite bool, signerCmd string) rotationTestEnv {
+func newRotationTestEnv(t *testing.T, useSQLite bool, _ string) rotationTestEnv {
 	t.Helper()
 	ctx := t.Context()
 	mem := secrets.NewMemory()
@@ -157,7 +146,6 @@ func newRotationTestEnv(t *testing.T, useSQLite bool, signerCmd string) rotation
 		Secrets:       mem,
 		Directory:     dir,
 		RotationStore: rotStore,
-		CertSignerCmd: signerCmd,
 		APIKeyRevoker: &fakeRotateRevoker{ids: []string{"key-old-1"}},
 		NewBMC: func(cfg redfish.Config) (redfish.BMC, error) {
 			for ip, fk := range fakes {
@@ -451,51 +439,16 @@ func mustTempShoalDB(t *testing.T) *sqlite.DB {
 }
 
 func TestRotationBulkCertsWithExecSigner(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tpl := &x509.Certificate{
-		SerialNumber: big.NewInt(9),
-		Subject:      pkix.Name{CommonName: "bulk.local"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(48 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-
-	t.Setenv("GO_WANT_ROTATE_SIGNER", "1")
-	t.Setenv("SHOAL_ROTATE_CERT_PEM", certPEM)
-	cmd := fmt.Sprintf(`%q -test.run=TestHelperRotateSigner`, os.Args[0])
-	env := newRotationTestEnv(t, false, cmd)
+	env := newRotationTestEnv(t, false, "")
 	k := env.k
 	verifyTLS := false
-	created, err := k.CreateRotationRun(t.Context(), primitives.CreateRotationRequest{
+	_, err := k.CreateRotationRun(t.Context(), primitives.CreateRotationRequest{
 		Kind:          primitives.RotationKindCert,
 		Mode:          primitives.RotationModeEmergency,
 		DeviceIDs:     []string{"dev-1", "dev-2"},
 		CertVerifyTLS: &verifyTLS,
 	})
-	if err != nil {
-		t.Fatalf("CreateRotationRun cert: %v", err)
+	if !errors.Is(err, primitives.ErrValidation) {
+		t.Fatalf("expected ErrValidation after removing cert signer hook, got %v", err)
 	}
-	done := waitRotationTerminal(t, k, created.Run.ID)
-	if done.Run.State != primitives.RotationRunCompleted {
-		t.Fatalf("expected cert rotation completed, got %+v", done)
-	}
-}
-
-func TestHelperRotateSigner(_ *testing.T) {
-	if os.Getenv("GO_WANT_ROTATE_SIGNER") != "1" {
-		return
-	}
-	_, _ = io.ReadAll(os.Stdin)
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{
-		"cert_pem": os.Getenv("SHOAL_ROTATE_CERT_PEM"),
-	})
-	os.Exit(0)
 }

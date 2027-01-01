@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -83,6 +84,11 @@ func escalateSeverity(cur, next string) string {
 }
 
 func AnalyzeCertCrypto(cert *x509.Certificate) CertCryptoAssessment {
+	return AnalyzeCertCryptoForMode(cert, PQCModeStrict)
+}
+
+func AnalyzeCertCryptoForMode(cert *x509.Certificate, mode PQCMode) CertCryptoAssessment {
+	strictPQC := mode == PQCModeStrict || mode == PQCModeCNSA2
 	out := CertCryptoAssessment{Severity: "ok"}
 	if cert == nil {
 		return out
@@ -100,8 +106,10 @@ func AnalyzeCertCrypto(cert *x509.Certificate) CertCryptoAssessment {
 		switch pub.Curve {
 		case elliptic.P384(), elliptic.P521():
 		default:
-			out.Severity = escalateSeverity(out.Severity, "warn")
-			out.Warnings = append(out.Warnings, fmt.Sprintf("deprecated_ecc_curve: %s (migrate to ML-DSA or P-384/P-521)", curveName))
+			if strictPQC {
+				out.Severity = escalateSeverity(out.Severity, "warn")
+				out.Warnings = append(out.Warnings, fmt.Sprintf("deprecated_ecc_curve: %s (migrate to ML-DSA or P-384/P-521)", curveName))
+			}
 		}
 	case *rsa.PublicKey:
 		bits := pub.N.BitLen()
@@ -111,8 +119,10 @@ func AnalyzeCertCrypto(cert *x509.Certificate) CertCryptoAssessment {
 			out.Severity = escalateSeverity(out.Severity, "fail")
 			out.Warnings = append(out.Warnings, fmt.Sprintf("weak_rsa_key: RSA-%d (<2048 bits)", bits))
 		case bits < 3072:
-			out.Severity = escalateSeverity(out.Severity, "warn")
-			out.Warnings = append(out.Warnings, fmt.Sprintf("rsa_key_below_3072: RSA-%d (migrate to ML-DSA, P-384/P-521, or RSA>=3072)", bits))
+			if strictPQC {
+				out.Severity = escalateSeverity(out.Severity, "warn")
+				out.Warnings = append(out.Warnings, fmt.Sprintf("rsa_key_below_3072: RSA-%d (migrate to ML-DSA, P-384/P-521, or RSA>=3072)", bits))
+			}
 		}
 	default:
 		out.PublicKeyAlgorithm = cert.PublicKeyAlgorithm.String()
@@ -121,8 +131,10 @@ func AnalyzeCertCrypto(cert *x509.Certificate) CertCryptoAssessment {
 			out.Severity = escalateSeverity(out.Severity, "fail")
 			out.Warnings = append(out.Warnings, "banned_dsa_key: DSA is deprecated for immediate mitigation")
 		case x509.Ed25519:
-			out.Severity = escalateSeverity(out.Severity, "warn")
-			out.Warnings = append(out.Warnings, "deprecated_ed25519: Ed25519 flagged for accelerated migration (migrate to ML-DSA or P-384/P-521)")
+			if strictPQC {
+				out.Severity = escalateSeverity(out.Severity, "warn")
+				out.Warnings = append(out.Warnings, "deprecated_ed25519: Ed25519 flagged for accelerated migration (migrate to ML-DSA or P-384/P-521)")
+			}
 		default:
 		}
 	}
@@ -132,8 +144,10 @@ func AnalyzeCertCrypto(cert *x509.Certificate) CertCryptoAssessment {
 		out.Severity = escalateSeverity(out.Severity, "fail")
 		out.Warnings = append(out.Warnings, fmt.Sprintf("weak_signature_algorithm: %s", cert.SignatureAlgorithm.String()))
 	case x509.PureEd25519:
-		out.Severity = escalateSeverity(out.Severity, "warn")
-		out.Warnings = append(out.Warnings, "deprecated_ed25519_signature: PureEd25519 certificate signature flagged for accelerated migration")
+		if strictPQC {
+			out.Severity = escalateSeverity(out.Severity, "warn")
+			out.Warnings = append(out.Warnings, "deprecated_ed25519_signature: PureEd25519 certificate signature flagged for accelerated migration")
+		}
 	default:
 	}
 	return out
@@ -149,12 +163,17 @@ func IsPQCCurve(id tls.CurveID) bool {
 }
 
 func AssessHandshakeCrypto(version uint16, curve tls.CurveID) (tlsVersion, curveName string, warnings []string) {
+	return AssessHandshakeCryptoForMode(version, curve, PQCModeStrict)
+}
+
+func AssessHandshakeCryptoForMode(version uint16, curve tls.CurveID, mode PQCMode) (tlsVersion, curveName string, warnings []string) {
+	strictPQC := mode == PQCModeStrict || mode == PQCModeCNSA2
 	tlsVersion = formatTLSVersion(version)
 	curveName = formatCurveID(curve)
 	if version != 0 && version != tls.VersionTLS13 {
 		warnings = append(warnings, fmt.Sprintf("non_tls13: negotiated %s", tlsVersion))
 	}
-	if curve != 0 {
+	if curve != 0 && strictPQC {
 		if !IsPQCCurve(curve) {
 			warnings = append(warnings, fmt.Sprintf("non_pqc_kex: negotiated classical %s", curveName))
 		}
@@ -169,6 +188,7 @@ type ClientOptions struct {
 	Surface            string
 	Mode               PQCMode
 	CAFile             string
+	CADir              string
 	PinnedCertSHA256   string
 	InsecureSkipVerify bool
 	IncludeSystemRoots bool
@@ -295,13 +315,40 @@ func ClientConfig(opts ClientOptions) (*tls.Config, error) {
 	case PQCModeHybrid:
 	}
 	if len(wantPin) == 0 {
-		if caFile := strings.TrimSpace(opts.CAFile); caFile != "" {
-			pool, err := loadCAPool(caFile, opts.IncludeSystemRoots)
-			if err != nil {
-				return nil, err
-			}
+		pool, perr := loadCAPoolFromSources(opts.CAFile, opts.CADir, opts.IncludeSystemRoots)
+		if perr != nil {
+			return nil, perr
+		}
+		if pool != nil {
 			cfg.RootCAs = pool
 		}
+	}
+	return cfg, nil
+}
+
+func InspectTLSConfig(base *tls.Config, mode PQCMode) (*tls.Config, error) {
+	if base == nil {
+		return ClientConfig(ClientOptions{
+			Surface:            "bmc_cert_inspect",
+			Mode:               mode,
+			InsecureSkipVerify: true,
+		})
+	}
+	opts := ClientOptions{
+		Surface:            "bmc_cert_inspect",
+		Mode:               mode,
+		InsecureSkipVerify: true,
+	}
+	cfg, err := ClientConfig(opts)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ServerName = base.ServerName
+	if base.MinVersion != 0 {
+		cfg.MinVersion = base.MinVersion
+	}
+	if len(base.CurvePreferences) > 0 {
+		cfg.CurvePreferences = base.CurvePreferences
 	}
 	return cfg, nil
 }
@@ -356,22 +403,62 @@ func ServerConfig(opts ServerOptions) (*tls.Config, error) {
 	return cfg, nil
 }
 
-func loadCAPool(caFile string, includeSystem bool) (*x509.CertPool, error) {
-	pemBytes, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, fmt.Errorf("tlsutil: read ca file: %w", err)
+func loadCAPoolFromSources(caFile, caDir string, includeSystem bool) (*x509.CertPool, error) {
+	caFile = strings.TrimSpace(caFile)
+	caDir = strings.TrimSpace(caDir)
+	if caFile == "" && caDir == "" {
+		return nil, nil
 	}
 	var pool *x509.CertPool
-	if includeSystem {
+	if includeSystem || caFile == "" {
 		pool, _ = x509.SystemCertPool()
 	}
 	if pool == nil {
 		pool = x509.NewCertPool()
 	}
-	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, fmt.Errorf("tlsutil: no valid certificates in %s", caFile)
+	if caFile != "" {
+		pemBytes, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("tlsutil: read ca file: %w", err)
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("tlsutil: no valid certificates in %s", caFile)
+		}
+	}
+	if caDir != "" {
+		entries, err := os.ReadDir(caDir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return nil, fmt.Errorf("tlsutil: read ca dir %s: %w", caDir, err)
+			}
+		} else {
+			loaded := false
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				name := strings.ToLower(ent.Name())
+				if !strings.HasSuffix(name, ".pem") && !strings.HasSuffix(name, ".crt") {
+					continue
+				}
+				raw, rerr := os.ReadFile(filepath.Join(caDir, ent.Name()))
+				if rerr != nil {
+					return nil, fmt.Errorf("tlsutil: read ca file %s: %w", ent.Name(), rerr)
+				}
+				if pool.AppendCertsFromPEM(raw) {
+					loaded = true
+				}
+			}
+			if !loaded && caFile == "" && !includeSystem {
+				return nil, nil
+			}
+		}
 	}
 	return pool, nil
+}
+
+func loadCAPool(caFile string, includeSystem bool) (*x509.CertPool, error) {
+	return loadCAPoolFromSources(caFile, "", includeSystem)
 }
 
 type handshakeKey struct {

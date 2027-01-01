@@ -122,7 +122,7 @@ func mcpToolCatalog() []mcpToolSpec {
 				"allow_credential_mutation": boolProp("Permit AccountService password updates"),
 				"maintenance_override":      boolProp("Override active-host maintenance_mode gate"),
 				"idempotency_key":           strProp("Optional idempotency key"),
-			}, []string{"device_id", "intent"}),
+			}, []string{"device_id"}),
 		},
 		{
 			Name:        "job_status",
@@ -180,6 +180,23 @@ func mcpToolCatalog() []mcpToolSpec {
 				"bmc_reboot_expected": boolProp("Tolerate transient BMC drops while waiting for task_uri"),
 				"timeout":             strProp("Optional task wait timeout duration (default 10m)"),
 			}, []string{"job_id"}),
+		},
+		{
+			Name:        "redfish_power",
+			Description: "Execute a leased Redfish host power action enforcing flash_lock, maintenance_mode, and allow_disruptive.",
+			InputSchema: objSchema(map[string]any{
+				"job_id":     strProp("Job ID"),
+				"reset_type": strProp("On | ForceOff | GracefulShutdown | GracefulRestart | ForceRestart | Nmi | ForceOn | PushPowerButton | PowerCycle"),
+			}, []string{"job_id", "reset_type"}),
+		},
+		{
+			Name:        "redfish_boot_override",
+			Description: "Set or clear the leased Redfish BootSourceOverride target enforcing flash_lock, maintenance_mode, and allow_disruptive.",
+			InputSchema: objSchema(map[string]any{
+				"job_id":  strProp("Job ID"),
+				"target":  strProp("cd | pxe | hdd | bios-setup | none"),
+				"enabled": strProp("Once | Continuous | Disabled (optional)"),
+			}, []string{"job_id", "target"}),
 		},
 		{
 			Name:        "redfish_push_firmware",
@@ -371,7 +388,6 @@ func mcpToolCatalog() []mcpToolSpec {
 				"dry_run":           boolProp("Preview shared-ref split plan without mutating BMCs"),
 				"reason":            strProp("Audit reason for the rotation run"),
 				"common_name":       strProp("Certificate CN (for cert_csr)"),
-				"auto_sign":         boolProp("Sign CSR via SHOAL_CERT_SIGNER_CMD (for cert_csr)"),
 				"cert_pem":          strProp("Signed PEM certificate (for cert_install)"),
 				"cert_blob_id":      strProp("Blob ID containing signed PEM cert (for cert_install)"),
 			}, []string{"action"}),
@@ -508,6 +524,10 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpRedfishMap(ctx, rawArgs)
 	case "redfish_request":
 		res, err = s.mcpRedfishRequest(ctx, rawArgs)
+	case "redfish_power":
+		res, err = s.mcpRedfishPower(ctx, rawArgs)
+	case "redfish_boot_override":
+		res, err = s.mcpRedfishBootOverride(ctx, rawArgs)
 	case "redfish_push_firmware":
 		res, err = s.mcpRedfishPushFirmware(ctx, rawArgs)
 	case "blob_stage":
@@ -946,6 +966,34 @@ func (s *Server) mcpRedfishRequest(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 	return map[string]any{"response": resp, "latest_seq": seq}, nil
+}
+
+func (s *Server) mcpRedfishPower(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		JobID     string `json:"job_id"`
+		ResetType string `json:"reset_type"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	return s.primitives.RedfishPower(ctx, args.JobID, primitives.RedfishPowerRequest{
+		ResetType: args.ResetType,
+	})
+}
+
+func (s *Server) mcpRedfishBootOverride(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		JobID   string `json:"job_id"`
+		Target  string `json:"target"`
+		Enabled string `json:"enabled"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	return s.primitives.RedfishBootOverride(ctx, args.JobID, primitives.RedfishBootOverrideRequest{
+		Target:  args.Target,
+		Enabled: args.Enabled,
+	})
 }
 
 func (s *Server) mcpRedfishPushFirmware(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1541,7 +1589,6 @@ func (s *Server) mcpBMCRotate(ctx context.Context, raw json.RawMessage) (any, er
 		DryRun          bool              `json:"dry_run"`
 		Reason          string            `json:"reason"`
 		CommonName      string            `json:"common_name"`
-		AutoSign        bool              `json:"auto_sign"`
 		CertPEM         string            `json:"cert_pem"`
 		CertBlobID      string            `json:"cert_blob_id"`
 	}
@@ -1560,7 +1607,6 @@ func (s *Server) mcpBMCRotate(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		return s.primitives.RedfishCertCSR(ctx, strings.TrimSpace(args.JobID), primitives.RedfishCertCSRRequest{
 			CommonName: args.CommonName,
-			AutoSign:   args.AutoSign,
 		})
 	case "cert_install":
 		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {

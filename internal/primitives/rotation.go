@@ -249,24 +249,6 @@ func expandRefTemplate(tpl, deviceID, oldRef, runID string) string {
 	return repl.Replace(strings.TrimSpace(tpl))
 }
 
-func expandCNTemplate(tpl string, dev models.DeviceIdentity) string {
-	if strings.TrimSpace(tpl) == "" {
-		if strings.TrimSpace(dev.Name) != "" {
-			return strings.TrimSpace(dev.Name)
-		}
-		if strings.TrimSpace(dev.BMCIP) != "" {
-			return strings.TrimSpace(dev.BMCIP)
-		}
-		return dev.ID
-	}
-	repl := strings.NewReplacer(
-		"{device_id}", dev.ID,
-		"{name}", dev.Name,
-		"{bmc_ip}", dev.BMCIP,
-	)
-	return repl.Replace(strings.TrimSpace(tpl))
-}
-
 func (k *Kernel) ResolveRotationTargets(ctx context.Context, req CreateRotationRequest) ([]models.DeviceIdentity, error) {
 	if k.dir == nil {
 		return nil, fmt.Errorf("%w: device directory not configured", ErrValidation)
@@ -337,8 +319,8 @@ func (k *Kernel) CreateRotationRun(ctx context.Context, req CreateRotationReques
 	if mode != RotationModeCanary && mode != RotationModeEmergency {
 		return RotationRunSummary{}, fmt.Errorf("%w: mode must be canary or emergency", ErrValidation)
 	}
-	if (kind == RotationKindCert || kind == RotationKindBoth) && !req.DryRun && k.certSignerCmd == "" {
-		return RotationRunSummary{}, fmt.Errorf("%w: bulk certificate rotation requires SHOAL_CERT_SIGNER_CMD", ErrValidation)
+	if kind == RotationKindCert || kind == RotationKindBoth {
+		return RotationRunSummary{}, fmt.Errorf("%w: bulk certificate rotation auto-sign has been removed; use redfish.cert.csr and redfish.cert.install", ErrValidation)
 	}
 	if key := strings.TrimSpace(req.IdempotencyKey); key != "" && !req.DryRun {
 		if existing, found, err := k.rotations.GetRunByIdempotency(ctx, key); err == nil && found {
@@ -798,7 +780,6 @@ func (k *Kernel) executeRotationItem(ctx context.Context, run RotationRun, item 
 		k.finishInternalJob(context.WithoutCancel(ctx), jobID, finishState, finishSummary)
 	}()
 
-	dev, _, _ := k.lookupDevice(ctx, item.DeviceID)
 	if run.Kind == RotationKindCert || run.Kind == RotationKindBoth {
 		if insp, ierr := k.RedfishCertInspect(ctx, jobID); ierr == nil {
 			item.OldCertFP = insp.SHA256Fingerprint
@@ -835,50 +816,9 @@ func (k *Kernel) executeRotationItem(ctx context.Context, run RotationRun, item 
 	}
 
 	if run.Kind == RotationKindCert || run.Kind == RotationKindBoth {
-		item.State = RotationItemMutating
-		item.UpdatedAt = time.Now().UTC()
-		k.saveItemWarn(ctx, item)
-
-		cn := expandCNTemplate(run.CertCommonNameTemplate, dev)
-		sans := slices.Clone(run.CertSANs)
-		if len(sans) == 0 && strings.TrimSpace(dev.BMCIP) != "" {
-			sans = []string{strings.TrimSpace(dev.BMCIP)}
-		}
-		csrRes, cerr := k.RedfishCertCSR(ctx, jobID, RedfishCertCSRRequest{
-			CommonName:       cn,
-			AlternativeNames: sans,
-			Organization:     run.CertOrganization,
-			Country:          run.CertCountry,
-			AutoSign:         run.CertAutoSign,
-		})
-		if cerr != nil {
-			item = k.failRotationItem(ctx, run, item, cerr)
-			finishSummary = item.Error
-			return item
-		}
-		if strings.TrimSpace(csrRes.CertPEM) == "" {
-			err = fmt.Errorf("%w: CSR auto-sign did not return cert_pem", ErrValidation)
-			item = k.failRotationItem(ctx, run, item, err)
-			finishSummary = item.Error
-			return item
-		}
-
-		item.State = RotationItemVerifying
-		item.UpdatedAt = time.Now().UTC()
-		k.saveItemWarn(ctx, item)
-
-		verifyTLS := run.CertVerifyTLS
-		instRes, ierr := k.RedfishCertInstall(ctx, jobID, RedfishCertInstallRequest{
-			CertPEM:   csrRes.CertPEM,
-			ChainPEM:  csrRes.ChainPEM,
-			VerifyTLS: &verifyTLS,
-		})
-		if ierr != nil {
-			item = k.failRotationItem(ctx, run, item, ierr)
-			finishSummary = item.Error
-			return item
-		}
-		item.NewCertFP = instRes.SHA256Fingerprint
+		item = k.failRotationItem(ctx, run, item, fmt.Errorf("%w: bulk certificate rotation auto-sign has been removed; use redfish.cert.csr and redfish.cert.install", ErrValidation))
+		finishSummary = item.Error
+		return item
 	}
 
 	item.State = RotationItemSucceeded

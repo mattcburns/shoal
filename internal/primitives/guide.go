@@ -128,7 +128,6 @@ type GuideRuntimeStatus struct {
 	TrustBundleCount       int    `json:"trust_bundle_count,omitempty"`
 	ActiveJobs             int    `json:"active_jobs"`
 	TLSPQCMode             string `json:"tls_pqc_mode,omitempty"`
-	BMCTLSPQCMode          string `json:"bmc_tls_pqc_mode,omitempty"`
 	SecretsBackend         string `json:"secrets_backend,omitempty"`
 }
 
@@ -183,7 +182,7 @@ func defaultGuideSafetyRules() []string {
 		"Anti-bricking flash_lock: power-off, reset, and media eject actions are blocked while a firmware flash or UpdateService task is in progress (including on job cancel).",
 		"Zero-trust secrets: BMC passwords never cross the API/CLI/guide in plaintext; ephemeral customer secrets use shoal blob put -secret (RAM-only) and {{secret:name}} server-side interpolation.",
 		"Guest transport isolation: single-use gtok bootstrap tokens burn on POST /v1/guest/ready into in-memory job-scoped gsess tokens valid only on /v1/guest/* (never /v1/agent/* or /mcp) and revoked on job end.",
-		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion after the last media or boot mutation (unless -hold-rescue is requested).",
+		"Mandatory cleanup proof: job complete requires a passing verify.bmc-hygiene assertion only after a media or boot mutation (unless -hold-rescue is requested).",
 		"Switch pass-through invariant: under SHOAL_STORAGE_PROFILE=switch, local OS/ISO disk caching is disabled; large images and VirtualISO assets must stream over HTTP Range pass-through with zero flash writes.",
 		"SQLite operational stores: devices, jobs, events, telemetry, audit, auth, attest, sanitization, and rotation runs/items persist in shoal.db and telemetry.db; BMC passwords and other secrets stay in secrets/ and never enter SQLite. Take an online backup with shoal db backup -out <dir> into SHOAL_BACKUP_DIR.",
 		"Bulk rotation & breach response: use POST /v1/security/rotations (shoal rotate passwords|certs) with mode=canary or mode=emergency. Emergency mode splits shared credential_ref entries by default, skips unreachable BMCs as skipped_offline with label credential_compromised=true, defers leased/flash_lock devices as deferred_busy, and requires explicit POST /v1/security/rotations/{id}/retry to re-run failed/offline items.",
@@ -224,8 +223,7 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_TRUST_BUNDLES_DIR", Default: "$SHOAL_DATA_DIR/trust-bundles", Purpose: "Directory for offline HW Trust Bundle .tar.gz archives"},
 		{Name: "SHOAL_ATTEST_VERIFIER_URL", Purpose: "Optional external attestation verifier endpoint"},
 		{Name: "SHOAL_ATTEST_VERIFIER_CMD", Purpose: "Optional external attestation verifier exec helper"},
-		{Name: "SHOAL_CERT_SIGNER_CMD", Purpose: "Optional external exec hook for signing BMC CSRs during redfish.cert.csr -auto-sign"},
-		{Name: "SHOAL_CERT_SIGNER_TIMEOUT", Default: "30s", Purpose: "Timeout for the external BMC certificate signer command"},
+		{Name: "SHOAL_TRUST_DIR", Default: "$SHOAL_DATA_DIR/trust", Purpose: "Optional plain-file trust directory (bmc-cas/*.pem for Redfish TLS verification)"},
 		{Name: "SHOAL_ISO_DIR", Purpose: "Directory of static ISOs served at /iso/ and referenced zero-copy by blob.fetch"},
 		{Name: "SHOAL_ISO_BASE_URL", Purpose: "BMC-reachable HTTP base URL for /iso/ Virtual Media mounts"},
 		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},
@@ -233,9 +231,9 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_GUEST_RPC_MAX_BYTES", Default: "16777216", Purpose: "Max HTTP request body size for POST /v1/guest/rpc/{id}/result (bytes)"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},
 		{Name: "SHOAL_SECRETS_BACKEND", Default: "encrypted_file", Purpose: "Secrets backend: encrypted_file, vault, or exec"},
-		{Name: "SHOAL_REDFISH_TLS_MODE", Default: "off", Purpose: "BMC Redfish TLS verification mode"},
-		{Name: "SHOAL_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for shoal serve and non-BMC clients (hybrid, strict_pq, or cnsa2)"},
-		{Name: "SHOAL_BMC_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for outbound BMC Redfish/WebSocket/SSH clients (hybrid, strict_pq, or cnsa2)"},
+		{Name: "SHOAL_REDFISH_INSECURE", Default: "false", Purpose: "Skip BMC Redfish TLS certificate verification (lab/factory self-signed BMCs only)"},
+		{Name: "SHOAL_REDFISH_CA_FILE", Purpose: "Optional PEM CA bundle for BMC Redfish TLS verification (combined with $SHOAL_TRUST_DIR/bmc-cas and system roots)"},
+		{Name: "SHOAL_TLS_PQC_MODE", Default: "hybrid", Purpose: "PQC TLS policy for shoal serve and outbound clients including BMCs (hybrid, strict_pq, or cnsa2)"},
 		{Name: "SHOAL_BMC_SSH_STRICT_HOST_KEY", Default: "false", Purpose: "Fail closed when BMC SSH host key pinning is not verified"},
 	}
 }
@@ -376,8 +374,8 @@ func RenderGuideMarkdown(doc GuideDocument) string {
 			fmt.Fprintf(&b, "- **Switch/VRF:** storage_profile=%s, telemetry_store=%s, split_iso_listener=%t, http_vrf=%q, iso_vrf=%q, bmc_vrf=%q, artifact_vrf=%q\n",
 				rt.StorageProfile, rt.TelemetryStore, rt.SplitISOListener, rt.HTTPVRF, rt.ISOHTTPVRF, rt.BMCVRF, rt.ArtifactVRF)
 		}
-		fmt.Fprintf(&b, "- **Security:** auth=%t, tls=%t, mcp=%t, tls_pqc=%s, bmc_tls_pqc=%s, secrets=%s\n",
-			rt.AuthEnabled, rt.TLSEnabled, rt.MCPEnabled, rt.TLSPQCMode, rt.BMCTLSPQCMode, rt.SecretsBackend)
+		fmt.Fprintf(&b, "- **Security:** auth=%t, tls=%t, mcp=%t, tls_pqc=%s, secrets=%s\n",
+			rt.AuthEnabled, rt.TLSEnabled, rt.MCPEnabled, rt.TLSPQCMode, rt.SecretsBackend)
 	}
 	if doc.ActiveJob != nil {
 		j := doc.ActiveJob

@@ -125,7 +125,7 @@ func startShoalDaemon(t *testing.T, cfg e2eConfig, dataDir, addr, token string) 
 		"SHOAL_ISO_BASE_URL=http://"+addr+"/iso",
 		"SHOAL_LIVE_IMAGE_DIR="+cfg.liveImageDir,
 		"SHOAL_SERIAL_TRANSPORT=tcp_sol",
-		"SHOAL_REDFISH_TLS_MODE=insecure",
+		"SHOAL_REDFISH_INSECURE=true",
 		"SHOAL_MCP_ENABLED=true",
 		"SHOAL_LOG_LEVEL=debug",
 	)
@@ -839,6 +839,9 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		})
 
 		sbDev := "e2e-secboot-" + randomHex(4)
+		if code, out, errOut := runShoal(t, cfg, "redfish", "map", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL, "-bmc-user", cfg.bmcUser, "-bmc-pass", cfg.bmcPass); code != 0 {
+			t.Fatalf("ephemeral redfish map -device failed code=%d err=%s out=%s", code, errOut, out)
+		}
 		polFile := filepath.Join(t.TempDir(), "sb-pol.json")
 		polJSON := `{"id":"e2e-sb-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}`
 		if err := os.WriteFile(polFile, []byte(polJSON), 0o600); err != nil {

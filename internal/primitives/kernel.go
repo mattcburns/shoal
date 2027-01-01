@@ -81,16 +81,15 @@ type KernelOptions struct {
 	GuestBaseURL          string
 	GuestRPCMaxBytes      int64
 	TLSCertSHA256         string
-	CertSignerCmd         string
-	CertSignerTimeout     time.Duration
 	GuestPollTimeout      time.Duration
 	GuestHeartbeatTimeout time.Duration
 	DualHTTPSGrace        time.Duration
 	SOLLinePace           time.Duration
 	AuthMode              string
-	TLSMode               string
+	RedfishInsecure       bool
 	TLSPQCMode            string
 	CAFile                string
+	CADir                 string
 	SSHHostKeyFingerprint string
 	SSHStrictHostKey      bool
 	SSHRequirePQKEX       bool
@@ -170,16 +169,15 @@ type Kernel struct {
 	dualHTTPSGrace           time.Duration
 	solLinePace              time.Duration
 	authMode                 string
-	tlsMode                  string
+	redfishInsecure          bool
 	tlsPQCMode               string
 	caFile                   string
+	caDir                    string
 	sshHostKeyFP             string
 	sshStrictKey             bool
 	sshRequirePQKEX          bool
 	defBMCUser               string
 	defBMCPass               string
-	certSignerCmd            string
-	certSignerTimeout        time.Duration
 	tracer                   *observability.Tracer
 	receiptSigner            *security.ReceiptSigner
 	trustBundles             *trustbundle.Store
@@ -246,10 +244,6 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	authMode := opts.AuthMode
 	if authMode == "" {
 		authMode = "basic"
-	}
-	tlsMode := opts.TLSMode
-	if tlsMode == "" {
-		tlsMode = "off"
 	}
 	jobsDir := strings.TrimSpace(opts.JobsDir)
 	if jobsDir != "" {
@@ -318,16 +312,15 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		dualHTTPSGrace:           opts.DualHTTPSGrace,
 		solLinePace:              opts.SOLLinePace,
 		authMode:                 authMode,
-		tlsMode:                  tlsMode,
+		redfishInsecure:          opts.RedfishInsecure,
 		tlsPQCMode:               opts.TLSPQCMode,
 		caFile:                   opts.CAFile,
+		caDir:                    strings.TrimSpace(opts.CADir),
 		sshHostKeyFP:             opts.SSHHostKeyFingerprint,
 		sshStrictKey:             opts.SSHStrictHostKey,
 		sshRequirePQKEX:          opts.SSHRequirePQKEX,
 		defBMCUser:               opts.DefaultBMCUsername,
 		defBMCPass:               opts.DefaultBMCPassword,
-		certSignerCmd:            strings.TrimSpace(opts.CertSignerCmd),
-		certSignerTimeout:        opts.CertSignerTimeout,
 		tracer:                   tracer,
 		receiptSigner:            signer,
 		trustBundles:             tbStore,
@@ -651,11 +644,7 @@ func (k *Kernel) SweepPendingCleanups(ctx context.Context) int {
 			continue
 		}
 		if !strings.HasPrefix(bmcURL, "http://") && !strings.HasPrefix(bmcURL, "https://") {
-			if k.tlsMode == "off" {
-				bmcURL = "http://" + bmcURL
-			} else {
-				bmcURL = "https://" + bmcURL
-			}
+			bmcURL = "https://" + bmcURL
 		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		bmc, berr := k.openBMCWith(cctx, bmcURL, dev.CredentialRef)
@@ -770,9 +759,6 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 	if devID == "" {
 		return StartJobResult{}, fmt.Errorf("%w: device_id is required", ErrValidation)
 	}
-	if intent == "" {
-		return StartJobResult{}, fmt.Errorf("%w: intent is required", ErrValidation)
-	}
 	transport := in.Transport
 	if transport == "" {
 		transport = ControlTransportOOBBMC
@@ -799,11 +785,7 @@ func (k *Kernel) StartJob(ctx context.Context, in StartJobInput) (StartJobResult
 				if strings.HasPrefix(dev.BMCIP, "http://") || strings.HasPrefix(dev.BMCIP, "https://") {
 					bmcURL = dev.BMCIP
 				} else {
-					scheme := "https://"
-					if k.tlsMode == "off" {
-						scheme = "http://"
-					}
-					bmcURL = scheme + dev.BMCIP
+					bmcURL = "https://" + dev.BMCIP
 				}
 			}
 			if credRef == "" {
@@ -1768,6 +1750,231 @@ func (k *Kernel) RedfishPushFirmware(ctx context.Context, jobID string, req Redf
 	}, nil
 }
 
+var validResetTypes = map[string]bool{
+	"On":               true,
+	"ForceOff":         true,
+	"GracefulShutdown": true,
+	"GracefulRestart":  true,
+	"ForceRestart":     true,
+	"Nmi":              true,
+	"ForceOn":          true,
+	"PushPowerButton":  true,
+	"PowerCycle":       true,
+}
+
+func (k *Kernel) RedfishPower(ctx context.Context, jobID string, req RedfishPowerRequest) (_ RedfishPowerResult, retErr error) {
+	started := time.Now()
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
+	if err != nil {
+		return RedfishPowerResult{}, err
+	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.power", "CLIENT", map[string]string{"shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("power", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
+	if j.FlashLock {
+		return RedfishPowerResult{}, fmt.Errorf("%w: power action blocked while flash_lock is active (%s)", ErrFlashLocked, j.FlashTaskURI)
+	}
+	if !j.AllowDisruptive {
+		return RedfishPowerResult{}, fmt.Errorf("%w: redfish.power requires allow_disruptive", ErrPolicyBlocked)
+	}
+	resetType := strings.TrimSpace(req.ResetType)
+	if resetType == "" {
+		resetType = "ForceRestart"
+	}
+	if !validResetTypes[resetType] {
+		return RedfishPowerResult{}, fmt.Errorf("%w: unsupported reset_type %q", ErrValidation, resetType)
+	}
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return RedfishPowerResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
+	sysID := strings.TrimSpace(j.SystemID)
+	if sysID == "" {
+		if systems, serr := bmc.ListSystems(ctx); serr == nil && len(systems) > 0 {
+			sysID = systems[0].ID
+		}
+	}
+	if sysID == "" {
+		return RedfishPowerResult{}, fmt.Errorf("%w: unable to determine target system_id", ErrHardware)
+	}
+	if err := bmc.Power(ctx, sysID, resetType); err != nil {
+		return RedfishPowerResult{}, fmt.Errorf("%w: power %s on %s: %w", ErrHardware, resetType, sysID, err)
+	}
+	powerState := ""
+	if sysInfo, serr := bmc.GetSystem(ctx, sysID); serr == nil {
+		powerState = sysInfo.PowerState
+	}
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: j.DeviceID,
+		JobID:    jobID,
+		Source:   "redfish",
+		Type:     "redfish.power",
+		Severity: eventlog.SeverityInfo,
+		Summary:  fmt.Sprintf("executed %s on system %s", resetType, sysID),
+		Data: map[string]any{
+			"system_id":   sysID,
+			"reset_type":  resetType,
+			"power_state": powerState,
+		},
+	})
+	return RedfishPowerResult{
+		SystemID:   sysID,
+		ResetType:  resetType,
+		PowerState: powerState,
+		LatestSeq:  ev.Seq,
+	}, nil
+}
+
+func (k *Kernel) RedfishBootOverride(ctx context.Context, jobID string, req RedfishBootOverrideRequest) (_ RedfishBootOverrideResult, retErr error) {
+	started := time.Now()
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
+	if err != nil {
+		return RedfishBootOverrideResult{}, err
+	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.boot-override", "CLIENT", map[string]string{"shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("boot_override", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
+	if j.FlashLock {
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: boot override blocked while flash_lock is active (%s)", ErrFlashLocked, j.FlashTaskURI)
+	}
+	if !j.AllowDisruptive {
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: redfish.boot-override requires allow_disruptive", ErrPolicyBlocked)
+	}
+	var rfTarget string
+	switch strings.ToLower(strings.TrimSpace(req.Target)) {
+	case "cd", "dvd":
+		rfTarget = "Cd"
+	case "pxe":
+		rfTarget = "Pxe"
+	case "hdd", "disk":
+		rfTarget = "Hdd"
+	case "bios-setup", "biossetup", "bios":
+		rfTarget = "BiosSetup"
+	case "none", "clear", "":
+		rfTarget = "None"
+	default:
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: unsupported boot target %q (want cd, pxe, hdd, bios-setup, or none)", ErrValidation, req.Target)
+	}
+	enabled := strings.TrimSpace(req.Enabled)
+	if rfTarget == "None" {
+		if enabled == "" {
+			enabled = "Disabled"
+		}
+	} else if enabled == "" {
+		enabled = "Once"
+	}
+	switch enabled {
+	case "Once", "Continuous", "Disabled":
+	default:
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: unsupported boot override enabled value %q (want Once, Continuous, or Disabled)", ErrValidation, enabled)
+	}
+	if enabled == "Disabled" {
+		rfTarget = "None"
+	}
+
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
+	sysID := strings.TrimSpace(j.SystemID)
+	if sysID == "" {
+		if systems, serr := bmc.ListSystems(ctx); serr == nil && len(systems) > 0 {
+			sysID = systems[0].ID
+		}
+	}
+	if sysID == "" {
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: unable to determine target system_id", ErrHardware)
+	}
+
+	switch {
+	case rfTarget == "None":
+		err = bmc.ClearBootOverride(ctx, sysID)
+	case rfTarget == "Cd" && enabled == "Once":
+		err = bmc.SetBootOverrideOnceCD(ctx, sysID)
+	case rfTarget == "Pxe" && enabled == "Once":
+		err = bmc.SetBootOverrideOncePXE(ctx, sysID)
+	default:
+		rc, ok := bmc.(redfish.RawClient)
+		if !ok {
+			return RedfishBootOverrideResult{}, fmt.Errorf("%w: BMC client lacks RawClient for boot override %s/%s", ErrHardware, enabled, rfTarget)
+		}
+		body, _ := json.Marshal(map[string]any{
+			"Boot": map[string]any{
+				"BootSourceOverrideEnabled": enabled,
+				"BootSourceOverrideTarget":  rfTarget,
+			},
+		})
+		resp, rerr := rc.RawRequest(ctx, redfish.RawHTTPRequest{
+			Method: http.MethodPatch,
+			Path:   "/redfish/v1/Systems/" + sysID,
+			Body:   body,
+		})
+		if rerr != nil {
+			err = rerr
+		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			err = fmt.Errorf("patch boot override returned HTTP %d", resp.StatusCode)
+		}
+	}
+	if err != nil {
+		return RedfishBootOverrideResult{}, fmt.Errorf("%w: boot override %s/%s on %s: %w", ErrHardware, enabled, rfTarget, sysID, err)
+	}
+	ev, _ := k.events.Append(ctx, eventlog.Event{
+		DeviceID: j.DeviceID,
+		JobID:    jobID,
+		Source:   "redfish",
+		Type:     "redfish.boot_override",
+		Severity: eventlog.SeverityInfo,
+		Summary:  fmt.Sprintf("set boot override to %s (%s) on system %s", rfTarget, enabled, sysID),
+		Data: map[string]any{
+			"system_id": sysID,
+			"target":    rfTarget,
+			"enabled":   enabled,
+		},
+	})
+	if rfTarget != "None" {
+		k.mu.Lock()
+		if live, ok := k.jobs[jobID]; ok {
+			live.LastMediaBootMutSeq = ev.Seq
+			live.LatestSeq = ev.Seq
+			live.UpdatedAt = time.Now().UTC()
+			_ = k.persistJobLocked(live)
+		}
+		k.mu.Unlock()
+	}
+	return RedfishBootOverrideResult{
+		SystemID:  sysID,
+		Target:    rfTarget,
+		Enabled:   enabled,
+		LatestSeq: ev.Seq,
+	}, nil
+}
+
+var rotatedRefSuffixRe = regexp.MustCompile(`\.r\d{14}-[0-9a-f]{4}$`)
+
+func nextCredentialRef(base string, now time.Time) string {
+	stem := rotatedRefSuffixRe.ReplaceAllString(strings.TrimSpace(base), "")
+	if stem == "" {
+		stem = "bmc"
+	}
+	return fmt.Sprintf("%s.r%s-%s", stem, now.UTC().Format("20060102150405"), randToken(2))
+}
+
 func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req RedfishRotatePasswordRequest) (_ RedfishRotatePasswordResult, retErr error) {
 	started := time.Now()
 	j, err := k.getActiveOrPausedJob(ctx, jobID)
@@ -1799,17 +2006,46 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 	}
 
 	blobID := strings.TrimSpace(req.FromSecretBlob)
-	if req.Generate == (blobID != "") {
-		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: specify exactly one of generate or from_secret_blob", ErrValidation)
+	fromCredRef := strings.TrimSpace(req.FromCredentialRef)
+	srcCount := 0
+	if req.Generate {
+		srcCount++
+	}
+	if blobID != "" {
+		srcCount++
+	}
+	if fromCredRef != "" {
+		srcCount++
+	}
+	if srcCount != 1 {
+		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: specify exactly one of generate, from_secret_blob, or from_credential_ref", ErrValidation)
 	}
 
 	var newPass string
-	if req.Generate {
+	var fromCredUser string
+	switch {
+	case req.Generate:
 		newPass, err = generateBMCPassword(req.Length)
 		if err != nil {
 			return RedfishRotatePasswordResult{}, err
 		}
-	} else {
+	case fromCredRef != "":
+		if err := secrets.ValidateRef(fromCredRef); err != nil {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: from_credential_ref: %w", ErrValidation, err)
+		}
+		prev, gerr := k.secrets.Get(ctx, fromCredRef)
+		if gerr != nil {
+			if errors.Is(gerr, secrets.ErrNotFound) {
+				return RedfishRotatePasswordResult{}, fmt.Errorf("%w: from_credential_ref %q: %w", ErrNotFound, fromCredRef, gerr)
+			}
+			return RedfishRotatePasswordResult{}, fmt.Errorf("read from_credential_ref %q: %w", fromCredRef, gerr)
+		}
+		if prev.Password == "" {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: from_credential_ref %q has empty password", ErrValidation, fromCredRef)
+		}
+		newPass = prev.Password
+		fromCredUser = strings.TrimSpace(prev.Username)
+	default:
 		res, rerr := k.blobs.Resolve(blobID)
 		if rerr != nil {
 			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: secret blob %q: %w", ErrNotFound, blobID, rerr)
@@ -1835,9 +2071,14 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 	}
 
 	targetUser := strings.TrimSpace(req.Username)
-	if targetUser == "" {
-		if existing, gerr := k.secrets.Get(ctx, credRef); gerr == nil {
-			targetUser = strings.TrimSpace(existing.Username)
+	if targetUser == "" && fromCredUser != "" {
+		targetUser = fromCredUser
+	}
+	var existingCredUser string
+	if existing, gerr := k.secrets.Get(ctx, credRef); gerr == nil {
+		existingCredUser = strings.TrimSpace(existing.Username)
+		if targetUser == "" {
+			targetUser = existingCredUser
 		}
 	}
 	if targetUser == "" {
@@ -1863,13 +2104,21 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		return RedfishRotatePasswordResult{}, err
 	}
 
-	finalRef := credRef
-	if nr := strings.TrimSpace(req.NewCredentialRef); nr != "" {
-		if err := secrets.ValidateRef(nr); err != nil {
+	now := time.Now().UTC()
+	var finalRef string
+	switch {
+	case strings.TrimSpace(req.NewCredentialRef) != "":
+		finalRef = strings.TrimSpace(req.NewCredentialRef)
+		if err := secrets.ValidateRef(finalRef); err != nil {
 			return RedfishRotatePasswordResult{}, fmt.Errorf("%w: new_credential_ref: %w", ErrValidation, err)
 		}
-		finalRef = nr
+	case fromCredRef != "":
+		finalRef = fromCredRef
+	default:
+		finalRef = nextCredentialRef(credRef, now)
 	}
+	skipPersistFinal := fromCredRef != "" && finalRef == fromCredRef
+
 	suffix := strings.TrimSpace(req.RunID)
 	if suffix == "" {
 		suffix = jobID
@@ -1879,13 +2128,17 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: pending credential ref: %w", ErrValidation, err)
 	}
 
-	if err := k.secrets.Put(ctx, pendingRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
-		return RedfishRotatePasswordResult{}, fmt.Errorf("stage rotated credential: %w", err)
+	if !skipPersistFinal {
+		if err := k.secrets.Put(ctx, pendingRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("stage rotated credential: %w", err)
+		}
 	}
 
 	payload, err := json.Marshal(map[string]string{"Password": newPass})
 	if err != nil {
-		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+		if !skipPersistFinal {
+			_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+		}
 		return RedfishRotatePasswordResult{}, fmt.Errorf("marshal password payload: %w", err)
 	}
 	patchReq := redfish.RawHTTPRequest{
@@ -1898,11 +2151,15 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 	}
 	resp, err := rc.RawRequest(ctx, patchReq)
 	if err != nil {
-		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+		if !skipPersistFinal {
+			_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+		}
 		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: patch account %s: %w", ErrHardware, accountURI, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+		if !skipPersistFinal {
+			_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+		}
 		return RedfishRotatePasswordResult{}, fmt.Errorf("%w: patch account %s returned HTTP %d", ErrHardware, accountURI, resp.StatusCode)
 	}
 
@@ -1920,8 +2177,10 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		verifiedLogin = true
 	}
 
-	if err := k.secrets.Put(ctx, finalRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
-		return RedfishRotatePasswordResult{}, fmt.Errorf("persist rotated credential (recovery ref %s preserved): %w", pendingRef, err)
+	if !skipPersistFinal {
+		if err := k.secrets.Put(ctx, finalRef, secrets.Credential{Username: targetUser, Password: newPass}); err != nil {
+			return RedfishRotatePasswordResult{}, fmt.Errorf("persist rotated credential (recovery ref %s preserved): %w", pendingRef, err)
+		}
 	}
 	if inv, ok := k.secrets.(secrets.Invalidator); ok {
 		inv.Invalidate(credRef)
@@ -1932,7 +2191,12 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 	if k.dir != nil {
 		if dev, found, derr := k.lookupDevice(ctx, j.DeviceID); derr == nil && found {
 			changed := false
-			if finalRef != credRef && dev.CredentialRef != finalRef {
+			if finalRef != credRef {
+				dev.PreviousCredentials = models.PushCredentialHistory(dev.PreviousCredentials, models.CredentialHistoryEntry{
+					CredentialRef: credRef,
+					Username:      existingCredUser,
+					RotatedAt:     now,
+				})
 				dev.CredentialRef = finalRef
 				changed = true
 			}
@@ -1956,9 +2220,10 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		}
 		k.mu.Unlock()
 	}
-	_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+	if !skipPersistFinal {
+		_ = k.secrets.Delete(context.WithoutCancel(ctx), pendingRef)
+	}
 
-	rotatedAt := time.Now().UTC()
 	prevRef := ""
 	if finalRef != credRef {
 		prevRef = credRef
@@ -1985,7 +2250,7 @@ func (k *Kernel) RedfishRotatePassword(ctx context.Context, jobID string, req Re
 		PreviousCredentialRef: prevRef,
 		VerifiedLogin:         verifiedLogin,
 		StatusCode:            resp.StatusCode,
-		RotatedAt:             rotatedAt,
+		RotatedAt:             now,
 		LatestSeq:             ev.Seq,
 	}, nil
 }
@@ -2842,7 +3107,7 @@ func (k *Kernel) CompleteJob(ctx context.Context, jobID, summary string, holdRes
 		k.mu.Unlock()
 		return AgentJob{}, fmt.Errorf("%w: cannot complete job while flash_lock is active (%s)", ErrPolicyBlocked, j.FlashTaskURI)
 	}
-	if !holdRescue {
+	if !holdRescue && j.LastMediaBootMutSeq > 0 {
 		if j.HygieneVerifiedSeq == 0 || j.HygieneVerifiedSeq < j.LastMediaBootMutSeq {
 			k.mu.Unlock()
 			return AgentJob{}, fmt.Errorf("%w: job.complete requires a passing verify.bmc-hygiene check recorded AFTER the last media/boot mutation (hygiene_seq=%d, last_mutation_seq=%d)",
@@ -3277,9 +3542,10 @@ func (k *Kernel) openBMCOnce(ctx context.Context, bmcURL, user, pass string) (re
 		Username:              user,
 		Password:              pass,
 		AuthMode:              k.authMode,
-		TLSMode:               k.tlsMode,
+		InsecureSkipVerify:    k.redfishInsecure,
 		TLSPQCMode:            k.tlsPQCMode,
 		CAFile:                k.caFile,
+		CADir:                 k.caDir,
 		SSHHostKeyFingerprint: k.sshHostKeyFP,
 		SSHStrictHostKey:      k.sshStrictKey,
 		SSHRequirePQKEX:       k.sshRequirePQKEX,

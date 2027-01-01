@@ -59,7 +59,7 @@ func TestBuildGuideAndRenderMarkdown(t *testing.T) {
 			FingerprintTags: []string{"vendor:dell"}, PlanRevision: 1, PlanTotal: 2, PlanDone: 1,
 		},
 		Runtime: &primitives.GuideRuntimeStatus{
-			LiveImageConfigured: true, ActiveJobs: 1, TLSPQCMode: "hybrid", BMCTLSPQCMode: "hybrid", SecretsBackend: "encrypted_file",
+			LiveImageConfigured: true, ActiveJobs: 1, TLSPQCMode: "hybrid", SecretsBackend: "encrypted_file",
 		},
 	})
 	if err != nil {

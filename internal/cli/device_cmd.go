@@ -184,6 +184,7 @@ func cmdDevice(args []string) int {
 		username := fs.String("username", "", "BMC username")
 		password := fs.String("password", "", "BMC password")
 		bmcIP := fs.String("bmc-ip", "", "optional BMC IP address")
+		credRef := fs.String("credential-ref", "", "optional existing credential_ref pointer-swap rollback target")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -191,11 +192,15 @@ func cmdDevice(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: -id is required")
 			return 2
 		}
-		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPut, "/v1/devices/"+url.PathEscape(*id)+"/credentials", map[string]any{
+		payload := map[string]any{
 			"username": *username,
 			"password": *password,
 			"bmc_ip":   *bmcIP,
-		})
+		}
+		if strings.TrimSpace(*credRef) != "" {
+			payload["credential_ref"] = strings.TrimSpace(*credRef)
+		}
+		return newPrimClient(*apiURL, *tok, 15*time.Second).doJSON(http.MethodPut, "/v1/devices/"+url.PathEscape(*id)+"/credentials", payload)
 
 	case "firmware":
 		return cmdDeviceInventory("firmware", args[1:])

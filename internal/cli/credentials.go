@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mattcburns/shoal/internal/api"
 	"github.com/mattcburns/shoal/internal/common/directory"
@@ -57,6 +58,46 @@ func (d deviceCreds) Put(ctx context.Context, deviceID string, req api.DeviceCre
 	foundInDir := err == nil
 	if err != nil && !isNotFound(err) {
 		return api.DeviceCredentialsView{}, err
+	}
+	if targetRef := strings.TrimSpace(req.CredentialRef); targetRef != "" && strings.TrimSpace(req.Username) == "" && req.Password == "" {
+		if err := secrets.ValidateRef(targetRef); err != nil {
+			return api.DeviceCredentialsView{}, err
+		}
+		targetCred, gerr := d.secrets.Get(ctx, targetRef)
+		if gerr != nil {
+			if errors.Is(gerr, secrets.ErrNotFound) {
+				return api.DeviceCredentialsView{}, fmt.Errorf("credential_ref %q not found", targetRef)
+			}
+			return api.DeviceCredentialsView{}, gerr
+		}
+		oldRef := strings.TrimSpace(id.CredentialRef)
+		if oldRef != "" && oldRef != targetRef {
+			oldUser := ""
+			if oldCred, oerr := d.secrets.Get(ctx, oldRef); oerr == nil {
+				oldUser = oldCred.Username
+			}
+			id.PreviousCredentials = models.PushCredentialHistory(id.PreviousCredentials, models.CredentialHistoryEntry{
+				CredentialRef: oldRef,
+				Username:      oldUser,
+				RotatedAt:     time.Now().UTC(),
+			})
+		}
+		id.CredentialRef = targetRef
+		if ip := strings.TrimSpace(req.BMCIP); ip != "" {
+			id.BMCIP = ip
+		}
+		if d.dir != nil && foundInDir {
+			if _, err := d.dir.UpsertDevice(ctx, id); err != nil {
+				return api.DeviceCredentialsView{}, fmt.Errorf("directory: %w", err)
+			}
+		}
+		if inv, ok := d.secrets.(secrets.Invalidator); ok {
+			if oldRef != "" {
+				inv.Invalidate(oldRef)
+			}
+			inv.Invalidate(targetRef)
+		}
+		return viewFrom(deviceID, id, targetCred), nil
 	}
 	existing, _ := d.secrets.Get(ctx, credRefFor(id, deviceID))
 	user := strings.TrimSpace(req.Username)
@@ -150,11 +191,12 @@ func viewFrom(deviceID string, id models.DeviceIdentity, cred secrets.Credential
 		did = deviceID
 	}
 	return api.DeviceCredentialsView{
-		DeviceID:      did,
-		CredentialRef: id.CredentialRef,
-		Username:      cred.Username,
-		HasPassword:   cred.Password != "",
-		BMCIP:         id.BMCIP,
+		DeviceID:            did,
+		CredentialRef:       id.CredentialRef,
+		Username:            cred.Username,
+		HasPassword:         cred.Password != "",
+		BMCIP:               id.BMCIP,
+		PreviousCredentials: id.PreviousCredentials,
 	}
 }
 

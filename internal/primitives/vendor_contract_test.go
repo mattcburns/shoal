@@ -219,7 +219,14 @@ func TestKernelVendorRedfishContracts(t *testing.T) {
 				if err != nil {
 					t.Fatalf("RedfishRotatePassword: %v", err)
 				}
-				updatedCred, err := sec.Get(t.Context(), credRef)
+				if rot.CredentialRef == credRef || rot.PreviousCredentialRef != credRef {
+					t.Fatalf("expected new credential_ref with previous=%q, got rot=%+v", credRef, rot)
+				}
+				oldCred, err := sec.Get(t.Context(), credRef)
+				if err != nil || oldCred.Password != tc.profile.Password {
+					t.Fatalf("expected previous credential preserved untouched: err=%v", err)
+				}
+				updatedCred, err := sec.Get(t.Context(), rot.CredentialRef)
 				if err != nil || updatedCred.Password == tc.profile.Password {
 					t.Fatalf("expected secret rotated: err=%v", err)
 				}

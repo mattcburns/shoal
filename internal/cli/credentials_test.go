@@ -133,6 +133,47 @@ func TestDeviceCredsPutRequiresPasswordForNew(t *testing.T) {
 	}
 }
 
+func TestDeviceCredsPointerSwapRollbackAndHistoryCap(t *testing.T) {
+	ctx := context.Background()
+	dir := directory.NewMemory()
+	sec := secrets.NewMemory()
+	_ = sec.Put(ctx, "bmc-v0", secrets.Credential{Username: "root", Password: "p0"})
+	_ = sec.Put(ctx, "bmc-v1", secrets.Credential{Username: "root", Password: "p1"})
+	_ = sec.Put(ctx, "bmc-v2", secrets.Credential{Username: "root", Password: "p2"})
+	_ = sec.Put(ctx, "bmc-v3", secrets.Credential{Username: "root", Password: "p3"})
+	_ = sec.Put(ctx, "bmc-v4", secrets.Credential{Username: "root", Password: "p4"})
+	if _, err := dir.UpsertDevice(ctx, models.DeviceIdentity{
+		ID: "dev-rb", Serial: "SN-RB", CredentialRef: "bmc-v0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := deviceCreds{secrets: sec, dir: dir}
+	for _, ref := range []string{"bmc-v1", "bmc-v2", "bmc-v3", "bmc-v4"} {
+		view, err := d.Put(ctx, "dev-rb", api.DeviceCredentialsPut{CredentialRef: ref})
+		if err != nil {
+			t.Fatalf("pointer swap to %s: %v", ref, err)
+		}
+		if view.CredentialRef != ref || !view.HasPassword {
+			t.Fatalf("unexpected view: %+v", view)
+		}
+	}
+	got, err := d.Get(ctx, "dev-rb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.PreviousCredentials) != models.MaxPreviousCredentials {
+		t.Fatalf("expected %d history entries, got %+v", models.MaxPreviousCredentials, got.PreviousCredentials)
+	}
+	if got.PreviousCredentials[0].CredentialRef != "bmc-v3" ||
+		got.PreviousCredentials[1].CredentialRef != "bmc-v2" ||
+		got.PreviousCredentials[2].CredentialRef != "bmc-v1" {
+		t.Fatalf("unexpected history order: %+v", got.PreviousCredentials)
+	}
+	if _, err := d.Put(ctx, "dev-rb", api.DeviceCredentialsPut{CredentialRef: "bmc-missing"}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected not found for missing ref, got %v", err)
+	}
+}
+
 type fakeJobLister struct {
 	jobs []primitives.AgentJob
 }

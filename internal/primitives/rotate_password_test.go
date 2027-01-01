@@ -124,13 +124,23 @@ func TestRedfishRotatePasswordGenerateAndNoEventLeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.AccountURI != "/redfish/v1/AccountService/Accounts/1" || res.Username != "root" || res.CredentialRef != "bmc-node-rot-1" {
+	if res.AccountURI != "/redfish/v1/AccountService/Accounts/1" || res.Username != "root" {
 		t.Fatalf("unexpected result: %+v", res)
+	}
+	if res.CredentialRef == "" || res.CredentialRef == "bmc-node-rot-1" {
+		t.Fatalf("expected new allocated credential_ref, got %+v", res)
+	}
+	if res.PreviousCredentialRef != "bmc-node-rot-1" {
+		t.Fatalf("expected previous_credential_ref=bmc-node-rot-1, got %+v", res)
 	}
 	if len(fake.AccountPassword) != 24 {
 		t.Fatalf("expected generated 24-char password on fake BMC, got len=%d", len(fake.AccountPassword))
 	}
-	stored, err := mem.Get(ctx, "bmc-node-rot-1")
+	oldStored, err := mem.Get(ctx, "bmc-node-rot-1")
+	if err != nil || oldStored.Password != "old-password" {
+		t.Fatalf("expected old credential preserved untouched, got %+v err=%v", oldStored, err)
+	}
+	stored, err := mem.Get(ctx, res.CredentialRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,17 +184,25 @@ func TestRedfishRotatePasswordFromSecretBlob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{
+	res, err := k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{
 		FromSecretBlob: meta.ID,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if fake.AccountPassword != "Rotated-From-Blob-99!" {
 		t.Fatalf("unexpected BMC password %q", fake.AccountPassword)
 	}
-	stored, err := mem.Get(ctx, "bmc-node-rot-1")
+	if res.CredentialRef == "bmc-node-rot-1" || res.PreviousCredentialRef != "bmc-node-rot-1" {
+		t.Fatalf("expected new ref with previous=bmc-node-rot-1, got %+v", res)
+	}
+	stored, err := mem.Get(ctx, res.CredentialRef)
 	if err != nil || stored.Password != "Rotated-From-Blob-99!" {
 		t.Fatalf("stored=%+v err=%v", stored, err)
+	}
+	oldStored, err := mem.Get(ctx, "bmc-node-rot-1")
+	if err != nil || oldStored.Password != "old-password" {
+		t.Fatalf("expected old secret untouched, got %+v err=%v", oldStored, err)
 	}
 }
 
@@ -271,5 +289,95 @@ func TestRedfishRotatePasswordTwoPhaseSplitAndCacheInvalidate(t *testing.T) {
 	}
 	if _, err := mem.Get(ctx, "bmc-unique-node-rot-1.pending."+jobRes.Job.ID); !errors.Is(err, secrets.ErrNotFound) {
 		t.Fatalf("expected pending recovery ref deleted after commit, got %v", err)
+	}
+}
+
+func TestRedfishRotatePasswordHistoryCapAndRollback(t *testing.T) {
+	ctx := context.Background()
+	mem := secrets.NewMemory()
+	_ = mem.Put(ctx, "bmc-node-rot-1", secrets.Credential{Username: "root", Password: "pw-0"})
+	fake := redfish.NewFake()
+	ev := eventlog.NewMemoryStore(eventlog.DefaultRingCapacity)
+	defer func() { _ = ev.Close() }()
+	dir := directory.NewMemory()
+	if _, err := dir.UpsertDevice(ctx, models.DeviceIdentity{
+		ID:            "node-rot-1",
+		BMCIP:         "10.0.0.50",
+		CredentialRef: "bmc-node-rot-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir:   t.TempDir(),
+		Events:    ev,
+		Blobs:     blobs,
+		Secrets:   mem,
+		Directory: dir,
+		NewBMC:    func(redfish.Config) (redfish.BMC, error) { return fake, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jobRes, err := k.StartJob(ctx, primitives.StartJobInput{
+		DeviceID:                "node-rot-1",
+		AllowCredentialMutation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{
+		Generate:          true,
+		FromCredentialRef: "bmc-node-rot-1",
+	}); !errors.Is(err, primitives.ErrValidation) {
+		t.Fatalf("expected ErrValidation when multiple sources set, got %v", err)
+	}
+
+	refs := []string{"bmc-node-rot-1"}
+	for range 4 {
+		res, rerr := k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{Generate: true})
+		if rerr != nil {
+			t.Fatalf("rotate failed: %v", rerr)
+		}
+		refs = append(refs, res.CredentialRef)
+		time.Sleep(time.Millisecond)
+	}
+	dev, err := dir.GetDevice(ctx, "node-rot-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dev.PreviousCredentials) != models.MaxPreviousCredentials {
+		t.Fatalf("expected %d previous credentials, got %d (%+v)", models.MaxPreviousCredentials, len(dev.PreviousCredentials), dev.PreviousCredentials)
+	}
+	if dev.PreviousCredentials[0].CredentialRef != refs[3] ||
+		dev.PreviousCredentials[1].CredentialRef != refs[2] ||
+		dev.PreviousCredentials[2].CredentialRef != refs[1] {
+		t.Fatalf("unexpected history order: got %+v want [%s %s %s]", dev.PreviousCredentials, refs[3], refs[2], refs[1])
+	}
+
+	rbRes, err := k.RedfishRotatePassword(ctx, jobRes.Job.ID, primitives.RedfishRotatePasswordRequest{
+		FromCredentialRef: refs[3],
+	})
+	if err != nil {
+		t.Fatalf("rollback rotation failed: %v", err)
+	}
+	prevCred, _ := mem.Get(ctx, refs[3])
+	if fake.AccountPassword != prevCred.Password {
+		t.Fatalf("expected BMC password rolled back to %q, got %q", prevCred.Password, fake.AccountPassword)
+	}
+	if rbRes.CredentialRef != refs[3] || rbRes.PreviousCredentialRef != refs[4] {
+		t.Fatalf("unexpected rollback result: %+v", rbRes)
+	}
+	dev, err = dir.GetDevice(ctx, "node-rot-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.CredentialRef != refs[3] || dev.PreviousCredentials[0].CredentialRef != refs[4] {
+		t.Fatalf("unexpected device state after rollback: %+v", dev)
 	}
 }

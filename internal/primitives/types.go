@@ -191,15 +191,39 @@ type StartJobResult struct {
 	Reused               bool                   `json:"reused,omitempty"`
 }
 
+type RedfishPowerRequest struct {
+	ResetType string `json:"reset_type"`
+}
+
+type RedfishPowerResult struct {
+	SystemID   string `json:"system_id"`
+	ResetType  string `json:"reset_type"`
+	PowerState string `json:"power_state,omitempty"`
+	LatestSeq  uint64 `json:"latest_seq"`
+}
+
+type RedfishBootOverrideRequest struct {
+	Target  string `json:"target"`
+	Enabled string `json:"enabled,omitempty"`
+}
+
+type RedfishBootOverrideResult struct {
+	SystemID  string `json:"system_id"`
+	Target    string `json:"target"`
+	Enabled   string `json:"enabled"`
+	LatestSeq uint64 `json:"latest_seq"`
+}
+
 type RedfishRotatePasswordRequest struct {
-	Username         string `json:"username,omitempty"`
-	AccountURI       string `json:"account_uri,omitempty"`
-	FromSecretBlob   string `json:"from_secret_blob,omitempty"`
-	Generate         bool   `json:"generate,omitempty"`
-	Length           int    `json:"length,omitempty"`
-	VerifyLogin      *bool  `json:"verify_login,omitempty"`
-	NewCredentialRef string `json:"new_credential_ref,omitempty"`
-	RunID            string `json:"run_id,omitempty"`
+	Username          string `json:"username,omitempty"`
+	AccountURI        string `json:"account_uri,omitempty"`
+	FromSecretBlob    string `json:"from_secret_blob,omitempty"`
+	FromCredentialRef string `json:"from_credential_ref,omitempty"`
+	Generate          bool   `json:"generate,omitempty"`
+	Length            int    `json:"length,omitempty"`
+	VerifyLogin       *bool  `json:"verify_login,omitempty"`
+	NewCredentialRef  string `json:"new_credential_ref,omitempty"`
+	RunID             string `json:"run_id,omitempty"`
 }
 
 type RedfishRotatePasswordResult struct {
@@ -246,16 +270,12 @@ type RedfishCertCSRRequest struct {
 	KeyPairAlgorithm   string   `json:"key_pair_algorithm,omitempty"`
 	KeyBitLength       int      `json:"key_bit_length,omitempty"`
 	CollectionURI      string   `json:"collection_uri,omitempty"`
-	AutoSign           bool     `json:"auto_sign,omitempty"`
-	SignProfile        string   `json:"sign_profile,omitempty"`
 }
 
 type RedfishCertCSRResult struct {
 	CSRPEM                   string `json:"csr_pem"`
 	CertificateCollectionURI string `json:"certificate_collection_uri,omitempty"`
 	ActionURI                string `json:"action_uri,omitempty"`
-	CertPEM                  string `json:"cert_pem,omitempty"`
-	ChainPEM                 string `json:"chain_pem,omitempty"`
 	StatusCode               int    `json:"status_code"`
 	LatestSeq                uint64 `json:"latest_seq"`
 }

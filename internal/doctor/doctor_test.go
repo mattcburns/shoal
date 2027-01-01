@@ -157,7 +157,6 @@ func TestDoctorCryptoHygieneChecks(t *testing.T) {
 		Config: config.Config{
 			StorageProfile:        "standard",
 			TLSPQCMode:            "cnsa2",
-			BMCTLSPQCMode:         "strict_pq",
 			TLSCertFile:           p256Cert,
 			TLSKeyFile:            p256Cert,
 			ReceiptSigningKeyFile: goodKey,
@@ -252,7 +251,6 @@ func TestDoctorServerRuntimeAndBMCProbes(t *testing.T) {
 			TelemetryStore: "memory",
 			ISOBaseURL:     "http://10.0.0.1:8088/iso",
 			LiveImageDir:   liveSrv.URL,
-			BMCTLSPQCMode:  "hybrid",
 		},
 	})
 

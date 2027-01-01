@@ -246,7 +246,6 @@ func (s *Server) buildGuideDocument(ctx context.Context, sections []string, grou
 		TLSEnabled:             strings.TrimSpace(s.cfg.TLSCertFile) != "" && strings.TrimSpace(s.cfg.TLSKeyFile) != "",
 		MCPEnabled:             s.mcpEnabled(),
 		TLSPQCMode:             s.cfg.TLSPQCMode,
-		BMCTLSPQCMode:          s.cfg.BMCTLSPQCMode,
 		SecretsBackend:         s.cfg.SecretsBackend,
 	}
 	if s.primitives != nil {

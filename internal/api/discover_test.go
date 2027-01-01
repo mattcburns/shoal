@@ -60,7 +60,7 @@ func newDiscoverAndScreenshotServer(t *testing.T, shotBytes []byte) (*httptest.S
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New(config.Config{SecretsBackend: "encrypted_file", TLSPQCMode: "hybrid", BMCTLSPQCMode: "hybrid"}, nil).
+	srv := api.New(config.Config{SecretsBackend: "encrypted_file", TLSPQCMode: "hybrid"}, nil).
 		WithDiscover(disc).
 		WithDirectory(dir).
 		WithPrimitives(kern)

@@ -499,11 +499,11 @@ func checkReceiptSigningKey(cfg config.Config) (status Status, summary string, d
 func checkCryptoPolicy(cfg config.Config) (status Status, summary string, details map[string]any, rem string) {
 	details = map[string]any{
 		"tls_pqc_mode":           cfg.TLSPQCMode,
-		"bmc_tls_pqc_mode":       cfg.BMCTLSPQCMode,
+		"redfish_insecure":       cfg.RedfishInsecure,
 		"bmc_ssh_require_pq_kex": cfg.BMCSSHRequirePQKEX,
 		"oidc_allowed_algs":      cfg.OIDCAllowedAlgs,
 	}
-	summary = fmt.Sprintf("TLS=%s BMC_TLS=%s SSH_PQ_KEX=%v", cfg.TLSPQCMode, cfg.BMCTLSPQCMode, cfg.BMCSSHRequirePQKEX)
+	summary = fmt.Sprintf("TLS=%s REDFISH_INSECURE=%v SSH_PQ_KEX=%v", cfg.TLSPQCMode, cfg.RedfishInsecure, cfg.BMCSSHRequirePQKEX)
 	if len(cfg.OIDCAllowedAlgs) > 0 {
 		summary += " OIDC_ALGS=" + strings.Join(cfg.OIDCAllowedAlgs, ",")
 	}
@@ -666,18 +666,23 @@ func checkBMCProbes(ctx context.Context, opts Options, now time.Time) (status St
 		return StatusSkip, "no devices with bmc_ip to probe", nil, ""
 	}
 
-	pqcMode, err := tlsutil.ParsePQCMode(opts.Config.BMCTLSPQCMode)
+	pqcMode, err := tlsutil.ParsePQCMode(opts.Config.TLSPQCMode)
 	if err != nil {
 		pqcMode = tlsutil.PQCMode("hybrid")
+	}
+	caDir := ""
+	if strings.TrimSpace(opts.Config.TrustDir) != "" {
+		caDir = filepath.Join(opts.Config.TrustDir, "bmc-cas")
 	}
 	tlsCfg, err := tlsutil.ClientConfig(tlsutil.ClientOptions{
 		Surface:            "bmc_doctor",
 		Mode:               pqcMode,
 		CAFile:             opts.Config.RedfishCAFile,
+		CADir:              caDir,
 		IncludeSystemRoots: true,
 	})
 	if err != nil {
-		return StatusFail, fmt.Sprintf("build BMC TLS config failed: %v", err), nil, "Check SHOAL_REDFISH_CA_FILE and SHOAL_BMC_TLS_PQC_MODE."
+		return StatusFail, fmt.Sprintf("build BMC TLS config failed: %v", err), nil, "Check SHOAL_REDFISH_CA_FILE, SHOAL_TRUST_DIR, and SHOAL_TLS_PQC_MODE."
 	}
 
 	var (

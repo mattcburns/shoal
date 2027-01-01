@@ -5,6 +5,8 @@ package api
 import (
 	"fmt"
 	"strings"
+
+	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 var devicePowerResetTypes = map[string]struct{}{
@@ -21,6 +23,16 @@ func validateDeviceCredentials(username, password string) error {
 		return fmt.Errorf("validate: username is required")
 	}
 	return nil
+}
+
+func validateDeviceCredentialsPut(req DeviceCredentialsPut) error {
+	if ref := strings.TrimSpace(req.CredentialRef); ref != "" && strings.TrimSpace(req.Username) == "" && req.Password == "" {
+		if err := secrets.ValidateRef(ref); err != nil {
+			return fmt.Errorf("validate: %w", err)
+		}
+		return nil
+	}
+	return validateDeviceCredentials(req.Username, req.Password)
 }
 
 func validateDevicePoll(bmcEndpoint string) error {

@@ -653,6 +653,25 @@
         ],
         "type": "object"
       },
+      "CredentialHistoryEntry": {
+        "properties": {
+          "credential_ref": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_ref",
+          "rotated_at"
+        ],
+        "type": "object"
+      },
       "DeleteResult": {
         "properties": {
           "deleted": {
@@ -676,6 +695,9 @@
           "bmc_ip": {
             "type": "string"
           },
+          "credential_ref": {
+            "type": "string"
+          },
           "password": {
             "type": "string"
           },
@@ -683,9 +705,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "username"
-        ],
         "type": "object"
       },
       "DeviceCredentialsView": {
@@ -701,6 +720,12 @@
           },
           "has_password": {
             "type": "boolean"
+          },
+          "previous_credentials": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialHistoryEntry"
+            },
+            "type": "array"
           },
           "username": {
             "type": "string"
@@ -750,6 +775,12 @@
           },
           "name": {
             "type": "string"
+          },
+          "previous_credentials": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialHistoryEntry"
+            },
+            "type": "array"
           },
           "serial": {
             "type": "string"
@@ -1977,6 +2008,43 @@
         ],
         "type": "object"
       },
+      "RedfishBootOverrideRequest": {
+        "properties": {
+          "enabled": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "RedfishBootOverrideResult": {
+        "properties": {
+          "enabled": {
+            "type": "string"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "system_id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "latest_seq",
+          "system_id",
+          "target"
+        ],
+        "type": "object"
+      },
       "RedfishCertCSRRequest": {
         "properties": {
           "alternative_names": {
@@ -1984,9 +2052,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "auto_sign": {
-            "type": "boolean"
           },
           "city": {
             "type": "string"
@@ -2012,9 +2077,6 @@
           "organizational_unit": {
             "type": "string"
           },
-          "sign_profile": {
-            "type": "string"
-          },
           "state": {
             "type": "string"
           }
@@ -2029,13 +2091,7 @@
           "action_uri": {
             "type": "string"
           },
-          "cert_pem": {
-            "type": "string"
-          },
           "certificate_collection_uri": {
-            "type": "string"
-          },
-          "chain_pem": {
             "type": "string"
           },
           "csr_pem": {
@@ -2203,6 +2259,39 @@
         ],
         "type": "object"
       },
+      "RedfishPowerRequest": {
+        "properties": {
+          "reset_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reset_type"
+        ],
+        "type": "object"
+      },
+      "RedfishPowerResult": {
+        "properties": {
+          "latest_seq": {
+            "type": "integer"
+          },
+          "power_state": {
+            "type": "string"
+          },
+          "reset_type": {
+            "type": "string"
+          },
+          "system_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "latest_seq",
+          "reset_type",
+          "system_id"
+        ],
+        "type": "object"
+      },
       "RedfishPushFirmwareRequest": {
         "properties": {
           "apply_time": {
@@ -2265,6 +2354,9 @@
       "RedfishRotatePasswordRequest": {
         "properties": {
           "account_uri": {
+            "type": "string"
+          },
+          "from_credential_ref": {
             "type": "string"
           },
           "from_secret_blob": {
@@ -6545,6 +6637,94 @@
         "x-shoal-permission": "job:manage"
       }
     },
+    "/v1/agent/jobs/{id}/redfish/boot-override": {
+      "post": {
+        "operationId": "redfishBootOverride",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedfishBootOverrideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedfishBootOverrideResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Set or clear leased Redfish boot override",
+        "tags": [
+          "redfish"
+        ],
+        "x-shoal-capability": "allow_disruptive",
+        "x-shoal-permission": "job:manage"
+      }
+    },
     "/v1/agent/jobs/{id}/redfish/cert": {
       "get": {
         "operationId": "redfishCertInspect",
@@ -6856,6 +7036,94 @@
           "redfish"
         ],
         "x-shoal-permission": "job:read"
+      }
+    },
+    "/v1/agent/jobs/{id}/redfish/power": {
+      "post": {
+        "operationId": "redfishPower",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedfishPowerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedfishPowerResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Execute leased host power action",
+        "tags": [
+          "redfish"
+        ],
+        "x-shoal-capability": "allow_disruptive",
+        "x-shoal-permission": "job:manage"
       }
     },
     "/v1/agent/jobs/{id}/redfish/push-firmware": {

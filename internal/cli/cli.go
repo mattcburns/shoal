@@ -144,7 +144,7 @@ Primitives Kernel (CLI -> shoal serve):
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
   plan       Dynamic plan ledger: set | checkpoint | pause
-  redfish    Authenticated BMC access: map | request | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
+  redfish    Authenticated BMC access: map | request | power | boot-override | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
   blob       Artifact & secret store: list | put | fetch | pull-oci | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
   console    SOL & KVM I/O: read | expect | send | screenshot
@@ -389,13 +389,12 @@ func cmdServe(args []string) int {
 		GuestBaseURL:          cfg.GuestBaseURL,
 		GuestRPCMaxBytes:      cfg.GuestRPCMaxBytes,
 		TLSCertSHA256:         tlsCertSHA256,
-		CertSignerCmd:         cfg.CertSignerCmd,
-		CertSignerTimeout:     cfg.CertSignerTimeout,
 		SOLLinePace:           5 * time.Millisecond,
 		AuthMode:              cfg.RedfishAuthMode,
-		TLSMode:               cfg.RedfishTLSMode,
-		TLSPQCMode:            cfg.BMCTLSPQCMode,
+		RedfishInsecure:       cfg.RedfishInsecure,
+		TLSPQCMode:            cfg.TLSPQCMode,
 		CAFile:                cfg.RedfishCAFile,
+		CADir:                 bmcCADir(cfg),
 		SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 		SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 		SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
@@ -683,6 +682,13 @@ type leaseHoldingJobs interface {
 	ListLeaseHoldingJobs() []primitives.AgentJob
 }
 
+func bmcCADir(cfg config.Config) string {
+	if strings.TrimSpace(cfg.TrustDir) == "" {
+		return ""
+	}
+	return filepath.Join(cfg.TrustDir, "bmc-cas")
+}
+
 func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, jobs leaseHoldingJobs, cfg config.Config, sec secrets.Backend, vendorReg *profiles.Registry) {
 	if p == nil {
 		return
@@ -694,9 +700,6 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 		}
 		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
 			return raw
-		}
-		if cfg.RedfishTLSMode == "off" {
-			return "http://" + raw
 		}
 		return "https://" + raw
 	}
@@ -729,9 +732,10 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 						Username:              user,
 						Password:              pass,
 						AuthMode:              cfg.RedfishAuthMode,
-						TLSMode:               cfg.RedfishTLSMode,
-						TLSPQCMode:            cfg.BMCTLSPQCMode,
+						InsecureSkipVerify:    cfg.RedfishInsecure,
+						TLSPQCMode:            cfg.TLSPQCMode,
 						CAFile:                cfg.RedfishCAFile,
+						CADir:                 bmcCADir(cfg),
 						SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 						SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 						SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,
@@ -757,9 +761,10 @@ func seedPollTargets(ctx context.Context, p *poll.Poller, dir directory.Store, j
 					Username:              user,
 					Password:              pass,
 					AuthMode:              cfg.RedfishAuthMode,
-					TLSMode:               cfg.RedfishTLSMode,
-					TLSPQCMode:            cfg.BMCTLSPQCMode,
+					InsecureSkipVerify:    cfg.RedfishInsecure,
+					TLSPQCMode:            cfg.TLSPQCMode,
 					CAFile:                cfg.RedfishCAFile,
+					CADir:                 bmcCADir(cfg),
 					SSHHostKeyFingerprint: cfg.BMCSSHHostKeyFingerprint,
 					SSHStrictHostKey:      cfg.BMCSSHStrictHostKey,
 					SSHRequirePQKEX:       cfg.BMCSSHRequirePQKEX,

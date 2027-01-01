@@ -81,7 +81,6 @@ func newGuideTestServer(t *testing.T, apiToken string) (*httptest.Server, *primi
 	cfg := config.Config{
 		APIToken:       apiToken,
 		TLSPQCMode:     "hybrid",
-		BMCTLSPQCMode:  "hybrid",
 		SecretsBackend: "encrypted_file",
 		LiveImageDir:   t.TempDir(),
 	}

@@ -33,10 +33,9 @@ type Config struct {
 	DataDir                   string
 	BackupDir                 string
 	RedfishAuthMode           string
-	RedfishTLSMode            string
+	RedfishInsecure           bool
 	RedfishCAFile             string
 	TLSPQCMode                string
-	BMCTLSPQCMode             string
 	TLSCertFile               string
 	TLSKeyFile                string
 	TLSClientCAFile           string
@@ -98,10 +97,9 @@ type Config struct {
 	AuditSyslogAddr           string
 	ReceiptSigningKeyFile     string
 	TrustBundlesDir           string
+	TrustDir                  string
 	AttestVerifierURL         string
 	AttestVerifierCmd         string
-	CertSignerCmd             string
-	CertSignerTimeout         time.Duration
 	APIToken                  string
 	DrainTimeout              time.Duration
 	OTLPEndpoint              string
@@ -144,10 +142,8 @@ func Load() (Config, error) {
 		DataDir:                  dataDir,
 		BackupDir:                sub("SHOAL_BACKUP_DIR", "backups"),
 		RedfishAuthMode:          strings.ToLower(envOr("SHOAL_REDFISH_AUTH_MODE", "basic")),
-		RedfishTLSMode:           strings.ToLower(envOr("SHOAL_REDFISH_TLS_MODE", "off")),
 		RedfishCAFile:            os.Getenv("SHOAL_REDFISH_CA_FILE"),
 		TLSPQCMode:               strings.ToLower(envOr("SHOAL_TLS_PQC_MODE", "hybrid")),
-		BMCTLSPQCMode:            strings.ToLower(envOr("SHOAL_BMC_TLS_PQC_MODE", "hybrid")),
 		TLSCertFile:              strings.TrimSpace(os.Getenv("SHOAL_TLS_CERT_FILE")),
 		TLSKeyFile:               strings.TrimSpace(os.Getenv("SHOAL_TLS_KEY_FILE")),
 		TLSClientCAFile:          strings.TrimSpace(os.Getenv("SHOAL_TLS_CLIENT_CA_FILE")),
@@ -200,10 +196,9 @@ func Load() (Config, error) {
 		AuditSyslogAddr:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_SYSLOG_ADDR")),
 		ReceiptSigningKeyFile:    strings.TrimSpace(os.Getenv("SHOAL_RECEIPT_SIGNING_KEY_FILE")),
 		TrustBundlesDir:          sub("SHOAL_TRUST_BUNDLES_DIR", "trust-bundles"),
+		TrustDir:                 sub("SHOAL_TRUST_DIR", "trust"),
 		AttestVerifierURL:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_URL")),
 		AttestVerifierCmd:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_CMD")),
-		CertSignerCmd:            strings.TrimSpace(os.Getenv("SHOAL_CERT_SIGNER_CMD")),
-		CertSignerTimeout:        30 * time.Second,
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,
@@ -387,15 +382,12 @@ func Load() (Config, error) {
 		}
 		c.SecretsCacheTTL = d
 	}
-	if raw := strings.TrimSpace(os.Getenv("SHOAL_CERT_SIGNER_TIMEOUT")); raw != "" {
-		d, err := time.ParseDuration(raw)
+	if v := strings.TrimSpace(os.Getenv("SHOAL_REDFISH_INSECURE")); v != "" {
+		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return Config{}, fmt.Errorf("config: invalid SHOAL_CERT_SIGNER_TIMEOUT %q: %w", raw, err)
+			return Config{}, fmt.Errorf("config: SHOAL_REDFISH_INSECURE: %w", err)
 		}
-		if d <= 0 {
-			return Config{}, fmt.Errorf("config: SHOAL_CERT_SIGNER_TIMEOUT must be > 0")
-		}
-		c.CertSignerTimeout = d
+		c.RedfishInsecure = b
 	}
 
 	if err := c.Validate(); err != nil {
@@ -475,23 +467,10 @@ func (c Config) validateBasics() error {
 	default:
 		return fmt.Errorf("config: invalid SHOAL_REDFISH_AUTH_MODE %q", c.RedfishAuthMode)
 	}
-	switch c.RedfishTLSMode {
-	case "off", "insecure", "custom_ca":
-	default:
-		return fmt.Errorf("config: invalid SHOAL_REDFISH_TLS_MODE %q", c.RedfishTLSMode)
-	}
-	if c.RedfishTLSMode == "custom_ca" && c.RedfishCAFile == "" {
-		return fmt.Errorf("config: SHOAL_REDFISH_CA_FILE required when TLS mode is custom_ca")
-	}
 	switch c.TLSPQCMode {
 	case "hybrid", "strict_pq", "cnsa2":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_TLS_PQC_MODE %q", c.TLSPQCMode)
-	}
-	switch c.BMCTLSPQCMode {
-	case "hybrid", "strict_pq", "cnsa2":
-	default:
-		return fmt.Errorf("config: invalid SHOAL_BMC_TLS_PQC_MODE %q", c.BMCTLSPQCMode)
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		return fmt.Errorf("config: SHOAL_TLS_CERT_FILE and SHOAL_TLS_KEY_FILE must both be set")

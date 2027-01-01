@@ -9,21 +9,24 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 )
 
 type DeviceCredentialsView struct {
-	DeviceID      string `json:"device_id"`
-	CredentialRef string `json:"credential_ref"`
-	Username      string `json:"username,omitempty"`
-	HasPassword   bool   `json:"has_password"`
-	BMCIP         string `json:"bmc_ip,omitempty"`
+	DeviceID            string                          `json:"device_id"`
+	CredentialRef       string                          `json:"credential_ref"`
+	Username            string                          `json:"username,omitempty"`
+	HasPassword         bool                            `json:"has_password"`
+	BMCIP               string                          `json:"bmc_ip,omitempty"`
+	PreviousCredentials []models.CredentialHistoryEntry `json:"previous_credentials,omitempty"`
 }
 
 type DeviceCredentialsPut struct {
-	Username string `json:"username"`
-	Password string `json:"password,omitempty"`
-	BMCIP    string `json:"bmc_ip,omitempty"`
+	Username      string `json:"username,omitempty"`
+	Password      string `json:"password,omitempty"`
+	BMCIP         string `json:"bmc_ip,omitempty"`
+	CredentialRef string `json:"credential_ref,omitempty"`
 }
 
 type DeviceCredentials interface {
@@ -76,7 +79,7 @@ func (s *Server) handleDeviceCredentialsPut(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
 		return
 	}
-	if err := validateDeviceCredentials(req.Username, req.Password); err != nil {
+	if err := validateDeviceCredentialsPut(req); err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}

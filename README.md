@@ -182,14 +182,15 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_SERIAL_TRANSPORT` | `redfish_sol` | Default SOL transport: `redfish_sol` (real BMCs) or `tcp_sol` (KVM/QEMU lab). |
 | `SHOAL_SOL_DEBUG_DIR` | *(empty)* | Opt-in directory to tee raw per-session SOL console bytes for debugging (off by default). |
 | `SHOAL_REDFISH_AUTH_MODE` | `basic` | `basic` or `session`. |
-| `SHOAL_REDFISH_TLS_MODE` | `off` | `off`, `insecure`, or `custom_ca` (requires `SHOAL_REDFISH_CA_FILE`). |
-| `SHOAL_REDFISH_CA_FILE` | *(empty)* | PEM CA bundle when `SHOAL_REDFISH_TLS_MODE=custom_ca`. |
+| `SHOAL_REDFISH_INSECURE` | `false` | Set `true` to skip BMC Redfish TLS certificate verification (lab/factory self-signed BMCs only). |
+| `SHOAL_REDFISH_CA_FILE` | *(empty)* | Optional PEM CA bundle for BMC Redfish TLS verification (combined with `$SHOAL_TRUST_DIR/bmc-cas` and system roots). |
+| `SHOAL_TRUST_DIR` | `$SHOAL_DATA_DIR/trust` | Plain-file trust directory (including `bmc-cas/*.pem` for BMC Redfish TLS verification). |
 | `SHOAL_SECRETS_BACKEND` | `encrypted_file` | Secret store backend: `encrypted_file` (AES-256-GCM), `vault` (KV v2), or `exec` (external helper). |
 | `SHOAL_SECRETS_KEY` / `SHOAL_SECRETS_KEY_FILE` | *(auto `master.key`)* | 32-byte hex/base64 encryption key (or file path) for `encrypted_file`; set `SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY=true` to refuse auto-generation. |
 | `SHOAL_SECRETS_CMD` / `SHOAL_SECRETS_CACHE_TTL` | *(empty)* / `60s` | External helper executable for `SHOAL_SECRETS_BACKEND=exec`, and in-RAM secret cache TTL. |
 | `SHOAL_VAULT_ADDR` | *(empty)* | Vault / OpenBao base URL when `SHOAL_SECRETS_BACKEND=vault` (with `SHOAL_VAULT_TOKEN`, `SHOAL_VAULT_TOKEN_FILE`, or AppRole `SHOAL_VAULT_ROLE_ID` + `SHOAL_VAULT_SECRET_ID`). |
 | `SHOAL_VAULT_MOUNT` / `SHOAL_VAULT_PREFIX` / `SHOAL_VAULT_NAMESPACE` / `SHOAL_VAULT_CA_FILE` | `secret` / `shoal/bmc` / *(empty)* / *(empty)* | Optional Vault KV v2 mount path, key prefix, namespace header, and custom CA PEM bundle. |
-| `SHOAL_TLS_PQC_MODE` / `SHOAL_BMC_TLS_PQC_MODE` | `hybrid` | TLS key-exchange policy for non-BMC / BMC outbound peers: `hybrid` (TLS 1.2+ with Go 1.27 ML-KEM hybrid default & demoted 256-bit ECC), `strict_pq` (TLS 1.3 + ML-KEM hybrid/pure only), or `cnsa2` (TLS 1.3 + `MLKEM1024`/`SecP384r1MLKEM1024` only, plus CNSA 2.0 OIDC/SSH rules). |
+| `SHOAL_TLS_PQC_MODE` | `hybrid` | TLS key-exchange policy for `shoal serve` and outbound clients (including BMCs): `hybrid` (TLS 1.2+ with Go 1.27 ML-KEM hybrid default & quieted classical ECC warnings on TLS 1.3), `strict_pq` (TLS 1.3 + ML-KEM hybrid/pure only), or `cnsa2` (TLS 1.3 + `MLKEM1024`/`SecP384r1MLKEM1024` only, plus CNSA 2.0 OIDC/SSH rules). |
 | `SHOAL_TLS_CERT_FILE` / `SHOAL_TLS_KEY_FILE` / `SHOAL_TLS_CLIENT_CA_FILE` | *(empty)* | Native TLS 1.3 listener (and optional mTLS client CA) for `shoal serve`. |
 | `SHOAL_BMC_SSH_HOST_KEY_FINGERPRINT` / `SHOAL_BMC_SSH_STRICT_HOST_KEY` | *(empty)* / `false` | Pin BMC SSH SOL host key (`SHA256:...`); strict mode fails closed when unpinned. |
 | `SHOAL_BMC_SSH_REQUIRE_PQ_KEX` | `false` | Restrict BMC SSH SOL key exchange exclusively to `mlkem768x25519-sha256`. |
@@ -206,8 +207,6 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives. |
 | `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier HTTP endpoint (Keylime / Trustee / Intel Trust Authority). |
 | `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external attestation verifier exec helper. |
-| `SHOAL_CERT_SIGNER_CMD` | *(empty)* | Optional external CA signer exec helper for `redfish.cert.csr` `auto_sign`. |
-| `SHOAL_CERT_SIGNER_TIMEOUT` | `30s` | Execution timeout for `SHOAL_CERT_SIGNER_CMD`. |
 
 ---
 

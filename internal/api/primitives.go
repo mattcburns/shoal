@@ -48,6 +48,8 @@ func (s *Server) registerPrimitiveRoutes() {
 
 	s.mux.HandleFunc("GET /v1/agent/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/power", s.handleAgentRedfishPower)
+	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/boot-override", s.handleAgentRedfishBootOverride)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/wait-task", s.handleAgentRedfishWaitTask)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/rotate-password", s.handleAgentRedfishRotatePassword)
 	s.mux.HandleFunc("POST /v1/agent/jobs/{id}/redfish/push-firmware", s.handleAgentRedfishPushFirmware)
@@ -582,6 +584,42 @@ func (s *Server) handleAgentRedfishWaitTask(w http.ResponseWriter, r *http.Reque
 		"task":       taskDoc,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func (s *Server) handleAgentRedfishPower(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishPowerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.RedfishPower(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentRedfishBootOverride(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	var req primitives.RedfishBootOverrideRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
+		return
+	}
+	res, err := k.RedfishBootOverride(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentRedfishRotatePassword(w http.ResponseWriter, r *http.Request) {

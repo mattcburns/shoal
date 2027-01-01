@@ -369,3 +369,48 @@ func TestCLIGuestAndConsoleInteractiveSOLFlow(t *testing.T) {
 		t.Fatalf("console read (%d): out=%s err=%s", code, out, errOut)
 	}
 }
+
+func TestCLIEphemeralDeviceLeasePowerAndMap(t *testing.T) {
+	fakeBMC := redfish.NewFake()
+	evStore := eventlog.NewMemoryStore(64)
+	defer func() { _ = evStore.Close() }()
+	blobs, err := blobstore.New(blobstore.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvAPI := api.New(cfg, nil)
+	ts := httptest.NewServer(srvAPI.Handler())
+	defer ts.Close()
+
+	kern, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir: t.TempDir(),
+		Events:  evStore,
+		Blobs:   blobs,
+		NewBMC:  func(redfish.Config) (redfish.BMC, error) { return fakeBMC, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvAPI.WithPrimitives(kern)
+	t.Setenv("SHOAL_API_URL", ts.URL)
+
+	code, out, errOut := runCLI(t, "redfish", "map", "-device", "ephem-1", "-bmc-url", "https://10.2.3.4")
+	if code != 0 || !strings.Contains(out, `"systems"`) {
+		t.Fatalf("ephemeral redfish map failed code=%d out=%s err=%s", code, out, errOut)
+	}
+	if active := kern.ActiveJobCount(); active != 0 {
+		t.Fatalf("expected 0 active jobs after ephemeral map, got %d", active)
+	}
+
+	code, out, errOut = runCLI(t, "redfish", "power", "-device", "ephem-1", "-bmc-url", "https://10.2.3.4", "-reset", "On")
+	if code != 0 || !strings.Contains(out, `"power_state": "On"`) {
+		t.Fatalf("ephemeral redfish power failed code=%d out=%s err=%s", code, out, errOut)
+	}
+	if active := kern.ActiveJobCount(); active != 0 {
+		t.Fatalf("expected 0 active jobs after ephemeral power, got %d", active)
+	}
+}
