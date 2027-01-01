@@ -141,11 +141,11 @@ func TestLoadPhase5SecurityConfig(t *testing.T) {
 	if c.ReceiptSigningKeyFile != "/etc/shoal/signing.key" {
 		t.Fatalf("ReceiptSigningKeyFile=%q", c.ReceiptSigningKeyFile)
 	}
-	if c.TrustBundlesDir != filepath.Join(dataDir, "trust-bundles") {
-		t.Fatalf("TrustBundlesDir=%q", c.TrustBundlesDir)
-	}
 	if c.TrustDir != filepath.Join(dataDir, "trust") {
 		t.Fatalf("TrustDir=%q", c.TrustDir)
+	}
+	if c.AttestVerifier != "builtin" {
+		t.Fatalf("AttestVerifier=%q", c.AttestVerifier)
 	}
 	t.Setenv("SHOAL_REDFISH_INSECURE", "true")
 	c2, err := config.Load()

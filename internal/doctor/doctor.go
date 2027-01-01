@@ -29,7 +29,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/common/tlsutil"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 type Status string
@@ -79,7 +79,7 @@ type Options struct {
 	Kernel         *primitives.Kernel
 	AuthActive     bool
 	SecretsBackend secrets.Backend
-	TrustBundles   *trustbundle.Store
+	TrustDir       *trustdir.Store
 	VendorProfiles *profiles.Registry
 	HTTPClient     *http.Client
 	Now            func() time.Time
@@ -173,8 +173,8 @@ func Run(ctx context.Context, opts Options) Report {
 	add("server_tls_cert", "security", func() (Status, string, map[string]any, string) {
 		return checkServerTLSCert(opts.Config, nowFn())
 	})
-	add("trust_bundles", "security", func() (Status, string, map[string]any, string) {
-		return checkTrustBundles(opts.TrustBundles)
+	add("trust_dir", "security", func() (Status, string, map[string]any, string) {
+		return checkTrustDir(opts.TrustDir)
 	})
 
 	add("live_image", "media", func() (Status, string, map[string]any, string) {
@@ -569,12 +569,11 @@ func evaluateCertExpiry(cert *x509.Certificate, now time.Time, in map[string]any
 	return StatusPass, fmt.Sprintf("TLS certificate valid (%d days remaining)", days), details, ""
 }
 
-func checkTrustBundles(store *trustbundle.Store) (status Status, summary string, details map[string]any, rem string) {
+func checkTrustDir(store *trustdir.Store) (status Status, summary string, details map[string]any, rem string) {
 	if store == nil {
-		return StatusSkip, "trust bundle store not configured", nil, ""
+		return StatusSkip, "trust dir not configured", nil, ""
 	}
-	items := store.List()
-	return StatusPass, fmt.Sprintf("%d trust bundle(s) loaded", len(items)), map[string]any{"bundle_count": len(items)}, ""
+	return StatusPass, fmt.Sprintf("%d trust cert(s) and %d polic(ies) loaded from %s", store.CertCount(), store.PolicyCount(), store.Dir()), map[string]any{"cert_count": store.CertCount(), "policy_count": store.PolicyCount(), "trust_dir": store.Dir()}, ""
 }
 
 func checkLiveImage(ctx context.Context, opts Options) (status Status, summary string, details map[string]any, rem string) {

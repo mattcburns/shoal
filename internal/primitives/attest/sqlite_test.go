@@ -21,9 +21,6 @@ func TestSQLiteStoreReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutPolicy(t.Context(), Policy{ID: "lab-tpm", Description: "lab"}); err != nil {
-		t.Fatal(err)
-	}
 	rcpt, err := st.SaveReceipt(t.Context(), Receipt{Kind: "tpm", DeviceID: "node-1", Passed: true})
 	if err != nil {
 		t.Fatal(err)
@@ -39,9 +36,6 @@ func TestSQLiteStoreReload(t *testing.T) {
 	st2, err := NewSQLiteStore(db2)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := st2.GetPolicy("lab-tpm"); err != nil {
-		t.Fatalf("policy reload: %v", err)
 	}
 	got, err := st2.GetReceipt(t.Context(), rcpt.ReceiptID)
 	if err != nil || !got.Passed {

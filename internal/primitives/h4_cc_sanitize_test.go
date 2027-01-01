@@ -32,7 +32,7 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/cc"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 func TestH4RedfishSanitizeTaskPollAndPlatformPurge(t *testing.T) {
@@ -322,18 +322,18 @@ func TestH4InbandCCAttestFromEvidenceDir(t *testing.T) {
 	}
 	collectedRaw, _ := json.Marshal(collected)
 
-	tbStore, err := trustbundle.NewStore(t.TempDir())
-	if err != nil {
+	trustRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(trustRoot, "amd-sev"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tbStore.PutJSON(trustbundle.PutInput{
-		ID:      "tb-h4-amd",
-		Version: "1.0.0",
-		Files: []trustbundle.PutFile{
-			{Category: trustbundle.CategoryAMDSEV, Path: "amd_sev/ca.pem", Content: caPEM},
-			{Category: trustbundle.CategoryAMDSEV, Path: "amd_sev/min_tcb.json", Content: `{"boot_loader":2,"tee":1,"snp":5,"microcode":10}`},
-		},
-	}); err != nil {
+	if err := os.WriteFile(filepath.Join(trustRoot, "amd-sev", "ca.pem"), []byte(caPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trustRoot, "tcb.json"), []byte(`{"amd_min_tcb":{"boot_loader":2,"tee":1,"snp":5,"microcode":10}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tbStore, err := trustdir.Load(trustRoot)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -342,7 +342,7 @@ func TestH4InbandCCAttestFromEvidenceDir(t *testing.T) {
 	kern, err := primitives.NewKernel(primitives.KernelOptions{
 		JobsDir:       t.TempDir(),
 		Events:        ev,
-		TrustBundles:  tbStore,
+		TrustDir:      tbStore,
 		AttestStore:   attest.NewStore(),
 		ReceiptSigner: security.NewDisabledSigner(),
 		NewBMC:        func(redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
@@ -365,9 +365,8 @@ func TestH4InbandCCAttestFromEvidenceDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, _, err := kern.CCAttest(t.Context(), started.Job.ID, primitives.CCAttestRequest{
-		TrustBundleID: "tb-h4-amd",
-		NonceHex:      nonceHex,
-		Evidence:      &bundle,
+		NonceHex: nonceHex,
+		Evidence: &bundle,
 	})
 	if err != nil || !rec.Passed {
 		t.Fatalf("expected CCAttest passing receipt, got err=%v rec=%+v", err, rec)

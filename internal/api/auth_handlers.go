@@ -5,7 +5,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/mattcburns/shoal/internal/common/auth"
 )
@@ -21,16 +20,10 @@ func (s *Server) registerAuthRoutes() {
 	s.mux.HandleFunc("POST /v1/auth/keys/{id}/revoke", s.handleAuthKeyRevoke)
 
 	s.mux.HandleFunc("GET /v1/auth/roles", s.handleAuthRoleList)
-	s.mux.HandleFunc("POST /v1/auth/roles", s.handleAuthRoleCreate)
 	s.mux.HandleFunc("GET /v1/auth/roles/{id}", s.handleAuthRoleGet)
-	s.mux.HandleFunc("PUT /v1/auth/roles/{id}", s.handleAuthRolePut)
-	s.mux.HandleFunc("DELETE /v1/auth/roles/{id}", s.handleAuthRoleDelete)
 
 	s.mux.HandleFunc("GET /v1/auth/oidc-mappings", s.handleAuthOIDCList)
-	s.mux.HandleFunc("POST /v1/auth/oidc-mappings", s.handleAuthOIDCCreate)
 	s.mux.HandleFunc("GET /v1/auth/oidc-mappings/{id}", s.handleAuthOIDCGet)
-	s.mux.HandleFunc("PUT /v1/auth/oidc-mappings/{id}", s.handleAuthOIDCPut)
-	s.mux.HandleFunc("DELETE /v1/auth/oidc-mappings/{id}", s.handleAuthOIDCDelete)
 }
 
 func (s *Server) requireAuthStore(w http.ResponseWriter) *auth.Store {
@@ -148,24 +141,6 @@ func (s *Server) handleAuthRoleList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"roles": st.ListRoles()})
 }
 
-func (s *Server) handleAuthRoleCreate(w http.ResponseWriter, r *http.Request) {
-	st := s.requireAuthStore(w)
-	if st == nil {
-		return
-	}
-	var role auth.Role
-	if err := json.NewDecoder(r.Body).Decode(&role); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	saved, err := st.PutRole(r.Context(), role)
-	if err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, saved)
-}
-
 func (s *Server) handleAuthRoleGet(w http.ResponseWriter, r *http.Request) {
 	st := s.requireAuthStore(w)
 	if st == nil {
@@ -179,68 +154,12 @@ func (s *Server) handleAuthRoleGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, role)
 }
 
-func (s *Server) handleAuthRolePut(w http.ResponseWriter, r *http.Request) {
-	st := s.requireAuthStore(w)
-	if st == nil {
-		return
-	}
-	pathID := strings.TrimSpace(r.PathValue("id"))
-	var role auth.Role
-	if err := json.NewDecoder(r.Body).Decode(&role); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	if role.ID == "" {
-		role.ID = pathID
-	} else if !strings.EqualFold(role.ID, pathID) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "role id in body does not match URL path id", "code": "validation_error"})
-		return
-	}
-	saved, err := st.PutRole(r.Context(), role)
-	if err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, saved)
-}
-
-func (s *Server) handleAuthRoleDelete(w http.ResponseWriter, r *http.Request) {
-	st := s.requireAuthStore(w)
-	if st == nil {
-		return
-	}
-	id := r.PathValue("id")
-	if err := st.DeleteRole(r.Context(), id); err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
-}
-
 func (s *Server) handleAuthOIDCList(w http.ResponseWriter, _ *http.Request) {
 	st := s.requireAuthStore(w)
 	if st == nil {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mappings": st.ListOIDCMappings()})
-}
-
-func (s *Server) handleAuthOIDCCreate(w http.ResponseWriter, r *http.Request) {
-	st := s.requireAuthStore(w)
-	if st == nil {
-		return
-	}
-	var m auth.OIDCMapping
-	if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	saved, err := st.PutOIDCMapping(r.Context(), m)
-	if err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, saved)
 }
 
 func (s *Server) handleAuthOIDCGet(w http.ResponseWriter, r *http.Request) {
@@ -254,42 +173,4 @@ func (s *Server) handleAuthOIDCGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, m)
-}
-
-func (s *Server) handleAuthOIDCPut(w http.ResponseWriter, r *http.Request) {
-	st := s.requireAuthStore(w)
-	if st == nil {
-		return
-	}
-	pathID := strings.TrimSpace(r.PathValue("id"))
-	var m auth.OIDCMapping
-	if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
-		return
-	}
-	if m.ID == "" {
-		m.ID = pathID
-	} else if !strings.EqualFold(m.ID, pathID) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mapping id in body does not match URL path id", "code": "validation_error"})
-		return
-	}
-	saved, err := st.PutOIDCMapping(r.Context(), m)
-	if err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, saved)
-}
-
-func (s *Server) handleAuthOIDCDelete(w http.ResponseWriter, r *http.Request) {
-	st := s.requireAuthStore(w)
-	if st == nil {
-		return
-	}
-	id := r.PathValue("id")
-	if err := st.DeleteOIDCMapping(r.Context(), id); err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }

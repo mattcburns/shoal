@@ -1548,7 +1548,6 @@ func cmdVerify(args []string) int {
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		policyID := fs.String("policy", "", "optional attestation policy ID")
-		tbID := fs.String("trust-bundle", "", "optional trust bundle ID")
 		reqSB := fs.Bool("require-secure-boot", false, "require verified Secure Boot")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
@@ -1556,7 +1555,6 @@ func cmdVerify(args []string) int {
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
 		return c.doJSON(http.MethodPost, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/verify/confidential-compute", map[string]any{
 			"policy_id":           *policyID,
-			"trust_bundle_id":     *tbID,
 			"require_secure_boot": *reqSB,
 		})
 

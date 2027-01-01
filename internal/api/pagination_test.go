@@ -153,7 +153,7 @@ func TestRBACPaginationDoesNotDropLastPageItems(t *testing.T) {
 	}
 	createdKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "scoped-reader",
-		Roles:  []string{auth.RoleViewer},
+		Roles:  []string{auth.RoleReadonly},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"team": "a"}}},
 	})
 	if err != nil {

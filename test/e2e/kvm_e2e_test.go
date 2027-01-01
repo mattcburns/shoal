@@ -879,6 +879,14 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		}
 		sbDataDir := t.TempDir()
 		sbToken := "e2e-sb-" + randomHex(12)
+		polDir := filepath.Join(sbDataDir, "trust", "policies")
+		if err := os.MkdirAll(polDir, 0o750); err != nil {
+			t.Fatalf("mkdir trust policies: %v", err)
+		}
+		polJSON := `{"id":"e2e-sb-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}`
+		if err := os.WriteFile(filepath.Join(polDir, "e2e-sb-policy.json"), []byte(polJSON), 0o600); err != nil {
+			t.Fatalf("write policy: %v", err)
+		}
 		sbDaemon := startShoalDaemon(t, cfg, sbDataDir, "", sbToken)
 		t.Cleanup(func() {
 			if t.Failed() {
@@ -892,15 +900,6 @@ func TestKVMVirtualBMCE2E(t *testing.T) {
 		if code, out, errOut := runShoal(t, cfg, "redfish", "map", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL, "-bmc-user", cfg.bmcUser, "-bmc-pass", cfg.bmcPass); code != 0 {
 			t.Fatalf("ephemeral redfish map -device failed code=%d err=%s out=%s", code, errOut, out)
 		}
-		polFile := filepath.Join(t.TempDir(), "sb-pol.json")
-		polJSON := `{"id":"e2e-sb-policy","pcr_bank":"sha256","require_secure_boot":true,"require_ek_cert":false}`
-		if err := os.WriteFile(polFile, []byte(polJSON), 0o600); err != nil {
-			t.Fatalf("write policy: %v", err)
-		}
-		if code, out, errOut := runShoal(t, cfg, "attest", "policy", "put", "-api", sbDaemon.apiURL, "-token", sbDaemon.token, "-id", "e2e-sb-policy", "-file", polFile); code != 0 {
-			t.Fatalf("attest policy put failed code=%d err=%s out=%s", code, errOut, out)
-		}
-
 		startArgs := []string{"job", "start", "-api", sbDaemon.apiURL, "-token", sbDaemon.token,
 			"-device", sbDev, "-system-id", cfg.secbootSystemID, "-bmc-url", cfg.bmcURL,
 			"-bmc-user", cfg.bmcUser, "-bmc-pass", cfg.bmcPass,

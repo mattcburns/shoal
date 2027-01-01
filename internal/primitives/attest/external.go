@@ -11,21 +11,24 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-
-	"github.com/mattcburns/shoal/internal/agent/tpm"
 )
 
 type externalRequest struct {
-	Evidence tpm.AttestEvidence `json:"evidence"`
-	Policy   Policy             `json:"policy"`
+	Kind     string          `json:"kind"`
+	Evidence any             `json:"evidence,omitempty"`
+	Policy   Policy          `json:"policy"`
+	CC       json.RawMessage `json:"cc,omitempty"`
 }
 
-func (v *Verifier) runExternal(ctx context.Context, ev tpm.AttestEvidence, pol Policy) ExternalVerdict {
-	payload, err := json.Marshal(externalRequest{Evidence: ev, Policy: pol})
+func (v *Verifier) VerifyExternal(ctx context.Context, kind string, ev any, pol Policy, cc json.RawMessage) ExternalVerdict {
+	if v == nil || v.Mode() == "builtin" {
+		return ExternalVerdict{Verifier: "builtin", Passed: true, Detail: "builtin verifier does not delegate"}
+	}
+	payload, err := json.Marshal(externalRequest{Kind: kind, Evidence: ev, Policy: pol, CC: cc})
 	if err != nil {
 		return ExternalVerdict{Verifier: "external", Passed: false, Detail: err.Error()}
 	}
-	if strings.TrimSpace(v.opts.ExternalURL) != "" {
+	if v.Mode() == "http" {
 		c := &http.Client{Timeout: 15 * time.Second}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(v.opts.ExternalURL), bytes.NewReader(payload))
 		if err != nil {

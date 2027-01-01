@@ -139,7 +139,9 @@ func (s *Server) buildGuideDocument(ctx context.Context, sections []string, grou
 		rt.Draining = s.primitives.IsDraining()
 		rt.ActiveJobs = s.primitives.ActiveJobCount()
 		rt.ReceiptSigningEnabled = s.primitives.ReceiptSigner().Enabled()
-		rt.TrustBundleCount = len(s.primitives.TrustBundles().List())
+		if td := s.primitives.TrustDir(); td != nil {
+			rt.TrustBundleCount = td.CertCount()
+		}
 	}
 
 	return primitives.BuildGuide(primitives.GuideBuildInput{

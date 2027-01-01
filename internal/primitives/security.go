@@ -51,14 +51,14 @@ type RedfishSecureBootResult struct {
 }
 
 type AttestTPMRequest struct {
-	PolicyID      string              `json:"policy_id,omitempty"`
-	TrustBundleID string              `json:"trust_bundle_id,omitempty"`
-	PCRBank       string              `json:"pcr_bank,omitempty"`
-	PCRs          []int               `json:"pcrs,omitempty"`
-	AKAlg         string              `json:"ak_alg,omitempty"`
-	SerialTarget  string              `json:"serial_target,omitempty"`
-	Evidence      *tpm.AttestEvidence `json:"evidence,omitempty"`
-	NonceHex      string              `json:"nonce_hex,omitempty"`
+	PolicyID     string              `json:"policy_id,omitempty"`
+	Policy       *attest.Policy      `json:"policy,omitempty"`
+	PCRBank      string              `json:"pcr_bank,omitempty"`
+	PCRs         []int               `json:"pcrs,omitempty"`
+	AKAlg        string              `json:"ak_alg,omitempty"`
+	SerialTarget string              `json:"serial_target,omitempty"`
+	Evidence     *tpm.AttestEvidence `json:"evidence,omitempty"`
+	NonceHex     string              `json:"nonce_hex,omitempty"`
 }
 
 type GuestSanitizeRequest struct {
@@ -106,18 +106,19 @@ type CCConfigureResult struct {
 }
 
 type CCAttestRequest struct {
-	TrustBundleID string             `json:"trust_bundle_id,omitempty"`
-	NonceHex      string             `json:"nonce_hex,omitempty"`
-	Technology    string             `json:"technology,omitempty"`
-	ContainerTar  string             `json:"container_tar,omitempty"`
-	EvidenceDir   string             `json:"evidence_dir,omitempty"`
-	Evidence      *cc.EvidenceBundle `json:"evidence,omitempty"`
-	SerialTarget  string             `json:"serial_target,omitempty"`
+	PolicyID     string             `json:"policy_id,omitempty"`
+	Policy       *attest.Policy     `json:"policy,omitempty"`
+	NonceHex     string             `json:"nonce_hex,omitempty"`
+	Technology   string             `json:"technology,omitempty"`
+	ContainerTar string             `json:"container_tar,omitempty"`
+	EvidenceDir  string             `json:"evidence_dir,omitempty"`
+	Evidence     *cc.EvidenceBundle `json:"evidence,omitempty"`
+	SerialTarget string             `json:"serial_target,omitempty"`
 }
 
 type VerifyConfidentialComputeRequest struct {
 	PolicyID          string              `json:"policy_id,omitempty"`
-	TrustBundleID     string              `json:"trust_bundle_id,omitempty"`
+	Policy            *attest.Policy      `json:"policy,omitempty"`
 	RequireSecureBoot bool                `json:"require_secure_boot,omitempty"`
 	ContainerTar      string              `json:"container_tar,omitempty"`
 	EvidenceDir       string              `json:"evidence_dir,omitempty"`
@@ -280,21 +281,11 @@ func (k *Kernel) AttestTPM(ctx context.Context, jobID string, req AttestTPMReque
 		nonceHex = hex.EncodeToString(nonce)
 	}
 
-	var pol attest.Policy
-	if strings.TrimSpace(req.PolicyID) != "" {
-		pol, err = k.attestStore.GetPolicy(req.PolicyID)
-		if err != nil {
-			return attest.Receipt{}, 0, fmt.Errorf("%w: %w", ErrNotFound, err)
-		}
+	pol, err := k.resolveAttestPolicy(req.PolicyID, req.Policy)
+	if err != nil {
+		return attest.Receipt{}, 0, err
 	}
-	tbID := strings.TrimSpace(req.TrustBundleID)
-	if tbID == "" {
-		tbID = pol.TrustBundleID
-	}
-	mat, mErr := k.trustBundles.ActiveTrustMaterial(tbID)
-	if mErr != nil && tbID != "" {
-		return attest.Receipt{}, 0, fmt.Errorf("%w: trust bundle %q: %w", ErrNotFound, tbID, mErr)
-	}
+	mat := k.trustMaterial()
 
 	var evData tpm.AttestEvidence
 	if req.Evidence != nil {
@@ -882,10 +873,11 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityAttest) {
 		return attest.Receipt{}, 0, fmt.Errorf("%w: principal lacks %s", ErrPolicyBlocked, auth.PermSecurityAttest)
 	}
-	mat, mErr := k.trustBundles.ActiveTrustMaterial(req.TrustBundleID)
-	if mErr != nil && strings.TrimSpace(req.TrustBundleID) != "" {
-		return attest.Receipt{}, 0, fmt.Errorf("%w: %w", ErrNotFound, mErr)
+	pol, err := k.resolveAttestPolicy(req.PolicyID, req.Policy)
+	if err != nil {
+		return attest.Receipt{}, 0, err
 	}
+	mat := k.trustMaterial()
 	nonceHex := strings.TrimSpace(req.NonceHex)
 	var nonce []byte
 	if nonceHex == "" {
@@ -926,13 +918,11 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 		Kind:      "cc",
 		JobID:     jobID,
 		DeviceID:  j.DeviceID,
+		PolicyID:  pol.ID,
 		NonceHex:  nonceHex,
 		Passed:    true,
 		Principal: k.principalID(ctx),
 		IssuedAt:  time.Now().UTC(),
-	}
-	if len(mat.BundleIDs) > 0 {
-		rec.TrustBundleID = mat.BundleIDs[0]
 	}
 	add := func(cr cc.CheckResult) {
 		rec.Checks = append(rec.Checks, attest.CheckDetail{Name: cr.Component, Passed: cr.Passed, Detail: cr.Detail})
@@ -955,6 +945,15 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 	if len(rec.Checks) == 0 {
 		rec.Passed = false
 		rec.Checks = append(rec.Checks, attest.CheckDetail{Name: "cc_evidence", Passed: false, Detail: "no confidential computing evidence components provided"})
+	}
+	if k.attestVerifier != nil && (k.attestVerifier.Mode() == "http" || k.attestVerifier.Mode() == "exec") {
+		raw, _ := json.Marshal(evidence)
+		ext := k.attestVerifier.VerifyExternal(ctx, "cc", nil, pol, raw)
+		rec.ExternalVerdict = &ext
+		rec.Checks = append(rec.Checks, attest.CheckDetail{Name: "external_verifier", Passed: ext.Passed, Detail: ext.Verifier + ": " + ext.Detail})
+		if !ext.Passed {
+			rec.Passed = false
+		}
 	}
 	sig, warnings, sErr := k.receiptSigner.Sign(rec)
 	if sErr != nil {
@@ -996,11 +995,11 @@ func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, re
 	allOK := true
 	if req.TPMEvidence != nil || strings.TrimSpace(req.PolicyID) != "" || req.RequireSecureBoot {
 		tpmRec, _, tErr := k.AttestTPM(ctx, jobID, AttestTPMRequest{
-			PolicyID:      req.PolicyID,
-			TrustBundleID: req.TrustBundleID,
-			SerialTarget:  req.SerialTarget,
-			Evidence:      req.TPMEvidence,
-			NonceHex:      nonceHex,
+			PolicyID:     req.PolicyID,
+			Policy:       req.Policy,
+			SerialTarget: req.SerialTarget,
+			Evidence:     req.TPMEvidence,
+			NonceHex:     nonceHex,
 		})
 		if tErr != nil {
 			checks = append(checks, attest.CheckDetail{Name: "tpm", Passed: false, Detail: tErr.Error()})
@@ -1018,12 +1017,13 @@ func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, re
 	}
 	if req.CCEvidence != nil || strings.TrimSpace(req.ContainerTar) != "" || strings.TrimSpace(req.EvidenceDir) != "" || req.TPMEvidence == nil {
 		ccRec, _, cErr := k.CCAttest(ctx, jobID, CCAttestRequest{
-			TrustBundleID: req.TrustBundleID,
-			ContainerTar:  req.ContainerTar,
-			EvidenceDir:   req.EvidenceDir,
-			SerialTarget:  req.SerialTarget,
-			Evidence:      req.CCEvidence,
-			NonceHex:      nonceHex,
+			PolicyID:     req.PolicyID,
+			Policy:       req.Policy,
+			ContainerTar: req.ContainerTar,
+			EvidenceDir:  req.EvidenceDir,
+			SerialTarget: req.SerialTarget,
+			Evidence:     req.CCEvidence,
+			NonceHex:     nonceHex,
 		})
 		if cErr != nil {
 			checks = append(checks, attest.CheckDetail{Name: "cc", Passed: false, Detail: cErr.Error()})
@@ -1040,16 +1040,15 @@ func (k *Kernel) VerifyConfidentialCompute(ctx context.Context, jobID string, re
 		checks = append(checks, attest.CheckDetail{Name: "composite", Passed: false, Detail: "no TPM or CC evidence supplied"})
 	}
 	comp := attest.Receipt{
-		Kind:          "composite",
-		JobID:         jobID,
-		DeviceID:      j.DeviceID,
-		PolicyID:      req.PolicyID,
-		TrustBundleID: req.TrustBundleID,
-		NonceHex:      nonceHex,
-		Passed:        allOK,
-		Checks:        checks,
-		Principal:     k.principalID(ctx),
-		IssuedAt:      time.Now().UTC(),
+		Kind:      "composite",
+		JobID:     jobID,
+		DeviceID:  j.DeviceID,
+		PolicyID:  req.PolicyID,
+		NonceHex:  nonceHex,
+		Passed:    allOK,
+		Checks:    checks,
+		Principal: k.principalID(ctx),
+		IssuedAt:  time.Now().UTC(),
 	}
 	sig, warnings, sErr := k.receiptSigner.Sign(comp)
 	if sErr != nil {

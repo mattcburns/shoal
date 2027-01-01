@@ -40,7 +40,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe/sol"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 type ReadObservedVirtualISORegistrar interface {
@@ -89,7 +89,7 @@ type KernelOptions struct {
 	DefaultBMCPassword    string
 	Tracer                *observability.Tracer
 	ReceiptSigner         *security.ReceiptSigner
-	TrustBundles          *trustbundle.Store
+	TrustDir              *trustdir.Store
 	AttestStore           *attest.Store
 	AttestVerifier        *attest.Verifier
 	SanitizeStore         *sanitize.Store
@@ -168,7 +168,7 @@ type Kernel struct {
 	defBMCPass               string
 	tracer                   *observability.Tracer
 	receiptSigner            *security.ReceiptSigner
-	trustBundles             *trustbundle.Store
+	trustDir                 *trustdir.Store
 	attestStore              *attest.Store
 	attestVerifier           *attest.Verifier
 	sanitizeStore            *sanitize.Store
@@ -238,9 +238,9 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	if signer == nil {
 		signer = security.NewDisabledSigner()
 	}
-	tbStore := opts.TrustBundles
+	tbStore := opts.TrustDir
 	if tbStore == nil {
-		tbStore, _ = trustbundle.NewStore("")
+		tbStore, _ = trustdir.Load("")
 	}
 	attStore := opts.AttestStore
 	if attStore == nil {
@@ -248,7 +248,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 	}
 	attVer := opts.AttestVerifier
 	if attVer == nil {
-		attVer = attest.NewVerifier(attest.VerifierOptions{})
+		attVer, _ = attest.NewVerifier(attest.VerifierOptions{Mode: "builtin"})
 	}
 	sanStore := opts.SanitizeStore
 	if sanStore == nil {
@@ -294,7 +294,7 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		defBMCPass:               opts.DefaultBMCPassword,
 		tracer:                   tracer,
 		receiptSigner:            signer,
-		trustBundles:             tbStore,
+		trustDir:                 tbStore,
 		attestStore:              attStore,
 		attestVerifier:           attVer,
 		sanitizeStore:            sanStore,
@@ -343,7 +343,45 @@ func (k *Kernel) VendorProfiles() *profiles.Registry { return k.vendorProfiles }
 
 func (k *Kernel) ReceiptSigner() *security.ReceiptSigner { return k.receiptSigner }
 
-func (k *Kernel) TrustBundles() *trustbundle.Store { return k.trustBundles }
+func (k *Kernel) TrustDir() *trustdir.Store { return k.trustDir }
+
+func (k *Kernel) AttestVerifier() *attest.Verifier { return k.attestVerifier }
+
+func (k *Kernel) trustMaterial() trustdir.Material {
+	if k == nil || k.trustDir == nil {
+		st, _ := trustdir.Load("")
+		return st.Material()
+	}
+	return k.trustDir.Material()
+}
+
+func (k *Kernel) resolveAttestPolicy(id string, inline *attest.Policy) (attest.Policy, error) {
+	if inline != nil {
+		return *inline, nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return attest.Policy{}, nil
+	}
+	if k == nil || k.trustDir == nil {
+		return attest.Policy{}, fmt.Errorf("%w: policy %q", ErrNotFound, id)
+	}
+	raw, err := k.trustDir.GetPolicy(id)
+	if err != nil {
+		return attest.Policy{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return attest.Policy{
+		ID:                 raw.ID,
+		Description:        raw.Description,
+		PCRBank:            raw.PCRBank,
+		ExpectedPCRs:       raw.ExpectedPCRs,
+		RequireSecureBoot:  raw.RequireSecureBoot,
+		RequireEKCert:      raw.RequireEKCert,
+		MinFirmwareVersion: raw.MinFirmwareVersion,
+		AllowedEKVendors:   raw.AllowedEKVendors,
+		UpdatedAt:          raw.UpdatedAt,
+	}, nil
+}
 
 func (k *Kernel) AttestStore() *attest.Store { return k.attestStore }
 

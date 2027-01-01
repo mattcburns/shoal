@@ -106,8 +106,15 @@
           cat >"${TMP_DIR}/measured.json" <<'EOF'
           {"id":"os-prov-tpm-measured","description":"swtpm measured boot (non-Secure-Boot VM) for OS provisioning","pcr_bank":"sha256","require_secure_boot":false,"require_ek_cert":false}
           EOF
-          shoal attest policy put -id os-prov-secboot-tpm -file "${TMP_DIR}/secboot.json" | jq -e '.id == "os-prov-secboot-tpm"' >/dev/null
-          shoal attest policy put -id os-prov-tpm-measured -file "${TMP_DIR}/measured.json" | jq -e '.id == "os-prov-tpm-measured"' >/dev/null
+          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+          sudo mkdir -p "$TRUST_DIR/policies"
+          sudo cp "${TMP_DIR}/secboot.json" "$TRUST_DIR/policies/os-prov-secboot-tpm.json"
+          sudo cp "${TMP_DIR}/measured.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
+          sudo systemctl restart shoal-lab.service
+          for i in $(seq 1 30); do
+            curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null && break
+            sleep 1
+          done
       changed_when: false
 
     - name: Publish selected scenarios and ephemeral SSH public key
@@ -514,6 +521,6 @@
         cmd: |
           set -euo pipefail
           set -a && source /etc/shoal/lab.env && set +a
-          shoal attest policy delete -id os-prov-secboot-tpm >/dev/null 2>&1 || true
-          shoal attest policy delete -id os-prov-tpm-measured >/dev/null 2>&1 || true
+          TRUST_DIR="${SHOAL_TRUST_DIR:-${SHOAL_DATA_DIR}/trust}"
+          sudo rm -f "$TRUST_DIR/policies/os-prov-secboot-tpm.json" "$TRUST_DIR/policies/os-prov-tpm-measured.json"
       changed_when: false

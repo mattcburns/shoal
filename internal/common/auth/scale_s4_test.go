@@ -25,20 +25,13 @@ func TestS4APIKeyConcurrentClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutRole(t.Context(), auth.Role{
-		ID:          "custom-s4",
-		Permissions: []string{auth.PermDeviceRead, auth.PermDeviceWrite},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	const clients = 50
 	tokens := make([]string, clients)
 	ids := make([]string, clients)
 	for i := range clients {
-		roles := []string{auth.RoleViewer}
+		roles := []string{auth.RoleReadonly}
 		if i == 1 {
-			roles = []string{"custom-s4"}
+			roles = []string{auth.RoleOperator}
 		}
 		created, err := st.CreateKey(t.Context(), auth.CreateKeyInput{
 			Name:  fmt.Sprintf("s4-client-%02d", i),
@@ -83,15 +76,6 @@ func TestS4APIKeyConcurrentClients(t *testing.T) {
 			errCh <- err
 		}
 	})
-	wg.Go(func() {
-		time.Sleep(1 * time.Millisecond)
-		if _, err := st.PutRole(t.Context(), auth.Role{
-			ID:          "custom-s4",
-			Permissions: []string{auth.PermDeviceRead},
-		}); err != nil {
-			errCh <- err
-		}
-	})
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -119,10 +103,10 @@ func TestS4APIKeyConcurrentClients(t *testing.T) {
 	}
 	p, err := st.AuthenticateKey(tokens[1], time.Now().UTC())
 	if err != nil {
-		t.Fatalf("role-updated key failed: %v", err)
+		t.Fatalf("operator key failed: %v", err)
 	}
-	if p.HasPermission(auth.PermDeviceWrite) {
-		t.Fatal("role downgrade did not invalidate cached API-key principal")
+	if !p.HasPermission(auth.PermDeviceWrite) {
+		t.Fatal("operator key missing device write")
 	}
 }
 
@@ -135,7 +119,7 @@ func BenchmarkS4APIKeyAuth(b *testing.B) {
 	for i := range 50 {
 		created, err := st.CreateKey(b.Context(), auth.CreateKeyInput{
 			Name:  fmt.Sprintf("s4-bench-%02d", i),
-			Roles: []string{auth.RoleViewer},
+			Roles: []string{auth.RoleReadonly},
 		})
 		if err != nil {
 			b.Fatal(err)

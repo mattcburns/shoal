@@ -3,13 +3,10 @@
 package cli
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -103,7 +100,7 @@ func cmdSecurity(args []string) int {
 
 func cmdAttest(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal attest tpm | policy | receipt")
+		fmt.Fprintln(os.Stderr, "usage: shoal attest tpm | receipt")
 		return 2
 	}
 	switch args[0] {
@@ -111,8 +108,8 @@ func cmdAttest(args []string) int {
 		fs := flag.NewFlagSet("attest tpm", flag.ContinueOnError)
 		apiURL, token := addAPIFlags(fs)
 		jobID := fs.String("job", "", "active job ID")
-		policyID := fs.String("policy", "", "optional policy ID")
-		tbID := fs.String("trust-bundle", "", "optional trust bundle ID")
+		policyID := fs.String("policy", "", "optional policy ID from SHOAL_TRUST_DIR/policies")
+		policyFile := fs.String("policy-file", "", "optional inline policy JSON file")
 		pcrBank := fs.String("pcr-bank", "sha256", "sha256 or sha384")
 		evidenceFile := fs.String("evidence-file", "", "optional JSON TPM evidence file")
 		nonce := fs.String("nonce", "", "optional hex nonce")
@@ -126,11 +123,23 @@ func cmdAttest(args []string) int {
 			return 2
 		}
 		req := map[string]any{
-			"policy_id":       *policyID,
-			"trust_bundle_id": *tbID,
-			"pcr_bank":        *pcrBank,
-			"nonce_hex":       *nonce,
-			"serial_target":   *serialTarget,
+			"policy_id":     *policyID,
+			"pcr_bank":      *pcrBank,
+			"nonce_hex":     *nonce,
+			"serial_target": *serialTarget,
+		}
+		if *policyFile != "" {
+			raw, err := os.ReadFile(*policyFile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read policy file: %v\n", err)
+				return 2
+			}
+			var pol any
+			if err := json.Unmarshal(raw, &pol); err != nil {
+				fmt.Fprintf(os.Stderr, "parse policy file: %v\n", err)
+				return 2
+			}
+			req["policy"] = pol
 		}
 		if *evidenceFile != "" {
 			raw, err := os.ReadFile(*evidenceFile)
@@ -148,89 +157,10 @@ func cmdAttest(args []string) int {
 		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/jobs/"+url.PathEscape(*jobID)+"/attest/tpm", req)
 		return printAPIResult(code, body, err, *asJSON)
 
-	case "policy":
-		return cmdAttestPolicy(args[1:])
 	case "receipt":
 		return cmdAttestReceipt(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown attest subcommand %q\n", args[0])
-		return 2
-	}
-}
-
-func cmdAttestPolicy(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal attest policy list | get | put | delete")
-		return 2
-	}
-	switch args[0] {
-	case "list":
-		fs := flag.NewFlagSet("attest policy list", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		code, body, err := apiDo(http.MethodGet, *apiURL, *token, "/v1/attest/policies", nil)
-		return printAPIResult(code, body, err, *asJSON)
-	case "get":
-		fs := flag.NewFlagSet("attest policy get", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "policy ID")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" {
-			fmt.Fprintln(os.Stderr, "error: -id is required")
-			return 2
-		}
-		code, body, err := apiDo(http.MethodGet, *apiURL, *token, "/v1/attest/policies/"+url.PathEscape(*id), nil)
-		return printAPIResult(code, body, err, *asJSON)
-	case "put":
-		fs := flag.NewFlagSet("attest policy put", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "policy ID (optional if present in file)")
-		filePath := fs.String("file", "", "policy JSON file path")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		raw, err := os.ReadFile(*filePath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read policy file: %v\n", err)
-			return 2
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			fmt.Fprintf(os.Stderr, "parse policy JSON: %v\n", err)
-			return 2
-		}
-		if *id == "" {
-			*id, _ = doc["id"].(string)
-		}
-		if *id != "" {
-			code, body, err := apiDo(http.MethodPut, *apiURL, *token, "/v1/attest/policies/"+url.PathEscape(*id), doc)
-			return printAPIResult(code, body, err, *asJSON)
-		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/attest/policies", doc)
-		return printAPIResult(code, body, err, *asJSON)
-	case "delete":
-		fs := flag.NewFlagSet("attest policy delete", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "policy ID")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *id == "" {
-			fmt.Fprintln(os.Stderr, "error: -id is required")
-			return 2
-		}
-		code, body, err := apiDo(http.MethodDelete, *apiURL, *token, "/v1/attest/policies/"+url.PathEscape(*id), nil)
-		return printAPIResult(code, body, err, *asJSON)
-	default:
-		fmt.Fprintf(os.Stderr, "unknown attest policy subcommand %q\n", args[0])
 		return 2
 	}
 }
@@ -436,131 +366,6 @@ func cmdSanitizeCert(args []string) int {
 	}
 }
 
-func cmdTrustBundle(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: shoal trust-bundle schema | list | get | import | put | export | verify | delete")
-		return 2
-	}
-	switch args[0] {
-	case "schema":
-		fs := flag.NewFlagSet("trust-bundle schema", flag.ContinueOnError)
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		_, _ = fmt.Fprintln(os.Stdout, `{"$schema":"shoal://schemas/trust_bundle.v1.json","schema_version":1,"categories":["tpm_cas","amd_sev","intel_tdx","nvidia_cc","tdisp","secure_boot"]}`)
-		return 0
-	case "list":
-		fs := flag.NewFlagSet("trust-bundle list", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		code, body, err := apiDo(http.MethodGet, *apiURL, *token, "/v1/agent/trust-bundles", nil)
-		return printAPIResult(code, body, err, *asJSON)
-	case "get":
-		fs := flag.NewFlagSet("trust-bundle get", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "trust bundle ID or ref")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		code, body, err := apiDo(http.MethodGet, *apiURL, *token, "/v1/agent/trust-bundles/"+url.PathEscape(*id), nil)
-		return printAPIResult(code, body, err, *asJSON)
-	case "import":
-		fs := flag.NewFlagSet("trust-bundle import", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		filePath := fs.String("file", "", "trust bundle .tar.gz archive path")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		raw, err := os.ReadFile(*filePath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read file: %v\n", err)
-			return 2
-		}
-		code, body, err := apiDoBytes(http.MethodPost, *apiURL, *token, "/v1/agent/trust-bundles", "application/gzip", raw)
-		return printAPIResult(code, body, err, *asJSON)
-	case "put":
-		fs := flag.NewFlagSet("trust-bundle put", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "trust bundle ID")
-		filePath := fs.String("file", "", "trust bundle JSON input file")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		raw, err := os.ReadFile(*filePath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read file: %v\n", err)
-			return 2
-		}
-		code, body, err := apiDoBytes(http.MethodPut, *apiURL, *token, "/v1/agent/trust-bundles/"+url.PathEscape(*id), "application/json", raw)
-		return printAPIResult(code, body, err, *asJSON)
-	case "export":
-		fs := flag.NewFlagSet("trust-bundle export", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "trust bundle ID")
-		outPath := fs.String("out", "", "output .tar.gz path")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		code, body, err := apiDo(http.MethodGet, *apiURL, *token, "/v1/agent/trust-bundles/"+url.PathEscape(*id)+"/export", nil)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 6
-		}
-		if code < 200 || code >= 300 {
-			_, _ = os.Stderr.Write(body)
-			return 2
-		}
-		if *outPath != "" {
-			if err := os.WriteFile(*outPath, body, 0o600); err != nil {
-				fmt.Fprintf(os.Stderr, "write %s: %v\n", *outPath, err)
-				return 1
-			}
-			return 0
-		}
-		_, _ = os.Stdout.Write(body)
-		return 0
-	case "verify":
-		fs := flag.NewFlagSet("trust-bundle verify", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "trust bundle ID")
-		filePath := fs.String("file", "", "trust bundle .tar.gz archive path")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		if *filePath != "" {
-			raw, err := os.ReadFile(*filePath)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "read file: %v\n", err)
-				return 2
-			}
-			code, body, err := apiDoBytes(http.MethodPost, *apiURL, *token, "/v1/agent/trust-bundles/verify", "application/gzip", raw)
-			return printAPIResult(code, body, err, *asJSON)
-		}
-		code, body, err := apiDo(http.MethodPost, *apiURL, *token, "/v1/agent/trust-bundles/verify", map[string]string{"id": *id})
-		return printAPIResult(code, body, err, *asJSON)
-	case "delete":
-		fs := flag.NewFlagSet("trust-bundle delete", flag.ContinueOnError)
-		apiURL, token := addAPIFlags(fs)
-		id := fs.String("id", "", "trust bundle ID")
-		asJSON := fs.Bool("json", false, "emit raw JSON")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
-		}
-		code, body, err := apiDo(http.MethodDelete, *apiURL, *token, "/v1/agent/trust-bundles/"+url.PathEscape(*id), nil)
-		return printAPIResult(code, body, err, *asJSON)
-	default:
-		fmt.Fprintf(os.Stderr, "unknown trust-bundle subcommand %q\n", args[0])
-		return 2
-	}
-}
-
 func cmdCC(args []string) int {
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, "usage: shoal cc configure | probe | attest")
@@ -601,13 +406,30 @@ func cmdCC(args []string) int {
 		fs := flag.NewFlagSet("cc attest", flag.ContinueOnError)
 		apiURL, token := addAPIFlags(fs)
 		jobID := fs.String("job", "", "active job ID")
-		tbID := fs.String("trust-bundle", "", "optional trust bundle ID")
+		policyID := fs.String("policy", "", "optional policy ID from SHOAL_TRUST_DIR/policies")
+		policyFile := fs.String("policy-file", "", "optional inline policy JSON file")
 		evFile := fs.String("evidence-file", "", "CC evidence JSON file")
 		asJSON := fs.Bool("json", false, "emit raw JSON")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		req := map[string]any{"trust_bundle_id": *tbID}
+		req := map[string]any{}
+		if strings.TrimSpace(*policyID) != "" {
+			req["policy_id"] = strings.TrimSpace(*policyID)
+		}
+		if *policyFile != "" {
+			raw, err := os.ReadFile(*policyFile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read policy file: %v\n", err)
+				return 2
+			}
+			var pol any
+			if err := json.Unmarshal(raw, &pol); err != nil {
+				fmt.Fprintf(os.Stderr, "parse policy file: %v\n", err)
+				return 2
+			}
+			req["policy"] = pol
+		}
 		if *evFile != "" {
 			raw, err := os.ReadFile(*evFile)
 			if err != nil {
@@ -637,28 +459,6 @@ func addAPIFlags(fs *flag.FlagSet) (apiURL, token *string) {
 
 func apiDo(method, baseURL, token, path string, reqBody any) (status int, respBody []byte, err error) {
 	return newPrimClient(baseURL, token, 2*time.Minute).callJSON(method, path, reqBody)
-}
-
-func apiDoBytes(method, baseURL, token, path, contentType string, raw []byte) (status int, respBody []byte, err error) {
-	u := strings.TrimRight(baseURL, "/") + path
-	req, err := http.NewRequestWithContext(context.Background(), method, u, bytes.NewReader(raw))
-	if err != nil {
-		return 0, nil, err
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	client := newCLIHTTPClient(2 * time.Minute)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, body, err
 }
 
 func printAPIResult(code int, body []byte, err error, asJSON bool) int {

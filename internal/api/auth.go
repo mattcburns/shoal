@@ -141,20 +141,10 @@ func requiredPermission(method, path string) string {
 		return auth.PermAuditRead
 	case path == "/v1/security/signing-key":
 		return auth.PermDeviceRead
-	case strings.HasPrefix(path, "/v1/attest/policies"):
-		if method == http.MethodGet {
-			return auth.PermSecurityAttestRead
-		}
-		return auth.PermSecurityTrustWrite
 	case strings.HasPrefix(path, "/v1/attest/receipts"):
 		return auth.PermSecurityAttestRead
 	case strings.HasPrefix(path, "/v1/sanitization/certificates"):
 		return auth.PermSecuritySanitizeRead
-	case strings.HasPrefix(path, "/v1/agent/trust-bundles"):
-		if method == http.MethodGet || strings.HasSuffix(path, "/verify") {
-			return auth.PermSecurityAttestRead
-		}
-		return auth.PermSecurityTrustWrite
 	case strings.HasSuffix(path, "/redfish/cert/csr") || strings.HasSuffix(path, "/redfish/cert/install"):
 		return auth.PermDeviceAuthWrite
 	case strings.HasSuffix(path, "/guest/sanitize") || strings.HasSuffix(path, "/redfish/sanitize"):

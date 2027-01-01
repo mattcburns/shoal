@@ -49,6 +49,7 @@ var nonCRUDCollections = map[string]bool{
 	"/v1/guest":        true,
 	"/v1/boot":         true,
 	"/v1/security":     true,
+	"/v1/attest":       true,
 	"/v1/sanitization": true,
 	"/v1/primitives":   true,
 	"/v1/guide":        true,

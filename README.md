@@ -181,7 +181,7 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_REDFISH_AUTH_MODE` | `basic` | `basic` or `session`. |
 | `SHOAL_REDFISH_INSECURE` | `false` | Set `true` to skip BMC Redfish TLS certificate verification (lab/factory self-signed BMCs only). |
 | `SHOAL_REDFISH_CA_FILE` | *(empty)* | Optional PEM CA bundle for BMC Redfish TLS verification (combined with `$SHOAL_TRUST_DIR/bmc-cas` and system roots). |
-| `SHOAL_TRUST_DIR` | `$SHOAL_DATA_DIR/trust` | Plain-file trust directory (including `bmc-cas/*.pem` for BMC Redfish TLS verification). |
+| `SHOAL_TRUST_DIR` | `$SHOAL_DATA_DIR/trust` | Plain-file trust directory (`tpm-cas`, `secure-boot`, `amd-sev`, `intel-tdx`, `nvidia-cc`, `tdisp`, `bmc-cas`, `policies`, optional `tcb.json`). |
 | `SHOAL_SECRETS_BACKEND` | `encrypted_file` | Secret store backend: `encrypted_file` (AES-256-GCM), `vault` (KV v2), or `exec` (external helper). |
 | `SHOAL_SECRETS_KEY` / `SHOAL_SECRETS_KEY_FILE` | *(auto `master.key`)* | 32-byte hex/base64 encryption key (or file path) for `encrypted_file`; set `SHOAL_SECRETS_REQUIRE_EXTERNAL_KEY=true` to refuse auto-generation. |
 | `SHOAL_SECRETS_CMD` / `SHOAL_SECRETS_CACHE_TTL` | *(empty)* / `60s` | External helper executable for `SHOAL_SECRETS_BACKEND=exec`, and in-RAM secret cache TTL. |
@@ -201,9 +201,10 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_PPROF_ENABLED` | `false` | Mount Go `pprof` profiling endpoints under `/debug/pprof/` (protected by auth, or loopback-only when unauthenticated). |
 | `SHOAL_DRAIN_TIMEOUT` | `30m` | Maximum wait time for active jobs and VirtualISO streams during graceful drain. |
 | `SHOAL_RECEIPT_SIGNING_KEY_FILE` | *(empty)* | Optional FIPS 204 ML-DSA-87 (CNSA 2.0) or ML-DSA-65 private key file (`shoal security keygen`) for signing attestation receipts and sanitization certificates (logs warning & attaches `receipt_signing_disabled` when unset). |
-| `SHOAL_TRUST_BUNDLES_DIR` | `$SHOAL_DATA_DIR/trust-bundles` | Directory for immutable offline HW Trust Bundle `.tar.gz` archives. |
-| `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | Optional external attestation verifier HTTP endpoint (Keylime / Trustee / Intel Trust Authority). |
-| `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Optional external attestation verifier exec helper. |
+| `SHOAL_ATTEST_VERIFIER` | `builtin` | Attestation verifier backend: `builtin`, `http`, or `exec`. |
+| `SHOAL_ATTEST_VERIFIER_URL` | *(empty)* | HTTP attestation verifier endpoint when `SHOAL_ATTEST_VERIFIER=http`. |
+| `SHOAL_ATTEST_VERIFIER_CMD` | *(empty)* | Exec attestation verifier command when `SHOAL_ATTEST_VERIFIER=exec`. |
+| `SHOAL_OIDC_MAPPINGS` | *(empty)* | Optional static JSON array of OIDC claim-to-role mappings. |
 
 ---
 

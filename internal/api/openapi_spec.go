@@ -14,7 +14,6 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
 )
 
 func openAPIOperations() []OperationSpec {
@@ -41,15 +40,9 @@ func openAPIOperations() []OperationSpec {
 		{Method: http.MethodDelete, Path: "/v1/auth/keys/{id}", OperationID: "authKeyDelete", Summary: "Delete API key", Tags: []string{"auth"}},
 		{Method: http.MethodPost, Path: "/v1/auth/keys/{id}/revoke", OperationID: "authKeyRevoke", Summary: "Revoke API key", Tags: []string{"auth"}, Actionless: true},
 		{Method: http.MethodGet, Path: "/v1/auth/roles", OperationID: "authRoleList", Summary: "List RBAC roles", Tags: []string{"auth"}},
-		{Method: http.MethodPost, Path: "/v1/auth/roles", OperationID: "authRoleCreate", Summary: "Create custom RBAC role", Tags: []string{"auth"}, StatusCode: http.StatusCreated, RequestType: auth.Role{}, ResponseType: auth.Role{}},
 		{Method: http.MethodGet, Path: "/v1/auth/roles/{id}", OperationID: "authRoleGet", Summary: "Get RBAC role", Tags: []string{"auth"}, ResponseType: auth.Role{}},
-		{Method: http.MethodPut, Path: "/v1/auth/roles/{id}", OperationID: "authRolePut", Summary: "Upsert custom RBAC role", Tags: []string{"auth"}, RequestType: auth.Role{}, ResponseType: auth.Role{}},
-		{Method: http.MethodDelete, Path: "/v1/auth/roles/{id}", OperationID: "authRoleDelete", Summary: "Delete custom RBAC role", Tags: []string{"auth"}},
 		{Method: http.MethodGet, Path: "/v1/auth/oidc-mappings", OperationID: "authOIDCList", Summary: "List OIDC role mappings", Tags: []string{"auth"}},
-		{Method: http.MethodPost, Path: "/v1/auth/oidc-mappings", OperationID: "authOIDCCreate", Summary: "Create OIDC role mapping", Tags: []string{"auth"}, StatusCode: http.StatusCreated, RequestType: auth.OIDCMapping{}, ResponseType: auth.OIDCMapping{}},
 		{Method: http.MethodGet, Path: "/v1/auth/oidc-mappings/{id}", OperationID: "authOIDCGet", Summary: "Get OIDC role mapping", Tags: []string{"auth"}, ResponseType: auth.OIDCMapping{}},
-		{Method: http.MethodPut, Path: "/v1/auth/oidc-mappings/{id}", OperationID: "authOIDCPut", Summary: "Upsert OIDC role mapping", Tags: []string{"auth"}, RequestType: auth.OIDCMapping{}, ResponseType: auth.OIDCMapping{}},
-		{Method: http.MethodDelete, Path: "/v1/auth/oidc-mappings/{id}", OperationID: "authOIDCDelete", Summary: "Delete OIDC role mapping", Tags: []string{"auth"}},
 
 		{Method: http.MethodPost, Path: "/v1/discover/ingest", OperationID: "discoverIngest", Summary: "Deterministically ingest asset metadata", Tags: []string{"discover"}, RequestType: models.RawAssetInput{}, ResponseType: models.DeviceIdentity{}, ErrorCodes: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity}},
 
@@ -136,23 +129,10 @@ func openAPIOperations() []OperationSpec {
 		{Method: http.MethodDelete, Path: "/v1/agent/vendors/{id}", OperationID: "vendorDelete", Summary: "Delete local vendor profile", Tags: []string{"vendors"}, ResponseType: profiles.DeleteResult{}},
 
 		{Method: http.MethodGet, Path: "/v1/security/signing-key", OperationID: "securitySigningKey", Summary: "Get ML-DSA receipt signing public key", Tags: []string{"security"}},
-		{Method: http.MethodGet, Path: "/v1/attest/policies", OperationID: "attestPoliciesList", Summary: "List attestation policies", Tags: []string{"security"}},
-		{Method: http.MethodPost, Path: "/v1/attest/policies", OperationID: "attestPoliciesCreate", Summary: "Create attestation policy", Tags: []string{"security"}, RequestType: attest.Policy{}, ResponseType: attest.Policy{}},
-		{Method: http.MethodGet, Path: "/v1/attest/policies/{id}", OperationID: "attestPolicyGet", Summary: "Get attestation policy", Tags: []string{"security"}, ResponseType: attest.Policy{}},
-		{Method: http.MethodPut, Path: "/v1/attest/policies/{id}", OperationID: "attestPolicyPut", Summary: "Upsert attestation policy", Tags: []string{"security"}, RequestType: attest.Policy{}, ResponseType: attest.Policy{}},
-		{Method: http.MethodDelete, Path: "/v1/attest/policies/{id}", OperationID: "attestPolicyDelete", Summary: "Delete attestation policy", Tags: []string{"security"}},
 		{Method: http.MethodGet, Path: "/v1/attest/receipts", OperationID: "attestReceiptsList", Summary: "List attestation receipts", Tags: []string{"security"}, QueryParams: []ParamSpec{{Name: "device_id"}, {Name: "job_id"}, {Name: "limit", SchemaType: "integer"}, {Name: "cursor"}}},
 		{Method: http.MethodGet, Path: "/v1/attest/receipts/{id}", OperationID: "attestReceiptGet", Summary: "Get attestation receipt", Tags: []string{"security"}, ResponseType: attest.Receipt{}},
 		{Method: http.MethodGet, Path: "/v1/sanitization/certificates", OperationID: "sanitizationCertsList", Summary: "List NIST SP 800-88 sanitization certificates", Tags: []string{"security"}, QueryParams: []ParamSpec{{Name: "device_id"}, {Name: "job_id"}, {Name: "limit", SchemaType: "integer"}, {Name: "cursor"}}},
 		{Method: http.MethodGet, Path: "/v1/sanitization/certificates/{id}", OperationID: "sanitizationCertGet", Summary: "Get sanitization certificate", Tags: []string{"security"}, ResponseType: sanitize.Certificate{}},
-
-		{Method: http.MethodGet, Path: "/v1/agent/trust-bundles", OperationID: "trustBundlesList", Summary: "List offline hardware trust bundles", Tags: []string{"security"}},
-		{Method: http.MethodPost, Path: "/v1/agent/trust-bundles", OperationID: "trustBundlesImport", Summary: "Import hardware trust bundle", Tags: []string{"security"}, RequestType: trustbundle.PutInput{}, ResponseType: trustbundle.Info{}},
-		{Method: http.MethodPost, Path: "/v1/agent/trust-bundles/verify", OperationID: "trustBundleVerify", Summary: "Verify trust bundle material", Tags: []string{"security"}, ResponseType: trustbundle.VerifyResult{}},
-		{Method: http.MethodGet, Path: "/v1/agent/trust-bundles/{id}", OperationID: "trustBundleGet", Summary: "Get trust bundle metadata", Tags: []string{"security"}, ResponseType: trustbundle.Info{}},
-		{Method: http.MethodPut, Path: "/v1/agent/trust-bundles/{id}", OperationID: "trustBundlePut", Summary: "Update trust bundle", Tags: []string{"security"}, RequestType: trustbundle.PutInput{}, ResponseType: trustbundle.Info{}},
-		{Method: http.MethodDelete, Path: "/v1/agent/trust-bundles/{id}", OperationID: "trustBundleDelete", Summary: "Delete trust bundle", Tags: []string{"security"}},
-		{Method: http.MethodGet, Path: "/v1/agent/trust-bundles/{id}/export", OperationID: "trustBundleExport", Summary: "Export trust bundle archive", Tags: []string{"security"}, ContentType: "application/gzip"},
 
 		{Method: http.MethodGet, Path: "/v1/boot/ipxe", OperationID: "bootIPXE", Summary: "Generate iPXE boot script", Tags: []string{"boot"}, ContentType: "text/plain", Public: true},
 		{Method: http.MethodGet, Path: "/v1/boot/kernel", OperationID: "bootKernel", Summary: "Stream shoal-live kernel", Tags: []string{"boot"}, ContentType: "application/octet-stream", Public: true},

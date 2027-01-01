@@ -232,12 +232,6 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					MimeType:    "application/json",
 				},
 				{
-					URITemplate: "shoal://trust-bundles/{id}",
-					Name:        "HW Trust Bundle",
-					Description: "Offline hardware trust bundle metadata and manifest JSON",
-					MimeType:    "application/json",
-				},
-				{
 					URITemplate: "shoal://sanitization/{id}",
 					Name:        "Sanitization Certificate",
 					Description: "NIST SP 800-88 Appendix G Certificate of Sanitization JSON",
@@ -451,24 +445,6 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 			reg = profiles.DefaultRegistry()
 		}
 		rec, err := reg.Get(id)
-		if err != nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
-		}
-		raw, err := json.MarshalIndent(rec, "", "  ")
-		if err != nil {
-			return mcpResourceContent{}, err
-		}
-		return mcpResourceContent{URI: uri, MimeType: "application/json", Text: string(raw)}, nil
-
-	case strings.HasPrefix(uri, "shoal://trust-bundles/"):
-		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
-			return mcpResourceContent{}, err
-		}
-		id := strings.TrimPrefix(uri, "shoal://trust-bundles/")
-		if s.primitives == nil {
-			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
-		}
-		rec, err := s.primitives.TrustBundles().Get(id)
 		if err != nil {
 			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
 		}

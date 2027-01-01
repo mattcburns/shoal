@@ -287,19 +287,18 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "attest_verify",
-			Description: "Run TPM 2.0 or composite confidential-computing attestation and manage attestation policies and receipts.",
+			Description: "Run TPM 2.0 or composite confidential-computing attestation and query attestation receipts.",
 			InputSchema: objSchema(map[string]any{
-				"action":              strProp("attest_tpm | verify_cc | list_policies | get_policy | put_policy | delete_policy | list_receipts | get_receipt"),
+				"action":              strProp("attest_tpm | verify_cc | list_receipts | get_receipt"),
 				"job_id":              strProp("Active job ID (for attest_tpm / verify_cc)"),
-				"policy_id":           strProp("Attestation policy ID"),
+				"policy_id":           strProp("Attestation policy ID from SHOAL_TRUST_DIR/policies"),
 				"receipt_id":          strProp("Attestation receipt ID"),
-				"trust_bundle_id":     strProp("Optional HW trust bundle ID"),
 				"pcr_bank":            strProp("sha256 | sha384"),
 				"device_id":           strProp("Optional device filter for list_receipts"),
 				"limit":               intProp("Optional page size for list_receipts"),
 				"cursor":              strProp("Optional pagination cursor for list_receipts"),
 				"require_secure_boot": boolProp("Require Secure Boot for verify_cc"),
-				"policy":              objProp("Policy JSON object for put_policy"),
+				"policy":              objProp("Optional inline attestation policy JSON"),
 			}, []string{"action"}),
 		},
 		{
@@ -320,15 +319,16 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "cc_manage",
-			Description: "Configure BIOS for confidential computing, probe SEV-SNP/TDX/TDISP/NVIDIA CC readiness, attest CC evidence, and inspect HW trust bundles.",
+			Description: "Configure BIOS for confidential computing, probe SEV-SNP/TDX/TDISP/NVIDIA CC readiness, and attest CC evidence.",
 			InputSchema: objSchema(map[string]any{
-				"action":          strProp("configure | probe | attest | trust_bundle_list | trust_bundle_get | trust_bundle_verify"),
-				"job_id":          strProp("Active job ID (for configure / probe / attest)"),
-				"technology":      strProp("amd-sev-snp | intel-tdx | pcie-tdisp | nvidia-cc"),
-				"attributes":      objProp("Optional BIOS attribute overrides for configure"),
-				"reboot":          boolProp("Reboot host after configure"),
-				"trust_bundle_id": strProp("HW trust bundle ID"),
-				"evidence":        objProp("Optional CC evidence bundle for attest"),
+				"action":     strProp("configure | probe | attest"),
+				"job_id":     strProp("Active job ID (for configure / probe / attest)"),
+				"technology": strProp("amd-sev-snp | intel-tdx | pcie-tdisp | nvidia-cc"),
+				"attributes": objProp("Optional BIOS attribute overrides for configure"),
+				"reboot":     boolProp("Reboot host after configure"),
+				"policy_id":  strProp("Optional attestation policy ID from SHOAL_TRUST_DIR/policies"),
+				"policy":     objProp("Optional inline attestation policy JSON"),
+				"evidence":   objProp("Optional CC evidence bundle for attest"),
 			}, []string{"action"}),
 		},
 		{
@@ -1221,7 +1221,6 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		JobID             string          `json:"job_id"`
 		PolicyID          string          `json:"policy_id"`
 		ReceiptID         string          `json:"receipt_id"`
-		TrustBundleID     string          `json:"trust_bundle_id"`
 		PCRBank           string          `json:"pcr_bank"`
 		DeviceID          string          `json:"device_id"`
 		Limit             int             `json:"limit"`
@@ -1237,10 +1236,18 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		if err := requireMCPPermission(ctx, auth.PermSecurityAttest); err != nil {
 			return nil, err
 		}
+		var inline *attest.Policy
+		if len(args.Policy) > 0 {
+			var pol attest.Policy
+			if err := json.Unmarshal(args.Policy, &pol); err != nil {
+				return nil, fmt.Errorf("%w: invalid policy: %w", primitives.ErrValidation, err)
+			}
+			inline = &pol
+		}
 		rec, seq, err := s.primitives.AttestTPM(ctx, args.JobID, primitives.AttestTPMRequest{
-			PolicyID:      args.PolicyID,
-			TrustBundleID: args.TrustBundleID,
-			PCRBank:       args.PCRBank,
+			PolicyID: args.PolicyID,
+			Policy:   inline,
+			PCRBank:  args.PCRBank,
 		})
 		if err != nil {
 			return nil, err
@@ -1250,61 +1257,19 @@ func (s *Server) mcpAttestVerify(ctx context.Context, raw json.RawMessage) (any,
 		if err := requireMCPPermission(ctx, auth.PermSecurityAttest); err != nil {
 			return nil, err
 		}
+		var inline *attest.Policy
+		if len(args.Policy) > 0 {
+			var pol attest.Policy
+			if err := json.Unmarshal(args.Policy, &pol); err != nil {
+				return nil, fmt.Errorf("%w: invalid policy: %w", primitives.ErrValidation, err)
+			}
+			inline = &pol
+		}
 		return s.primitives.VerifyConfidentialCompute(ctx, args.JobID, primitives.VerifyConfidentialComputeRequest{
 			PolicyID:          args.PolicyID,
-			TrustBundleID:     args.TrustBundleID,
+			Policy:            inline,
 			RequireSecureBoot: args.RequireSecureBoot,
 		})
-	case "list_policies":
-		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
-			return nil, err
-		}
-		return map[string]any{"policies": s.primitives.AttestStore().ListPolicies()}, nil
-	case "get_policy":
-		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
-			return nil, err
-		}
-		return s.primitives.AttestStore().GetPolicy(args.PolicyID)
-	case "put_policy":
-		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityTrustWrite) {
-			return nil, fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, auth.PermSecurityTrustWrite)
-		}
-		var pol struct {
-			ID                 string            `json:"id"`
-			Description        string            `json:"description"`
-			PCRBank            string            `json:"pcr_bank"`
-			ExpectedPCRs       map[string]string `json:"expected_pcrs"`
-			RequireSecureBoot  bool              `json:"require_secure_boot"`
-			RequireEKCert      bool              `json:"require_ek_cert"`
-			MinFirmwareVersion string            `json:"min_firmware_version"`
-			AllowedEKVendors   []string          `json:"allowed_ek_vendors"`
-			TrustBundleID      string            `json:"trust_bundle_id"`
-		}
-		if err := json.Unmarshal(args.Policy, &pol); err != nil {
-			return nil, fmt.Errorf("%w: invalid policy: %w", primitives.ErrValidation, err)
-		}
-		if pol.ID == "" {
-			pol.ID = args.PolicyID
-		}
-		return s.primitives.AttestStore().PutPolicy(ctx, attest.Policy{
-			ID:                 pol.ID,
-			Description:        pol.Description,
-			PCRBank:            pol.PCRBank,
-			ExpectedPCRs:       pol.ExpectedPCRs,
-			RequireSecureBoot:  pol.RequireSecureBoot,
-			RequireEKCert:      pol.RequireEKCert,
-			MinFirmwareVersion: pol.MinFirmwareVersion,
-			AllowedEKVendors:   pol.AllowedEKVendors,
-			TrustBundleID:      pol.TrustBundleID,
-		})
-	case "delete_policy":
-		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasPermission(auth.PermSecurityTrustWrite) {
-			return nil, fmt.Errorf("%w: missing permission %s", primitives.ErrPolicyBlocked, auth.PermSecurityTrustWrite)
-		}
-		if err := s.primitives.AttestStore().DeletePolicy(ctx, args.PolicyID); err != nil {
-			return nil, err
-		}
-		return map[string]any{"deleted": args.PolicyID}, nil
 	case "list_receipts":
 		if err := requireMCPPermission(ctx, auth.PermSecurityAttestRead); err != nil {
 			return nil, err
@@ -1406,7 +1371,8 @@ func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, err
 		Attributes     map[string]any     `json:"attributes"`
 		Reboot         bool               `json:"reboot"`
 		WaitForConfirm bool               `json:"wait_for_confirm"`
-		TrustBundleID  string             `json:"trust_bundle_id"`
+		PolicyID       string             `json:"policy_id"`
+		Policy         *attest.Policy     `json:"policy"`
 		Evidence       *cc.EvidenceBundle `json:"evidence"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
@@ -1428,19 +1394,14 @@ func (s *Server) mcpCCManage(ctx context.Context, raw json.RawMessage) (any, err
 		return map[string]any{"report": rep, "latest_seq": seq}, nil
 	case "attest":
 		rec, seq, err := s.primitives.CCAttest(ctx, args.JobID, primitives.CCAttestRequest{
-			TrustBundleID: args.TrustBundleID,
-			Evidence:      args.Evidence,
+			PolicyID: args.PolicyID,
+			Policy:   args.Policy,
+			Evidence: args.Evidence,
 		})
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"receipt": rec, "latest_seq": seq}, nil
-	case "trust_bundle_list":
-		return map[string]any{"trust_bundles": s.primitives.TrustBundles().List()}, nil
-	case "trust_bundle_get":
-		return s.primitives.TrustBundles().Get(args.TrustBundleID)
-	case "trust_bundle_verify":
-		return s.primitives.TrustBundles().VerifyID(args.TrustBundleID)
 	default:
 		return nil, fmt.Errorf("%w: unknown cc_manage action %q", primitives.ErrValidation, args.Action)
 	}

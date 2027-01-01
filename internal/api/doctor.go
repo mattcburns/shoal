@@ -12,13 +12,13 @@ import (
 	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/doctor"
 	"github.com/mattcburns/shoal/internal/primitives"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 func (s *Server) doctorOptions(categories []string, probeBMCs bool) doctor.Options {
-	var tb *trustbundle.Store
+	var tb *trustdir.Store
 	if s.primitives != nil {
-		tb = s.primitives.TrustBundles()
+		tb = s.primitives.TrustDir()
 	}
 	return doctor.Options{
 		Mode:           "server",
@@ -30,7 +30,7 @@ func (s *Server) doctorOptions(categories []string, probeBMCs bool) doctor.Optio
 		Directory:      s.directory,
 		Kernel:         s.primitives,
 		AuthActive:     s.authActive(),
-		TrustBundles:   tb,
+		TrustDir:       tb,
 		VendorProfiles: s.vendorProfiles,
 	}
 }

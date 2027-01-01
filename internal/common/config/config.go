@@ -91,10 +91,11 @@ type Config struct {
 	AuditWebhookToken         string
 	AuditSyslogAddr           string
 	ReceiptSigningKeyFile     string
-	TrustBundlesDir           string
 	TrustDir                  string
+	AttestVerifier            string
 	AttestVerifierURL         string
 	AttestVerifierCmd         string
+	OIDCMappingsJSON          string
 	APIToken                  string
 	DrainTimeout              time.Duration
 	OTLPEndpoint              string
@@ -186,10 +187,11 @@ func Load() (Config, error) {
 		AuditWebhookToken:        strings.TrimSpace(os.Getenv("SHOAL_AUDIT_WEBHOOK_TOKEN")),
 		AuditSyslogAddr:          strings.TrimSpace(os.Getenv("SHOAL_AUDIT_SYSLOG_ADDR")),
 		ReceiptSigningKeyFile:    strings.TrimSpace(os.Getenv("SHOAL_RECEIPT_SIGNING_KEY_FILE")),
-		TrustBundlesDir:          sub("SHOAL_TRUST_BUNDLES_DIR", "trust-bundles"),
 		TrustDir:                 sub("SHOAL_TRUST_DIR", "trust"),
+		AttestVerifier:           strings.ToLower(strings.TrimSpace(envOr("SHOAL_ATTEST_VERIFIER", "builtin"))),
 		AttestVerifierURL:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_URL")),
 		AttestVerifierCmd:        strings.TrimSpace(os.Getenv("SHOAL_ATTEST_VERIFIER_CMD")),
+		OIDCMappingsJSON:         strings.TrimSpace(os.Getenv("SHOAL_OIDC_MAPPINGS")),
 		APIToken:                 os.Getenv("SHOAL_API_TOKEN"),
 		OTLPEndpoint:             strings.TrimSpace(os.Getenv("SHOAL_OTLP_ENDPOINT")),
 		TraceRingSize:            200,

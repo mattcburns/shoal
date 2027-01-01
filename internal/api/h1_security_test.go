@@ -24,7 +24,7 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
@@ -69,7 +69,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		AuthRequired:   true,
 		Store:          authStore,
 	})
-	tbStore, err := trustbundle.NewStore(t.TempDir())
+	tbStore, err := trustdir.Load(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		VirtualISOs:   virtISOs,
 		ISOBaseURL:    "http://192.0.2.1:8088/iso",
 		Tracer:        tracer,
-		TrustBundles:  tbStore,
+		TrustDir:      tbStore,
 		AttestStore:   attStore,
 		SanitizeStore: sanStore,
 		NewBMC:        func(redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
@@ -131,15 +131,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 
 	viewerKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "h1-viewer",
-		Roles:  []string{auth.RoleViewer},
-		Scopes: []auth.Scope{auth.WildcardScope()},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	auditorKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
-		Name:   "h1-auditor",
-		Roles:  []string{auth.RoleAuditor},
+		Roles:  []string{auth.RoleReadonly},
 		Scopes: []auth.Scope{auth.WildcardScope()},
 	})
 	if err != nil {
@@ -147,7 +139,7 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	}
 	secKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "h1-sec-r1",
-		Roles:  []string{auth.RoleSecurityOfficer},
+		Roles:  []string{auth.RoleOperator},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"rack": "r1"}}},
 	})
 	if err != nil {
@@ -155,16 +147,11 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	}
 	provR1Key, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "h1-prov-r1",
-		Roles:  []string{auth.RoleProvisioner},
+		Roles:  []string{auth.RoleOperator},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"rack": "r1"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-
-	tbPayload := `{"id":"tb-h1","version":"1.0.0","files":[{"category":"amd_sev","path":"amd_sev/min_tcb.json","content":"{\"snp\":1}"}]}`
-	if st, body := doReq("root-admin-tok", http.MethodPut, "/v1/agent/trust-bundles/tb-h1", tbPayload); st != http.StatusOK {
-		t.Fatalf("seed trust bundle failed st=%d body=%s", st, body)
 	}
 
 	st, r2StartBody := doReq("root-admin-tok", http.MethodPost, "/v1/agent/jobs", `{"device_id":"`+r2ID+`","intent":"r2-job","allow_disruptive":true,"allow_sanitize":true}`)
@@ -212,20 +199,14 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 	if st, body := doReq(viewerKey.Token, http.MethodGet, "/v1/sanitization/certificates", ""); st != http.StatusOK || !strings.Contains(body, r1Cert.CertID) {
 		t.Fatalf("viewer GET sanitize certs expected 200, got st=%d body=%s", st, body)
 	}
-	if st, body := doReq(viewerKey.Token, http.MethodGet, "/v1/agent/trust-bundles", ""); st != http.StatusOK || !strings.Contains(body, "tb-h1") {
-		t.Fatalf("viewer GET trust bundles expected 200, got st=%d body=%s", st, body)
-	}
 	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/attest/tpm", `{}`); st != http.StatusForbidden {
-		t.Fatalf("viewer POST attest/tpm expected 403, got %d", st)
+		t.Fatalf("readonly POST attest/tpm expected 403, got %d", st)
 	}
-	if st, _ := doReq(auditorKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/attest/tpm", `{}`); st != http.StatusForbidden {
-		t.Fatalf("auditor POST attest/tpm expected 403, got %d", st)
+	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/cc/probe", `{}`); st != http.StatusForbidden {
+		t.Fatalf("readonly POST cc/probe expected 403, got %d", st)
 	}
-	if st, _ := doReq(auditorKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/cc/probe", `{}`); st != http.StatusForbidden {
-		t.Fatalf("auditor POST cc/probe expected 403, got %d", st)
-	}
-	if st, _ := doReq(auditorKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/guest/sanitize", `{}`); st != http.StatusForbidden {
-		t.Fatalf("auditor POST guest/sanitize expected 403, got %d", st)
+	if st, _ := doReq(viewerKey.Token, http.MethodPost, "/v1/agent/jobs/"+r1JobID+"/guest/sanitize", `{}`); st != http.StatusForbidden {
+		t.Fatalf("readonly POST guest/sanitize expected 403, got %d", st)
 	}
 
 	if st, _ := doReq(provR1Key.Token, http.MethodPost, "/v1/devices", `{"name":"oos-new","serial":"SN-OOS","labels":{"rack":"r2"}}`); st != http.StatusForbidden {
@@ -312,8 +293,8 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 		{provR1Key.Token, "blob_stage", map[string]any{"action": "expose", "job_id": r2JobID, "blob_id": putRes.Blob.ID}},
 		{secKey.Token, "attest_verify", map[string]any{"action": "get_receipt", "receipt_id": r2Receipt.ReceiptID}},
 		{secKey.Token, "sanitize", map[string]any{"action": "get_cert", "cert_id": r2Cert.CertID}},
-		{auditorKey.Token, "attest_verify", map[string]any{"action": "tpm", "job_id": r1JobID}},
-		{auditorKey.Token, "sanitize", map[string]any{"action": "guest", "job_id": r1JobID}},
+		{viewerKey.Token, "attest_verify", map[string]any{"action": "attest_tpm", "job_id": r1JobID}},
+		{viewerKey.Token, "sanitize", map[string]any{"action": "guest", "job_id": r1JobID}},
 	} {
 		st, body := mcpCall(tc.tok, "tools/call", map[string]any{"name": tc.name, "arguments": tc.args})
 		if st != http.StatusOK || (!strings.Contains(body, `"isError":true`) && !strings.Contains(body, "forbidden")) {
@@ -338,10 +319,6 @@ func TestH1RBACScopeMCPSecurityHardening(t *testing.T) {
 			t.Fatalf("mcp resource %s expected forbidden error, got st=%d body=%s", uri, st, body)
 		}
 	}
-	if st, body := mcpCall(viewerKey.Token, "resources/read", map[string]any{"uri": "shoal://trust-bundles/tb-h1"}); st != http.StatusOK || !strings.Contains(body, "tb-h1") {
-		t.Fatalf("viewer mcp trust-bundles resource expected 200, got st=%d body=%s", st, body)
-	}
-
 	if _, err := kern.CancelJob(t.Context(), r1JobID, "test allow_sanitize"); err != nil {
 		t.Fatal(err)
 	}

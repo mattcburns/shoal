@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent/tpm"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 const (
@@ -41,6 +41,7 @@ const (
 )
 
 type VerifierOptions struct {
+	Mode        string
 	ExternalURL string
 	ExternalCmd string
 }
@@ -49,8 +50,40 @@ type Verifier struct {
 	opts VerifierOptions
 }
 
-func NewVerifier(opts VerifierOptions) *Verifier {
-	return &Verifier{opts: opts}
+func NewVerifier(opts VerifierOptions) (*Verifier, error) {
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode == "" {
+		switch {
+		case strings.TrimSpace(opts.ExternalURL) != "":
+			mode = "http"
+		case strings.TrimSpace(opts.ExternalCmd) != "":
+			mode = "exec"
+		default:
+			mode = "builtin"
+		}
+	}
+	switch mode {
+	case "builtin":
+	case "http":
+		if strings.TrimSpace(opts.ExternalURL) == "" {
+			return nil, fmt.Errorf("attest: SHOAL_ATTEST_VERIFIER=http requires SHOAL_ATTEST_VERIFIER_URL")
+		}
+	case "exec":
+		if strings.TrimSpace(opts.ExternalCmd) == "" {
+			return nil, fmt.Errorf("attest: SHOAL_ATTEST_VERIFIER=exec requires SHOAL_ATTEST_VERIFIER_CMD")
+		}
+	default:
+		return nil, fmt.Errorf("attest: unknown verifier mode %q (want builtin, http, or exec)", opts.Mode)
+	}
+	opts.Mode = mode
+	return &Verifier{opts: opts}, nil
+}
+
+func (v *Verifier) Mode() string {
+	if v == nil {
+		return "builtin"
+	}
+	return v.opts.Mode
 }
 
 type parsedQuote struct {
@@ -200,7 +233,7 @@ func verifyQuoteSignature(akDER, attestBytes, sigBytes []byte, hashAlg string) e
 	}
 }
 
-func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expectedNonceHex string, pol Policy, mat trustbundle.TrustMaterial) Receipt {
+func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expectedNonceHex string, pol Policy, mat trustdir.Material) Receipt {
 	now := time.Now().UTC()
 	rec := Receipt{
 		Kind:     "tpm",
@@ -209,9 +242,6 @@ func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expecte
 		PCRs:     ev.PCRs,
 		IssuedAt: now,
 		Passed:   true,
-	}
-	if len(mat.BundleIDs) > 0 {
-		rec.TrustBundleID = mat.BundleIDs[0]
 	}
 	addCheck := func(name string, ok bool, detail string) {
 		rec.Checks = append(rec.Checks, CheckDetail{Name: name, Passed: ok, Detail: detail})
@@ -384,8 +414,8 @@ func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expecte
 		}
 	}
 
-	if v.opts.ExternalURL != "" || v.opts.ExternalCmd != "" {
-		ext := v.runExternal(ctx, ev, pol)
+	if v.Mode() == "http" || v.Mode() == "exec" {
+		ext := v.VerifyExternal(ctx, "tpm", ev, pol, nil)
 		rec.ExternalVerdict = &ext
 		addCheck("external_verifier", ext.Passed, ext.Verifier+": "+ext.Detail)
 	}

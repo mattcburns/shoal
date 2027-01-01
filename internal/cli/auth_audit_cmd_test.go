@@ -4,8 +4,6 @@ package cli
 
 import (
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/mattcburns/shoal/internal/api"
@@ -38,7 +36,7 @@ func TestCmdAuthAuditAndDeviceLabels(t *testing.T) {
 	if rc := cmdAuth([]string{"whoami", "-api", ts.URL, "-token", "cli-admin"}); rc != 0 {
 		t.Fatalf("auth whoami rc=%d", rc)
 	}
-	if rc := cmdAuth([]string{"key", "create", "-api", ts.URL, "-token", "cli-admin", "-name", "k1", "-roles", "viewer", "-selector", "env=lab"}); rc != 0 {
+	if rc := cmdAuth([]string{"key", "create", "-api", ts.URL, "-token", "cli-admin", "-name", "k1", "-roles", "readonly", "-selector", "env=lab"}); rc != 0 {
 		t.Fatalf("auth key create rc=%d", rc)
 	}
 	if rc := cmdAuth([]string{"key", "list", "-api", ts.URL, "-token", "cli-admin"}); rc != 0 {
@@ -48,29 +46,11 @@ func TestCmdAuthAuditAndDeviceLabels(t *testing.T) {
 		t.Fatalf("auth role list rc=%d", rc)
 	}
 
-	roleFile := filepath.Join(t.TempDir(), "custom-role.json")
-	if err := os.WriteFile(roleFile, []byte(`{"id":"lab-reader","permissions":["device:read"]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if rc := cmdAuth([]string{"role", "put", "-api", ts.URL, "-token", "cli-admin", "-file", roleFile}); rc != 0 {
-		t.Fatalf("auth role put rc=%d", rc)
-	}
-	if rc := cmdAuth([]string{"role", "delete", "-api", ts.URL, "-token", "cli-admin", "lab-reader"}); rc != 0 {
-		t.Fatalf("auth role delete rc=%d", rc)
-	}
-
-	mapFile := filepath.Join(t.TempDir(), "oidc-map.json")
-	if err := os.WriteFile(mapFile, []byte(`{"id":"gh-ci","claim":"repository","match_value":"org/repo","roles":["viewer"],"scopes":[{"device_selector":{"env":"lab"}}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if rc := cmdAuth([]string{"oidc-mapping", "put", "-api", ts.URL, "-token", "cli-admin", "-file", mapFile}); rc != 0 {
-		t.Fatalf("auth oidc-mapping put rc=%d", rc)
+	if rc := cmdAuth([]string{"role", "list", "-api", ts.URL, "-token", "cli-admin"}); rc != 0 {
+		t.Fatalf("auth role list rc=%d", rc)
 	}
 	if rc := cmdAuth([]string{"oidc-mapping", "list", "-api", ts.URL, "-token", "cli-admin"}); rc != 0 {
 		t.Fatalf("auth oidc-mapping list rc=%d", rc)
-	}
-	if rc := cmdAuth([]string{"oidc-mapping", "delete", "-api", ts.URL, "-token", "cli-admin", "gh-ci"}); rc != 0 {
-		t.Fatalf("auth oidc-mapping delete rc=%d", rc)
 	}
 
 	if rc := cmdDevice([]string{"upsert", "-api", ts.URL, "-token", "cli-admin", "-name", "node-lbl", "-serial", "SN-LBL", "-label", "rack=r1", "-label", "env=lab"}); rc != 0 {

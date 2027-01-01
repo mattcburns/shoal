@@ -4,7 +4,7 @@ This review is based on the current `mattcburns/shoal` tree at `master` (`e23b66
 
 ## Recorded decisions (2026-12-31)
 
-These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phase 2 is implemented and verified in CI; live KVM lab playbooks still need the laptop lab. Phases 3–5 remain planned.**
+These decisions are finalized and recorded together with a phased implementation plan below. **Phase 1 is implemented and verified (CI + live KVM lab). Phases 2–3 are implemented and verified in CI; live KVM lab playbooks still need the laptop lab. Phases 4–5 remain planned.**
 
 1. **Repo & scope:** Shoal stays on `mattcburns/shoal` as a single-site BMC lifecycle capability kernel. Fleet orchestration, rolling batches, desired-state hardware profiles, and embedded UI napkins remain unscheduled.
 2. **Operator scripts & examples:** Remove operator scripts, the script runner, and all shipped seeds (`internal/primitives/script/`, API, CLI, MCP). Shoal exposes primitives only; examples belong in a separate Ansible repo. *(Note: in-daemon `{{secret:<ref>}}` interpolation already lives in `Kernel.BlobPut` / `media.compose-iso` and stays even without the script runner.)*
@@ -241,7 +241,7 @@ Operator scripts, shipped seeds, bulk rotation, `PlanLedger`, `bundle`, `guidanc
 
 ## Phased implementation plan
 
-> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phase 2 complete in CI** (KVM lab playbooks still need the laptop lab); **Phases 3–5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
+> Status: **Phase 1 complete** (verified across CI gates and live KVM lab); **Phases 2–3 complete in CI** (KVM lab playbooks still need the laptop lab); **Phases 4–5 planned**. Each phase follows a **per-phase test-first (CI + KVM lab)** workflow: start by writing/updating CI tests (Go unit, contract, HTTP, CLI, MCP, and `.github/workflows/{ci,kvm-e2e,switch-e2e}.yml`) plus KVM lab playbooks (`smoke-test.yml`, `os-provision-test.yml`, `rotation-test.yml`, `scale-stress.yml`), then implement against them until CI and the live KVM lab are green. Do not write all 5 phases' tests in a single upfront PR — keeping tests scoped per phase keeps Go builds and CI green between phases.
 
 ### Phase 1 — Safety, rollback & primitive foundations (Done)
 
@@ -276,20 +276,20 @@ Migrate callers and lock in removal ("tombstone") tests first, then delete subsy
 
 **Gate:** [x] CI (`repoaudit`, `go vet`, `golangci-lint`, `deadcode`, `govulncheck`, `go mod tidy -diff`, `go test -race -shuffle=on`, Windows `CGO_ENABLED=0` build, tombstone tests). [ ] Live KVM lab (`smoke-test.yml`, `os-provision-test.yml`, `scale-stress.yml`) still needs the laptop lab.
 
-### Phase 3 — Trust/attestation & auth simplification (Planned)
+### Phase 3 — Trust/attestation & auth simplification (Done in CI; KVM lab pending)
 
 Simplify the remaining heavy subsystems without losing standalone capability:
 
 - **Tests first (CI + KVM lab):**
-  - Update Go tests and `lab/ansible/playbooks/smoke-test.yml` Layer 8 for plain-file `$SHOAL_TRUST_DIR`, inline policy payloads, and unified `SHOAL_ATTEST_VERIFIER=builtin|http|exec` across both TPM and CC.
-  - Add/update auth tests for static token, mTLS, scoped API keys with fixed built-in roles (`readonly`, `operator`, `admin`), capability ceilings, and audit logs.
-  - Add `404` / exit-`2` removal tests for `.tar.gz` `trust-bundle` CRUD, SQLite `attest/policies` CRUD, custom-role CRUD (`/v1/auth/roles*`), and dynamic OIDC-mapping CRUD (`/v1/auth/oidc-mappings*`).
+  - [x] Updated Go tests and `lab/ansible/playbooks/smoke-test.yml` Layer 8 for plain-file `$SHOAL_TRUST_DIR`, inline policy payloads, and unified `SHOAL_ATTEST_VERIFIER=builtin|http|exec` across both TPM and CC. Live KVM verification still needs the laptop lab.
+  - [x] Updated auth tests for static token, mTLS, scoped API keys with fixed built-in roles (`readonly`, `operator`, `admin`), capability ceilings, and audit logs.
+  - [x] Added `404` / exit-`2` removal tests for `.tar.gz` `trust-bundle` CRUD, SQLite `attest/policies` CRUD, custom-role CRUD (`/v1/auth/roles*`), and dynamic OIDC-mapping CRUD (`/v1/auth/oidc-mappings*`).
 - **Implementation:**
-  - **Plain-file `$SHOAL_TRUST_DIR`:** Replace `.tar.gz` `trust-bundle` CRUD (`internal/primitives/trustbundle/`, 8 routes, 8 CLI verbs) and SQLite `attest/policies` CRUD (5 routes, 5 CLI verbs) with a plain directory loader: `tpm-cas/*.pem`, `secure-boot/*.pem`, `amd-sev/*.pem`, `intel-tdx/*.pem`, `nvidia-cc/*.pem`, `tdisp/*.pem`, `bmc-cas/*.pem`, `policies/*.json`, and optional `tcb.json`. Support inline policy payloads on `attest.tpm` / `cc.attest` requests.
-  - **Unified attestation verifier backend:** Refactor `internal/primitives/attest/` and `internal/primitives/cc/` behind `SHOAL_ATTEST_VERIFIER=builtin|http|exec` (modeled on `secrets.Backend`), reusing `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD` across both `attest.tpm` and `cc.attest`. Preserve full standalone `builtin` verification, receipt signing, and `require_attestation` enforcement regardless of backend.
-  - **Auth / RBAC / OIDC simplification:** `internal/common/auth/`, `internal/api/auth_handlers.go`, `internal/cli/auth_cmd.go`. Keep static token, mTLS, scoped API keys, fixed built-in roles (`readonly`, `operator`, `admin`), per-job capability gates, and append-only audit logging; delete custom-role CRUD (`/v1/auth/roles*`) and dynamic OIDC-mapping CRUD (`/v1/auth/oidc-mappings*`), keeping OIDC config/mappings static if needed.
+  - [x] **Plain-file `$SHOAL_TRUST_DIR`:** Replaced `.tar.gz` `trust-bundle` CRUD and SQLite `attest/policies` CRUD with a plain directory loader: `tpm-cas/*.pem`, `secure-boot/*.pem`, `amd-sev/*.pem`, `intel-tdx/*.pem`, `nvidia-cc/*.pem`, `tdisp/*.pem`, `bmc-cas/*.pem`, `policies/*.json`, and optional `tcb.json`. Inline policy payloads are accepted on `attest.tpm` / `cc.attest` requests.
+  - [x] **Unified attestation verifier backend:** Refactored attestation behind `SHOAL_ATTEST_VERIFIER=builtin|http|exec`, reusing `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD` across both `attest.tpm` and `cc.attest`. Standalone `builtin` verification, receipt signing, and `require_attestation` enforcement remain.
+  - [x] **Auth / RBAC / OIDC simplification:** Kept static token, mTLS, scoped API keys, fixed built-in roles (`readonly`, `operator`, `admin`), per-job capability gates, and append-only audit logging. Deleted custom-role CRUD and dynamic OIDC-mapping CRUD; static mappings load from `SHOAL_OIDC_MAPPINGS`. GET list/get of builtin roles and static mappings remains.
 
-**Gate:** Attestation, auth, and removal tests green in CI (`repoaudit`, `go test -race`, Windows build) and `smoke-test.yml` Layer 8 green in the KVM lab.
+**Gate:** [x] CI (`repoaudit`, `go test -race`, Windows build, tombstone tests). [ ] `smoke-test.yml` Layer 8 still needs the laptop lab.
 
 ### Phase 4 — API unification, single-source OpenAPI/guide, MCP alignment & kernel split (Planned)
 

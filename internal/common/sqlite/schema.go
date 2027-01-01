@@ -134,6 +134,14 @@ var shoalMigrations = []migration{
 			`DROP TABLE IF EXISTS rotation_runs`,
 		},
 	},
+	{
+		version: 4,
+		stmts: []string{
+			`DROP TABLE IF EXISTS auth_roles`,
+			`DROP TABLE IF EXISTS auth_oidc_mappings`,
+			`DROP TABLE IF EXISTS attest_policies`,
+		},
+	},
 }
 
 var telemetryMigrations = []migration{

@@ -12,9 +12,8 @@ import (
 )
 
 var (
-	slugRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
-	validPermSet = toStringSet(AllPermissions())
-	validCapSet  = toStringSet(AllCapabilities())
+	slugRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
+	validCapSet = toStringSet(AllCapabilities())
 )
 
 func toStringSet(items []string) map[string]bool {
@@ -26,7 +25,7 @@ func toStringSet(items []string) map[string]bool {
 }
 
 func builtinRoles() map[string]Role {
-	viewerPerms := []string{
+	readonlyPerms := []string{
 		PermDeviceRead,
 		PermJobRead,
 		PermEventRead,
@@ -36,59 +35,28 @@ func builtinRoles() map[string]Role {
 		PermSecurityAttestRead,
 		PermSecuritySanitizeRead,
 	}
-	operatorPerms := append(slices.Clone(viewerPerms),
+	operatorPerms := append(slices.Clone(readonlyPerms),
 		PermObservePoll,
 		PermDeviceWrite,
 		PermDiscoverWrite,
 		PermJobStart,
 		PermJobManage,
-	)
-	provisionerPerms := slices.Clone(operatorPerms)
-	secOfficerPerms := append(slices.Clone(viewerPerms),
-		PermJobStart,
-		PermJobManage,
-		PermDeviceAuthRead,
-		PermDeviceAuthWrite,
 		PermSecuritySanitize,
 		PermSecurityAttest,
-		PermSecurityTrustWrite,
-	)
-	auditorPerms := append(slices.Clone(viewerPerms),
-		PermAuditRead,
 	)
 	return map[string]Role{
-		RoleViewer: {
-			ID:          RoleViewer,
+		RoleReadonly: {
+			ID:          RoleReadonly,
 			Description: "Read-only access to fleet inventory, events, jobs, traces, and vendors",
 			Builtin:     true,
-			Permissions: viewerPerms,
+			Permissions: readonlyPerms,
 		},
 		RoleOperator: {
 			ID:              RoleOperator,
-			Description:     "Viewer plus polling, power actions, non-destructive jobs, and rescue console",
+			Description:     "Readonly plus polling, jobs, provisioning, attestation, and sanitization",
 			Builtin:         true,
 			Permissions:     operatorPerms,
-			MaxCapabilities: []string{CapDisruptive},
-		},
-		RoleProvisioner: {
-			ID:              RoleProvisioner,
-			Description:     "Operator plus OS provisioning and destructive jobs",
-			Builtin:         true,
-			Permissions:     provisionerPerms,
-			MaxCapabilities: []string{CapDisruptive, CapDestructive},
-		},
-		RoleSecurityOfficer: {
-			ID:              RoleSecurityOfficer,
-			Description:     "Viewer plus attestation, sanitization, credential rotation, and trust bundle writes",
-			Builtin:         true,
-			Permissions:     secOfficerPerms,
-			MaxCapabilities: AllCapabilities(),
-		},
-		RoleAuditor: {
-			ID:          RoleAuditor,
-			Description: "Viewer plus read access to the dedicated append-only audit log",
-			Builtin:     true,
-			Permissions: auditorPerms,
+			MaxCapabilities: []string{CapDisruptive, CapDestructive, CapSanitize},
 		},
 		RoleAdmin: {
 			ID:              RoleAdmin,
@@ -123,26 +91,6 @@ func cloneRole(r Role) Role {
 	r.Permissions = slices.Clone(r.Permissions)
 	r.MaxCapabilities = slices.Clone(r.MaxCapabilities)
 	return r
-}
-
-func validateRole(r Role) error {
-	if !slugRe.MatchString(r.ID) {
-		return fmt.Errorf("%w: role id %q must match %s", ErrValidation, r.ID, slugRe.String())
-	}
-	if len(r.Permissions) == 0 {
-		return fmt.Errorf("%w: role %q requires at least one permission", ErrValidation, r.ID)
-	}
-	for _, perm := range r.Permissions {
-		if !validPermSet[perm] {
-			return fmt.Errorf("%w: unknown permission %q", ErrValidation, perm)
-		}
-	}
-	for _, capName := range r.MaxCapabilities {
-		if !validCapSet[capName] {
-			return fmt.Errorf("%w: unknown capability %q", ErrValidation, capName)
-		}
-	}
-	return nil
 }
 
 func validateScopes(scopes []Scope) error {

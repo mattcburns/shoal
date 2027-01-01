@@ -22,7 +22,7 @@ import (
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
 	"github.com/mattcburns/shoal/internal/primitives/sanitize"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 const upstreamErrorMessage = "upstream request failed"
@@ -82,7 +82,7 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 		errors.Is(err, profiles.ErrValidation),
 		errors.Is(err, auth.ErrValidation),
 		errors.Is(err, attest.ErrValidation),
-		errors.Is(err, trustbundle.ErrValidation),
+		errors.Is(err, trustdir.ErrValidation),
 		errors.Is(err, sqlite.ErrBackupValidation):
 		return http.StatusBadRequest, ErrorEnvelope{Code: "validation_error", Error: err.Error()}
 	case errors.Is(err, primitives.ErrUnauthorized),
@@ -100,7 +100,7 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 		errors.Is(err, secrets.ErrNotFound),
 		errors.Is(err, attest.ErrNotFound),
 		errors.Is(err, sanitize.ErrNotFound),
-		errors.Is(err, trustbundle.ErrNotFound):
+		errors.Is(err, trustdir.ErrNotFound):
 		return http.StatusNotFound, ErrorEnvelope{Code: "not_found", Error: err.Error()}
 	case errors.Is(err, primitives.ErrLeaseConflict):
 		return http.StatusConflict, ErrorEnvelope{Code: "lease_conflict", Error: err.Error()}

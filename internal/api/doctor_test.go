@@ -29,7 +29,7 @@ func TestAdminDoctorEndpointAndRBAC(t *testing.T) {
 	}
 	viewerKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:  "viewer-key",
-		Roles: []string{auth.RoleViewer},
+		Roles: []string{auth.RoleReadonly},
 	})
 	if err != nil {
 		t.Fatal(err)

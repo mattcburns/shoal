@@ -53,12 +53,9 @@ const (
 )
 
 const (
-	RoleViewer          = "viewer"
-	RoleOperator        = "operator"
-	RoleProvisioner     = "provisioner"
-	RoleSecurityOfficer = "security-officer"
-	RoleAuditor         = "auditor"
-	RoleAdmin           = "admin"
+	RoleReadonly = "readonly"
+	RoleOperator = "operator"
+	RoleAdmin    = "admin"
 )
 
 func AllPermissions() []string {

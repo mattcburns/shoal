@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -36,7 +37,7 @@ import (
 	"github.com/mattcburns/shoal/internal/observe/poll"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
-	"github.com/mattcburns/shoal/internal/primitives/trustbundle"
+	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
 var Version = "0.8.0"
@@ -91,8 +92,6 @@ func Run(args []string) int {
 		return cmdAttest(args[1:])
 	case "sanitize":
 		return cmdSanitize(args[1:])
-	case "trust-bundle":
-		return cmdTrustBundle(args[1:])
 	case "cc":
 		return cmdCC(args[1:])
 	case "db":
@@ -142,9 +141,8 @@ Primitives Kernel (CLI -> shoal serve):
   auth       Access control & RBAC: whoami | key | role | oidc-mapping
   audit      Security audit log: query
   security   Security signing keys & metadata: signing-key | keygen
-  attest     TPM 2.0 attestation: tpm | policy | receipt
+  attest     TPM 2.0 attestation: tpm | receipt
   sanitize   NIST SP 800-88 sanitization: run | redfish | cert
-  trust-bundle Offline HW trust bundles: schema | list | get | import | put | export | verify | delete
   cc         Confidential computing: configure | probe | attest
   db         SQLite operational stores: backup
   openapi    OpenAPI 3.1 spec: export | validate
@@ -230,6 +228,17 @@ func cmdServe(args []string) int {
 	}
 	srvAPI.WithVendors(vendorReg)
 	authStore := stores.auth
+	if raw := strings.TrimSpace(cfg.OIDCMappingsJSON); raw != "" {
+		var mappings []auth.OIDCMapping
+		if err := json.Unmarshal([]byte(raw), &mappings); err != nil {
+			log.Error("SHOAL_OIDC_MAPPINGS is invalid JSON", "err", err.Error())
+			return 1
+		}
+		if err := authStore.SetStaticOIDCMappings(mappings); err != nil {
+			log.Error("SHOAL_OIDC_MAPPINGS rejected", "err", err.Error())
+			return 1
+		}
+	}
 	var oidcVerifier *auth.OIDCVerifier
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
 		ov, oErr := auth.NewOIDCVerifier(auth.OIDCConfig{
@@ -330,15 +339,20 @@ func cmdServe(args []string) int {
 	if !receiptSigner.Enabled() {
 		log.Warn(security.StartupSigningDisabledLog)
 	}
-	tbStore, tbErr := trustbundle.NewStore(cfg.TrustBundlesDir)
+	tbStore, tbErr := trustdir.Load(cfg.TrustDir)
 	if tbErr != nil {
-		log.Warn("trust bundle store unavailable", "err", tbErr.Error())
+		log.Warn("trust dir unavailable", "err", tbErr.Error())
 	}
 	attStore := stores.attest
-	attVer := attest.NewVerifier(attest.VerifierOptions{
+	attVer, verErr := attest.NewVerifier(attest.VerifierOptions{
+		Mode:        cfg.AttestVerifier,
 		ExternalURL: cfg.AttestVerifierURL,
 		ExternalCmd: cfg.AttestVerifierCmd,
 	})
+	if verErr != nil {
+		log.Error("attestation verifier configuration invalid", "err", verErr.Error())
+		return 1
+	}
 	sanStore := stores.sanitize
 	primKernel, pkErr := primitives.NewKernel(primitives.KernelOptions{
 		Log:                   log,
@@ -376,7 +390,7 @@ func cmdServe(args []string) int {
 		DefaultBMCPassword:    cfg.BMCPassword,
 		Tracer:                tracer,
 		ReceiptSigner:         receiptSigner,
-		TrustBundles:          tbStore,
+		TrustDir:              tbStore,
 		AttestStore:           attStore,
 		AttestVerifier:        attVer,
 		SanitizeStore:         sanStore,

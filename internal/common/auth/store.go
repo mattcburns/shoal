@@ -117,15 +117,6 @@ func (c *verifiedCache) invalidateKey(keyID string) {
 	}
 }
 
-func (c *verifiedCache) clear() {
-	if c == nil {
-		return
-	}
-	clear(c.items)
-	c.head = nil
-	c.tail = nil
-}
-
 func (c *verifiedCache) pushFront(ent *verifiedCacheEntry) {
 	ent.prev = nil
 	ent.next = c.head
@@ -172,7 +163,6 @@ type Store struct {
 	mu           sync.RWMutex
 	builtins     map[string]Role
 	keys         map[string]APIKeyRecord
-	roles        map[string]Role
 	oidcMappings map[string]OIDCMapping
 	verified     *verifiedCache
 }
@@ -204,7 +194,6 @@ func newStore(db *sqlite.DB) (*Store, error) {
 		db:           db,
 		builtins:     builtinRoles(),
 		keys:         make(map[string]APIKeyRecord),
-		roles:        make(map[string]Role),
 		oidcMappings: make(map[string]OIDCMapping),
 		verified:     verified,
 	}, nil
@@ -212,14 +201,6 @@ func newStore(db *sqlite.DB) (*Store, error) {
 
 func (s *Store) persistKeysLocked(ctx context.Context) error {
 	return s.persistTableLocked(ctx, "auth_keys")
-}
-
-func (s *Store) persistRolesLocked(ctx context.Context) error {
-	return s.persistTableLocked(ctx, "auth_roles")
-}
-
-func (s *Store) persistOIDCLocked(ctx context.Context) error {
-	return s.persistTableLocked(ctx, "auth_oidc_mappings")
 }
 
 func (s *Store) HasKeys() bool {
@@ -472,9 +453,6 @@ func (s *Store) ListRoles() []Role {
 	for _, r := range s.builtins {
 		out = append(out, cloneRole(r))
 	}
-	for _, r := range s.roles {
-		out = append(out, cloneRole(r))
-	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
@@ -486,54 +464,37 @@ func (s *Store) GetRole(id string) (Role, error) {
 	if r, ok := s.builtins[id]; ok {
 		return cloneRole(r), nil
 	}
-	if r, ok := s.roles[id]; ok {
-		return cloneRole(r), nil
-	}
 	return Role{}, fmt.Errorf("%w: role %q", ErrNotFound, id)
 }
 
-func (s *Store) PutRole(ctx context.Context, r Role) (Role, error) {
-	r.ID = strings.ToLower(strings.TrimSpace(r.ID))
-	r.Builtin = false
-	if err := validateRole(r); err != nil {
-		return Role{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, isBuiltin := s.builtins[r.ID]; isBuiltin {
-		return Role{}, fmt.Errorf("%w: %q", ErrBuiltinReadOnly, r.ID)
-	}
-	prev, existed := s.roles[r.ID]
-	s.roles[r.ID] = cloneRole(r)
-	if err := s.persistRolesLocked(ctx); err != nil {
-		if existed {
-			s.roles[r.ID] = prev
-		} else {
-			delete(s.roles, r.ID)
+func (s *Store) SetStaticOIDCMappings(mappings []OIDCMapping) error {
+	next := make(map[string]OIDCMapping, len(mappings))
+	for _, m := range mappings {
+		m.ID = strings.ToLower(strings.TrimSpace(m.ID))
+		m.Claim = strings.TrimSpace(m.Claim)
+		m.MatchValue = strings.TrimSpace(m.MatchValue)
+		if !slugRe.MatchString(m.ID) {
+			return fmt.Errorf("%w: oidc mapping id %q must match %s", ErrValidation, m.ID, slugRe.String())
 		}
-		return Role{}, err
+		if m.Claim == "" || m.MatchValue == "" {
+			return fmt.Errorf("%w: claim and match_value are required", ErrValidation)
+		}
+		if len(m.Roles) == 0 {
+			return fmt.Errorf("%w: at least one role is required", ErrValidation)
+		}
+		if err := validateScopes(m.Scopes); err != nil {
+			return err
+		}
+		for _, r := range m.Roles {
+			if _, ok := s.builtins[r]; !ok {
+				return fmt.Errorf("%w: unknown role %q", ErrValidation, r)
+			}
+		}
+		next[m.ID] = cloneOIDCMapping(m)
 	}
-	s.verified.clear()
-	return cloneRole(r), nil
-}
-
-func (s *Store) DeleteRole(ctx context.Context, id string) error {
-	id = strings.ToLower(strings.TrimSpace(id))
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, isBuiltin := s.builtins[id]; isBuiltin {
-		return fmt.Errorf("%w: %q", ErrBuiltinReadOnly, id)
-	}
-	prev, ok := s.roles[id]
-	if !ok {
-		return fmt.Errorf("%w: role %q", ErrNotFound, id)
-	}
-	delete(s.roles, id)
-	if err := s.persistRolesLocked(ctx); err != nil {
-		s.roles[id] = prev
-		return err
-	}
-	s.verified.clear()
+	s.oidcMappings = next
+	s.mu.Unlock()
 	return nil
 }
 
@@ -559,58 +520,6 @@ func (s *Store) GetOIDCMapping(id string) (OIDCMapping, error) {
 	return cloneOIDCMapping(m), nil
 }
 
-func (s *Store) PutOIDCMapping(ctx context.Context, m OIDCMapping) (OIDCMapping, error) {
-	m.ID = strings.ToLower(strings.TrimSpace(m.ID))
-	m.Claim = strings.TrimSpace(m.Claim)
-	m.MatchValue = strings.TrimSpace(m.MatchValue)
-	if !slugRe.MatchString(m.ID) {
-		return OIDCMapping{}, fmt.Errorf("%w: oidc mapping id %q must match %s", ErrValidation, m.ID, slugRe.String())
-	}
-	if m.Claim == "" || m.MatchValue == "" {
-		return OIDCMapping{}, fmt.Errorf("%w: claim and match_value are required", ErrValidation)
-	}
-	if len(m.Roles) == 0 {
-		return OIDCMapping{}, fmt.Errorf("%w: at least one role is required", ErrValidation)
-	}
-	if err := validateScopes(m.Scopes); err != nil {
-		return OIDCMapping{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, r := range m.Roles {
-		if !s.roleExistsLocked(r) {
-			return OIDCMapping{}, fmt.Errorf("%w: unknown role %q", ErrValidation, r)
-		}
-	}
-	prev, existed := s.oidcMappings[m.ID]
-	s.oidcMappings[m.ID] = cloneOIDCMapping(m)
-	if err := s.persistOIDCLocked(ctx); err != nil {
-		if existed {
-			s.oidcMappings[m.ID] = prev
-		} else {
-			delete(s.oidcMappings, m.ID)
-		}
-		return OIDCMapping{}, err
-	}
-	return cloneOIDCMapping(m), nil
-}
-
-func (s *Store) DeleteOIDCMapping(ctx context.Context, id string) error {
-	id = strings.ToLower(strings.TrimSpace(id))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev, ok := s.oidcMappings[id]
-	if !ok {
-		return fmt.Errorf("%w: oidc mapping %q", ErrNotFound, id)
-	}
-	delete(s.oidcMappings, id)
-	if err := s.persistOIDCLocked(ctx); err != nil {
-		s.oidcMappings[id] = prev
-		return err
-	}
-	return nil
-}
-
 func (s *Store) ResolvePrincipal(id, typ, name, mode string, roleNames []string, scopes []Scope) Principal {
 	s.mu.RLock()
 	roles := s.resolveRolesLocked(roleNames)
@@ -619,10 +528,7 @@ func (s *Store) ResolvePrincipal(id, typ, name, mode string, roleNames []string,
 }
 
 func (s *Store) roleExistsLocked(name string) bool {
-	if _, ok := s.builtins[name]; ok {
-		return true
-	}
-	_, ok := s.roles[name]
+	_, ok := s.builtins[name]
 	return ok
 }
 
@@ -634,9 +540,6 @@ func (s *Store) resolveRolesLocked(names []string) []Role {
 			continue
 		}
 		if r, ok := s.builtins[name]; ok {
-			seen[name] = true
-			out = append(out, r)
-		} else if r, ok := s.roles[name]; ok {
 			seen[name] = true
 			out = append(out, r)
 		}

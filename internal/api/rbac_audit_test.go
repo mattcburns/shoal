@@ -109,7 +109,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 
 	viewerRes, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "viewer",
-		Roles:  []string{auth.RoleViewer},
+		Roles:  []string{auth.RoleReadonly},
 		Scopes: []auth.Scope{auth.WildcardScope()},
 	})
 	if err != nil {
@@ -117,7 +117,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 	}
 	provRes, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "prov-r1",
-		Roles:  []string{auth.RoleProvisioner},
+		Roles:  []string{auth.RoleOperator},
 		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"rack": "r1", "env": "lab"}}},
 	})
 	if err != nil {
@@ -125,7 +125,7 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 	}
 	audRes, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
 		Name:   "auditor",
-		Roles:  []string{auth.RoleAuditor},
+		Roles:  []string{auth.RoleAdmin},
 		Scopes: []auth.Scope{auth.WildcardScope()},
 	})
 	if err != nil {
@@ -171,17 +171,14 @@ func TestScopedRBACAuditAndDeviceLabelsEndToEnd(t *testing.T) {
 		t.Fatalf("audit deny query unexpected st=%d body=%s", st, body)
 	}
 
-	if st, body := doReq("admin-root-tok", http.MethodPost, "/v1/auth/roles", `{"id":"temp-role","permissions":["device:read"]}`); st != http.StatusCreated || !strings.Contains(body, "temp-role") {
-		t.Fatalf("create role failed st=%d body=%s", st, body)
+	if st, body := doReq("admin-root-tok", http.MethodGet, "/v1/auth/roles", ""); st != http.StatusOK || !strings.Contains(body, "readonly") || !strings.Contains(body, "operator") || !strings.Contains(body, "admin") {
+		t.Fatalf("list builtin roles failed st=%d body=%s", st, body)
 	}
-	if st, _ := doReq("admin-root-tok", http.MethodDelete, "/v1/auth/roles/temp-role", ""); st != http.StatusOK {
-		t.Fatalf("delete role failed st=%d", st)
+	if st, _ := doReq("admin-root-tok", http.MethodPost, "/v1/auth/roles", `{"id":"temp-role","permissions":["device:read"]}`); st != http.StatusNotFound && st != http.StatusMethodNotAllowed {
+		t.Fatalf("custom role create expected 404/405, got %d", st)
 	}
-	if st, body := doReq("admin-root-tok", http.MethodPost, "/v1/auth/oidc-mappings", `{"id":"map-1","claim":"groups","match_value":"ops","roles":["operator"],"scopes":[{"device_selector":{"*":"*"}}]}`); st != http.StatusCreated || !strings.Contains(body, "map-1") {
-		t.Fatalf("create oidc mapping failed st=%d body=%s", st, body)
-	}
-	if st, _ := doReq("admin-root-tok", http.MethodDelete, "/v1/auth/oidc-mappings/map-1", ""); st != http.StatusOK {
-		t.Fatalf("delete oidc mapping failed st=%d", st)
+	if st, _ := doReq("admin-root-tok", http.MethodPost, "/v1/auth/oidc-mappings", `{"id":"map-1","claim":"groups","match_value":"ops","roles":["operator"]}`); st != http.StatusNotFound && st != http.StatusMethodNotAllowed {
+		t.Fatalf("dynamic oidc mapping create expected 404/405, got %d", st)
 	}
 	if st, _ := doReq("admin-root-tok", http.MethodPost, "/v1/auth/keys/"+provRes.Key.KeyID+"/revoke", ""); st != http.StatusOK {
 		t.Fatalf("revoke key failed st=%d", st)
