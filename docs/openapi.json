@@ -240,6 +240,22 @@
         ],
         "type": "object"
       },
+      "BIOSAttributeSurface": {
+        "properties": {
+          "current_value": {},
+          "present": {
+            "type": "boolean"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "present",
+          "writable"
+        ],
+        "type": "object"
+      },
       "BIOSSetupMenuConfig": {
         "properties": {
           "entry_keys": {
@@ -275,6 +291,39 @@
         },
         "required": [
           "supports_serial"
+        ],
+        "type": "object"
+      },
+      "BIOSSurfaceStatus": {
+        "properties": {
+          "license_blocked": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "requested_attributes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BIOSAttributeSurface"
+            },
+            "type": "object"
+          },
+          "settings_uri": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "present",
+          "writable"
         ],
         "type": "object"
       },
@@ -335,6 +384,23 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "BootSurfaceStatus": {
+        "properties": {
+          "allowed_targets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "bios_setup_supported": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "bios_setup_supported"
+        ],
         "type": "object"
       },
       "Certificate": {
@@ -496,6 +562,395 @@
           "id",
           "status",
           "summary"
+        ],
+        "type": "object"
+      },
+      "ConsoleScreenResult": {
+        "properties": {
+          "cols": {
+            "type": "integer"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/ScreenCursor"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "highlighted": {
+            "items": {
+              "$ref": "#/components/schemas/HighlightedRegion"
+            },
+            "type": "array"
+          },
+          "last_activity_age_s": {
+            "type": "number"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "non_empty": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "integer"
+          },
+          "screen_hash": {
+            "type": "string"
+          },
+          "screenshot_supported": {
+            "type": "boolean"
+          },
+          "sol_connected": {
+            "type": "boolean"
+          },
+          "terminal_mode": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cols",
+          "cursor",
+          "generation",
+          "latest_seq",
+          "lines",
+          "non_empty",
+          "rows",
+          "screen_hash",
+          "screenshot_supported",
+          "sol_connected",
+          "terminal_mode",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ConsoleSendRequest": {
+        "properties": {
+          "append_enter": {
+            "type": "boolean"
+          },
+          "delay_ms": {
+            "type": "integer"
+          },
+          "destructive": {
+            "type": "boolean"
+          },
+          "expect_screen_hash": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "force_menu": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secret_blob_id": {
+            "type": "string"
+          },
+          "serial_target": {
+            "type": "string"
+          },
+          "target_bios_attributes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "terminal_mode": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "wait_settle_ms": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ConsoleSendResult": {
+        "properties": {
+          "after_screen_hash": {
+            "type": "string"
+          },
+          "before_screen_hash": {
+            "type": "string"
+          },
+          "bytes_written": {
+            "type": "integer"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "keys_sent": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsoleScreenResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terminal_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes_written",
+          "latest_seq"
+        ],
+        "type": "object"
+      },
+      "ConsoleSurfaceStatus": {
+        "properties": {
+          "firmware_menu": {
+            "$ref": "#/components/schemas/FirmwareMenuConfig"
+          },
+          "screenshot_supported": {
+            "type": "boolean"
+          },
+          "sol_order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "vendor_profile_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "screenshot_supported",
+          "vendor_profile_id"
+        ],
+        "type": "object"
+      },
+      "ConsoleTraceDecision": {
+        "properties": {
+          "fallback_policy": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "redfish_status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConsoleTraceDocument": {
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "dropped_steps": {
+            "type": "integer"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "latest_event_seq": {
+            "type": "integer"
+          },
+          "max_steps": {
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ConsoleTraceStep"
+            },
+            "type": "array"
+          },
+          "total_steps": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "vendor_profile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "job_id",
+          "latest_event_seq",
+          "max_steps",
+          "steps",
+          "total_steps"
+        ],
+        "type": "object"
+      },
+      "ConsoleTraceInput": {
+        "properties": {
+          "append_enter": {
+            "type": "boolean"
+          },
+          "delay_ms": {
+            "type": "integer"
+          },
+          "destructive": {
+            "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "secret_blob_id": {
+            "type": "string"
+          },
+          "secret_bytes": {
+            "type": "integer"
+          },
+          "target": {
+            "type": "string"
+          },
+          "text_preview": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConsoleTraceStep": {
+        "properties": {
+          "access_mode": {
+            "type": "string"
+          },
+          "after_highlight": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "after_screen_hash": {
+            "type": "string"
+          },
+          "after_screen_text": {
+            "type": "string"
+          },
+          "before_highlight": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "before_screen_hash": {
+            "type": "string"
+          },
+          "before_screen_text": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenCursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsoleTraceDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "ephemeral_screenshot": {
+            "type": "boolean"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "event_seq": {
+            "type": "integer"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsoleTraceInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "op": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "screenshot_blob_id": {
+            "type": "string"
+          },
+          "step_seq": {
+            "type": "integer"
+          },
+          "terminal_mode": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_mode",
+          "duration_ms",
+          "op",
+          "outcome",
+          "step_seq",
+          "ts"
         ],
         "type": "object"
       },
@@ -953,6 +1408,33 @@
           "description",
           "name",
           "type"
+        ],
+        "type": "object"
+      },
+      "HighlightedRegion": {
+        "properties": {
+          "attr": {
+            "type": "string"
+          },
+          "col_end": {
+            "type": "integer"
+          },
+          "col_start": {
+            "type": "integer"
+          },
+          "row": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attr",
+          "col_end",
+          "col_start",
+          "row",
+          "text"
         ],
         "type": "object"
       },
@@ -1682,6 +2164,37 @@
         ],
         "type": "object"
       },
+      "RedfishCapabilitiesResult": {
+        "properties": {
+          "bios": {
+            "$ref": "#/components/schemas/BIOSSurfaceStatus"
+          },
+          "boot": {
+            "$ref": "#/components/schemas/BootSurfaceStatus"
+          },
+          "console": {
+            "$ref": "#/components/schemas/ConsoleSurfaceStatus"
+          },
+          "latest_seq": {
+            "type": "integer"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageSurfaceStatus"
+          },
+          "system_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bios",
+          "boot",
+          "console",
+          "latest_seq",
+          "storage",
+          "system_id"
+        ],
+        "type": "object"
+      },
       "RedfishCertCSRRequest": {
         "properties": {
           "alternative_names": {
@@ -2262,6 +2775,21 @@
         ],
         "type": "object"
       },
+      "ScreenCursor": {
+        "properties": {
+          "col": {
+            "type": "integer"
+          },
+          "row": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "col",
+          "row"
+        ],
+        "type": "object"
+      },
       "ScreenshotConfig": {
         "properties": {
           "current": {
@@ -2449,6 +2977,54 @@
         "required": [
           "job",
           "latest_seq"
+        ],
+        "type": "object"
+      },
+      "StorageControllerSurface": {
+        "properties": {
+          "can_create_volume": {
+            "type": "boolean"
+          },
+          "can_delete_volume": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "supported_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "volumes_uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_create_volume",
+          "can_delete_volume",
+          "id"
+        ],
+        "type": "object"
+      },
+      "StorageSurfaceStatus": {
+        "properties": {
+          "controllers": {
+            "items": {
+              "$ref": "#/components/schemas/StorageControllerSurface"
+            },
+            "type": "array"
+          },
+          "present": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "present"
         ],
         "type": "object"
       },
@@ -6966,6 +7542,101 @@
         "x-shoal-primitive": "console.read"
       }
     },
+    "/v1/jobs/{id}/console/screen": {
+      "get": {
+        "operationId": "consoleScreen",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "cols",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "rows",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "serial_target",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleScreenResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read deterministic 2D VT100/ANSI SOL screen grid and highlight state",
+        "tags": [
+          "console"
+        ],
+        "x-shoal-permission": "job:read",
+        "x-shoal-primitive": "console.screen"
+      }
+    },
     "/v1/jobs/{id}/console/screenshot": {
       "post": {
         "operationId": "consoleScreenshot",
@@ -7071,7 +7742,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "$ref": "#/components/schemas/ConsoleSendRequest"
               }
             }
           },
@@ -7082,7 +7753,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ConsoleSendResult"
                 }
               }
             },
@@ -7127,6 +7798,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
           }
         },
         "security": [
@@ -7134,12 +7815,116 @@
             "BearerAuth": []
           }
         ],
-        "summary": "Send bytes or keystrokes over SOL",
+        "summary": "Send bytes, paced key sequences, or RAM-only secret blobs over SOL",
         "tags": [
           "console"
         ],
         "x-shoal-permission": "job:manage",
         "x-shoal-primitive": "console.send"
+      }
+    },
+    "/v1/jobs/{id}/console/trace": {
+      "get": {
+        "operationId": "consoleTrace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "json or markdown",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "include_screens",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "after_step",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleTraceDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read scrubbed menu session debug and replay trace",
+        "tags": [
+          "console"
+        ],
+        "x-shoal-permission": "job:read",
+        "x-shoal-primitive": "console.trace"
       }
     },
     "/v1/jobs/{id}/guest/boot-live": {
@@ -7748,6 +8533,83 @@
         "x-shoal-capability": "allow_disruptive",
         "x-shoal-permission": "job:manage",
         "x-shoal-primitive": "redfish.boot-override"
+      }
+    },
+    "/v1/jobs/{id}/redfish/capabilities": {
+      "get": {
+        "operationId": "redfishCapabilities",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated BIOS attribute names to inspect",
+            "in": "query",
+            "name": "bios_attributes",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedfishCapabilitiesResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Inspect read-only Redfish BIOS, storage, boot, and console menu capabilities",
+        "tags": [
+          "redfish"
+        ],
+        "x-shoal-permission": "job:read",
+        "x-shoal-primitive": "redfish.capabilities"
       }
     },
     "/v1/jobs/{id}/redfish/cert": {

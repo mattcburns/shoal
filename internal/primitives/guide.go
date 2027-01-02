@@ -132,7 +132,7 @@ func defaultGuideWorkflow() []string {
 	return []string{
 		"Inspect fleet devices and runtime status (shoal guide or shoal guide -device <id>).",
 		"Start an exclusive job lease with minimal capability flags (shoal job start -device <id> [-intent \"...\"] [-allow-disruptive] [-allow-destructive]).",
-		"Map the BMC Redfish topology (shoal redfish map -job <id>).",
+		"Map the BMC Redfish topology (shoal redfish map -job <id>) and optionally inspect BIOS/storage/menu writability (shoal redfish capabilities -job <id>).",
 		"Compose atomic primitives (redfish, blob, media, console, guest) and watch events.",
 		"Run BMC hygiene proof after media or boot mutations (shoal verify bmc-hygiene -job <id>) plus any relevant OOB assertions (redfish, inband, boot-evidence).",
 		"Complete the job (shoal job complete -job <id> -summary \"...\").",
@@ -154,6 +154,7 @@ func defaultGuideSafetyRules() []string {
 		"SQL cursor pagination: list devices, jobs, audit records, attestation receipts, and sanitization certificates with ?limit=&cursor= and follow next_cursor. Kernel.jobs keeps lease-holding jobs plus a bounded LRU of recent terminal jobs; older completed jobs load on demand from SQLite.",
 		"Admission: optional SHOAL_MAX_CONCURRENT_JOBS and SHOAL_MAX_CONCURRENT_BOOTS reject excess waves with HTTP 429.",
 		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, and API request fields over hardcoded paths or assumptions.",
+		"Deterministic firmware menu control: inspect redfish.capabilities first, use console.screen (2D VT100 grid + highlights + screen_hash) with expect_screen_hash and secret_blob_id echo scrubbing when falling back to BIOS/RAID menus, and review console.trace for post-mortem debugging (kept strictly off flash under SHOAL_STORAGE_PROFILE=switch).",
 	}
 }
 

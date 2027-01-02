@@ -42,6 +42,7 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/jobs/{id}/cancel", s.handleAgentJobCancel)
 
 	s.mux.HandleFunc("GET /v1/jobs/{id}/redfish/map", s.handleAgentRedfishMap)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/redfish/capabilities", s.handleAgentRedfishCapabilities)
 	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/request", s.handleAgentRedfishRequest)
 	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/power", s.handleAgentRedfishPower)
 	s.mux.HandleFunc("POST /v1/jobs/{id}/redfish/boot-override", s.handleAgentRedfishBootOverride)
@@ -64,6 +65,8 @@ func (s *Server) registerPrimitiveRoutes() {
 	s.mux.HandleFunc("POST /v1/jobs/{id}/media/eject", s.handleAgentMediaEject)
 
 	s.mux.HandleFunc("GET /v1/jobs/{id}/console/read", s.handleAgentConsoleRead)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/console/screen", s.handleAgentConsoleScreen)
+	s.mux.HandleFunc("GET /v1/jobs/{id}/console/trace", s.handleAgentConsoleTrace)
 	s.mux.HandleFunc("POST /v1/jobs/{id}/console/expect", s.handleAgentConsoleExpect)
 	s.mux.HandleFunc("POST /v1/jobs/{id}/console/send", s.handleAgentConsoleSend)
 	s.mux.HandleFunc("POST /v1/jobs/{id}/console/screenshot", s.handleAgentConsoleScreenshot)
@@ -452,6 +455,20 @@ func (s *Server) handleAgentRedfishMap(w http.ResponseWriter, r *http.Request) {
 		"map":        rm,
 		"latest_seq": k.Events().LatestSeq(),
 	})
+}
+
+func (s *Server) handleAgentRedfishCapabilities(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	attrs := parseCSVQuery(r.URL.Query().Get("bios_attributes"))
+	res, err := k.RedfishCapabilities(r.Context(), r.PathValue("id"), attrs)
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentRedfishRequest(w http.ResponseWriter, r *http.Request) {
@@ -893,26 +910,103 @@ func (s *Server) handleAgentConsoleExpect(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleAgentConsoleScreen(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	q := r.URL.Query()
+	cols, _ := strconv.Atoi(q.Get("cols"))
+	rows, _ := strconv.Atoi(q.Get("rows"))
+	res, err := k.ConsoleScreen(r.Context(), r.PathValue("id"), cols, rows, q.Get("serial_target"))
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAgentConsoleTrace(w http.ResponseWriter, r *http.Request) {
+	k := s.requireKernel(w)
+	if k == nil {
+		return
+	}
+	q := r.URL.Query()
+	incRaw := q.Get("include_screens")
+	includeScreens := strings.EqualFold(incRaw, "true") || incRaw == "1"
+	afterStep, _ := strconv.ParseUint(q.Get("after_step"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	doc, err := k.ConsoleTrace(r.Context(), r.PathValue("id"), primitives.ConsoleTraceQuery{
+		IncludeScreens: includeScreens,
+		AfterStep:      afterStep,
+		Limit:          limit,
+	})
+	if err != nil {
+		writePrimitiveErr(w, err)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "markdown") {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = strings.NewReader(primitives.RenderConsoleTraceMarkdown(doc)).WriteTo(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
 func (s *Server) handleAgentConsoleSend(w http.ResponseWriter, r *http.Request) {
 	k := s.requireKernel(w)
 	if k == nil {
 		return
 	}
 	var body struct {
-		Text         string `json:"text"`
-		Key          string `json:"key"`
-		SerialTarget string `json:"serial_target"`
+		Text                 string   `json:"text"`
+		Key                  string   `json:"key"`
+		Keys                 []string `json:"keys"`
+		DelayMS              *int     `json:"delay_ms"`
+		TerminalMode         string   `json:"terminal_mode"`
+		SecretBlobID         string   `json:"secret_blob_id"`
+		AppendEnter          bool     `json:"append_enter"`
+		ExpectScreenHash     string   `json:"expect_screen_hash"`
+		WaitSettleMS         int      `json:"wait_settle_ms"`
+		Destructive          bool     `json:"destructive"`
+		FallbackReason       string   `json:"fallback_reason"`
+		ForceMenu            bool     `json:"force_menu"`
+		TargetBIOSAttributes []string `json:"target_bios_attributes"`
+		SerialTarget         string   `json:"serial_target"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error(), "code": "validation_error"})
 		return
 	}
-	n, seq, err := k.ConsoleSend(r.Context(), r.PathValue("id"), body.Text, body.Key, body.SerialTarget)
+	delayMS := 0
+	if body.DelayMS != nil {
+		delayMS = *body.DelayMS
+	} else if len(body.Keys) > 1 {
+		delayMS = 100
+	}
+	res, err := k.ConsoleSendWithOptions(r.Context(), r.PathValue("id"), primitives.ConsoleSendRequest{
+		Text:                 body.Text,
+		Key:                  body.Key,
+		Keys:                 body.Keys,
+		DelayMS:              delayMS,
+		TerminalMode:         body.TerminalMode,
+		SecretBlobID:         body.SecretBlobID,
+		AppendEnter:          body.AppendEnter,
+		ExpectScreenHash:     body.ExpectScreenHash,
+		WaitSettleMS:         body.WaitSettleMS,
+		Destructive:          body.Destructive,
+		FallbackReason:       body.FallbackReason,
+		ForceMenu:            body.ForceMenu,
+		TargetBIOSAttributes: body.TargetBIOSAttributes,
+		SerialTarget:         body.SerialTarget,
+	})
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bytes_written": n, "latest_seq": seq})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAgentConsoleScreenshot(w http.ResponseWriter, r *http.Request) {
@@ -921,13 +1015,16 @@ func (s *Server) handleAgentConsoleScreenshot(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		Kind   string `json:"kind"`
-		Inline bool   `json:"inline"`
+		Kind      string `json:"kind"`
+		Inline    bool   `json:"inline"`
+		Ephemeral bool   `json:"ephemeral"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	qInline := r.URL.Query().Get("inline")
 	inline := body.Inline || strings.EqualFold(qInline, "true") || qInline == "1"
-	res, err := k.ConsoleScreenshot(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind), inline)
+	qEphem := r.URL.Query().Get("ephemeral")
+	ephemeral := body.Ephemeral || strings.EqualFold(qEphem, "true") || qEphem == "1"
+	res, err := k.ConsoleScreenshotWithOptions(r.Context(), r.PathValue("id"), redfish.ScreenshotKind(body.Kind), inline, ephemeral)
 	if err != nil {
 		writePrimitiveErr(w, err)
 		return

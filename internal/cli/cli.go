@@ -130,10 +130,10 @@ Primitives Kernel (CLI -> shoal serve):
   primitives Self-discovery: list | describe <name>
   job        Device lease & receipt: start | status | list | trace | complete | cancel
   events     Causal event stream: since | wait | history
-  redfish    Authenticated BMC access: map | request | power | boot-override | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
+  redfish    Authenticated BMC access: map | capabilities | request | power | boot-override | wait-task | push-firmware | rotate-password | cert | secure-boot | sanitize
   blob       Artifact & secret store: list | put | fetch | inspect-iso | expose | evict
   media      Zero-copy VirtualISO: compose-iso | insert | eject
-  console    SOL & KVM I/O: read | expect | send | screenshot
+  console    SOL & KVM I/O: read | expect | send | screen | screenshot | trace
   guest      Live Linux over SOL/HTTPS: boot-live | exec | stream-image | put-file | get-file | sanitize
   verify     OOB correctness proofs: bmc-hygiene | redfish | inband | boot-evidence | confidential-compute
   vendor     Declarative vendor profiles: schema | list | get | put | delete | validate | match

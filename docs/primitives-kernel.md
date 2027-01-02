@@ -185,6 +185,7 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | CLI Command | HTTP Endpoint | Summary |
 |---|---|---|
 | `shoal redfish map -job <id>` | `GET /v1/jobs/{id}/redfish/map` | Discover vendor hint, `Systems`, `Managers`, `Chassis`, `UpdateService`, `VirtualMedia`, and `AllowableValues`. |
+| `shoal redfish capabilities -job <id> [-bios-attributes <csv>]` | `GET /v1/jobs/{id}/redfish/capabilities` | Read-only probe of BIOS/storage writability, `403` license blocks, `BiosSetup` support, and matched vendor-profile `firmware_menu` hints. |
 | `shoal redfish request -job <id> -method <M> -path /redfish/v1/... [-body '{...}']` | `POST /v1/jobs/{id}/redfish/request` | Brokered Redfish call with auto `If-Match` `ETag` retry, secret scrubbing, and capability/flash-lock checks. |
 | `shoal redfish wait-task -job <id> -task-uri <uri> [-bmc-reboot-expected] [-timeout 10m]` | `POST /v1/jobs/{id}/redfish/wait-task` | Poll Redfish `Task` to completion, tolerating BMC self-resets when requested. |
 
@@ -207,9 +208,11 @@ Every command supports `-api <url>` (defaults to `SHOAL_API_URL` or `SHOAL_HTTP_
 | `shoal guest put-file -job <id> -path <dst> [-data "..." \| -file <p> \| -stdin] [-mode 0644]` | `POST /v1/jobs/{id}/guest/rpc` | Push config file directly into live guest over CRC32/SHA-256 verified SOL frames. |
 | `shoal guest get-file -job <id> -path <src> [-max-bytes 131072]` | `POST /v1/jobs/{id}/guest/rpc` | Read file from live guest over SOL (`content_base64` + `sha256`). |
 | `shoal console read -job <id> [-since-offset <B>] [-tail <N>]` | `GET /v1/jobs/{id}/console/read` | Read ANSI-sanitized SOL output (`next_offset` cursor for incremental polling). |
+| `shoal console screen -job <id> [-cols 80] [-rows 25] [-serial-target <host:port>]` | `GET /v1/jobs/{id}/console/screen` | Capture deterministic 2D VT100/ANSI screen grid, `screen_hash`, cursor, and highlighted selection spans. |
+| `shoal console trace -job <id> [-format json\|markdown] [-include-screens] [-after-step N] [-limit N] [-out <path>]` | `GET /v1/jobs/{id}/console/trace` | Read or export scrubbed firmware menu session debug/replay trace (RAM-only under `SHOAL_STORAGE_PROFILE=switch`). |
 | `shoal console expect -job <id> -pattern <re>... [-error-pattern <re>...] [-stall-timeout 2m] [-timeout 5m]` | `POST /v1/jobs/{id}/console/expect` | Block until regex matches live SOL output or error/stall triggers. |
-| `shoal console send -job <id> [-text "..." \| -key ENTER\|ESC\|F1..F12\|CTRL_C...]` | `POST /v1/jobs/{id}/console/send` | Send raw text or VT100/ANSI key sequences over full-duplex SOL. |
-| `shoal console screenshot -job <id> [-kind current\|last_crash] [-inline] [-out <path>]` | `POST /v1/jobs/{id}/console/screenshot` | Capture BMC KVM/POST frame into `blobstore` with optional inline base64 or file output for agent vision inspection. |
+| `shoal console send -job <id> [-text "..." \| -key <K> \| -keys <csv> \| -secret-blob <id>] [-delay-ms 100] [-terminal-mode vt100\|vt100+\|vt-utf8\|xterm] [-append-enter] [-expect-screen-hash <hex>] [-wait-settle-ms N] [-destructive] [-fallback-reason <str>] [-force-menu] [-target-bios-attributes <csv>]` | `POST /v1/jobs/{id}/console/send` | Send raw text, paced VT100/VT100+/xterm key batches, or RAM-only secret blobs with echo scrubbing, screen-hash guard (`409 screen_changed`), and `allow_destructive` gating. |
+| `shoal console screenshot -job <id> [-kind current\|last_crash] [-inline] [-ephemeral] [-out <path>]` | `POST /v1/jobs/{id}/console/screenshot` | Capture BMC KVM/POST frame into `blobstore` (or inline-only with `-ephemeral`) for agent vision inspection. |
 
 ### 4.7 `verify` — OOB Verification Receipts
 | CLI Command | HTTP Endpoint | Summary |
