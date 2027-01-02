@@ -20,6 +20,13 @@
         "targets": ["Pxe"]
       }
     ],
+    "one_time_bios_setup": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["BiosSetup"]
+      }
+    ],
     "clear": [
       {
         "kind": "system_boot_override",
@@ -51,5 +58,17 @@
   "sanitize": {
     "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
     "oem_purge_actions": []
+  },
+  "firmware_menu": {
+    "terminal_mode": "vt100",
+    "screen_cols": 80,
+    "screen_rows": 25,
+    "bios_setup": {
+      "redfish_boot_override": true,
+      "entry_keys": ["DEL", "F2"],
+      "ready_patterns": ["Boot Maintenance Manager", "Setup"],
+      "save_exit_keys": ["ESC"],
+      "supports_serial": true
+    }
   }
 }

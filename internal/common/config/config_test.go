@@ -166,3 +166,36 @@ func TestLoadPhase5SecurityConfig(t *testing.T) {
 		t.Fatalf("AttestVerifierCmd=%q", c.AttestVerifierCmd)
 	}
 }
+
+func TestLoadMenuControlConfig(t *testing.T) {
+	t.Setenv("SHOAL_REDFISH_INSECURE", "")
+	t.Setenv("SHOAL_MENU_FALLBACK_POLICY", "")
+	t.Setenv("SHOAL_CONSOLE_TRACE_MAX_STEPS", "")
+	def, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load defaults: %v", err)
+	}
+	if def.MenuFallbackPolicy != "advisory" || def.ConsoleTraceMaxSteps != 256 {
+		t.Fatalf("unexpected defaults: policy=%q max_steps=%d", def.MenuFallbackPolicy, def.ConsoleTraceMaxSteps)
+	}
+
+	t.Setenv("SHOAL_MENU_FALLBACK_POLICY", "STRICT_REDFISH_FIRST")
+	t.Setenv("SHOAL_CONSOLE_TRACE_MAX_STEPS", "512")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load custom: %v", err)
+	}
+	if c.MenuFallbackPolicy != "strict_redfish_first" || c.ConsoleTraceMaxSteps != 512 {
+		t.Fatalf("unexpected custom menu config: policy=%q max_steps=%d", c.MenuFallbackPolicy, c.ConsoleTraceMaxSteps)
+	}
+
+	t.Setenv("SHOAL_MENU_FALLBACK_POLICY", "invalid")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for invalid SHOAL_MENU_FALLBACK_POLICY")
+	}
+	t.Setenv("SHOAL_MENU_FALLBACK_POLICY", "require_reason")
+	t.Setenv("SHOAL_CONSOLE_TRACE_MAX_STEPS", "-1")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for negative SHOAL_CONSOLE_TRACE_MAX_STEPS")
+	}
+}

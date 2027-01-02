@@ -240,6 +240,44 @@
         ],
         "type": "object"
       },
+      "BIOSSetupMenuConfig": {
+        "properties": {
+          "entry_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "post_prompt_patterns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ready_patterns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "redfish_boot_override": {
+            "type": "boolean"
+          },
+          "save_exit_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "supports_serial": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supports_serial"
+        ],
+        "type": "object"
+      },
       "BootAction": {
         "properties": {
           "body": {
@@ -273,6 +311,12 @@
       "BootConfig": {
         "properties": {
           "clear": {
+            "items": {
+              "$ref": "#/components/schemas/BootAction"
+            },
+            "type": "array"
+          },
+          "one_time_bios_setup": {
             "items": {
               "$ref": "#/components/schemas/BootAction"
             },
@@ -861,6 +905,35 @@
         },
         "type": "object"
       },
+      "FirmwareMenuConfig": {
+        "properties": {
+          "bios_setup": {
+            "$ref": "#/components/schemas/BIOSSetupMenuConfig"
+          },
+          "key_overrides": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "raid_menus": {
+            "items": {
+              "$ref": "#/components/schemas/RAIDMenuConfig"
+            },
+            "type": "array"
+          },
+          "screen_cols": {
+            "type": "integer"
+          },
+          "screen_rows": {
+            "type": "integer"
+          },
+          "terminal_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "FlagSpec": {
         "properties": {
           "description": {
@@ -1274,6 +1347,9 @@
           "description": {
             "type": "string"
           },
+          "firmware_menu": {
+            "$ref": "#/components/schemas/FirmwareMenuConfig"
+          },
           "id": {
             "type": "string"
           },
@@ -1337,6 +1413,37 @@
         "required": [
           "NextCursor",
           "Records"
+        ],
+        "type": "object"
+      },
+      "RAIDMenuConfig": {
+        "properties": {
+          "entry_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "post_prompt_patterns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "supports_serial": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "supports_serial"
         ],
         "type": "object"
       },

@@ -144,19 +144,20 @@ type ConsoleScreenResult struct {
 }
 
 type ConsoleSendRequest struct {
-	Text             string   `json:"text,omitempty"`
-	Key              string   `json:"key,omitempty"`
-	Keys             []string `json:"keys,omitempty"`
-	DelayMS          int      `json:"delay_ms,omitempty"`
-	TerminalMode     string   `json:"terminal_mode,omitempty"`
-	SecretBlobID     string   `json:"secret_blob_id,omitempty"`
-	AppendEnter      bool     `json:"append_enter,omitempty"`
-	ExpectScreenHash string   `json:"expect_screen_hash,omitempty"`
-	WaitSettleMS     int      `json:"wait_settle_ms,omitempty"`
-	Destructive      bool     `json:"destructive,omitempty"`
-	FallbackReason   string   `json:"fallback_reason,omitempty"`
-	ForceMenu        bool     `json:"force_menu,omitempty"`
-	SerialTarget     string   `json:"serial_target,omitempty"`
+	Text                 string   `json:"text,omitempty"`
+	Key                  string   `json:"key,omitempty"`
+	Keys                 []string `json:"keys,omitempty"`
+	DelayMS              int      `json:"delay_ms,omitempty"`
+	TerminalMode         string   `json:"terminal_mode,omitempty"`
+	SecretBlobID         string   `json:"secret_blob_id,omitempty"`
+	AppendEnter          bool     `json:"append_enter,omitempty"`
+	ExpectScreenHash     string   `json:"expect_screen_hash,omitempty"`
+	WaitSettleMS         int      `json:"wait_settle_ms,omitempty"`
+	Destructive          bool     `json:"destructive,omitempty"`
+	FallbackReason       string   `json:"fallback_reason,omitempty"`
+	ForceMenu            bool     `json:"force_menu,omitempty"`
+	TargetBIOSAttributes []string `json:"target_bios_attributes,omitempty"`
+	SerialTarget         string   `json:"serial_target,omitempty"`
 }
 
 type ConsoleSendResult struct {
@@ -896,6 +897,13 @@ func (k *Kernel) screenshotSupportedForJob(j AgentJob) bool {
 }
 
 func (k *Kernel) buildConsoleScreenResult(j AgentJob, sess *jobSOLSession, cols, rows int) ConsoleScreenResult {
+	prof, _ := k.matchedProfileForJob(j)
+	if cols == 0 && prof.FirmwareMenu.ScreenCols > 0 {
+		cols = prof.FirmwareMenu.ScreenCols
+	}
+	if rows == 0 && prof.FirmwareMenu.ScreenRows > 0 {
+		rows = prof.FirmwareMenu.ScreenRows
+	}
 	if cols > 0 || rows > 0 {
 		sess.screen.Resize(cols, rows)
 	}
@@ -915,8 +923,12 @@ func (k *Kernel) buildConsoleScreenResult(j AgentJob, sess *jobSOLSession, cols,
 	lastAct := sess.lastActivity
 	tmode := sess.terminalMode
 	sess.mu.Unlock()
-	if tmode == "" {
-		tmode = sol.TerminalVT100
+	if tmode == "" || tmode == sol.TerminalVT100 {
+		if prof.FirmwareMenu.TerminalMode != "" {
+			tmode = prof.FirmwareMenu.TerminalMode
+		} else if tmode == "" {
+			tmode = sol.TerminalVT100
+		}
 	}
 	var age float64
 	if !lastAct.IsZero() {
@@ -1017,7 +1029,55 @@ func (k *Kernel) ConsoleSendWithOptions(ctx context.Context, jobID string, req C
 	jobCopy := cloneJob(j)
 	k.mu.Unlock()
 
-	termMode, err := sol.NormalizeTerminalMode(req.TerminalMode)
+	prof, _ := k.matchedProfileForJob(jobCopy)
+	policy := k.effectiveMenuFallbackPolicy()
+	fallbackReason := strings.TrimSpace(req.FallbackReason)
+	switch policy {
+	case "require_reason":
+		if fallbackReason == "" {
+			k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+				Op:         "send",
+				AccessMode: "serial_tui",
+				Input:      &ConsoleTraceInput{Keys: req.Keys, Destructive: req.Destructive},
+				Decision:   &ConsoleTraceDecision{FallbackPolicy: policy, Reason: "missing_fallback_reason"},
+				Outcome:    "blocked",
+				ErrorCode:  "policy_blocked",
+				DurationMS: time.Since(started).Milliseconds(),
+			})
+			return ConsoleSendResult{}, fmt.Errorf("%w: SHOAL_MENU_FALLBACK_POLICY=require_reason requires fallback_reason", ErrPolicyBlocked)
+		}
+	case "strict_redfish_first":
+		k.mu.Lock()
+		lastCaps, hasCaps := k.lastCapabilities[jobID]
+		k.mu.Unlock()
+		if hasCaps && len(req.TargetBIOSAttributes) > 0 && lastCaps.BIOS.Writable && !lastCaps.BIOS.LicenseBlocked {
+			var writable []string
+			for _, rawAttr := range req.TargetBIOSAttributes {
+				name := strings.TrimSpace(rawAttr)
+				if attr, ok := lastCaps.BIOS.RequestedAttributes[name]; ok && attr.Writable {
+					writable = append(writable, name)
+				}
+			}
+			if len(writable) > 0 && (!req.ForceMenu || fallbackReason == "") {
+				k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+					Op:         "send",
+					AccessMode: "serial_tui",
+					Input:      &ConsoleTraceInput{Keys: req.Keys, Target: strings.Join(writable, ","), Fallback: fallbackReason},
+					Decision:   &ConsoleTraceDecision{FallbackPolicy: policy, RedfishStatus: "writable", Reason: "redfish_writable_attributes"},
+					Outcome:    "blocked",
+					ErrorCode:  "policy_blocked",
+					DurationMS: time.Since(started).Milliseconds(),
+				})
+				return ConsoleSendResult{}, fmt.Errorf("%w: BIOS attribute(s) %s are writable via Redfish; pass force_menu=true and fallback_reason to override", ErrPolicyBlocked, strings.Join(writable, ","))
+			}
+		}
+	}
+
+	rawTermMode := strings.TrimSpace(req.TerminalMode)
+	if rawTermMode == "" && prof.FirmwareMenu.TerminalMode != "" {
+		rawTermMode = prof.FirmwareMenu.TerminalMode
+	}
+	termMode, err := sol.NormalizeTerminalMode(rawTermMode)
 	if err != nil {
 		return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
@@ -1058,7 +1118,7 @@ func (k *Kernel) ConsoleSendWithOptions(ctx context.Context, jobID string, req C
 			inputKeys = []string{req.Key}
 		}
 		for _, rk := range inputKeys {
-			b, _, kerr := sol.EncodeKey(rk, termMode, nil)
+			b, _, kerr := sol.EncodeKey(rk, termMode, prof.FirmwareMenu.KeyOverrides)
 			if kerr != nil {
 				return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrValidation, kerr)
 			}

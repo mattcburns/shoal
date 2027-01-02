@@ -33,6 +33,10 @@ type BMC interface {
 
 type Factory func(cfg Config) (BMC, error)
 
+type BIOSSetupBootClient interface {
+	SetBootOverrideOnceBIOSSetup(ctx context.Context, systemID string) error
+}
+
 type SOLConnectKind string
 
 const (

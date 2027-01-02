@@ -195,6 +195,8 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},
 		{Name: "SHOAL_GUEST_BASE_URL", Purpose: "Distinct in-band HTTPS base URL reachable from the host transit NIC (falls back to SHOAL_ISO_BASE_URL origin)"},
 		{Name: "SHOAL_GUEST_RPC_MAX_BYTES", Default: "16777216", Purpose: "Max HTTP request body size for POST /v1/guest/rpc/{id}/result (bytes)"},
+		{Name: "SHOAL_MENU_FALLBACK_POLICY", Default: "advisory", Purpose: "Menu fallback policy relative to Redfish writability: advisory, require_reason, or strict_redfish_first"},
+		{Name: "SHOAL_CONSOLE_TRACE_MAX_STEPS", Default: "256", Purpose: "Max bounded steps retained per job in the console menu debug trace"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},
 		{Name: "SHOAL_SECRETS_BACKEND", Default: "encrypted_file", Purpose: "Secrets backend: encrypted_file, vault, or exec"},
 		{Name: "SHOAL_REDFISH_INSECURE", Default: "false", Purpose: "Skip BMC Redfish TLS certificate verification (lab/factory self-signed BMCs only)"},

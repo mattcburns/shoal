@@ -90,6 +90,7 @@ type KernelOptions struct {
 	MaxConcurrentBoots    int
 	ConsoleTraceStore     ConsoleTraceStore
 	ConsoleTraceMaxSteps  int
+	MenuFallbackPolicy    string
 	StorageProfile        string
 }
 
@@ -175,8 +176,10 @@ type Kernel struct {
 	maxConcurrentBoots   int
 	consoleTraceStore    ConsoleTraceStore
 	consoleTraceMaxSteps int
+	menuFallbackPolicy   string
 	storageProfile       string
 	consoleTraces        map[string]*consoleTraceRing
+	lastCapabilities     map[string]RedfishCapabilitiesResult
 	bgCancels            map[string]context.CancelFunc
 	hotSeq               uint64
 	hotAccess            map[string]uint64
@@ -302,8 +305,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		maxConcurrentBoots:       opts.MaxConcurrentBoots,
 		consoleTraceStore:        opts.ConsoleTraceStore,
 		consoleTraceMaxSteps:     opts.ConsoleTraceMaxSteps,
+		menuFallbackPolicy:       strings.ToLower(strings.TrimSpace(opts.MenuFallbackPolicy)),
 		storageProfile:           strings.ToLower(strings.TrimSpace(opts.StorageProfile)),
 		consoleTraces:            make(map[string]*consoleTraceRing),
+		lastCapabilities:         make(map[string]RedfishCapabilitiesResult),
 		bgCancels:                make(map[string]context.CancelFunc),
 		hotAccess:                make(map[string]uint64),
 		jobs:                     make(map[string]*AgentJob),

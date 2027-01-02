@@ -23,8 +23,324 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/secrets"
 )
+
+type BIOSAttributeSurface struct {
+	Present      bool `json:"present"`
+	CurrentValue any  `json:"current_value,omitempty"`
+	Writable     bool `json:"writable"`
+}
+
+type BIOSSurfaceStatus struct {
+	Present             bool                            `json:"present"`
+	URI                 string                          `json:"uri,omitempty"`
+	SettingsURI         string                          `json:"settings_uri,omitempty"`
+	Writable            bool                            `json:"writable"`
+	LicenseBlocked      bool                            `json:"license_blocked,omitempty"`
+	Notes               string                          `json:"notes,omitempty"`
+	RequestedAttributes map[string]BIOSAttributeSurface `json:"requested_attributes,omitempty"`
+}
+
+type StorageControllerSurface struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name,omitempty"`
+	VolumesURI       string   `json:"volumes_uri,omitempty"`
+	CanCreateVolume  bool     `json:"can_create_volume"`
+	CanDeleteVolume  bool     `json:"can_delete_volume"`
+	SupportedActions []string `json:"supported_actions,omitempty"`
+}
+
+type StorageSurfaceStatus struct {
+	Present     bool                       `json:"present"`
+	Controllers []StorageControllerSurface `json:"controllers,omitempty"`
+}
+
+type BootSurfaceStatus struct {
+	BIOSSetupSupported bool     `json:"bios_setup_supported"`
+	AllowedTargets     []string `json:"allowed_targets,omitempty"`
+}
+
+type ConsoleSurfaceStatus struct {
+	VendorProfileID     string                      `json:"vendor_profile_id"`
+	SOLOrder            []string                    `json:"sol_order,omitempty"`
+	ScreenshotSupported bool                        `json:"screenshot_supported"`
+	FirmwareMenu        profiles.FirmwareMenuConfig `json:"firmware_menu,omitzero"`
+}
+
+type RedfishCapabilitiesResult struct {
+	SystemID  string               `json:"system_id"`
+	BIOS      BIOSSurfaceStatus    `json:"bios"`
+	Storage   StorageSurfaceStatus `json:"storage"`
+	Boot      BootSurfaceStatus    `json:"boot"`
+	Console   ConsoleSurfaceStatus `json:"console"`
+	LatestSeq uint64               `json:"latest_seq"`
+}
+
+func (k *Kernel) effectiveMenuFallbackPolicy() string {
+	switch k.menuFallbackPolicy {
+	case "require_reason", "strict_redfish_first":
+		return k.menuFallbackPolicy
+	default:
+		return "advisory"
+	}
+}
+
+func (k *Kernel) matchedProfileForJob(j AgentJob) (prof profiles.Profile, profileID string) {
+	if k.vendorProfiles == nil {
+		return profiles.Profile{}, "generic-redfish"
+	}
+	id := ""
+	if j.MatchedVendorProfile != nil {
+		id = strings.TrimSpace(j.MatchedVendorProfile.ID)
+	}
+	if id == "" {
+		id = "generic-redfish"
+	}
+	rec, err := k.vendorProfiles.Get(id)
+	if err != nil {
+		return profiles.Profile{}, id
+	}
+	return rec.Profile, rec.Profile.ID
+}
+
+func headerAllowsMethod(headers map[string]string, method string) bool {
+	for k, v := range headers {
+		if strings.EqualFold(k, "Allow") {
+			for part := range strings.SplitSeq(v, ",") {
+				if strings.EqualFold(strings.TrimSpace(part), method) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (k *Kernel) RedfishCapabilities(ctx context.Context, jobID string, biosAttributes []string) (_ RedfishCapabilitiesResult, retErr error) {
+	started := time.Now()
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
+	if err != nil {
+		return RedfishCapabilitiesResult{}, err
+	}
+	vendor := jobVendorID(j)
+	sp := k.startSpan(jobID, "redfish.capabilities", "CLIENT", map[string]string{"shoal.vendor": vendor})
+	defer func() {
+		outcome := "ok"
+		if retErr != nil {
+			outcome = "error"
+		}
+		observability.ObserveRedfishRequest("capabilities", vendor, outcome, time.Since(started))
+		sp.End(retErr)
+	}()
+
+	bmc, err := k.openJobBMC(ctx, j)
+	if err != nil {
+		return RedfishCapabilitiesResult{}, fmt.Errorf("%w: %w", ErrHardware, err)
+	}
+	defer func() { _ = bmc.Close(context.WithoutCancel(ctx)) }()
+
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok {
+		return RedfishCapabilitiesResult{}, fmt.Errorf("%w: BMC client does not implement RawClient", ErrHardware)
+	}
+
+	sysID := strings.TrimSpace(j.SystemID)
+	if sysID == "" {
+		if systems, serr := bmc.ListSystems(ctx); serr == nil && len(systems) > 0 {
+			sysID = systems[0].ID
+		}
+	}
+	if sysID == "" {
+		return RedfishCapabilitiesResult{}, fmt.Errorf("%w: unable to determine target system_id", ErrHardware)
+	}
+
+	prof, profID := k.matchedProfileForJob(j)
+	res := RedfishCapabilitiesResult{
+		SystemID: sysID,
+		Console: ConsoleSurfaceStatus{
+			VendorProfileID:     profID,
+			SOLOrder:            append([]string(nil), prof.SOL.Order...),
+			ScreenshotSupported: len(prof.Screenshot.Current) > 0,
+			FirmwareMenu:        prof.FirmwareMenu,
+		},
+		LatestSeq: k.events.LatestSeq(),
+	}
+
+	sysResp, err := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: "/redfish/v1/Systems/" + sysID})
+	if err != nil {
+		return RedfishCapabilitiesResult{}, fmt.Errorf("%w: get system: %w", ErrHardware, err)
+	}
+	sysDoc, _ := sysResp.BodyJSON.(map[string]any)
+	if sysDoc != nil {
+		if bootDoc, ok := sysDoc["Boot"].(map[string]any); ok {
+			if rawAllow, ok := bootDoc["BootSourceOverrideTarget@Redfish.AllowableValues"].([]any); ok {
+				for _, av := range rawAllow {
+					if s, ok := av.(string); ok {
+						res.Boot.AllowedTargets = append(res.Boot.AllowedTargets, s)
+						if strings.EqualFold(s, "BiosSetup") {
+							res.Boot.BIOSSetupSupported = true
+						}
+					}
+				}
+			}
+		}
+		if biosRef, ok := sysDoc["Bios"].(map[string]any); ok {
+			if biosURI, _ := biosRef["@odata.id"].(string); strings.HasPrefix(biosURI, "/redfish/") {
+				res.BIOS.Present = true
+				res.BIOS.URI = biosURI
+			}
+		}
+		if storRef, ok := sysDoc["Storage"].(map[string]any); ok {
+			if storURI, _ := storRef["@odata.id"].(string); strings.HasPrefix(storURI, "/redfish/") {
+				res.Storage.Present = true
+				res.Storage.Controllers = probeStorageControllers(ctx, rc, storURI)
+			}
+		}
+	}
+
+	if res.BIOS.Present {
+		biosResp, berr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: res.BIOS.URI})
+		if berr == nil {
+			if biosResp.StatusCode == http.StatusForbidden {
+				res.BIOS.LicenseBlocked = true
+				res.BIOS.Notes = "BIOS resource returned HTTP 403 (license required or restricted)"
+			}
+			biosDoc, _ := biosResp.BodyJSON.(map[string]any)
+			var curAttrs map[string]any
+			if biosDoc != nil {
+				curAttrs, _ = biosDoc["Attributes"].(map[string]any)
+				if settingsWrap, ok := biosDoc["@Redfish.Settings"].(map[string]any); ok {
+					if settingsObj, ok := settingsWrap["SettingsObject"].(map[string]any); ok {
+						if su, _ := settingsObj["@odata.id"].(string); strings.HasPrefix(su, "/redfish/") {
+							res.BIOS.SettingsURI = su
+						}
+					}
+				}
+			}
+			if res.BIOS.SettingsURI != "" {
+				sResp, serr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: res.BIOS.SettingsURI})
+				if serr == nil {
+					switch sResp.StatusCode {
+					case http.StatusForbidden:
+						res.BIOS.LicenseBlocked = true
+						res.BIOS.Writable = false
+						res.BIOS.Notes = "BIOS Settings returned HTTP 403 (license required or restricted)"
+					case http.StatusOK:
+						res.BIOS.Writable = headerAllowsMethod(sResp.Headers, http.MethodPatch) || headerAllowsMethod(sResp.Headers, http.MethodPut)
+						if !res.BIOS.Writable && len(sResp.Headers) == 0 {
+							res.BIOS.Writable = true
+						}
+						if sDoc, ok := sResp.BodyJSON.(map[string]any); ok && curAttrs == nil {
+							curAttrs, _ = sDoc["Attributes"].(map[string]any)
+						}
+					}
+				}
+			} else if headerAllowsMethod(biosResp.Headers, http.MethodPatch) {
+				res.BIOS.Writable = true
+			}
+			if len(biosAttributes) > 0 {
+				res.BIOS.RequestedAttributes = make(map[string]BIOSAttributeSurface, len(biosAttributes))
+				for _, rawAttr := range biosAttributes {
+					name := strings.TrimSpace(rawAttr)
+					if name == "" {
+						continue
+					}
+					val, exists := curAttrs[name]
+					res.BIOS.RequestedAttributes[name] = BIOSAttributeSurface{
+						Present:      exists,
+						CurrentValue: val,
+						Writable:     exists && res.BIOS.Writable && !res.BIOS.LicenseBlocked,
+					}
+				}
+			}
+		}
+	}
+
+	k.mu.Lock()
+	if k.lastCapabilities == nil {
+		k.lastCapabilities = make(map[string]RedfishCapabilitiesResult)
+	}
+	k.lastCapabilities[j.ID] = res
+	k.mu.Unlock()
+
+	rfStatus := "unavailable"
+	switch {
+	case res.BIOS.LicenseBlocked:
+		rfStatus = "license_blocked"
+	case res.BIOS.Writable:
+		rfStatus = "writable"
+	case res.BIOS.Present:
+		rfStatus = "read_only"
+	}
+	k.recordConsoleTraceStep(ctx, j.ID, ConsoleTraceStep{
+		Op:         "capabilities",
+		AccessMode: "redfish_probe",
+		Input:      &ConsoleTraceInput{Target: strings.Join(biosAttributes, ",")},
+		Decision: &ConsoleTraceDecision{
+			FallbackPolicy: k.effectiveMenuFallbackPolicy(),
+			RedfishStatus:  rfStatus,
+		},
+		EventSeq:   res.LatestSeq,
+		Outcome:    "ok",
+		DurationMS: time.Since(started).Milliseconds(),
+	})
+	return res, nil
+}
+
+func probeStorageControllers(ctx context.Context, rc redfish.RawClient, storageColURI string) []StorageControllerSurface {
+	colResp, err := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: storageColURI})
+	if err != nil || colResp.StatusCode != http.StatusOK {
+		return nil
+	}
+	colDoc, _ := colResp.BodyJSON.(map[string]any)
+	members, _ := colDoc["Members"].([]any)
+	out := make([]StorageControllerSurface, 0, len(members))
+	for _, m := range members {
+		mObj, _ := m.(map[string]any)
+		ctrlURI, _ := mObj["@odata.id"].(string)
+		if !strings.HasPrefix(ctrlURI, "/redfish/") {
+			continue
+		}
+		cResp, cerr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: ctrlURI})
+		if cerr != nil || cResp.StatusCode != http.StatusOK {
+			continue
+		}
+		cDoc, _ := cResp.BodyJSON.(map[string]any)
+		id, _ := cDoc["Id"].(string)
+		name, _ := cDoc["Name"].(string)
+		cs := StorageControllerSurface{ID: id, Name: name}
+		if volRef, ok := cDoc["Volumes"].(map[string]any); ok {
+			if volURI, _ := volRef["@odata.id"].(string); strings.HasPrefix(volURI, "/redfish/") {
+				cs.VolumesURI = volURI
+				vResp, verr := rc.RawRequest(ctx, redfish.RawHTTPRequest{Method: http.MethodGet, Path: volURI})
+				if verr == nil && vResp.StatusCode == http.StatusOK {
+					cs.CanCreateVolume = headerAllowsMethod(vResp.Headers, http.MethodPost)
+					cs.CanDeleteVolume = headerAllowsMethod(vResp.Headers, http.MethodDelete)
+					if vDoc, ok := vResp.BodyJSON.(map[string]any); ok {
+						if acts, ok := vDoc["Actions"].(map[string]any); ok {
+							for actName := range acts {
+								if !strings.HasPrefix(actName, "@") {
+									cs.SupportedActions = append(cs.SupportedActions, actName)
+								}
+							}
+						}
+					}
+					if len(cs.SupportedActions) > 0 {
+						for _, a := range cs.SupportedActions {
+							if strings.Contains(strings.ToLower(a), "create") {
+								cs.CanCreateVolume = true
+							}
+						}
+					}
+				}
+			}
+		}
+		out = append(out, cs)
+	}
+	return out
+}
 
 func (k *Kernel) RedfishMap(ctx context.Context, jobID string) (_ redfish.ResourceMap, retErr error) {
 	started := time.Now()
@@ -682,27 +998,14 @@ func (k *Kernel) RedfishBootOverride(ctx context.Context, jobID string, req Redf
 		err = bmc.SetBootOverrideOnceCD(ctx, sysID)
 	case rfTarget == "Pxe" && enabled == "Once":
 		err = bmc.SetBootOverrideOncePXE(ctx, sysID)
+	case rfTarget == "BiosSetup" && enabled == "Once":
+		if bc, ok := bmc.(redfish.BIOSSetupBootClient); ok {
+			err = bc.SetBootOverrideOnceBIOSSetup(ctx, sysID)
+		} else {
+			err = patchRawBootOverride(ctx, bmc, sysID, enabled, rfTarget)
+		}
 	default:
-		rc, ok := bmc.(redfish.RawClient)
-		if !ok {
-			return RedfishBootOverrideResult{}, fmt.Errorf("%w: BMC client lacks RawClient for boot override %s/%s", ErrHardware, enabled, rfTarget)
-		}
-		body, _ := json.Marshal(map[string]any{
-			"Boot": map[string]any{
-				"BootSourceOverrideEnabled": enabled,
-				"BootSourceOverrideTarget":  rfTarget,
-			},
-		})
-		resp, rerr := rc.RawRequest(ctx, redfish.RawHTTPRequest{
-			Method: http.MethodPatch,
-			Path:   "/redfish/v1/Systems/" + sysID,
-			Body:   body,
-		})
-		if rerr != nil {
-			err = rerr
-		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			err = fmt.Errorf("patch boot override returned HTTP %d", resp.StatusCode)
-		}
+		err = patchRawBootOverride(ctx, bmc, sysID, enabled, rfTarget)
 	}
 	if err != nil {
 		return RedfishBootOverrideResult{}, fmt.Errorf("%w: boot override %s/%s on %s: %w", ErrHardware, enabled, rfTarget, sysID, err)
@@ -746,6 +1049,31 @@ func (k *Kernel) RedfishBootOverride(ctx context.Context, jobID string, req Redf
 		Enabled:   enabled,
 		LatestSeq: ev.Seq,
 	}, nil
+}
+
+func patchRawBootOverride(ctx context.Context, bmc redfish.BMC, sysID, enabled, rfTarget string) error {
+	rc, ok := bmc.(redfish.RawClient)
+	if !ok {
+		return fmt.Errorf("%w: BMC client lacks RawClient for boot override %s/%s", ErrHardware, enabled, rfTarget)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"Boot": map[string]any{
+			"BootSourceOverrideEnabled": enabled,
+			"BootSourceOverrideTarget":  rfTarget,
+		},
+	})
+	resp, rerr := rc.RawRequest(ctx, redfish.RawHTTPRequest{
+		Method: http.MethodPatch,
+		Path:   "/redfish/v1/Systems/" + sysID,
+		Body:   body,
+	})
+	if rerr != nil {
+		return rerr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("patch boot override returned HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 var rotatedRefSuffixRe = regexp.MustCompile(`\.r\d{14}-[0-9a-f]{4}$`)

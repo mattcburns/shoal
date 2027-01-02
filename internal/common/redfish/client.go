@@ -409,6 +409,28 @@ func (c *client) SetBootOverrideOncePXE(ctx context.Context, systemID string) er
 	return c.executeBootActions(ctx, sys, managers, actions, cur)
 }
 
+func (c *client) SetBootOverrideOnceBIOSSetup(ctx context.Context, systemID string) error {
+	sys, err := c.computerSystem(ctx, systemID)
+	if err != nil {
+		return err
+	}
+	cur, err := c.GetBoot(ctx, systemID)
+	if err != nil {
+		return err
+	}
+	managers, _ := c.managers(ctx)
+	match, _ := c.matchProfile(sys, managers)
+	actions := match.Profile.Boot.OneTimeBIOSSetup
+	if len(actions) == 0 {
+		actions = []profiles.BootAction{{
+			Kind:    "system_boot_override",
+			Enabled: bootOverrideOnce,
+			Targets: []string{"BiosSetup"},
+		}}
+	}
+	return c.executeBootActions(ctx, sys, managers, actions, cur)
+}
+
 func (c *client) ClearBootOverride(ctx context.Context, systemID string) error {
 	sys, err := c.computerSystem(ctx, systemID)
 	if err != nil {

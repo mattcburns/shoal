@@ -172,6 +172,8 @@ All settings are optional; by default Shoal stores state under `~/.shoal/`.
 | `SHOAL_GUEST_TRANSPORT` | `sol` | Default `shoal-guestd` transport: `sol` (primary default), `dual` (SOL + HTTPS side-channel), or `https`. |
 | `SHOAL_GUEST_BASE_URL` | *(origin of `SHOAL_ISO_BASE_URL`)* | Distinct in-band HTTPS base URL reachable from the host transit NIC for `dual`/`https` and BYO-iPXE boot. |
 | `SHOAL_GUEST_RPC_MAX_BYTES` | `16777216` | Maximum HTTP body size (`16 MiB` default) accepted on `POST /v1/guest/rpc/{id}/result`. |
+| `SHOAL_MENU_FALLBACK_POLICY` | `advisory` | Firmware menu fallback policy relative to Redfish writability: `advisory`, `require_reason`, or `strict_redfish_first`. |
+| `SHOAL_CONSOLE_TRACE_MAX_STEPS` | `256` | Maximum bounded step entries retained per job in `console.trace` (1–4096). |
 | `SHOAL_ISO_DEBUG_DIR` | *(empty)* | Opt-in global debug directory (off by default) dumping `<mount_id>.iso` + `<mount_id>.map.json` sector maps (logs a `WARN` when `{{secret:...}}` is interpolated). |
 | `SHOAL_ARTIFACT_ALLOWED_HOSTS` | *(empty)* | Comma-separated host allowlist for remote `blob.fetch` artifact downloads (SSRF guard). |
 | `SHOAL_ARTIFACT_CACHE_MAX_GB` | `0` | Maximum CAS blob cache size in GiB before LRU eviction (`0` disables cap). |

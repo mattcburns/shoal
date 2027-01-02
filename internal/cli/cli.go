@@ -359,6 +359,8 @@ func cmdServe(args []string) int {
 		JobsDir:               jobsDir(cfg),
 		JobStore:              stores.jobs,
 		ConsoleTraceStore:     stores.consoleTrace,
+		ConsoleTraceMaxSteps:  cfg.ConsoleTraceMaxSteps,
+		MenuFallbackPolicy:    cfg.MenuFallbackPolicy,
 		StorageProfile:        cfg.StorageProfile,
 		Events:                evStore,
 		Blobs:                 blobStore,

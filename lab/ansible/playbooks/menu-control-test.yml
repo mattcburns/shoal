@@ -53,6 +53,9 @@
           JOB_ID="$(shoal job start -device "{{ menu_node }}" -intent "menu-control-scenario-a" -allow-disruptive | jq -r '.job.job_id')"
           test -n "$JOB_ID" && test "$JOB_ID" != "null"
 
+          CAPS_JSON="$(shoal redfish capabilities -job "$JOB_ID")"
+          echo "$CAPS_JSON" | jq -e '.boot.bios_setup_supported != null and .console.vendor_profile_id != ""' >/dev/null
+
           shoal redfish boot-override -job "$JOB_ID" -target bios-setup >/dev/null
           shoal redfish power -job "$JOB_ID" -reset ForceRestart >/dev/null
 

@@ -30,6 +30,13 @@
         "targets": ["Pxe"]
       }
     ],
+    "one_time_bios_setup": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["BiosSetup"]
+      }
+    ],
     "clear": [
       {
         "kind": "system_boot_override",
@@ -81,5 +88,27 @@
   "sanitize": {
     "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
     "oem_purge_actions": []
+  },
+  "firmware_menu": {
+    "terminal_mode": "vt100+",
+    "screen_cols": 80,
+    "screen_rows": 25,
+    "bios_setup": {
+      "redfish_boot_override": true,
+      "entry_keys": ["F9"],
+      "post_prompt_patterns": ["F9\\s+System Utilities"],
+      "ready_patterns": ["System Utilities", "System Configuration"],
+      "save_exit_keys": ["F10"],
+      "supports_serial": true
+    },
+    "raid_menus": [
+      {
+        "id": "intelligent-provisioning",
+        "name": "HPE Intelligent Provisioning",
+        "entry_keys": ["F10"],
+        "post_prompt_patterns": ["F10\\s+Intelligent Provisioning"],
+        "supports_serial": false
+      }
+    ]
   }
 }

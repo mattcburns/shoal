@@ -42,6 +42,7 @@ type Profile struct {
 	Certificate   CertificateConfig         `json:"certificate,omitzero"`
 	BIOSProfiles  map[string]map[string]any `json:"bios_profiles,omitempty"`
 	Sanitize      SanitizeConfig            `json:"sanitize,omitzero"`
+	FirmwareMenu  FirmwareMenuConfig        `json:"firmware_menu,omitzero"`
 }
 
 type MatchRules struct {
@@ -52,9 +53,10 @@ type MatchRules struct {
 }
 
 type BootConfig struct {
-	OneTimeCD  []BootAction `json:"one_time_cd,omitempty"`
-	OneTimePXE []BootAction `json:"one_time_pxe,omitempty"`
-	Clear      []BootAction `json:"clear,omitempty"`
+	OneTimeCD        []BootAction `json:"one_time_cd,omitempty"`
+	OneTimePXE       []BootAction `json:"one_time_pxe,omitempty"`
+	OneTimeBIOSSetup []BootAction `json:"one_time_bios_setup,omitempty"`
+	Clear            []BootAction `json:"clear,omitempty"`
 }
 
 type BootAction struct {
@@ -123,6 +125,32 @@ type CertificateConfig struct {
 type SanitizeConfig struct {
 	DriveSecureEraseActions []string `json:"drive_secure_erase_actions,omitempty"`
 	OEMPurgeActions         []string `json:"oem_purge_actions,omitempty"`
+}
+
+type FirmwareMenuConfig struct {
+	TerminalMode string              `json:"terminal_mode,omitempty"`
+	ScreenCols   int                 `json:"screen_cols,omitempty"`
+	ScreenRows   int                 `json:"screen_rows,omitempty"`
+	BIOSSetup    BIOSSetupMenuConfig `json:"bios_setup,omitzero"`
+	RAIDMenus    []RAIDMenuConfig    `json:"raid_menus,omitempty"`
+	KeyOverrides map[string]string   `json:"key_overrides,omitempty"`
+}
+
+type BIOSSetupMenuConfig struct {
+	RedfishBootOverride bool     `json:"redfish_boot_override,omitempty"`
+	EntryKeys           []string `json:"entry_keys,omitempty"`
+	PostPromptPatterns  []string `json:"post_prompt_patterns,omitempty"`
+	ReadyPatterns       []string `json:"ready_patterns,omitempty"`
+	SaveExitKeys        []string `json:"save_exit_keys,omitempty"`
+	SupportsSerial      bool     `json:"supports_serial"`
+}
+
+type RAIDMenuConfig struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	EntryKeys          []string `json:"entry_keys,omitempty"`
+	PostPromptPatterns []string `json:"post_prompt_patterns,omitempty"`
+	SupportsSerial     bool     `json:"supports_serial"`
 }
 
 type Record struct {

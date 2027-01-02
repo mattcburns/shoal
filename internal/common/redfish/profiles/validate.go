@@ -67,6 +67,7 @@ func Validate(p Profile) []string {
 	}
 	errs = append(errs, validateBootActions("boot.one_time_cd", p.Boot.OneTimeCD)...)
 	errs = append(errs, validateBootActions("boot.one_time_pxe", p.Boot.OneTimePXE)...)
+	errs = append(errs, validateBootActions("boot.one_time_bios_setup", p.Boot.OneTimeBIOSSetup)...)
 	errs = append(errs, validateBootActions("boot.clear", p.Boot.Clear)...)
 	errs = append(errs, validateSOL(p.SOL)...)
 	errs = append(errs, validateScreenshotSteps("screenshot.current", p.Screenshot.Current)...)
@@ -111,6 +112,60 @@ func Validate(p Profile) []string {
 	for i, sp := range p.Sanitize.OEMPurgeActions {
 		if !isValidTemplatePath(sp) {
 			errs = append(errs, fmt.Sprintf("sanitize.oem_purge_actions[%d] invalid path %q", i, sp))
+		}
+	}
+	errs = append(errs, validateFirmwareMenu(p.FirmwareMenu)...)
+	return errs
+}
+
+func validateFirmwareMenu(fm FirmwareMenuConfig) []string {
+	var errs []string
+	switch strings.ToLower(strings.TrimSpace(fm.TerminalMode)) {
+	case "", "vt100", "vt100+", "vt-utf8", "xterm":
+	default:
+		errs = append(errs, fmt.Sprintf("firmware_menu.terminal_mode invalid value %q", fm.TerminalMode))
+	}
+	if fm.ScreenCols != 0 && (fm.ScreenCols < 40 || fm.ScreenCols > 160) {
+		errs = append(errs, fmt.Sprintf("firmware_menu.screen_cols must be between 40 and 160 (got %d)", fm.ScreenCols))
+	}
+	if fm.ScreenRows != 0 && (fm.ScreenRows < 12 || fm.ScreenRows > 60) {
+		errs = append(errs, fmt.Sprintf("firmware_menu.screen_rows must be between 12 and 60 (got %d)", fm.ScreenRows))
+	}
+	for i, pat := range fm.BIOSSetup.PostPromptPatterns {
+		if _, err := regexp.Compile(pat); err != nil {
+			errs = append(errs, fmt.Sprintf("firmware_menu.bios_setup.post_prompt_patterns[%d] invalid regex: %v", i, err))
+		}
+	}
+	for i, pat := range fm.BIOSSetup.ReadyPatterns {
+		if _, err := regexp.Compile(pat); err != nil {
+			errs = append(errs, fmt.Sprintf("firmware_menu.bios_setup.ready_patterns[%d] invalid regex: %v", i, err))
+		}
+	}
+	for i, rm := range fm.RAIDMenus {
+		if strings.TrimSpace(rm.ID) == "" {
+			errs = append(errs, fmt.Sprintf("firmware_menu.raid_menus[%d].id must not be empty", i))
+		}
+		if strings.TrimSpace(rm.Name) == "" {
+			errs = append(errs, fmt.Sprintf("firmware_menu.raid_menus[%d].name must not be empty", i))
+		}
+		for j, pat := range rm.PostPromptPatterns {
+			if _, err := regexp.Compile(pat); err != nil {
+				errs = append(errs, fmt.Sprintf("firmware_menu.raid_menus[%d].post_prompt_patterns[%d] invalid regex: %v", i, j, err))
+			}
+		}
+	}
+	for k, v := range fm.KeyOverrides {
+		if strings.TrimSpace(k) == "" {
+			errs = append(errs, "firmware_menu.key_overrides contains empty key name")
+			continue
+		}
+		b, err := hex.DecodeString(strings.TrimSpace(v))
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("firmware_menu.key_overrides[%q] invalid hex %q: %v", k, v, err))
+			continue
+		}
+		if len(b) == 0 || len(b) > 32 {
+			errs = append(errs, fmt.Sprintf("firmware_menu.key_overrides[%q] decoded length %d must be between 1 and 32 bytes", k, len(b)))
 		}
 	}
 	return errs
