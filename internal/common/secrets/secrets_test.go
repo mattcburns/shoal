@@ -435,6 +435,20 @@ func TestParseExecCommand(t *testing.T) {
 	if err != nil || cmd != tmp || len(args) != 0 {
 		t.Fatalf("existing path with spaces failed: cmd=%q args=%v err=%v", cmd, args, err)
 	}
+	cmd, args, err = secrets.ParseExecCommand(`"C:\Program Files\Shoal\verify.exe" --flag "value with spaces" --msg "say \"hi\""`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd != `C:\Program Files\Shoal\verify.exe` || len(args) != 4 || args[0] != "--flag" || args[1] != "value with spaces" || args[2] != "--msg" || args[3] != `say "hi"` {
+		t.Fatalf("windows quoted path failed: cmd=%q args=%q", cmd, args)
+	}
+	cmd, args, err = secrets.ParseExecCommand(`"\\server\share\verify.exe" --ok`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd != `\\server\share\verify.exe` || len(args) != 1 || args[0] != "--ok" {
+		t.Fatalf("windows UNC quoted path failed: cmd=%q args=%q", cmd, args)
+	}
 }
 
 type countingBackend struct {
