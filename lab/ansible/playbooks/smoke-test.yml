@@ -796,6 +796,14 @@
           # 10. Phase 1 leased power/boot-override, optional intent, and ephemeral -device lease
           shoal redfish map -device shoal-uefi-1 -system-id shoal-uefi-1 -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" | jq -e '.map.systems | length > 0' >/dev/null
           PB_JOB="$(shoal job start -device shoal-uefi-1 -system-id shoal-uefi-1 -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -allow-disruptive | jq -r '.job.job_id')"
+          shoal redfish capabilities -job "$PB_JOB" | jq -e '.console.vendor_profile_id != ""' >/dev/null
+          shoal console trace -job "$PB_JOB" -format json | jq -e '.steps | length >= 1' >/dev/null
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{}}' \
+            | jq -e '.result.tools | length == 23' >/dev/null
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://jobs/${PB_JOB}/console/trace\"}}" \
+            | jq -e '.result.contents[0].text | fromjson | (.steps | length) >= 1' >/dev/null
           shoal redfish boot-override -job "$PB_JOB" -target none | jq -e '.enabled == "Disabled"' >/dev/null
           shoal redfish power -job "$PB_JOB" -reset On | jq -e '.reset_type == "On"' >/dev/null
           shoal job complete -job "$PB_JOB" -summary "phase1 leased power and boot-override check" | jq -e '.state == "completed"' >/dev/null

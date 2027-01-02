@@ -1,6 +1,6 @@
 # Design & Implementation Guide: AI Agent-Driven BIOS & RAID Menu Control
 
-**Status:** In Progress (Phases 1–3 Implemented)  
+**Status:** Implemented  
 **Related:** [ai-agent-menu-control.md](../napkins/ai-agent-menu-control.md), [deterministic-kernel-ai-removal.md](./deterministic-kernel-ai-removal.md), [vendor-behavior-as-data.md](./vendor-behavior-as-data.md), [access-control-rbac-audit.md](./access-control-rbac-audit.md), [mcp-interface.md](./mcp-interface.md), [testing-strategy-and-e2e.md](./testing-strategy-and-e2e.md), [app-observability.md](./app-observability.md), [scaling-and-sqlite-persistence.md](./scaling-and-sqlite-persistence.md)  
 **Scope:** Promote the AI agent-driven BIOS Setup and RAID option-ROM menu control napkin into a deterministic, auditable, secret-safe kernel capability surface. External AI agents perform vision and menu reasoning over REST, CLI, and MCP; Shoal provides the 2D VT100 screen emulator, multi-dialect key injector, secret echo scrubber, Redfish surface capability inspector, vendor-profile menu metadata, and a session debug/replay trace interface.
 
