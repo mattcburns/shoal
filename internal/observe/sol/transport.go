@@ -140,26 +140,47 @@ type WritableTransport interface {
 	Write(p []byte) (int, error)
 }
 
+type RawStreamTransport interface {
+	SetRawObserver(fn func([]byte))
+	SetByteFilter(fn func([]byte) []byte)
+}
+
 type ActivityReporter interface {
 	Activity() <-chan struct{}
 }
 
 type activityReader struct {
-	r        io.Reader
-	activity chan<- struct{}
-	tee      io.Writer
+	r           io.Reader
+	activity    chan<- struct{}
+	tee         io.Writer
+	rawObserver func([]byte)
+	byteFilter  func([]byte) []byte
 }
 
 func (a *activityReader) Read(p []byte) (int, error) {
 	n, err := a.r.Read(p)
 	if n > 0 {
-		if a.tee != nil {
-			_, _ = a.tee.Write(p[:n])
+		data := p[:n]
+		if a.byteFilter != nil {
+			filtered := a.byteFilter(data)
+			if len(filtered) > len(p) {
+				filtered = filtered[:len(p)]
+			}
+			n = copy(p, filtered)
+			data = p[:n]
 		}
-		if a.activity != nil {
-			select {
-			case a.activity <- struct{}{}:
-			default:
+		if n > 0 {
+			if a.tee != nil {
+				_, _ = a.tee.Write(data)
+			}
+			if a.rawObserver != nil {
+				a.rawObserver(data)
+			}
+			if a.activity != nil {
+				select {
+				case a.activity <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}
@@ -210,15 +231,29 @@ func (e *errorTransport) Open(context.Context, string) (<-chan string, error) { 
 func (e *errorTransport) Close() error                                        { return nil }
 
 type ReaderTransport struct {
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	r        io.ReadCloser
-	w        io.Writer
-	activity chan struct{}
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+	r           io.ReadCloser
+	w           io.Writer
+	activity    chan struct{}
+	rawObserver func([]byte)
+	byteFilter  func([]byte) []byte
 }
 
 func NewDuplexTransport(r io.ReadCloser, w io.Writer) *ReaderTransport {
 	return &ReaderTransport{r: r, w: w}
+}
+
+func (t *ReaderTransport) SetRawObserver(fn func([]byte)) {
+	t.mu.Lock()
+	t.rawObserver = fn
+	t.mu.Unlock()
+}
+
+func (t *ReaderTransport) SetByteFilter(fn func([]byte) []byte) {
+	t.mu.Lock()
+	t.byteFilter = fn
+	t.mu.Unlock()
 }
 
 func (t *ReaderTransport) Write(p []byte) (int, error) {
@@ -242,11 +277,13 @@ func (t *ReaderTransport) Open(ctx context.Context, _ string) (<-chan string, er
 	ctx, cancel := context.WithCancel(ctx)
 	t.cancel = cancel
 	r := t.r
+	rawObs := t.rawObserver
+	filter := t.byteFilter
 	t.activity = make(chan struct{}, 8)
 	ch := make(chan string, 32)
 	go func() {
 		defer close(ch)
-		scanLinesWithIdleFlush(ctx, &activityReader{r: r, activity: t.activity}, ch, defaultSOLIdleFlush)
+		scanLinesWithIdleFlush(ctx, &activityReader{r: r, activity: t.activity, rawObserver: rawObs, byteFilter: filter}, ch, defaultSOLIdleFlush)
 	}()
 	return ch, nil
 }

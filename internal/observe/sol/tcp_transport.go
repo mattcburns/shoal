@@ -17,10 +17,24 @@ type TCPTransport struct {
 	DialTimeout time.Duration
 	VRF         string
 
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	conn     net.Conn
-	activity chan struct{}
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+	conn        net.Conn
+	activity    chan struct{}
+	rawObserver func([]byte)
+	byteFilter  func([]byte) []byte
+}
+
+func (t *TCPTransport) SetRawObserver(fn func([]byte)) {
+	t.mu.Lock()
+	t.rawObserver = fn
+	t.mu.Unlock()
+}
+
+func (t *TCPTransport) SetByteFilter(fn func([]byte) []byte) {
+	t.mu.Lock()
+	t.byteFilter = fn
+	t.mu.Unlock()
 }
 
 func (t *TCPTransport) Activity() <-chan struct{} { return t.activity }
@@ -53,11 +67,13 @@ func (t *TCPTransport) Open(ctx context.Context, target string) (<-chan string, 
 	dbg := solDebugFile("tcp", addr)
 	ch := make(chan string, 32)
 
+	rawObs := t.rawObserver
+	filter := t.byteFilter
 	go func() {
 		defer close(ch)
 		defer closeIfSet(dbg)
 		defer func() { _ = conn.Close() }()
-		scanLinesWithIdleFlush(runCtx, &activityReader{r: conn, activity: t.activity, tee: dbg}, ch, defaultSOLIdleFlush)
+		scanLinesWithIdleFlush(runCtx, &activityReader{r: conn, activity: t.activity, tee: dbg, rawObserver: rawObs, byteFilter: filter}, ch, defaultSOLIdleFlush)
 	}()
 	return ch, nil
 }

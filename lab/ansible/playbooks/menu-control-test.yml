@@ -1,0 +1,70 @@
+---
+# Day-2 Playbook: AI Agent BIOS & RAID Menu Control Test Suite
+# Exercises:
+#   Scenario A: Real OVMF EDK2 UEFI Setup over COM1 tcp_sol on shoal-uefi-1
+#     - redfish boot-override -target bios-setup + power ForceRestart
+#     - console screen (2D VT100 grid, screen_hash, highlighted row)
+#     - paced console send with -expect-screen-hash and -wait-settle-ms
+#     - console trace (JSON & Markdown)
+#     - verify bmc-hygiene + job complete
+#   Scenario B (expanded in Phases 2-4):
+#     - Interactive VT100 RAID option-ROM fixture ISO booted on KVM
+#     - Ctrl-R entry, RAM-only secret_blob_id echo scrubbing, allow_destructive gate
+#
+# Usage:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/menu-control-test.yml
+
+- name: Reset shoal-uefi-1 before menu control testing
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+
+- name: Run Shoal BIOS & RAID Menu Control KVM lab tests
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    menu_node: shoal-uefi-1
+    menu_serial_port: 4401
+
+  tasks:
+    - name: Verify shoal-lab.service healthz readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: "Scenario A: Exercise OVMF UEFI Setup via console screen, send, and trace"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          JOB_ID=""
+          cleanup_job() {
+            if [[ -n "$JOB_ID" && "$JOB_ID" != "null" ]]; then
+              shoal job cancel -job "$JOB_ID" -reason "menu-control-test cleanup" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_job EXIT
+
+          JOB_ID="$(shoal job start -device "{{ menu_node }}" -intent "menu-control-scenario-a" -allow-disruptive | jq -r '.job.job_id')"
+          test -n "$JOB_ID" && test "$JOB_ID" != "null"
+
+          shoal redfish boot-override -job "$JOB_ID" -target bios-setup >/dev/null
+          shoal redfish power -job "$JOB_ID" -reset ForceRestart >/dev/null
+
+          SCR_JSON="$(shoal console screen -job "$JOB_ID" -cols 80 -rows 25 -serial-target "127.0.0.1:{{ menu_serial_port }}")"
+          HASH="$(echo "$SCR_JSON" | jq -r '.screen_hash')"
+          test -n "$HASH" && test "$HASH" != "null"
+
+          shoal console send -job "$JOB_ID" -keys DOWN -expect-screen-hash "$HASH" -wait-settle-ms 500 -serial-target "127.0.0.1:{{ menu_serial_port }}" >/dev/null
+          shoal console trace -job "$JOB_ID" -format json | jq -e '.steps | length >= 2' >/dev/null
+          shoal console trace -job "$JOB_ID" -format markdown | grep -q "serial_tui"
+
+          shoal verify bmc-hygiene -job "$JOB_ID" >/dev/null
+          shoal job complete -job "$JOB_ID" -summary "Scenario A passed" >/dev/null
+          JOB_ID=""
+      changed_when: false

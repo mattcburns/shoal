@@ -358,6 +358,8 @@ func cmdServe(args []string) int {
 		Log:                   log,
 		JobsDir:               jobsDir(cfg),
 		JobStore:              stores.jobs,
+		ConsoleTraceStore:     stores.consoleTrace,
+		StorageProfile:        cfg.StorageProfile,
 		Events:                evStore,
 		Blobs:                 blobStore,
 		VendorProfiles:        vendorReg,

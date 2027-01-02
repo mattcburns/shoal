@@ -113,33 +113,61 @@ func StripANSI(s string) string {
 	return strings.TrimRight(s, "\r")
 }
 
-var namedConsoleKeys = map[string]string{
-	"ENTER":        "\r",
-	"RETURN":       "\r",
-	"ESC":          "\x1b",
-	"ESCAPE":       "\x1b",
-	"TAB":          "\t",
-	"SPACE":        " ",
-	"BACKSPACE":    "\x7f",
-	"UP":           "\x1b[A",
-	"DOWN":         "\x1b[B",
-	"RIGHT":        "\x1b[C",
-	"LEFT":         "\x1b[D",
-	"F1":           "\x1bOP",
-	"F2":           "\x1bOQ",
-	"F3":           "\x1bOR",
-	"F4":           "\x1bOS",
-	"F5":           "\x1b[15~",
-	"F6":           "\x1b[17~",
-	"F7":           "\x1b[18~",
-	"F8":           "\x1b[19~",
-	"F9":           "\x1b[20~",
-	"F10":          "\x1b[21~",
-	"F11":          "\x1b[23~",
-	"F12":          "\x1b[24~",
-	"CTRL_C":       "\x03",
-	"CTRL_D":       "\x04",
-	"CTRL_ALT_DEL": "\x1b\x5b\x33\x7e",
+type ScreenCursor struct {
+	Row int `json:"row"`
+	Col int `json:"col"`
+}
+
+type HighlightedRegion struct {
+	Row      int    `json:"row"`
+	ColStart int    `json:"col_start"`
+	ColEnd   int    `json:"col_end"`
+	Text     string `json:"text"`
+	Attr     string `json:"attr"`
+}
+
+type ConsoleScreenResult struct {
+	Cols                int                 `json:"cols"`
+	Rows                int                 `json:"rows"`
+	Cursor              ScreenCursor        `json:"cursor"`
+	Generation          uint64              `json:"generation"`
+	ScreenHash          string              `json:"screen_hash"`
+	Lines               []string            `json:"lines"`
+	Text                string              `json:"text"`
+	Highlighted         []HighlightedRegion `json:"highlighted,omitempty"`
+	NonEmpty            bool                `json:"non_empty"`
+	SOLConnected        bool                `json:"sol_connected"`
+	LastActivityAgeS    float64             `json:"last_activity_age_s,omitempty"`
+	ScreenshotSupported bool                `json:"screenshot_supported"`
+	TerminalMode        string              `json:"terminal_mode"`
+	LatestSeq           uint64              `json:"latest_seq"`
+}
+
+type ConsoleSendRequest struct {
+	Text             string   `json:"text,omitempty"`
+	Key              string   `json:"key,omitempty"`
+	Keys             []string `json:"keys,omitempty"`
+	DelayMS          int      `json:"delay_ms,omitempty"`
+	TerminalMode     string   `json:"terminal_mode,omitempty"`
+	SecretBlobID     string   `json:"secret_blob_id,omitempty"`
+	AppendEnter      bool     `json:"append_enter,omitempty"`
+	ExpectScreenHash string   `json:"expect_screen_hash,omitempty"`
+	WaitSettleMS     int      `json:"wait_settle_ms,omitempty"`
+	Destructive      bool     `json:"destructive,omitempty"`
+	FallbackReason   string   `json:"fallback_reason,omitempty"`
+	ForceMenu        bool     `json:"force_menu,omitempty"`
+	SerialTarget     string   `json:"serial_target,omitempty"`
+}
+
+type ConsoleSendResult struct {
+	BytesWritten     int                  `json:"bytes_written"`
+	KeysSent         []string             `json:"keys_sent,omitempty"`
+	TerminalMode     string               `json:"terminal_mode,omitempty"`
+	BeforeScreenHash string               `json:"before_screen_hash,omitempty"`
+	AfterScreenHash  string               `json:"after_screen_hash,omitempty"`
+	Changed          bool                 `json:"changed,omitempty"`
+	Screen           *ConsoleScreenResult `json:"screen,omitempty"`
+	LatestSeq        uint64               `json:"latest_seq"`
 }
 
 type ConsoleReadResult struct {
@@ -224,9 +252,17 @@ type jobSOLSession struct {
 	rpcMu           sync.Mutex
 	notify          chan struct{}
 	linePace        time.Duration
+	screen          *sol.Screen
+	scrubber        *sol.Scrubber
+	terminalMode    string
 }
 
-const maxRAMConsoleBytes = 512 << 10
+const (
+	maxRAMConsoleBytes = 512 << 10
+	maxConsoleKeys     = 32
+	maxConsoleDelayMS  = 2000
+	maxConsoleSettleMS = 10000
+)
 
 func newJobSOLSession(jobID, deviceID, jobsDir string, pace time.Duration) *jobSOLSession {
 	var rf *os.File
@@ -235,12 +271,15 @@ func newJobSOLSession(jobID, deviceID, jobsDir string, pace time.Duration) *jobS
 		rf, _ = os.OpenFile(filepath.Join(jobsDir, jobID+".sol.raw"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	}
 	return &jobSOLSession{
-		jobID:       jobID,
-		deviceID:    deviceID,
-		rawFile:     rf,
-		pendingRPCs: make(map[string]*pendingGuestRPC),
-		notify:      make(chan struct{}),
-		linePace:    pace,
+		jobID:        jobID,
+		deviceID:     deviceID,
+		rawFile:      rf,
+		pendingRPCs:  make(map[string]*pendingGuestRPC),
+		notify:       make(chan struct{}),
+		linePace:     pace,
+		screen:       sol.NewScreen(80, 25),
+		scrubber:     sol.NewScrubber(),
+		terminalMode: sol.TerminalVT100,
 	}
 }
 
@@ -277,6 +316,9 @@ func (s *jobSOLSession) close() {
 	}
 	if rf != nil {
 		_ = rf.Close()
+	}
+	if s.scrubber != nil {
+		s.scrubber.Close()
 	}
 }
 
@@ -505,6 +547,14 @@ func (k *Kernel) ensureSOLSession(ctx context.Context, j AgentJob, serialTargetO
 		tr = factory(ws)
 	}
 
+	if rs, ok := tr.(sol.RawStreamTransport); ok {
+		if sess.scrubber != nil {
+			rs.SetByteFilter(sess.scrubber.Scrub)
+		}
+		if sess.screen != nil {
+			rs.SetRawObserver(sess.screen.Write)
+		}
+	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	lineCh, err := tr.Open(runCtx, target)
 	if err != nil {
@@ -629,9 +679,36 @@ func (k *Kernel) ConsoleRead(ctx context.Context, jobID string, sinceOffset, tai
 	}, nil
 }
 
-func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (_ ConsoleExpectResult, retErr error) {
+func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, errorPatterns []string, stallTimeout time.Duration, serialTarget string) (ret ConsoleExpectResult, retErr error) {
+	started := time.Now()
 	sp := k.startSpan(jobID, "console.expect", "CLIENT", map[string]string{"shoal.pattern_count": fmt.Sprintf("%d", len(patterns))})
-	defer func() { sp.End(retErr) }()
+	defer func() {
+		sp.End(retErr)
+		if retErr != nil {
+			return
+		}
+		outcome := "ok"
+		switch {
+		case ret.ErrorMatched:
+			outcome = "error"
+		case ret.Stalled:
+			outcome = "stalled"
+		case ret.TimedOut:
+			outcome = "timed_out"
+		}
+		pat := ret.MatchedPattern
+		if pat == "" && len(patterns) > 0 {
+			pat = patterns[0]
+		}
+		k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+			Op:         "expect",
+			AccessMode: "serial_tui",
+			Input:      &ConsoleTraceInput{Pattern: pat},
+			EventSeq:   ret.LatestSeq,
+			Outcome:    outcome,
+			DurationMS: time.Since(started).Milliseconds(),
+		})
+	}()
 	if len(patterns) == 0 {
 		return ConsoleExpectResult{}, fmt.Errorf("%w: at least one pattern regex is required", ErrValidation)
 	}
@@ -807,57 +884,353 @@ func (k *Kernel) ConsoleExpect(ctx context.Context, jobID string, patterns, erro
 	}
 }
 
+func (k *Kernel) screenshotSupportedForJob(j AgentJob) bool {
+	if k.vendorProfiles == nil || j.MatchedVendorProfile == nil {
+		return false
+	}
+	rec, err := k.vendorProfiles.Get(j.MatchedVendorProfile.ID)
+	if err != nil {
+		return false
+	}
+	return len(rec.Profile.Screenshot.Current) > 0
+}
+
+func (k *Kernel) buildConsoleScreenResult(j AgentJob, sess *jobSOLSession, cols, rows int) ConsoleScreenResult {
+	if cols > 0 || rows > 0 {
+		sess.screen.Resize(cols, rows)
+	}
+	snap := sess.screen.Snapshot()
+	highlights := make([]HighlightedRegion, 0, len(snap.Highlighted))
+	for _, h := range snap.Highlighted {
+		highlights = append(highlights, HighlightedRegion{
+			Row:      h.Row,
+			ColStart: h.ColStart,
+			ColEnd:   h.ColEnd,
+			Text:     h.Text,
+			Attr:     h.Attr,
+		})
+	}
+	sess.mu.Lock()
+	conn := sess.connected
+	lastAct := sess.lastActivity
+	tmode := sess.terminalMode
+	sess.mu.Unlock()
+	if tmode == "" {
+		tmode = sol.TerminalVT100
+	}
+	var age float64
+	if !lastAct.IsZero() {
+		age = time.Since(lastAct).Seconds()
+	}
+	return ConsoleScreenResult{
+		Cols:                snap.Cols,
+		Rows:                snap.Rows,
+		Cursor:              ScreenCursor{Row: snap.Cursor.Row, Col: snap.Cursor.Col},
+		Generation:          snap.Generation,
+		ScreenHash:          snap.ScreenHash,
+		Lines:               snap.Lines,
+		Text:                snap.Text,
+		Highlighted:         highlights,
+		NonEmpty:            snap.NonEmpty,
+		SOLConnected:        conn,
+		LastActivityAgeS:    age,
+		ScreenshotSupported: k.screenshotSupportedForJob(j),
+		TerminalMode:        tmode,
+		LatestSeq:           k.events.LatestSeq(),
+	}
+}
+
+func (k *Kernel) ConsoleScreen(ctx context.Context, jobID string, cols, rows int, serialTarget string) (ConsoleScreenResult, error) {
+	started := time.Now()
+	j, err := k.getActiveOrPausedJob(ctx, jobID)
+	if err != nil {
+		return ConsoleScreenResult{}, err
+	}
+	sess, err := k.ensureSOLSession(ctx, j, serialTarget)
+	if err != nil {
+		k.recordConsoleTraceStep(ctx, j.ID, ConsoleTraceStep{
+			Op:         "screen",
+			AccessMode: "serial_tui",
+			Outcome:    "error",
+			ErrorCode:  "hardware_error",
+			DurationMS: time.Since(started).Milliseconds(),
+		})
+		return ConsoleScreenResult{}, err
+	}
+	res := k.buildConsoleScreenResult(j, sess, cols, rows)
+	cur := res.Cursor
+	k.recordConsoleTraceStep(ctx, j.ID, ConsoleTraceStep{
+		Op:              "screen",
+		Transport:       k.serialTransport,
+		AccessMode:      "serial_tui",
+		TerminalMode:    res.TerminalMode,
+		AfterScreenHash: res.ScreenHash,
+		AfterHighlight:  highlightTexts(res.Highlighted),
+		Cursor:          &cur,
+		AfterScreenText: res.Text,
+		EventSeq:        res.LatestSeq,
+		Outcome:         "ok",
+		DurationMS:      time.Since(started).Milliseconds(),
+	})
+	return res, nil
+}
+
 func (k *Kernel) ConsoleSend(ctx context.Context, jobID, text, key, serialTarget string) (bytesSent int, latestSeq uint64, err error) {
-	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+	res, err := k.ConsoleSendWithOptions(ctx, jobID, ConsoleSendRequest{
+		Text:         text,
+		Key:          key,
+		SerialTarget: serialTarget,
+	})
+	if err != nil {
 		return 0, 0, err
+	}
+	return res.BytesWritten, res.LatestSeq, nil
+}
+
+func (k *Kernel) ConsoleSendWithOptions(ctx context.Context, jobID string, req ConsoleSendRequest) (ConsoleSendResult, error) {
+	started := time.Now()
+	if err := k.AuthorizeJob(ctx, jobID); err != nil {
+		return ConsoleSendResult{}, err
 	}
 	k.mu.Lock()
 	j, err := k.requireActiveJobLocked(jobID)
 	if err != nil {
 		k.mu.Unlock()
-		return 0, 0, err
+		return ConsoleSendResult{}, err
 	}
 	if !j.AllowDisruptive {
 		k.mu.Unlock()
-		return 0, 0, fmt.Errorf("%w: console.send requires allow_disruptive", ErrPolicyBlocked)
+		return ConsoleSendResult{}, fmt.Errorf("%w: console.send requires allow_disruptive", ErrPolicyBlocked)
+	}
+	if req.Destructive && !j.AllowDestructive {
+		k.mu.Unlock()
+		k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+			Op:         "send",
+			AccessMode: "serial_tui",
+			Input:      &ConsoleTraceInput{Keys: req.Keys, Destructive: true, Fallback: req.FallbackReason},
+			Outcome:    "blocked",
+			ErrorCode:  "policy_blocked",
+			DurationMS: time.Since(started).Milliseconds(),
+		})
+		return ConsoleSendResult{}, fmt.Errorf("%w: console.send with destructive=true requires allow_destructive", ErrPolicyBlocked)
 	}
 	jobCopy := cloneJob(j)
 	k.mu.Unlock()
 
-	var payload []byte
-	switch {
-	case strings.TrimSpace(key) != "":
-		seq, ok := namedConsoleKeys[strings.ToUpper(strings.TrimSpace(key))]
-		if !ok {
-			return 0, 0, fmt.Errorf("%w: unknown key %q (supported: ENTER, ESC, TAB, F1..F12, UP, DOWN, CTRL_C, CTRL_ALT_DEL)", ErrValidation, key)
-		}
-		payload = []byte(seq)
-	case text != "":
-		payload = []byte(text)
-	default:
-		return 0, 0, fmt.Errorf("%w: either text or key is required", ErrValidation)
+	termMode, err := sol.NormalizeTerminalMode(req.TerminalMode)
+	if err != nil {
+		return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	modeCount := 0
+	hasKey := strings.TrimSpace(req.Key) != ""
+	hasKeys := len(req.Keys) > 0
+	hasSecret := strings.TrimSpace(req.SecretBlobID) != ""
+	hasText := req.Text != ""
+	if hasKey {
+		modeCount++
+	}
+	if hasKeys {
+		modeCount++
+	}
+	if hasSecret {
+		modeCount++
+	}
+	if hasText {
+		modeCount++
+	}
+	if modeCount != 1 {
+		return ConsoleSendResult{}, fmt.Errorf("%w: specify exactly one of text, key, keys, or secret_blob_id", ErrValidation)
+	}
+	if hasKeys && len(req.Keys) > maxConsoleKeys {
+		return ConsoleSendResult{}, fmt.Errorf("%w: keys batch exceeds max %d", ErrValidation, maxConsoleKeys)
 	}
 
-	sess, err := k.ensureSOLSession(ctx, jobCopy, serialTarget)
-	if err != nil {
-		return 0, 0, err
+	var encodedItems [][]byte
+	var keysSent []string
+	var secretBytes []byte
+	var secretBlobID string
+	var textPreview string
+
+	switch {
+	case hasKey || hasKeys:
+		inputKeys := req.Keys
+		if hasKey {
+			inputKeys = []string{req.Key}
+		}
+		for _, rk := range inputKeys {
+			b, _, kerr := sol.EncodeKey(rk, termMode, nil)
+			if kerr != nil {
+				return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrValidation, kerr)
+			}
+			encodedItems = append(encodedItems, b)
+			keysSent = append(keysSent, strings.ToUpper(strings.TrimSpace(rk)))
+		}
+	case hasSecret:
+		secretBlobID = strings.TrimSpace(req.SecretBlobID)
+		resolved, rerr := k.blobs.Resolve(secretBlobID)
+		if rerr != nil {
+			return ConsoleSendResult{}, fmt.Errorf("%w: secret_blob_id %q: %w", ErrNotFound, secretBlobID, rerr)
+		}
+		if !resolved.Meta.EphemeralRAM || resolved.DiskPath != "" {
+			return ConsoleSendResult{}, fmt.Errorf("%w: secret_blob_id %q must be a RAM-only secret blob", ErrValidation, secretBlobID)
+		}
+		if resolved.Meta.JobID != "" && resolved.Meta.JobID != jobID {
+			return ConsoleSendResult{}, fmt.Errorf("%w: secret_blob_id %q belongs to a different job", ErrPolicyBlocked, secretBlobID)
+		}
+		secretBytes = append([]byte(nil), resolved.RAMData...)
+		encodedItems = append(encodedItems, secretBytes)
+		if req.AppendEnter {
+			encodedItems = append(encodedItems, []byte("\r"))
+		}
+	case hasText:
+		encodedItems = append(encodedItems, []byte(req.Text))
+		textPreview = req.Text
+		if len(textPreview) > 64 {
+			textPreview = textPreview[:64] + "..."
+		}
 	}
-	n, err := sess.writeBytes(payload)
+
+	sess, err := k.ensureSOLSession(ctx, jobCopy, req.SerialTarget)
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: %w", ErrHardware, err)
+		return ConsoleSendResult{}, err
+	}
+	sess.mu.Lock()
+	sess.terminalMode = termMode
+	sess.mu.Unlock()
+
+	if hasSecret && sess.scrubber != nil {
+		if rerr := sess.scrubber.Register(secretBytes); rerr != nil {
+			return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrValidation, rerr)
+		}
+	}
+
+	before := k.buildConsoleScreenResult(jobCopy, sess, 0, 0)
+	if want := strings.TrimSpace(req.ExpectScreenHash); want != "" && before.ScreenHash != want {
+		k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+			Op:               "send",
+			Transport:        k.serialTransport,
+			AccessMode:       "serial_tui",
+			TerminalMode:     termMode,
+			Input:            &ConsoleTraceInput{Keys: keysSent, SecretBlobID: secretBlobID, SecretBytes: len(secretBytes), AppendEnter: req.AppendEnter, TextPreview: textPreview, Destructive: req.Destructive, Fallback: req.FallbackReason},
+			BeforeScreenHash: before.ScreenHash,
+			BeforeHighlight:  highlightTexts(before.Highlighted),
+			BeforeScreenText: before.Text,
+			Outcome:          "screen_changed",
+			ErrorCode:        "screen_changed",
+			DurationMS:       time.Since(started).Milliseconds(),
+		})
+		return ConsoleSendResult{}, fmt.Errorf("%w: expected screen_hash %s, current is %s", ErrScreenChanged, want, before.ScreenHash)
+	}
+
+	delayMS := min(max(req.DelayMS, 0), maxConsoleDelayMS)
+	totalWritten := 0
+	for i, item := range encodedItems {
+		n, werr := sess.writeBytes(item)
+		if werr != nil {
+			return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrHardware, werr)
+		}
+		totalWritten += n
+		if delayMS > 0 && i < len(encodedItems)-1 {
+			select {
+			case <-ctx.Done():
+				return ConsoleSendResult{}, fmt.Errorf("%w: %w", ErrTimeout, ctx.Err())
+			case <-time.After(time.Duration(delayMS) * time.Millisecond):
+			}
+		}
+	}
+
+	settleMS := min(max(req.WaitSettleMS, 0), maxConsoleSettleMS)
+	after := before
+	if settleMS > 0 {
+		deadline := time.Now().Add(time.Duration(settleMS) * time.Millisecond)
+		lastGen := before.Generation
+		quietSince := time.Time{}
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				deadline = time.Now()
+			case <-time.After(25 * time.Millisecond):
+			}
+			cur := k.buildConsoleScreenResult(jobCopy, sess, 0, 0)
+			if cur.Generation != lastGen {
+				lastGen = cur.Generation
+				quietSince = time.Now()
+			} else if !quietSince.IsZero() && time.Since(quietSince) >= 75*time.Millisecond {
+				after = cur
+				break
+			}
+			after = cur
+		}
+	} else {
+		after = k.buildConsoleScreenResult(jobCopy, sess, 0, 0)
+	}
+
+	changed := after.ScreenHash != before.ScreenHash
+	evData := map[string]any{
+		"bytes":         totalWritten,
+		"terminal_mode": termMode,
+		"changed":       changed,
+	}
+	if len(keysSent) == 1 {
+		evData["key"] = keysSent[0]
+	} else if len(keysSent) > 1 {
+		evData["keys"] = keysSent
+	}
+	if secretBlobID != "" {
+		evData["secret_blob_id"] = secretBlobID
+	}
+	if req.Destructive {
+		evData["destructive"] = true
 	}
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: jobCopy.DeviceID,
 		JobID:    jobID,
 		Source:   "console",
 		Type:     "console.sent",
-		Summary:  fmt.Sprintf("sent %d byte(s) over SOL", n),
-		Data:     map[string]any{"bytes": n, "key": strings.ToUpper(strings.TrimSpace(key))},
+		Summary:  fmt.Sprintf("sent %d byte(s) over SOL", totalWritten),
+		Data:     evData,
 	})
-	return n, ev.Seq, nil
+	cur := after.Cursor
+	k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+		Op:               "send",
+		Transport:        k.serialTransport,
+		AccessMode:       "serial_tui",
+		TerminalMode:     termMode,
+		EventSeq:         ev.Seq,
+		Input:            &ConsoleTraceInput{Keys: keysSent, TextPreview: textPreview, SecretBlobID: secretBlobID, SecretBytes: len(secretBytes), AppendEnter: req.AppendEnter, DelayMS: delayMS, Destructive: req.Destructive, Fallback: req.FallbackReason},
+		BeforeScreenHash: before.ScreenHash,
+		AfterScreenHash:  after.ScreenHash,
+		Changed:          changed,
+		BeforeHighlight:  highlightTexts(before.Highlighted),
+		AfterHighlight:   highlightTexts(after.Highlighted),
+		Cursor:           &cur,
+		BeforeScreenText: before.Text,
+		AfterScreenText:  after.Text,
+		Outcome:          "ok",
+		DurationMS:       time.Since(started).Milliseconds(),
+	})
+
+	res := ConsoleSendResult{
+		BytesWritten:     totalWritten,
+		KeysSent:         keysSent,
+		TerminalMode:     termMode,
+		BeforeScreenHash: before.ScreenHash,
+		AfterScreenHash:  after.ScreenHash,
+		Changed:          changed,
+		LatestSeq:        ev.Seq,
+	}
+	if settleMS > 0 {
+		res.Screen = &after
+	}
+	return res, nil
 }
 
 func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfish.ScreenshotKind, inline bool) (ConsoleScreenshotResult, error) {
+	return k.ConsoleScreenshotWithOptions(ctx, jobID, kind, inline, false)
+}
+
+func (k *Kernel) ConsoleScreenshotWithOptions(ctx context.Context, jobID string, kind redfish.ScreenshotKind, inline, ephemeral bool) (ConsoleScreenshotResult, error) {
+	started := time.Now()
 	j, err := k.getActiveOrPausedJob(ctx, jobID)
 	if err != nil {
 		return ConsoleScreenshotResult{}, err
@@ -879,32 +1252,48 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 	if err != nil {
 		return ConsoleScreenshotResult{}, fmt.Errorf("%w: capture screenshot: %w", ErrHardware, err)
 	}
-	ext := ".png"
-	if strings.Contains(strings.ToLower(shot.MediaType), "jpeg") || strings.Contains(strings.ToLower(shot.MediaType), "jpg") {
-		ext = ".jpg"
-	}
-	meta, err := k.blobs.Put(ctx, blobstore.PutRequest{
-		JobID:    jobID,
-		Filename: "screenshot-" + string(kind) + ext,
-		Data:     shot.Image,
-	})
-	if err != nil {
-		return ConsoleScreenshotResult{}, fmt.Errorf("%w: save screenshot blob: %w", ErrHardware, err)
+	var meta blobstore.Meta
+	if !ephemeral {
+		ext := ".png"
+		if strings.Contains(strings.ToLower(shot.MediaType), "jpeg") || strings.Contains(strings.ToLower(shot.MediaType), "jpg") {
+			ext = ".jpg"
+		}
+		meta, err = k.blobs.Put(ctx, blobstore.PutRequest{
+			JobID:    jobID,
+			Filename: "screenshot-" + string(kind) + ext,
+			Data:     shot.Image,
+		})
+		if err != nil {
+			return ConsoleScreenshotResult{}, fmt.Errorf("%w: save screenshot blob: %w", ErrHardware, err)
+		}
 	}
 
+	evData := map[string]any{
+		"media_type": shot.MediaType,
+		"vendor":     string(shot.Vendor),
+		"kind":       string(kind),
+		"source":     shot.Source,
+		"ephemeral":  ephemeral,
+	}
+	if meta.ID != "" {
+		evData["blob_id"] = meta.ID
+	}
 	ev, _ := k.events.Append(ctx, eventlog.Event{
 		DeviceID: j.DeviceID,
 		JobID:    jobID,
 		Source:   "console",
 		Type:     "kvm.screenshot_captured",
-		Summary:  fmt.Sprintf("captured KVM screenshot (%d bytes, %s)", meta.SizeBytes, shot.MediaType),
-		Data: map[string]any{
-			"blob_id":    meta.ID,
-			"media_type": shot.MediaType,
-			"vendor":     string(shot.Vendor),
-			"kind":       string(kind),
-			"source":     shot.Source,
-		},
+		Summary:  fmt.Sprintf("captured KVM screenshot (%d bytes, %s)", len(shot.Image), shot.MediaType),
+		Data:     evData,
+	})
+	k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+		Op:                  "screenshot",
+		AccessMode:          "screenshot_only",
+		EventSeq:            ev.Seq,
+		ScreenshotBlobID:    meta.ID,
+		EphemeralScreenshot: ephemeral,
+		Outcome:             "ok",
+		DurationMS:          time.Since(started).Milliseconds(),
 	})
 	res := ConsoleScreenshotResult{
 		Blob:      meta,
@@ -914,7 +1303,7 @@ func (k *Kernel) ConsoleScreenshot(ctx context.Context, jobID string, kind redfi
 		MediaType: shot.MediaType,
 		LatestSeq: ev.Seq,
 	}
-	if inline && len(shot.Image) > 0 {
+	if (inline || ephemeral) && len(shot.Image) > 0 {
 		res.ImageBase64 = base64.StdEncoding.EncodeToString(shot.Image)
 	}
 	return res, nil

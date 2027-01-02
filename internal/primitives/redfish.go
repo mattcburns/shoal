@@ -720,6 +720,16 @@ func (k *Kernel) RedfishBootOverride(ctx context.Context, jobID string, req Redf
 			"enabled":   enabled,
 		},
 	})
+	if rfTarget == "BiosSetup" {
+		k.recordConsoleTraceStep(ctx, jobID, ConsoleTraceStep{
+			Op:         "boot_override",
+			AccessMode: "redfish_probe",
+			EventSeq:   ev.Seq,
+			Input:      &ConsoleTraceInput{Target: rfTarget},
+			Outcome:    "ok",
+			DurationMS: time.Since(started).Milliseconds(),
+		})
+	}
 	if rfTarget != "None" {
 		k.mu.Lock()
 		if live, ok := k.jobs[jobID]; ok {

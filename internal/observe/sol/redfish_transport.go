@@ -30,11 +30,25 @@ type RedfishTransport struct {
 	Secrets       secrets.Backend
 	CredentialRef string
 
-	mu       sync.Mutex
-	bmc      redfish.BMC
-	stream   redfish.SOLStream
-	cancel   context.CancelFunc
-	activity chan struct{}
+	mu          sync.Mutex
+	bmc         redfish.BMC
+	stream      redfish.SOLStream
+	cancel      context.CancelFunc
+	activity    chan struct{}
+	rawObserver func([]byte)
+	byteFilter  func([]byte) []byte
+}
+
+func (t *RedfishTransport) SetRawObserver(fn func([]byte)) {
+	t.mu.Lock()
+	t.rawObserver = fn
+	t.mu.Unlock()
+}
+
+func (t *RedfishTransport) SetByteFilter(fn func([]byte) []byte) {
+	t.mu.Lock()
+	t.byteFilter = fn
+	t.mu.Unlock()
 }
 
 func (t *RedfishTransport) Activity() <-chan struct{} { return t.activity }
@@ -97,11 +111,13 @@ func (t *RedfishTransport) Open(ctx context.Context, target string) (<-chan stri
 	t.activity = make(chan struct{}, 8)
 	dbg := solDebugFile("redfish", target)
 
+	rawObs := t.rawObserver
+	filter := t.byteFilter
 	ch := make(chan string, 32)
 	go func() {
 		defer close(ch)
 		defer closeIfSet(dbg)
-		scanLinesWithIdleFlush(scanCtx, &activityReader{r: stream, activity: t.activity, tee: dbg}, ch, defaultSOLIdleFlush)
+		scanLinesWithIdleFlush(scanCtx, &activityReader{r: stream, activity: t.activity, tee: dbg, rawObserver: rawObs, byteFilter: filter}, ch, defaultSOLIdleFlush)
 	}()
 	return ch, nil
 }

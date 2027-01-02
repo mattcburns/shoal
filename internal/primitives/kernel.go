@@ -88,6 +88,9 @@ type KernelOptions struct {
 	HotTerminalJobs       int
 	MaxConcurrentJobs     int
 	MaxConcurrentBoots    int
+	ConsoleTraceStore     ConsoleTraceStore
+	ConsoleTraceMaxSteps  int
+	StorageProfile        string
 }
 
 type OverlaySpec struct {
@@ -165,24 +168,28 @@ type Kernel struct {
 	sanitizeStore            *sanitize.Store
 	auditStore               audit.Store
 
-	mu                 sync.Mutex
-	draining           bool
-	hotTerminalJobs    int
-	maxConcurrentJobs  int
-	maxConcurrentBoots int
-	bgCancels          map[string]context.CancelFunc
-	hotSeq             uint64
-	hotAccess          map[string]uint64
-	jobs               map[string]*AgentJob
-	mountTrackers      map[string]*mountTracker
-	deviceLeases       map[string]string
-	solSessions        map[string]*jobSOLSession
-	guestTokens        map[string]*guestBootstrapToken
-	httpSessions       map[string]*jobHTTPSession
-	httpSessionByID    map[string]*jobHTTPSession
-	ipxeBindings       map[string]*ipxeBootBinding
-	httpsWaiters       map[string]chan struct{}
-	verifiers          map[string]VerifierProvider
+	mu                   sync.Mutex
+	draining             bool
+	hotTerminalJobs      int
+	maxConcurrentJobs    int
+	maxConcurrentBoots   int
+	consoleTraceStore    ConsoleTraceStore
+	consoleTraceMaxSteps int
+	storageProfile       string
+	consoleTraces        map[string]*consoleTraceRing
+	bgCancels            map[string]context.CancelFunc
+	hotSeq               uint64
+	hotAccess            map[string]uint64
+	jobs                 map[string]*AgentJob
+	mountTrackers        map[string]*mountTracker
+	deviceLeases         map[string]string
+	solSessions          map[string]*jobSOLSession
+	guestTokens          map[string]*guestBootstrapToken
+	httpSessions         map[string]*jobHTTPSession
+	httpSessionByID      map[string]*jobHTTPSession
+	ipxeBindings         map[string]*ipxeBootBinding
+	httpsWaiters         map[string]chan struct{}
+	verifiers            map[string]VerifierProvider
 }
 
 func NewKernel(opts KernelOptions) (*Kernel, error) {
@@ -293,6 +300,10 @@ func NewKernel(opts KernelOptions) (*Kernel, error) {
 		hotTerminalJobs:          opts.HotTerminalJobs,
 		maxConcurrentJobs:        opts.MaxConcurrentJobs,
 		maxConcurrentBoots:       opts.MaxConcurrentBoots,
+		consoleTraceStore:        opts.ConsoleTraceStore,
+		consoleTraceMaxSteps:     opts.ConsoleTraceMaxSteps,
+		storageProfile:           strings.ToLower(strings.TrimSpace(opts.StorageProfile)),
+		consoleTraces:            make(map[string]*consoleTraceRing),
 		bgCancels:                make(map[string]context.CancelFunc),
 		hotAccess:                make(map[string]uint64),
 		jobs:                     make(map[string]*AgentJob),
