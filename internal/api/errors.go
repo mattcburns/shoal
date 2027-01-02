@@ -106,6 +106,8 @@ func mapErrorToHTTP(err error) (status int, env ErrorEnvelope) {
 		return http.StatusConflict, ErrorEnvelope{Code: "lease_conflict", Error: err.Error()}
 	case errors.Is(err, primitives.ErrFlashLocked):
 		return http.StatusConflict, ErrorEnvelope{Code: "flash_lock_active", Error: err.Error(), Retryable: true}
+	case errors.Is(err, primitives.ErrScreenChanged):
+		return http.StatusConflict, ErrorEnvelope{Code: "screen_changed", Error: err.Error(), Retryable: true}
 	case errors.Is(err, blobstore.ErrBlobPinned):
 		return http.StatusConflict, ErrorEnvelope{Code: "conflict", Error: err.Error()}
 	case errors.Is(err, blobstore.ErrBlobTooLarge):

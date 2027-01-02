@@ -132,7 +132,7 @@ func defaultGuideWorkflow() []string {
 	return []string{
 		"Inspect fleet devices and runtime status (shoal guide or shoal guide -device <id>).",
 		"Start an exclusive job lease with minimal capability flags (shoal job start -device <id> [-intent \"...\"] [-allow-disruptive] [-allow-destructive]).",
-		"Map the BMC Redfish topology (shoal redfish map -job <id>).",
+		"Map the BMC Redfish topology (shoal redfish map -job <id>) and optionally inspect BIOS/storage/menu writability (shoal redfish capabilities -job <id>).",
 		"Compose atomic primitives (redfish, blob, media, console, guest) and watch events.",
 		"Run BMC hygiene proof after media or boot mutations (shoal verify bmc-hygiene -job <id>) plus any relevant OOB assertions (redfish, inband, boot-evidence).",
 		"Complete the job (shoal job complete -job <id> -summary \"...\").",
@@ -154,6 +154,7 @@ func defaultGuideSafetyRules() []string {
 		"SQL cursor pagination: list devices, jobs, audit records, attestation receipts, and sanitization certificates with ?limit=&cursor= and follow next_cursor. Kernel.jobs keeps lease-holding jobs plus a bounded LRU of recent terminal jobs; older completed jobs load on demand from SQLite.",
 		"Admission: optional SHOAL_MAX_CONCURRENT_JOBS and SHOAL_MAX_CONCURRENT_BOOTS reject excess waves with HTTP 429.",
 		"Composable configuration: prefer SHOAL_* environment variables, CLI flags, and API request fields over hardcoded paths or assumptions.",
+		"Deterministic firmware menu control: inspect redfish.capabilities first, use console.screen (2D VT100 grid + highlights + screen_hash) with expect_screen_hash and secret_blob_id echo scrubbing when falling back to BIOS/RAID menus, and review console.trace for post-mortem debugging (kept strictly off flash under SHOAL_STORAGE_PROFILE=switch).",
 	}
 }
 
@@ -195,6 +196,8 @@ func defaultGuideConfigEnv() []ConfigEnvSpec {
 		{Name: "SHOAL_GUEST_TRANSPORT", Default: "sol", Purpose: "Default shoal-guestd transport: sol (primary), dual (SOL + HTTPS side-channel), or https"},
 		{Name: "SHOAL_GUEST_BASE_URL", Purpose: "Distinct in-band HTTPS base URL reachable from the host transit NIC (falls back to SHOAL_ISO_BASE_URL origin)"},
 		{Name: "SHOAL_GUEST_RPC_MAX_BYTES", Default: "16777216", Purpose: "Max HTTP request body size for POST /v1/guest/rpc/{id}/result (bytes)"},
+		{Name: "SHOAL_MENU_FALLBACK_POLICY", Default: "advisory", Purpose: "Menu fallback policy relative to Redfish writability: advisory, require_reason, or strict_redfish_first"},
+		{Name: "SHOAL_CONSOLE_TRACE_MAX_STEPS", Default: "256", Purpose: "Max bounded steps retained per job in the console menu debug trace"},
 		{Name: "SHOAL_LIVE_IMAGE_DIR", Purpose: "Directory containing shoal-live kernel/initramfs/squashfs assets for guest.boot-live"},
 		{Name: "SHOAL_SECRETS_BACKEND", Default: "encrypted_file", Purpose: "Secrets backend: encrypted_file, vault, or exec"},
 		{Name: "SHOAL_REDFISH_INSECURE", Default: "false", Purpose: "Skip BMC Redfish TLS certificate verification (lab/factory self-signed BMCs only)"},

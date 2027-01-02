@@ -241,3 +241,115 @@ func TestLocalCRUDAndFallback(t *testing.T) {
 		t.Fatalf("expected direct disk drop match, got %+v", res.Matched)
 	}
 }
+
+func TestBuiltinsFirmwareMenuAndValidation(t *testing.T) {
+	reg := profiles.DefaultRegistry()
+	for _, id := range []string{"dell-idrac", "hpe-ilo", "supermicro", "openbmc", "generic-redfish"} {
+		rec, err := reg.Get(id)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", id, err)
+		}
+		if rec.Profile.FirmwareMenu.TerminalMode == "" {
+			t.Fatalf("builtin %s missing firmware_menu.terminal_mode", id)
+		}
+		if len(rec.Profile.FirmwareMenu.BIOSSetup.EntryKeys) == 0 {
+			t.Fatalf("builtin %s missing firmware_menu.bios_setup.entry_keys", id)
+		}
+		if errs := profiles.Validate(rec.Profile); len(errs) > 0 {
+			t.Fatalf("Validate(%s) failed: %v", id, errs)
+		}
+	}
+
+	dell, _ := reg.Get("dell-idrac")
+	if dell.Profile.FirmwareMenu.TerminalMode != "vt100+" {
+		t.Fatalf("expected dell-idrac vt100+, got %q", dell.Profile.FirmwareMenu.TerminalMode)
+	}
+	if len(dell.Profile.FirmwareMenu.RAIDMenus) < 2 {
+		t.Fatalf("expected dell-idrac raid_menus populated, got %+v", dell.Profile.FirmwareMenu.RAIDMenus)
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "invalid_terminal_mode",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"terminal_mode":"ansi-bogus"}}`,
+			want: "terminal_mode",
+		},
+		{
+			name: "cols_out_of_range",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"screen_cols":20}}`,
+			want: "screen_cols",
+		},
+		{
+			name: "rows_out_of_range",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"screen_rows":99}}`,
+			want: "screen_rows",
+		},
+		{
+			name: "bad_bios_prompt_regex",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"bios_setup":{"post_prompt_patterns":["[bad"]}}}`,
+			want: "post_prompt_patterns",
+		},
+		{
+			name: "bad_bios_ready_regex",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"bios_setup":{"ready_patterns":["(bad"]}}}`,
+			want: "ready_patterns",
+		},
+		{
+			name: "raid_missing_id",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"raid_menus":[{"name":"PERC"}]}}`,
+			want: "raid_menus",
+		},
+		{
+			name: "raid_missing_name",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"raid_menus":[{"id":"perc"}]}}`,
+			want: "raid_menus",
+		},
+		{
+			name: "bad_key_override_hex",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"firmware_menu":{"key_overrides":{"F2":"zz"}}}`,
+			want: "key_overrides",
+		},
+		{
+			name: "invalid_one_time_bios_setup",
+			raw:  `{"schema_version":1,"id":"ok-id","version":"1.0.0","priority":10,"boot":{"one_time_bios_setup":[{"kind":"invalid"}]}}`,
+			want: "boot.one_time_bios_setup",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := profiles.ParseStrict([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("ParseStrict failed: %v", err)
+			}
+			errs := profiles.Validate(p)
+			joined := strings.Join(errs, "; ")
+			if len(errs) == 0 || !strings.Contains(joined, tc.want) {
+				t.Fatalf("Validate errs=%q, want substring %q", joined, tc.want)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	localReg, err := profiles.NewRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom := dell.Profile
+	custom.Version = "1.2.0"
+	custom.FirmwareMenu.KeyOverrides = map[string]string{"F2": "1b5b31327e"}
+	if _, err := localReg.Save(custom); err != nil {
+		t.Fatalf("Save local override: %v", err)
+	}
+	got, err := localReg.Get("dell-idrac")
+	if err != nil || got.Layer != profiles.LayerLocal || got.Profile.FirmwareMenu.KeyOverrides["F2"] != "1b5b31327e" {
+		t.Fatalf("expected local firmware_menu override, got err=%v rec=%+v", err, got)
+	}
+	sm, _ := localReg.Get("supermicro")
+	if sm.Layer != profiles.LayerBuiltin {
+		t.Fatalf("expected unrelated builtin supermicro untouched, got layer %s", sm.Layer)
+	}
+}

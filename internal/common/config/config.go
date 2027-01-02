@@ -75,6 +75,8 @@ type Config struct {
 	GuestTransport            string
 	GuestBaseURL              string
 	GuestRPCMaxBytes          int64
+	MenuFallbackPolicy        string
+	ConsoleTraceMaxSteps      int
 	BlobsDir                  string
 	VendorsDir                string
 	AuthRequired              bool
@@ -133,6 +135,8 @@ func Load() (Config, error) {
 		PassthroughBufferMB:      4,
 		MaxConcurrentPolls:       32,
 		HotJobCache:              500,
+		MenuFallbackPolicy:       strings.ToLower(envOr("SHOAL_MENU_FALLBACK_POLICY", "advisory")),
+		ConsoleTraceMaxSteps:     256,
 		LogLevel:                 strings.ToLower(envOr("SHOAL_LOG_LEVEL", "info")),
 		LogFormat:                strings.ToLower(envOr("SHOAL_LOG_FORMAT", "json")),
 		DataDir:                  dataDir,
@@ -218,6 +222,13 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SHOAL_GUEST_RPC_MAX_BYTES must be > 0")
 		}
 		c.GuestRPCMaxBytes = n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHOAL_CONSOLE_TRACE_MAX_STEPS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 4096 {
+			return Config{}, fmt.Errorf("config: SHOAL_CONSOLE_TRACE_MAX_STEPS must be between 1 and 4096")
+		}
+		c.ConsoleTraceMaxSteps = n
 	}
 	if v := strings.TrimSpace(os.Getenv("SHOAL_ARTIFACT_CACHE_MAX_GB")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -484,6 +495,14 @@ func (c Config) validateBasics() error {
 	case "sol", "dual", "https":
 	default:
 		return fmt.Errorf("config: invalid SHOAL_GUEST_TRANSPORT %q", c.GuestTransport)
+	}
+	switch c.MenuFallbackPolicy {
+	case "advisory", "require_reason", "strict_redfish_first":
+	default:
+		return fmt.Errorf("config: invalid SHOAL_MENU_FALLBACK_POLICY %q", c.MenuFallbackPolicy)
+	}
+	if c.ConsoleTraceMaxSteps < 1 || c.ConsoleTraceMaxSteps > 4096 {
+		return fmt.Errorf("config: SHOAL_CONSOLE_TRACE_MAX_STEPS must be between 1 and 4096")
 	}
 	return nil
 }

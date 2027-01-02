@@ -28,12 +28,13 @@ func TestOpenAppliesWALPragmasAndMigrates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version=%d, want 4", version)
+	if version != 5 {
+		t.Fatalf("user_version=%d, want 5", version)
 	}
 	assertTable(t, db.Reader(), "devices")
 	assertTable(t, db.Reader(), "jobs")
 	assertTable(t, db.Reader(), "events")
+	assertTable(t, db.Reader(), "job_console_traces")
 	assertNoTable(t, db.Reader(), "rotation_runs")
 	assertNoTable(t, db.Reader(), "rotation_items")
 	assertNoTable(t, db.Reader(), "auth_roles")
@@ -166,8 +167,8 @@ func TestMigrateV2DropsRotationTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version=%d, want 4", version)
+	if version != 5 {
+		t.Fatalf("user_version=%d, want 5", version)
 	}
 	assertNoTable(t, db.Reader(), "rotation_runs")
 	assertNoTable(t, db.Reader(), "rotation_items")
@@ -192,8 +193,8 @@ func TestReopenKeepsSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserVersion: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version=%d, want 4", version)
+	if version != 5 {
+		t.Fatalf("user_version=%d, want 5", version)
 	}
 }
 

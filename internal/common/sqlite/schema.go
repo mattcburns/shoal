@@ -142,6 +142,19 @@ var shoalMigrations = []migration{
 			`DROP TABLE IF EXISTS attest_policies`,
 		},
 	},
+	{
+		version: 5,
+		stmts: []string{
+			`CREATE TABLE job_console_traces (
+				job_id TEXT NOT NULL,
+				step_seq INTEGER NOT NULL,
+				ts TEXT NOT NULL,
+				data_json TEXT NOT NULL,
+				PRIMARY KEY (job_id, step_seq)
+			)`,
+			`CREATE INDEX job_console_traces_ts ON job_console_traces(ts)`,
+		},
+	},
 }
 
 var telemetryMigrations = []migration{

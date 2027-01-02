@@ -66,6 +66,7 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 - `shoal://openapi.json` — OpenAPI 3.1 specification.
 - `shoal://vendors/{id}` — Declarative `vendor_profile.v1.json` definition and active layer provenance.
 - `shoal://jobs/{id}/trace` — W3C distributed trace waterfall from the in-memory trace ring.
+- `shoal://jobs/{id}/console/trace` — Scrubbed firmware menu session debug and replay trace JSON.
 - `shoal://primitives/{name}` — OpenAPI-derived primitive catalog spec.
 - `shoal://sanitization/{id}` — Durable NIST SP 800-88 Certificate of Sanitization.
 - `shoal://attest/receipts/{id}` — Stored TPM 2.0 / Confidential Compute attestation receipt.

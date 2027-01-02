@@ -72,6 +72,10 @@
           "type": "array",
           "items": { "$ref": "#/$defs/boot_action" }
         },
+        "one_time_bios_setup": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/boot_action" }
+        },
         "clear": {
           "type": "array",
           "items": { "$ref": "#/$defs/boot_action" }
@@ -225,6 +229,78 @@
         "oem_purge_actions": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "firmware_menu": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "terminal_mode": {
+          "type": "string",
+          "enum": ["vt100", "vt100+", "vt-utf8", "xterm"]
+        },
+        "screen_cols": {
+          "type": "integer",
+          "minimum": 40,
+          "maximum": 160
+        },
+        "screen_rows": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 60
+        },
+        "bios_setup": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "redfish_boot_override": { "type": "boolean" },
+            "entry_keys": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "post_prompt_patterns": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "ready_patterns": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "save_exit_keys": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "supports_serial": { "type": "boolean" }
+          }
+        },
+        "raid_menus": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "entry_keys": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "post_prompt_patterns": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "supports_serial": { "type": "boolean" }
+            }
+          }
+        },
+        "key_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{2}){1,32}$"
+          }
         }
       }
     }

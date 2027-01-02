@@ -725,6 +725,7 @@ func (k *Kernel) teardownJobEphemeral(jobID string, mounts []MountedVirtualISO) 
 	k.mu.Lock()
 	sess := k.solSessions[jobID]
 	delete(k.solSessions, jobID)
+	delete(k.lastCapabilities, jobID)
 	k.teardownGuestHTTPSLocked(jobID)
 	k.mu.Unlock()
 	if sess != nil {

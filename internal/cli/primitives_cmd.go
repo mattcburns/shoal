@@ -570,10 +570,28 @@ func cmdEvents(args []string) int {
 
 func cmdRedfish(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|power|boot-override|wait-task|push-firmware|rotate-password|cert|secure-boot|sanitize> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|capabilities|request|power|boot-override|wait-task|push-firmware|rotate-password|cert|secure-boot|sanitize> [flags]\n")
 		return 2
 	}
 	switch args[0] {
+	case "capabilities":
+		fs := flag.NewFlagSet("redfish capabilities", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		lf := addLeaseFlags(fs)
+		biosAttrs := fs.String("bios-attributes", "", "comma-separated BIOS attribute names to inspect")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		return withJobLease(c, lf, leaseCaps{}, "ephemeral redfish.capabilities", func(jobID string) int {
+			q := ""
+			if s := strings.TrimSpace(*biosAttrs); s != "" {
+				q = "?bios_attributes=" + url.QueryEscape(s)
+			}
+			return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID)+"/redfish/capabilities"+q, nil)
+		})
+
 	case "map":
 		fs := flag.NewFlagSet("redfish map", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
@@ -768,7 +786,7 @@ func cmdRedfish(args []string) int {
 		return cmdRedfishSanitize(args[1:])
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|request|power|boot-override|wait-task|push-firmware|rotate-password|cert|secure-boot|sanitize> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal redfish <map|capabilities|request|power|boot-override|wait-task|push-firmware|rotate-password|cert|secure-boot|sanitize> [flags]\n")
 		return 2
 	}
 }
@@ -1093,10 +1111,79 @@ func cmdMedia(args []string) int {
 
 func cmdConsole(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screenshot> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screen|screenshot|trace> [flags]\n")
 		return 2
 	}
 	switch args[0] {
+	case "screen":
+		fs := flag.NewFlagSet("console screen", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		cols := fs.Int("cols", 80, "terminal columns (40-160)")
+		rows := fs.Int("rows", 25, "terminal rows (12-60)")
+		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		v := url.Values{}
+		v.Set("cols", fmt.Sprintf("%d", *cols))
+		v.Set("rows", fmt.Sprintf("%d", *rows))
+		if *serialTarget != "" {
+			v.Set("serial_target", *serialTarget)
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		return c.doJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/screen?"+v.Encode(), nil)
+
+	case "trace":
+		fs := flag.NewFlagSet("console trace", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		apiURL, tok := addCommonPrimFlags(fs)
+		jobID := fs.String("job", "", "job ID")
+		format := fs.String("format", "json", "json | markdown")
+		includeScreens := fs.Bool("include-screens", false, "include scrubbed screen text snapshots")
+		afterStep := fs.Uint64("after-step", 0, "filter steps strictly after this step_seq")
+		limit := fs.Int("limit", 0, "max steps to return")
+		outFile := fs.String("out", "", "optional path to write trace output")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		v := url.Values{}
+		v.Set("format", *format)
+		if *includeScreens {
+			v.Set("include_screens", "true")
+		}
+		if *afterStep > 0 {
+			v.Set("after_step", fmt.Sprintf("%d", *afterStep))
+		}
+		if *limit > 0 {
+			v.Set("limit", fmt.Sprintf("%d", *limit))
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		code, body, err := c.callJSON(http.MethodGet, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/trace?"+v.Encode(), nil)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
+				fmt.Sprintf("cannot reach shoal serve at %s: %v", c.baseURL, err))
+			return 6
+		}
+		if code >= 200 && code < 300 {
+			if *outFile != "" {
+				if werr := os.WriteFile(*outFile, body, 0o600); werr != nil {
+					fmt.Fprintf(os.Stderr, "write %s: %v\n", *outFile, werr)
+					return 1
+				}
+				return 0
+			}
+			_, _ = c.out.Write(body)
+			if len(body) > 0 && body[len(body)-1] != '\n' {
+				_, _ = fmt.Fprintln(c.out)
+			}
+			return 0
+		}
+		_, _ = c.errOut.Write(bytes.TrimSpace(body))
+		_, _ = fmt.Fprintln(c.errOut)
+		return mapStatusToExitCode(code)
+
 	case "read":
 		fs := flag.NewFlagSet("console read", flag.ContinueOnError)
 		fs.SetOutput(os.Stderr)
@@ -1153,17 +1240,44 @@ func cmdConsole(args []string) int {
 		apiURL, tok := addCommonPrimFlags(fs)
 		jobID := fs.String("job", "", "job ID")
 		text := fs.String("text", "", "raw text to write over SOL")
-		key := fs.String("key", "", "named key (ENTER, ESC, TAB, F1..F12, UP, DOWN, CTRL_C, CTRL_ALT_DEL)")
+		key := fs.String("key", "", "named key (ENTER, ESC, TAB, SHIFT_TAB, DEL, HOME, END, F1..F12, UP, DOWN, CTRL_A..CTRL_Z, CTRL_ALT_DEL)")
+		keysCSV := fs.String("keys", "", "comma-separated batch of named keys (max 32)")
+		delayMS := fs.Int("delay-ms", 100, "inter-key delay in ms (0-2000)")
+		termMode := fs.String("terminal-mode", "", "vt100 | vt100+ | vt-utf8 | xterm")
+		secretBlob := fs.String("secret-blob", "", "RAM-only secret blob ID to type with echo scrubbing")
+		appendEnter := fs.Bool("append-enter", false, "append ENTER after secret-blob")
+		expectHash := fs.String("expect-screen-hash", "", "require live screen_hash match before sending")
+		waitSettleMS := fs.Int("wait-settle-ms", 0, "optional settle wait in ms returning updated screen")
+		destructive := fs.Bool("destructive", false, "mark send as destructive (requires allow_destructive)")
+		fallbackReason := fs.String("fallback-reason", "", "optional reason for using menu control instead of Redfish")
+		forceMenu := fs.Bool("force-menu", false, "override strict_redfish_first when paired with -fallback-reason")
+		targetBIOS := fs.String("target-bios-attributes", "", "comma-separated BIOS attributes targeted by menu control")
 		serialTarget := fs.String("serial-target", "", "optional host:port override for tcp_sol")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		c := newPrimClient(*apiURL, *tok, 15*time.Second)
-		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/send", map[string]any{
-			"text":          *text,
-			"key":           *key,
-			"serial_target": *serialTarget,
-		})
+		payload := map[string]any{
+			"text":               *text,
+			"key":                *key,
+			"delay_ms":           *delayMS,
+			"terminal_mode":      *termMode,
+			"secret_blob_id":     *secretBlob,
+			"append_enter":       *appendEnter,
+			"expect_screen_hash": *expectHash,
+			"wait_settle_ms":     *waitSettleMS,
+			"destructive":        *destructive,
+			"fallback_reason":    *fallbackReason,
+			"force_menu":         *forceMenu,
+			"serial_target":      *serialTarget,
+		}
+		if s := strings.TrimSpace(*keysCSV); s != "" {
+			payload["keys"] = splitCSVFlag(s)
+		}
+		if s := strings.TrimSpace(*targetBIOS); s != "" {
+			payload["target_bios_attributes"] = splitCSVFlag(s)
+		}
+		c := newPrimClient(*apiURL, *tok, 30*time.Second)
+		return c.doJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(*jobID)+"/console/send", payload)
 
 	case "screenshot":
 		fs := flag.NewFlagSet("console screenshot", flag.ContinueOnError)
@@ -1172,16 +1286,18 @@ func cmdConsole(args []string) int {
 		lf := addLeaseFlags(fs)
 		kind := fs.String("kind", "current", "current | last_crash")
 		inline := fs.Bool("inline", false, "include image_base64 in JSON output")
+		ephemeral := fs.Bool("ephemeral", false, "return inline image without persisting a blob")
 		outFile := fs.String("out", "", "optional path to write raw PNG/JPEG image bytes")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		c := newPrimClient(*apiURL, *tok, 60*time.Second)
-		wantInline := *inline || *outFile != ""
+		wantInline := *inline || *ephemeral || *outFile != ""
 		return withJobLease(c, lf, leaseCaps{}, "ephemeral console.screenshot", func(jobID string) int {
 			code, body, err := c.callJSON(http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/console/screenshot", map[string]any{
-				"kind":   *kind,
-				"inline": wantInline,
+				"kind":      *kind,
+				"inline":    wantInline,
+				"ephemeral": *ephemeral,
 			})
 			if err != nil {
 				fmt.Fprintf(os.Stderr, `{"error":%q,"code":"daemon_unreachable"}`+"\n",
@@ -1229,7 +1345,7 @@ func cmdConsole(args []string) int {
 		})
 
 	default:
-		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screenshot> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: shoal console <read|expect|send|screen|screenshot|trace> [flags]\n")
 		return 2
 	}
 }

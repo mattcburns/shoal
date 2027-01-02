@@ -43,6 +43,13 @@
         "targets": ["Pxe"]
       }
     ],
+    "one_time_bios_setup": [
+      {
+        "kind": "system_boot_override",
+        "enabled": "Once",
+        "targets": ["BiosSetup"]
+      }
+    ],
     "clear": [
       {
         "kind": "system_boot_override",
@@ -134,5 +141,34 @@
   "sanitize": {
     "drive_secure_erase_actions": ["{drive}/Actions/Drive.SecureErase"],
     "oem_purge_actions": []
+  },
+  "firmware_menu": {
+    "terminal_mode": "vt100+",
+    "screen_cols": 80,
+    "screen_rows": 25,
+    "bios_setup": {
+      "redfish_boot_override": true,
+      "entry_keys": ["F2"],
+      "post_prompt_patterns": ["F2\\s*=\\s*System Setup"],
+      "ready_patterns": ["System Setup Main Menu", "System BIOS"],
+      "save_exit_keys": ["ESC"],
+      "supports_serial": true
+    },
+    "raid_menus": [
+      {
+        "id": "perc-ctrl-r",
+        "name": "PERC Configuration Utility",
+        "entry_keys": ["CTRL_R"],
+        "post_prompt_patterns": ["Press <Ctrl><R> to Run Configuration Utility"],
+        "supports_serial": true
+      },
+      {
+        "id": "lifecycle-controller",
+        "name": "Dell Lifecycle Controller",
+        "entry_keys": ["F10"],
+        "post_prompt_patterns": ["F10\\s*=\\s*Lifecycle Controller"],
+        "supports_serial": false
+      }
+    ]
   }
 }

@@ -1,0 +1,345 @@
+---
+# Day-2 Playbook: AI Agent BIOS & RAID Menu Control Test Suite
+# Exercises:
+#   Scenario A: Real OVMF EDK2 UEFI Setup over COM1 tcp_sol on shoal-uefi-1
+#     - redfish capabilities probe (BIOS/storage/boot/console metadata)
+#     - Early SOL attach + ForceRestart + ESC/F2 pulses into real OVMF output
+#     - console screen (2D VT100 grid, non_empty, screen_hash, highlights)
+#     - expect_screen_hash drift rejection (exit 4 / HTTP 409 screen_changed)
+#     - paced console send with matching -expect-screen-hash and -wait-settle-ms
+#     - console trace (JSON & Markdown) + MCP tools/call + MCP resource read
+#   Scenario B: Interactive VT100 RAID Option-ROM fixture over live shoal-lab.service tcp_sol
+#     - Ctrl-R entry, reverse-video focus tracking across menu items
+#     - RAM-only secret_blob_id echo scrubbing (zero plaintext across read/screen/trace/.sol.raw/MCP)
+#     - allow_destructive enforcement (exit 3 without flag, succeeds with flag + matching hash)
+#
+# Usage:
+#   ANSIBLE_CONFIG=lab/ansible/ansible.cfg ansible-playbook -i lab/ansible/inventory/local.yml lab/ansible/playbooks/menu-control-test.yml
+
+- name: Reset shoal-uefi-1 before menu control testing
+  ansible.builtin.import_playbook: reset-nodes.yml
+  vars:
+    target_nodes: shoal-uefi-1
+
+- name: Run Shoal BIOS & RAID Menu Control KVM lab tests
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    menu_node: shoal-uefi-1
+    menu_serial_port: 4401
+    raid_fixture_port: 4499
+
+  tasks:
+    - name: Verify shoal-lab.service healthz readiness
+      ansible.builtin.uri:
+        url: "http://{{ lab_shoal_http_addr }}/healthz"
+        status_code: 200
+
+    - name: "Scenario A: Exercise real OVMF UEFI Setup via capabilities, screen, send, trace, and MCP"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          JOB_ID=""
+          cleanup_a() {
+            if [[ -n "$JOB_ID" && "$JOB_ID" != "null" ]]; then
+              shoal job cancel -job "$JOB_ID" -reason "menu-control-test scenario-a cleanup" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_a EXIT
+
+          JOB_ID="$(shoal job start -device "{{ menu_node }}" -system-id "{{ menu_node }}" -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -intent "menu-control-scenario-a" -allow-disruptive | jq -r '.job.job_id')"
+          test -n "$JOB_ID" && test "$JOB_ID" != "null"
+
+          CAPS_JSON="$(shoal redfish capabilities -job "$JOB_ID")"
+          echo "$CAPS_JSON" | jq -e '.console.vendor_profile_id != "" and (.boot | has("bios_setup_supported"))' >/dev/null
+
+          # Attach SOL before power-on so early OVMF POST bytes hit the 2D screen buffer.
+          shoal console screen -job "$JOB_ID" -cols 80 -rows 25 -serial-target "127.0.0.1:{{ menu_serial_port }}" >/dev/null
+          shoal redfish power -job "$JOB_ID" -reset On >/dev/null || shoal redfish power -job "$JOB_ID" -reset ForceRestart >/dev/null
+
+          NON_EMPTY="false"
+          SCR_JSON=""
+          for _ in $(seq 1 30); do
+            shoal console send -job "$JOB_ID" -key ESC -serial-target "127.0.0.1:{{ menu_serial_port }}" >/dev/null || true
+            SCR_JSON="$(shoal console screen -job "$JOB_ID" -cols 80 -rows 25 -serial-target "127.0.0.1:{{ menu_serial_port }}")"
+            NON_EMPTY="$(echo "$SCR_JSON" | jq -r '.non_empty')"
+            if [[ "$NON_EMPTY" == "true" ]]; then
+              TEXT="$(echo "$SCR_JSON" | jq -r '.text')"
+              if echo "$TEXT" | grep -qiE 'OVMF|UEFI|BdsDxe|Boot Manager|Device Manager|Shell|Continue|Press|Select'; then
+                break
+              fi
+            fi
+            sleep 0.5
+          done
+
+          if [[ "$NON_EMPTY" != "true" ]]; then
+            echo "error: expected non-empty OVMF screen output on {{ menu_node }} COM1" >&2
+            echo "$SCR_JSON" >&2
+            exit 1
+          fi
+
+          HASH="$(echo "$SCR_JSON" | jq -r '.screen_hash')"
+          test -n "$HASH" && test "$HASH" != "null"
+
+          set +e
+          shoal console send -job "$JOB_ID" -keys DOWN -delay-ms 0 -expect-screen-hash "0000000000000000" -serial-target "127.0.0.1:{{ menu_serial_port }}" >/dev/null 2>&1
+          BAD_HASH_RC=$?
+          set -e
+          if [[ "$BAD_HASH_RC" -ne 4 ]]; then
+            echo "error: expected exit 4 on screen_changed, got ${BAD_HASH_RC}" >&2
+            exit 1
+          fi
+
+          # Refresh hash in case OVMF updated a frame during polling, then send DOWN safely.
+          HASH="$(shoal console screen -job "$JOB_ID" -cols 80 -rows 25 -serial-target "127.0.0.1:{{ menu_serial_port }}" | jq -r '.screen_hash')"
+          shoal console send -job "$JOB_ID" -keys DOWN -delay-ms 0 -expect-screen-hash "$HASH" -wait-settle-ms 800 -serial-target "127.0.0.1:{{ menu_serial_port }}" >/dev/null
+
+          shoal console trace -job "$JOB_ID" -format json -include-screens | jq -e '.steps | length >= 3' >/dev/null
+          shoal console trace -job "$JOB_ID" -format markdown | grep -q "serial_tui"
+
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}" \
+            | jq -e '.result.tools | length == 23' >/dev/null
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"redfish_request\",\"arguments\":{\"action\":\"capabilities\",\"job_id\":\"${JOB_ID}\"}}}" \
+            | jq -e '.result.isError != true' >/dev/null
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"console\",\"arguments\":{\"action\":\"screen\",\"job_id\":\"${JOB_ID}\",\"serial_target\":\"127.0.0.1:{{ menu_serial_port }}\"}}}" \
+            | jq -e '.result.content[0].text | fromjson | .non_empty == true' >/dev/null
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"console\",\"arguments\":{\"action\":\"trace\",\"job_id\":\"${JOB_ID}\",\"format\":\"markdown\"}}}" \
+            | jq -e '.result.content[0].text | contains("serial_tui")' >/dev/null
+          curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://jobs/${JOB_ID}/console/trace\"}}" \
+            | jq -e '.result.contents[0].text | fromjson | (.steps | length) >= 3' >/dev/null
+
+          shoal job complete -job "$JOB_ID" -summary "Scenario A OVMF menu control passed" >/dev/null
+          JOB_ID=""
+          echo "Scenario A passed (real OVMF screen captured, hash guard verified, trace + MCP verified)"
+      register: scenario_a_result
+      changed_when: false
+
+    - name: "Scenario B: Exercise VT100 RAID Option-ROM fixture (Ctrl-R, secret scrubbing, allow_destructive)"
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          set -a && source /etc/shoal/lab.env && set +a
+          FIX_PID=""
+          JOB1=""
+          JOB2=""
+          SECRET_VAL="LabRaidSecret42!"
+          FIX_SCRIPT="$(mktemp /tmp/shoal-raid-fixture-XXXXXX.py)"
+          cat > "$FIX_SCRIPT" <<'PY'
+          import socket, sys, threading
+
+          PORT = int(sys.argv[1])
+
+          class Session:
+              def __init__(self, conn):
+                  self.conn = conn
+                  self.screen = "post"
+                  self.sel = 0
+                  self.vd_exists = True
+                  self.pass_buf = ""
+
+              def send(self, s):
+                  self.conn.sendall(s.encode("utf-8"))
+
+              def render(self):
+                  out = ["\x1b[2J\x1b[1;1H"]
+                  if self.screen == "post":
+                      out.append("\x1b[1;1HShoal Lab RAID Option-ROM POST")
+                      out.append("\x1b[4;4HPress <Ctrl><R> for MegaRAID Configuration Utility")
+                  elif self.screen == "raid_main":
+                      items = [
+                          "VD0: RAID-1 120GB" if self.vd_exists else "No Virtual Disks",
+                          "Set RAID Password",
+                          "Delete Virtual Disk",
+                          "Exit",
+                      ]
+                      out.append("\x1b[1;1HMegaRAID Configuration Utility")
+                      for idx, label in enumerate(items):
+                          row = 4 + idx
+                          if idx == self.sel:
+                              out.append(f"\x1b[{row};4H\x1b[7m{label:<28}\x1b[0m")
+                          else:
+                              out.append(f"\x1b[{row};4H{label:<28}")
+                  elif self.screen == "raid_pass":
+                      out.append("\x1b[1;1HRAID Admin Password")
+                      out.append(f"\x1b[5;4HEnter Password: {self.pass_buf}")
+                      out.append("\x1b[7;4H\x1b[7m[Enter to Save]\x1b[0m")
+                  elif self.screen == "raid_confirm":
+                      out.append("\x1b[1;1HConfirm Delete VD0")
+                      out.append("\x1b[5;4HConfirm Delete VD0? [Y/N]")
+                      out.append("\x1b[7;4H\x1b[7mYES - Delete VD0\x1b[0m")
+                  self.send("".join(out))
+
+              def handle(self, buf):
+                  i = 0
+                  while i < len(buf):
+                      chunk = buf[i:]
+                      if chunk.startswith(b"\x1b[B"):
+                          if self.screen == "raid_main":
+                              self.sel = (self.sel + 1) % 4
+                              self.render()
+                          i += 3
+                      elif chunk.startswith(b"\x1b[A"):
+                          if self.screen == "raid_main":
+                              self.sel = (self.sel - 1) % 4
+                              self.render()
+                          i += 3
+                      elif chunk[0:1] == b"\x12":
+                          if self.screen == "post":
+                              self.screen = "raid_main"
+                              self.sel = 0
+                              self.render()
+                          i += 1
+                      elif chunk[0:1] in (b"\r", b"\n"):
+                          if self.screen == "raid_main":
+                              if self.sel == 1:
+                                  self.screen = "raid_pass"
+                                  self.pass_buf = ""
+                              elif self.sel == 2 and self.vd_exists:
+                                  self.screen = "raid_confirm"
+                              elif self.sel == 3:
+                                  self.screen = "post"
+                          elif self.screen == "raid_pass":
+                              self.screen = "raid_main"
+                              self.sel = 0
+                              self.pass_buf = ""
+                          elif self.screen == "raid_confirm":
+                              self.vd_exists = False
+                              self.screen = "raid_main"
+                              self.sel = 0
+                          self.render()
+                          i += 1
+                      elif chunk[0:1] == b"\x1b" and len(chunk) == 1:
+                          self.screen = "post" if self.screen == "raid_main" else "raid_main"
+                          self.render()
+                          i += 1
+                      else:
+                          ch = chr(chunk[0])
+                          if self.screen == "raid_pass" and 32 <= chunk[0] < 127:
+                              self.pass_buf += ch
+                              self.send(ch)
+                          i += 1
+
+              def serve(self):
+                  self.render()
+                  while True:
+                      data = self.conn.recv(256)
+                      if not data:
+                          break
+                      self.handle(data)
+
+          srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+          srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          srv.bind(("127.0.0.1", PORT))
+          srv.listen(4)
+          try:
+              while True:
+                  c, _ = srv.accept()
+                  def run(conn):
+                      try:
+                          Session(conn).serve()
+                      finally:
+                          conn.close()
+                  threading.Thread(target=run, args=(c,), daemon=True).start()
+          finally:
+              srv.close()
+          PY
+
+          cleanup_b() {
+            if [[ -n "$JOB1" && "$JOB1" != "null" ]]; then
+              shoal job cancel -job "$JOB1" -reason "scenario-b cleanup" >/dev/null 2>&1 || true
+            fi
+            if [[ -n "$JOB2" && "$JOB2" != "null" ]]; then
+              shoal job cancel -job "$JOB2" -reason "scenario-b cleanup" >/dev/null 2>&1 || true
+            fi
+            if [[ -n "$FIX_PID" ]]; then
+              kill "$FIX_PID" >/dev/null 2>&1 || true
+              wait "$FIX_PID" >/dev/null 2>&1 || true
+            fi
+            rm -f "$FIX_SCRIPT"
+          }
+          trap cleanup_b EXIT
+
+          python3 "$FIX_SCRIPT" "{{ raid_fixture_port }}" &
+          FIX_PID=$!
+          sleep 0.3
+
+          # Part 1: non-destructive job — verify Ctrl-R, secret echo scrubbing, and allow_destructive gate.
+          JOB1="$(shoal job start -device "{{ menu_node }}" -system-id "{{ menu_node }}" -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -serial-target "127.0.0.1:{{ raid_fixture_port }}" -intent "menu-control-scenario-b1" -allow-disruptive | jq -r '.job.job_id')"
+          shoal console screen -job "$JOB1" -cols 80 -rows 25 -serial-target "127.0.0.1:{{ raid_fixture_port }}" | jq -e '.text | contains("Press <Ctrl><R>")' >/dev/null
+          shoal console send -job "$JOB1" -key CTRL_R -wait-settle-ms 400 -serial-target "127.0.0.1:{{ raid_fixture_port }}" | jq -e '.screen.text | contains("MegaRAID Configuration Utility")' >/dev/null
+          shoal console send -job "$JOB1" -keys DOWN,ENTER -delay-ms 50 -wait-settle-ms 400 -serial-target "127.0.0.1:{{ raid_fixture_port }}" | jq -e '.screen.text | contains("Enter Password:")' >/dev/null
+
+          BLOB_ID="$(shoal blob put -job "$JOB1" -name raid-pass.txt -data "$SECRET_VAL" -secret | jq -r '.blob.blob_id')"
+          shoal console send -job "$JOB1" -secret-blob "$BLOB_ID" -append-enter -wait-settle-ms 400 -serial-target "127.0.0.1:{{ raid_fixture_port }}" >/dev/null
+
+          if shoal console read -job "$JOB1" -serial-target "127.0.0.1:{{ raid_fixture_port }}" | grep -qF "$SECRET_VAL"; then
+            echo "error: secret leaked in console read" >&2; exit 1
+          fi
+          if shoal console screen -job "$JOB1" -serial-target "127.0.0.1:{{ raid_fixture_port }}" | grep -qF "$SECRET_VAL"; then
+            echo "error: secret leaked in console screen" >&2; exit 1
+          fi
+          if shoal console trace -job "$JOB1" -include-screens -format json | grep -qF "$SECRET_VAL"; then
+            echo "error: secret leaked in console trace json" >&2; exit 1
+          fi
+          if shoal console trace -job "$JOB1" -format markdown | grep -qF "$SECRET_VAL"; then
+            echo "error: secret leaked in console trace markdown" >&2; exit 1
+          fi
+          RAW_FILE="{{ lab_shoal_data_dir }}/jobs/${JOB1}.sol.raw"
+          if [[ -f "$RAW_FILE" ]] && grep -qF "$SECRET_VAL" "$RAW_FILE"; then
+            echo "error: secret leaked in .sol.raw" >&2; exit 1
+          fi
+          if curl -sfS -X POST "${SHOAL_API_URL}/mcp" -H 'Content-Type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"shoal://jobs/${JOB1}/console/trace\"}}" | grep -qF "$SECRET_VAL"; then
+            echo "error: secret leaked in MCP console trace resource" >&2; exit 1
+          fi
+
+          set +e
+          shoal console send -job "$JOB1" -keys ENTER -destructive -serial-target "127.0.0.1:{{ raid_fixture_port }}" >/dev/null 2>&1
+          DEST_RC=$?
+          set -e
+          if [[ "$DEST_RC" -ne 3 ]]; then
+            echo "error: expected exit 3 (policy_blocked) for destructive send without allow_destructive, got ${DEST_RC}" >&2
+            exit 1
+          fi
+          shoal job cancel -job "$JOB1" -reason "scenario-b1 done" >/dev/null
+          JOB1=""
+
+          # Part 2: destructive job — navigate to Delete Virtual Disk, confirm hash guard, execute delete.
+          JOB2="$(shoal job start -device "{{ menu_node }}" -system-id "{{ menu_node }}" -bmc-url "http://127.0.0.1:{{ lab_bmc_port }}" -serial-target "127.0.0.1:{{ raid_fixture_port }}" -intent "menu-control-scenario-b2" -allow-disruptive -allow-destructive | jq -r '.job.job_id')"
+          shoal console screen -job "$JOB2" -cols 80 -rows 25 -serial-target "127.0.0.1:{{ raid_fixture_port }}" >/dev/null
+          shoal console send -job "$JOB2" -key CTRL_R -wait-settle-ms 400 -serial-target "127.0.0.1:{{ raid_fixture_port }}" | jq -e '.screen.text | contains("VD0: RAID-1 120GB")' >/dev/null
+          CONFIRM_HASH="$(shoal console send -job "$JOB2" -keys DOWN,DOWN,ENTER -delay-ms 50 -wait-settle-ms 400 -serial-target "127.0.0.1:{{ raid_fixture_port }}" | jq -r '.after_screen_hash')"
+
+          set +e
+          shoal console send -job "$JOB2" -keys ENTER -destructive -expect-screen-hash "deadbeef" -serial-target "127.0.0.1:{{ raid_fixture_port }}" >/dev/null 2>&1
+          BAD_RC=$?
+          set -e
+          if [[ "$BAD_RC" -ne 4 ]]; then
+            echo "error: expected exit 4 on screen_changed, got ${BAD_RC}" >&2
+            exit 1
+          fi
+
+          shoal console send -job "$JOB2" -keys ENTER -destructive -expect-screen-hash "$CONFIRM_HASH" -wait-settle-ms 400 -serial-target "127.0.0.1:{{ raid_fixture_port }}" | jq -e '.screen.text | contains("No Virtual Disks")' >/dev/null
+          shoal job complete -job "$JOB2" -summary "Scenario B RAID menu control passed" >/dev/null
+          JOB2=""
+          echo "Scenario B passed (Ctrl-R, highlight tracking, zero secret leakage, allow_destructive & screen_hash gates verified)"
+      register: scenario_b_result
+      changed_when: false
+
+    - name: Print menu control lab results
+      ansible.builtin.debug:
+        msg:
+          - "{{ scenario_a_result.stdout_lines }}"
+          - "{{ scenario_b_result.stdout_lines }}"

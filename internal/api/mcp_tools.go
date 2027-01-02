@@ -121,10 +121,11 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "redfish_request",
-			Description: "Map Redfish topology, execute a brokered Redfish request, or wait on task_uri on the leased BMC with auto-ETag, flash_lock, and secret redaction.",
+			Description: "Map Redfish topology, inspect read-only BIOS/storage/menu capabilities, execute a brokered Redfish request, or wait on task_uri on the leased BMC with auto-ETag, flash_lock, and secret redaction.",
 			InputSchema: objSchema(map[string]any{
-				"action":              strProp("Optional map | request | wait_task (defaults from method/path/task_uri)"),
+				"action":              strProp("Optional map | capabilities | request | wait_task (defaults from method/path/task_uri)"),
 				"job_id":              strProp("Job ID"),
+				"bios_attributes":     strArrayProp("Optional BIOS attribute names for action=capabilities"),
 				"method":              strProp("HTTP method (GET, POST, PATCH, DELETE)"),
 				"path":                strProp("Redfish path starting with /redfish/"),
 				"body":                map[string]any{"description": "Optional JSON request body"},
@@ -195,19 +196,37 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "console",
-			Description: "Read, expect, or send SOL console I/O, or capture a BMC virtual KVM/POST screenshot with a native image content block.",
+			Description: "Read, expect, send paced keys or RAM-only secret blobs, inspect the deterministic 2D VT100 screen, capture KVM/POST screenshots, or read the scrubbed menu debug trace.",
 			InputSchema: objSchema(map[string]any{
-				"action":        strProp("screenshot | read | expect | send"),
-				"job_id":        strProp("Job ID"),
-				"kind":          strProp("Optional screenshot kind: current (default) | last_crash"),
-				"since_offset":  intProp("Byte offset for console read"),
-				"tail":          intProp("Optional tail line count for console read"),
-				"pattern":       strProp("Regex pattern for console expect"),
-				"error_pattern": strProp("Optional error regex for console expect"),
-				"text":          strProp("Text to send over SOL"),
-				"key":           strProp("Named key to send over SOL"),
-				"serial_target": strProp("Optional host:port for tcp_sol"),
-				"timeout":       strProp("Optional expect timeout duration"),
+				"action":                 strProp("screenshot | read | expect | send | screen | trace"),
+				"job_id":                 strProp("Job ID"),
+				"kind":                   strProp("Optional screenshot kind: current (default) | last_crash"),
+				"ephemeral":              boolProp("Return screenshot inline without persisting to blobstore"),
+				"since_offset":           intProp("Byte offset for console read"),
+				"tail":                   intProp("Optional tail line count for console read"),
+				"cols":                   intProp("Screen columns for action=screen (40-160, default 80)"),
+				"rows":                   intProp("Screen rows for action=screen (12-60, default 25)"),
+				"pattern":                strProp("Regex pattern for console expect"),
+				"error_pattern":          strProp("Optional error regex for console expect"),
+				"text":                   strProp("Text to send over SOL"),
+				"key":                    strProp("Named key to send over SOL"),
+				"keys":                   strArrayProp("Ordered batch of named keys (max 32) for action=send"),
+				"delay_ms":               intProp("Inter-key delay in milliseconds for action=send (0-2000, default 100)"),
+				"terminal_mode":          strProp("Terminal dialect: vt100 | vt100+ | vt-utf8 | xterm"),
+				"secret_blob_id":         strProp("RAM-only secret blob ID to type with echo scrubbing"),
+				"append_enter":           boolProp("Append ENTER after typing secret_blob_id"),
+				"expect_screen_hash":     strProp("Require live screen_hash match before sending keystrokes"),
+				"wait_settle_ms":         intProp("Optional screen settle wait in milliseconds after sending"),
+				"destructive":            boolProp("Mark send as destructive (requires allow_destructive on job)"),
+				"fallback_reason":        strProp("Optional audited reason for using menu control instead of Redfish"),
+				"force_menu":             boolProp("Override strict_redfish_first policy when paired with fallback_reason"),
+				"target_bios_attributes": strArrayProp("Optional BIOS attributes targeted by menu control"),
+				"format":                 strProp("Output format for action=trace: json | markdown"),
+				"include_screens":        boolProp("Include scrubbed screen text snapshots for action=trace"),
+				"after_step":             intProp("Filter action=trace steps strictly after this step_seq"),
+				"limit":                  intProp("Max steps to return for action=trace"),
+				"serial_target":          strProp("Optional host:port for tcp_sol"),
+				"timeout":                strProp("Optional expect timeout duration"),
 			}, []string{"action", "job_id"}),
 		},
 		{
@@ -839,15 +858,22 @@ func (s *Server) mcpRedfishRequest(ctx context.Context, raw json.RawMessage) (an
 		TaskURI           string          `json:"task_uri"`
 		BMCRebootExpected bool            `json:"bmc_reboot_expected"`
 		Timeout           string          `json:"timeout"`
+		BIOSAttributes    []string        `json:"bios_attributes"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	if strings.EqualFold(strings.TrimSpace(args.Action), "map") {
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "map":
 		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
 			return nil, err
 		}
 		return s.primitives.RedfishMap(ctx, args.JobID)
+	case "capabilities":
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		return s.primitives.RedfishCapabilities(ctx, args.JobID, args.BIOSAttributes)
 	}
 	if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
 		return nil, err
@@ -1117,13 +1143,14 @@ func (s *Server) mcpGuestRPC(ctx context.Context, raw json.RawMessage) (any, err
 
 func (s *Server) mcpConsoleScreenshot(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		JobID string `json:"job_id"`
-		Kind  string `json:"kind"`
+		JobID     string `json:"job_id"`
+		Kind      string `json:"kind"`
+		Ephemeral bool   `json:"ephemeral"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	res, err := s.primitives.ConsoleScreenshot(ctx, args.JobID, redfish.ScreenshotKind(args.Kind), true)
+	res, err := s.primitives.ConsoleScreenshotWithOptions(ctx, args.JobID, redfish.ScreenshotKind(args.Kind), true, args.Ephemeral)
 	if err != nil {
 		return nil, err
 	}
@@ -1938,17 +1965,35 @@ func (s *Server) mcpJobManage(ctx context.Context, raw json.RawMessage) (any, er
 
 func (s *Server) mcpConsole(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Action       string `json:"action"`
-		JobID        string `json:"job_id"`
-		Kind         string `json:"kind"`
-		SinceOffset  int    `json:"since_offset"`
-		Tail         int    `json:"tail"`
-		Pattern      string `json:"pattern"`
-		ErrorPattern string `json:"error_pattern"`
-		Text         string `json:"text"`
-		Key          string `json:"key"`
-		SerialTarget string `json:"serial_target"`
-		Timeout      string `json:"timeout"`
+		Action               string   `json:"action"`
+		JobID                string   `json:"job_id"`
+		Kind                 string   `json:"kind"`
+		Ephemeral            bool     `json:"ephemeral"`
+		SinceOffset          int      `json:"since_offset"`
+		Tail                 int      `json:"tail"`
+		Cols                 int      `json:"cols"`
+		Rows                 int      `json:"rows"`
+		Pattern              string   `json:"pattern"`
+		ErrorPattern         string   `json:"error_pattern"`
+		Text                 string   `json:"text"`
+		Key                  string   `json:"key"`
+		Keys                 []string `json:"keys"`
+		DelayMS              *int     `json:"delay_ms"`
+		TerminalMode         string   `json:"terminal_mode"`
+		SecretBlobID         string   `json:"secret_blob_id"`
+		AppendEnter          bool     `json:"append_enter"`
+		ExpectScreenHash     string   `json:"expect_screen_hash"`
+		WaitSettleMS         int      `json:"wait_settle_ms"`
+		Destructive          bool     `json:"destructive"`
+		FallbackReason       string   `json:"fallback_reason"`
+		ForceMenu            bool     `json:"force_menu"`
+		TargetBIOSAttributes []string `json:"target_bios_attributes"`
+		Format               string   `json:"format"`
+		IncludeScreens       bool     `json:"include_screens"`
+		AfterStep            uint64   `json:"after_step"`
+		Limit                int      `json:"limit"`
+		SerialTarget         string   `json:"serial_target"`
+		Timeout              string   `json:"timeout"`
 	}
 	if err := decodeToolArgs(raw, &args); err != nil {
 		return nil, err
@@ -1967,6 +2012,29 @@ func (s *Server) mcpConsole(ctx context.Context, raw json.RawMessage) (any, erro
 			return nil, err
 		}
 		return s.primitives.ConsoleRead(ctx, args.JobID, args.SinceOffset, args.Tail, args.SerialTarget)
+	case "screen":
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		return s.primitives.ConsoleScreen(ctx, args.JobID, args.Cols, args.Rows, args.SerialTarget)
+	case "trace":
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return nil, err
+		}
+		doc, err := s.primitives.ConsoleTrace(ctx, args.JobID, primitives.ConsoleTraceQuery{
+			IncludeScreens: args.IncludeScreens,
+			AfterStep:      args.AfterStep,
+			Limit:          args.Limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(strings.TrimSpace(args.Format), "markdown") {
+			return mcpRichResult{
+				content: []mcpToolContent{{Type: "text", Text: primitives.RenderConsoleTraceMarkdown(doc)}},
+			}, nil
+		}
+		return doc, nil
 	case "expect":
 		if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
 			return nil, err
@@ -1983,11 +2051,47 @@ func (s *Server) mcpConsole(ctx context.Context, raw json.RawMessage) (any, erro
 		if err := requireMCPPermission(ctx, auth.PermJobManage); err != nil {
 			return nil, err
 		}
-		n, seq, err := s.primitives.ConsoleSend(ctx, args.JobID, args.Text, args.Key, args.SerialTarget)
+		delayMS := 0
+		if args.DelayMS != nil {
+			delayMS = *args.DelayMS
+		} else if len(args.Keys) > 1 {
+			delayMS = 100
+		}
+		res, err := s.primitives.ConsoleSendWithOptions(ctx, args.JobID, primitives.ConsoleSendRequest{
+			Text:                 args.Text,
+			Key:                  args.Key,
+			Keys:                 args.Keys,
+			DelayMS:              delayMS,
+			TerminalMode:         args.TerminalMode,
+			SecretBlobID:         args.SecretBlobID,
+			AppendEnter:          args.AppendEnter,
+			ExpectScreenHash:     args.ExpectScreenHash,
+			WaitSettleMS:         args.WaitSettleMS,
+			Destructive:          args.Destructive,
+			FallbackReason:       args.FallbackReason,
+			ForceMenu:            args.ForceMenu,
+			TargetBIOSAttributes: args.TargetBIOSAttributes,
+			SerialTarget:         args.SerialTarget,
+		})
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"bytes_sent": n, "latest_seq": seq}, nil
+		out := map[string]any{
+			"bytes_sent":         res.BytesWritten,
+			"bytes_written":      res.BytesWritten,
+			"terminal_mode":      res.TerminalMode,
+			"before_screen_hash": res.BeforeScreenHash,
+			"after_screen_hash":  res.AfterScreenHash,
+			"changed":            res.Changed,
+			"latest_seq":         res.LatestSeq,
+		}
+		if len(res.KeysSent) > 0 {
+			out["keys_sent"] = res.KeysSent
+		}
+		if res.Screen != nil {
+			out["screen"] = res.Screen
+		}
+		return out, nil
 	default:
 		return nil, fmt.Errorf("%w: unknown console action %q", primitives.ErrValidation, args.Action)
 	}

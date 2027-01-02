@@ -115,6 +115,8 @@ func mcpErrorCode(err error) string {
 		return "policy_blocked"
 	case errors.Is(err, primitives.ErrLeaseConflict):
 		return "lease_conflict"
+	case errors.Is(err, primitives.ErrScreenChanged):
+		return "screen_changed"
 	case errors.Is(err, primitives.ErrNotFound), errors.Is(err, directory.ErrNotFound), errors.Is(err, profiles.ErrNotFound):
 		return "not_found"
 	case errors.Is(err, primitives.ErrTimeout):
@@ -219,6 +221,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 					URITemplate: "shoal://jobs/{id}/trace",
 					Name:        "Job Trace",
 					Description: "W3C distributed trace waterfall from the in-memory job trace ring",
+					MimeType:    "application/json",
+				},
+				{
+					URITemplate: "shoal://jobs/{id}/console/trace",
+					Name:        "Console Menu Trace",
+					Description: "Scrubbed firmware menu session debug and replay trace JSON",
 					MimeType:    "application/json",
 				},
 				{
@@ -394,6 +402,28 @@ func (s *Server) readMCPResource(ctx context.Context, uri string) (mcpResourceCo
 		return mcpResourceContent{
 			URI:      uri,
 			MimeType: "application/openapi+json",
+			Text:     string(raw),
+		}, nil
+
+	case strings.HasPrefix(uri, "shoal://jobs/") && strings.HasSuffix(uri, "/console/trace"):
+		if err := requireMCPPermission(ctx, auth.PermJobRead); err != nil {
+			return mcpResourceContent{}, err
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(uri, "shoal://jobs/"), "/console/trace")
+		if s.primitives == nil || id == "" {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s", uri)
+		}
+		doc, err := s.primitives.ConsoleTrace(ctx, id, primitives.ConsoleTraceQuery{IncludeScreens: true})
+		if err != nil {
+			return mcpResourceContent{}, fmt.Errorf("resource not found: %s: %w", uri, err)
+		}
+		raw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return mcpResourceContent{}, err
+		}
+		return mcpResourceContent{
+			URI:      uri,
+			MimeType: "application/json",
 			Text:     string(raw),
 		}, nil
 

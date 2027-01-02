@@ -21,6 +21,7 @@ var (
 	ErrDraining         = errors.New("draining")
 	ErrUnauthorized     = errors.New("unauthorized")
 	ErrAdmissionLimited = errors.New("admission_limited")
+	ErrScreenChanged    = errors.New("screen_changed")
 )
 
 type ControlTransport string
