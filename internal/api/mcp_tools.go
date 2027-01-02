@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/observability"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/common/sqlite"
 	"github.com/mattcburns/shoal/internal/primitives"
 	"github.com/mattcburns/shoal/internal/primitives/attest"
@@ -42,10 +44,23 @@ func mcpToolCatalog() []mcpToolSpec {
 		},
 		{
 			Name:        "device_manage",
-			Description: "List, inspect, set resting state, or read cached inventory for bare-metal servers without exposing credentials.",
+			Description: "List, inspect, upsert, delete, set resting state, manage credentials metadata, poll, or read cached inventory for bare-metal servers without returning plaintext passwords.",
 			InputSchema: objSchema(map[string]any{
-				"action":             strProp("list | get | set_state | inventory"),
+				"action":             strProp("list | get | upsert | delete | set_state | inventory | credentials_get | credentials_put | poll"),
 				"device_id":          strProp("Device ID, serial, or name"),
+				"name":               strProp("Device name for upsert"),
+				"serial":             strProp("Device serial for upsert"),
+				"vendor":             strProp("Optional hardware vendor for upsert"),
+				"model":              strProp("Optional hardware model for upsert"),
+				"bmc_ip":             strProp("Optional BMC IP or host for upsert / credentials_put"),
+				"credential_ref":     strProp("Optional opaque credential_ref handle for upsert / credentials_get / credentials_put"),
+				"labels":             objProp("Optional string label map for upsert"),
+				"username":           strProp("BMC username for credentials_put"),
+				"password":           strProp("BMC password for credentials_put (never returned)"),
+				"bmc_endpoint":       strProp("Optional Redfish endpoint override for poll"),
+				"bmc_username":       strProp("Optional BMC username override for poll"),
+				"bmc_password":       strProp("Optional BMC password override for poll"),
+				"system_id":          strProp("Optional Redfish ComputerSystem ID for poll"),
 				"kind":               strProp("Inventory kind for action=inventory: firmware|bios|storage|network|bmc"),
 				"state":              strProp("Optional lifecycle state for set_state"),
 				"maintenance_mode":   boolProp("Optional maintenance_mode flag for set_state"),
@@ -337,6 +352,17 @@ func mcpToolCatalog() []mcpToolSpec {
 				"cert_blob_id": strProp("Blob ID containing signed PEM cert (for cert_install)"),
 			}, []string{"action", "job_id"}),
 		},
+		{
+			Name:        "vendor_manage",
+			Description: "List, inspect, read schema, validate, match, upsert, or delete vendor behavior profiles across Layer 0 builtin and Layer 2 local overlays.",
+			InputSchema: objSchema(map[string]any{
+				"action":      strProp("list | get | schema | validate | match | put | delete"),
+				"id":          strProp("Vendor profile ID (for get, put, delete)"),
+				"layer":       strProp("Optional layer filter for list (builtin | local)"),
+				"profile":     objProp("Vendor profile JSON object for validate or put"),
+				"fingerprint": objProp("Redfish fingerprint JSON object for match"),
+			}, []string{"action"}),
+		},
 	}
 }
 
@@ -417,6 +443,8 @@ func mcpToolPermission(name string) string {
 		return ""
 	case "redfish_cert", "redfish_rotate_password":
 		return ""
+	case "vendor_manage":
+		return ""
 	case "audit_query":
 		return auth.PermAuditRead
 	default:
@@ -477,6 +505,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		res, err = s.mcpRedfishCert(ctx, rawArgs)
 	case "redfish_rotate_password":
 		res, err = s.mcpRedfishRotatePassword(ctx, rawArgs)
+	case "vendor_manage":
+		res, err = s.mcpVendorManage(ctx, rawArgs)
 	case "audit_query":
 		res, err = s.mcpAuditQuery(ctx, rawArgs)
 	default:
@@ -1455,6 +1485,16 @@ func (s *Server) mcpDeviceManage(ctx context.Context, raw json.RawMessage) (any,
 			return nil, err
 		}
 		return s.mcpDeviceList(ctx, raw)
+	case "upsert":
+		if err := requireMCPPermission(ctx, auth.PermDeviceWrite); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceUpsert(ctx, raw)
+	case "delete":
+		if err := requireMCPPermission(ctx, auth.PermDeviceDelete); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceDelete(ctx, raw)
 	case "set_state":
 		if err := requireMCPPermission(ctx, auth.PermDeviceWrite); err != nil {
 			return nil, err
@@ -1465,9 +1505,344 @@ func (s *Server) mcpDeviceManage(ctx context.Context, raw json.RawMessage) (any,
 			return nil, err
 		}
 		return s.mcpDeviceInventory(ctx, raw)
+	case "credentials_get":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthRead); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceCredentialsGet(ctx, raw)
+	case "credentials_put":
+		if err := requireMCPPermission(ctx, auth.PermDeviceAuthWrite); err != nil {
+			return nil, err
+		}
+		return s.mcpDeviceCredentialsPut(ctx, raw)
+	case "poll":
+		if err := requireMCPPermission(ctx, auth.PermObservePoll); err != nil {
+			return nil, err
+		}
+		return s.mcpDevicePoll(ctx, raw)
 	default:
 		return nil, fmt.Errorf("%w: unknown device_manage action %q", primitives.ErrValidation, args.Action)
 	}
+}
+
+func (s *Server) mcpDeviceUpsert(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.directory == nil {
+		return nil, fmt.Errorf("%w: device directory is not configured", ErrNotConfigured)
+	}
+	var args createDeviceRequest
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if err := validateCreateDevice(args.Name, args.Serial); err != nil {
+		return nil, fmt.Errorf("%w: %s", primitives.ErrValidation, err.Error())
+	}
+	if err := validateLabels(args.Labels); err != nil {
+		return nil, fmt.Errorf("%w: %s", primitives.ErrValidation, err.Error())
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if !p.MatchesDevice(args.Labels) {
+			return nil, fmt.Errorf("%w: device labels outside principal scope", primitives.ErrPolicyBlocked)
+		}
+		for _, candidate := range []string{strings.TrimSpace(args.Serial), strings.TrimSpace(args.Name)} {
+			if candidate == "" {
+				continue
+			}
+			existingID, rerr := s.directory.ResolveDeviceID(ctx, candidate)
+			if rerr != nil {
+				continue
+			}
+			existing, gerr := s.directory.GetDevice(ctx, existingID)
+			if gerr == nil && !p.MatchesDevice(existing.Labels) {
+				return nil, fmt.Errorf("%w: existing device outside principal scope", primitives.ErrPolicyBlocked)
+			}
+		}
+	}
+	d := models.DeviceIdentity{
+		Name:           args.Name,
+		Serial:         args.Serial,
+		Vendor:         args.Vendor,
+		Model:          args.Model,
+		BMCIP:          args.BMCIP,
+		CredentialRef:  args.CredentialRef,
+		Labels:         maps.Clone(args.Labels),
+		LifecycleState: models.StateDiscovered,
+	}
+	id, err := s.directory.UpsertDevice(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	d.ID = id
+	return toGuideDeviceSummary(d), nil
+}
+
+func (s *Server) mcpDeviceDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.directory == nil {
+		return nil, fmt.Errorf("%w: device directory is not configured", ErrNotConfigured)
+	}
+	var args struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.DeviceID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: device_id is required", primitives.ErrValidation)
+	}
+	resolved, err := s.directory.ResolveDeviceID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	dev, err := s.directory.GetDevice(ctx, resolved)
+	if err != nil {
+		return nil, err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && !p.MatchesDevice(dev.Labels) {
+		return nil, fmt.Errorf("%w: device %q is outside principal scope", primitives.ErrPolicyBlocked, dev.ID)
+	}
+	if err := s.directory.DeleteDevice(ctx, resolved); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true, "device_id": resolved}, nil
+}
+
+func (s *Server) mcpDeviceCredentialsGet(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.creds == nil {
+		return nil, fmt.Errorf("%w: credentials store not configured", ErrNotConfigured)
+	}
+	var args struct {
+		DeviceID      string `json:"device_id"`
+		CredentialRef string `json:"credential_ref"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.DeviceID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: device_id is required", primitives.ErrValidation)
+	}
+	if err := s.authorizeMCPDevice(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.creds.Get(ctx, id, strings.TrimSpace(args.CredentialRef))
+}
+
+func (s *Server) mcpDeviceCredentialsPut(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.creds == nil {
+		return nil, fmt.Errorf("%w: credentials store not configured", ErrNotConfigured)
+	}
+	var args struct {
+		DeviceID      string `json:"device_id"`
+		Username      string `json:"username"`
+		Password      string `json:"password"`
+		BMCIP         string `json:"bmc_ip"`
+		CredentialRef string `json:"credential_ref"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.DeviceID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: device_id is required", primitives.ErrValidation)
+	}
+	if err := s.authorizeMCPDevice(ctx, id); err != nil {
+		return nil, err
+	}
+	req := DeviceCredentialsPut{
+		Username:      args.Username,
+		Password:      args.Password,
+		BMCIP:         args.BMCIP,
+		CredentialRef: args.CredentialRef,
+	}
+	if err := validateDeviceCredentialsPut(req); err != nil {
+		return nil, fmt.Errorf("%w: %s", primitives.ErrValidation, err.Error())
+	}
+	return s.creds.Put(ctx, id, req)
+}
+
+func (s *Server) mcpDevicePoll(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.poll == nil {
+		return nil, fmt.Errorf("%w: device poll not configured", ErrNotConfigured)
+	}
+	var args struct {
+		DeviceID    string `json:"device_id"`
+		BMCEndpoint string `json:"bmc_endpoint"`
+		BMCUsername string `json:"bmc_username"`
+		BMCPassword string `json:"bmc_password"`
+		SystemID    string `json:"system_id"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.DeviceID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: device_id is required", primitives.ErrValidation)
+	}
+	if err := s.authorizeMCPDevice(ctx, id); err != nil {
+		return nil, err
+	}
+	req := DevicePollRequest{
+		BMCEndpoint: args.BMCEndpoint,
+		BMCUsername: args.BMCUsername,
+		BMCPassword: args.BMCPassword,
+		SystemID:    args.SystemID,
+	}
+	if (strings.TrimSpace(req.BMCUsername) == "" || req.BMCPassword == "") && s.creds != nil {
+		if u, p, err := s.creds.Resolve(ctx, id); err == nil {
+			if strings.TrimSpace(req.BMCUsername) == "" {
+				req.BMCUsername = u
+			}
+			if req.BMCPassword == "" {
+				req.BMCPassword = p
+			}
+		}
+	}
+	if strings.TrimSpace(req.BMCUsername) == "" {
+		req.BMCUsername = s.cfg.BMCUsername
+	}
+	if req.BMCPassword == "" {
+		req.BMCPassword = s.cfg.BMCPassword
+	}
+	if strings.TrimSpace(req.BMCEndpoint) == "" && s.creds != nil {
+		if view, err := s.creds.Get(ctx, id, ""); err == nil {
+			req.BMCEndpoint = endpointFromBMCIP(view.BMCIP)
+		}
+	}
+	if err := validateDevicePoll(req.BMCEndpoint); err != nil {
+		return nil, fmt.Errorf("%w: %s", primitives.ErrValidation, err.Error())
+	}
+	return s.poll.Poll(ctx, id, req)
+}
+
+func (s *Server) authorizeMCPDevice(ctx context.Context, id string) error {
+	if s.primitives != nil {
+		return s.primitives.AuthorizeDevice(ctx, id)
+	}
+	if s.directory == nil {
+		return nil
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	resolved, err := s.directory.ResolveDeviceID(ctx, id)
+	if err != nil {
+		return err
+	}
+	dev, err := s.directory.GetDevice(ctx, resolved)
+	if err != nil {
+		return err
+	}
+	if !p.MatchesDevice(dev.Labels) {
+		return fmt.Errorf("%w: device %q is outside principal scope", primitives.ErrPolicyBlocked, dev.ID)
+	}
+	return nil
+}
+
+func (s *Server) mcpVendorManage(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Action      string          `json:"action"`
+		ID          string          `json:"id"`
+		Layer       string          `json:"layer"`
+		Profile     json.RawMessage `json:"profile"`
+		Fingerprint json.RawMessage `json:"fingerprint"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	switch action {
+	case "validate":
+		if err := requireMCPPermission(ctx, auth.PermVendorRead); err != nil {
+			return nil, err
+		}
+		if len(args.Profile) == 0 {
+			return nil, fmt.Errorf("%w: profile is required for validate", primitives.ErrValidation)
+		}
+		return validateVendorProfileRaw(args.Profile), nil
+	case "list", "get", "schema", "match":
+		if err := requireMCPPermission(ctx, auth.PermVendorRead); err != nil {
+			return nil, err
+		}
+		if s.vendorProfiles == nil {
+			return nil, fmt.Errorf("%w: vendor profiles registry is not enabled on this server", ErrNotConfigured)
+		}
+		switch action {
+		case "schema":
+			rawSchema := s.vendorProfiles.Schema()
+			var schema any
+			if json.Unmarshal([]byte(rawSchema), &schema) == nil {
+				return schema, nil
+			}
+			return map[string]any{"schema": rawSchema}, nil
+		case "list":
+			items, err := s.vendorProfiles.List(args.Layer)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"vendors": items}, nil
+		case "get":
+			id := strings.TrimSpace(args.ID)
+			if id == "" {
+				return nil, fmt.Errorf("%w: id is required for get", primitives.ErrValidation)
+			}
+			return s.vendorProfiles.Get(id)
+		case "match":
+			var fp profiles.Fingerprint
+			if len(args.Fingerprint) > 0 {
+				if err := json.Unmarshal(args.Fingerprint, &fp); err != nil {
+					return nil, fmt.Errorf("%w: invalid fingerprint: %w", primitives.ErrValidation, err)
+				}
+			}
+			return s.vendorProfiles.Match(fp), nil
+		}
+	case "put":
+		if err := requireMCPPermission(ctx, auth.PermVendorWrite); err != nil {
+			return nil, err
+		}
+		if s.vendorProfiles == nil {
+			return nil, fmt.Errorf("%w: vendor profiles registry is not enabled on this server", ErrNotConfigured)
+		}
+		if len(args.Profile) == 0 {
+			return nil, fmt.Errorf("%w: profile is required for put", primitives.ErrValidation)
+		}
+		p, err := profiles.ParseStrict(args.Profile)
+		if err != nil {
+			return nil, err
+		}
+		if id := strings.TrimSpace(args.ID); id != "" {
+			if p.ID == "" {
+				p.ID = id
+			} else if p.ID != id {
+				return nil, fmt.Errorf("%w: profile id does not match id argument", primitives.ErrValidation)
+			}
+		}
+		return s.vendorProfiles.Save(p)
+	case "delete":
+		if err := requireMCPPermission(ctx, auth.PermVendorWrite); err != nil {
+			return nil, err
+		}
+		if s.vendorProfiles == nil {
+			return nil, fmt.Errorf("%w: vendor profiles registry is not enabled on this server", ErrNotConfigured)
+		}
+		id := strings.TrimSpace(args.ID)
+		if id == "" {
+			return nil, fmt.Errorf("%w: id is required for delete", primitives.ErrValidation)
+		}
+		return s.vendorProfiles.Delete(id)
+	}
+	return nil, fmt.Errorf("%w: unknown vendor_manage action %q", primitives.ErrValidation, args.Action)
+}
+
+func validateVendorProfileRaw(raw json.RawMessage) map[string]any {
+	p, err := profiles.ParseStrict(raw)
+	if err != nil {
+		return map[string]any{"valid": false, "errors": []string{err.Error()}}
+	}
+	if errs := profiles.Validate(p); len(errs) > 0 {
+		return map[string]any{"valid": false, "errors": errs}
+	}
+	return map[string]any{"valid": true, "errors": []string{}}
 }
 
 func (s *Server) mcpDeviceInventory(ctx context.Context, raw json.RawMessage) (any, error) {

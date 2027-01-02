@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/mattcburns/shoal/internal/agent/tpm"
+	"github.com/mattcburns/shoal/internal/common/secrets"
 	"github.com/mattcburns/shoal/internal/primitives/trustdir"
 )
 
@@ -71,6 +72,9 @@ func NewVerifier(opts VerifierOptions) (*Verifier, error) {
 	case "exec":
 		if strings.TrimSpace(opts.ExternalCmd) == "" {
 			return nil, fmt.Errorf("attest: SHOAL_ATTEST_VERIFIER=exec requires SHOAL_ATTEST_VERIFIER_CMD")
+		}
+		if _, _, err := secrets.ParseExecCommand(opts.ExternalCmd); err != nil {
+			return nil, fmt.Errorf("attest: invalid SHOAL_ATTEST_VERIFIER_CMD: %w", err)
 		}
 	default:
 		return nil, fmt.Errorf("attest: unknown verifier mode %q (want builtin, http, or exec)", opts.Mode)
@@ -250,6 +254,13 @@ func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expecte
 		}
 	}
 
+	if v.Mode() == "http" || v.Mode() == "exec" {
+		ext := v.VerifyExternal(ctx, "tpm", ev, expectedNonceHex, pol, nil)
+		rec.ExternalVerdict = &ext
+		addCheck("external_verifier", ext.Passed, ext.Verifier+": "+ext.Detail)
+		return rec
+	}
+
 	attBytes, err := base64.StdEncoding.DecodeString(ev.AttestBytesBase64)
 	if err != nil {
 		addCheck("attest_decode", false, "invalid attest_bytes_base64: "+err.Error())
@@ -414,12 +425,6 @@ func (v *Verifier) VerifyTPM(ctx context.Context, ev tpm.AttestEvidence, expecte
 		} else {
 			addCheck("firmware_version", true, fmt.Sprintf("firmware %s >= min %s", ev.FirmwareVersion, pol.MinFirmwareVersion))
 		}
-	}
-
-	if v.Mode() == "http" || v.Mode() == "exec" {
-		ext := v.VerifyExternal(ctx, "tpm", ev, pol, nil)
-		rec.ExternalVerdict = &ext
-		addCheck("external_verifier", ext.Passed, ext.Verifier+": "+ext.Detail)
 	}
 
 	return rec

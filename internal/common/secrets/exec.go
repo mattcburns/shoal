@@ -54,6 +54,9 @@ func ParseExecCommand(raw string) (cmd string, args []string, err error) {
 	}
 	for _, r := range trimmed {
 		if escaped {
+			if r != '"' {
+				cur.WriteByte('\\')
+			}
 			cur.WriteRune(r)
 			escaped = false
 			inToken = true

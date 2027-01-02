@@ -3,14 +3,20 @@
 package trustdir
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +37,16 @@ var (
 	ErrValidation = errors.New("trust dir: validation failed")
 )
 
+var certSubdirs = []string{
+	"tpm-cas",
+	"secure-boot",
+	"amd-sev",
+	"intel-tdx",
+	"nvidia-cc",
+	"tdisp",
+	"bmc-cas",
+}
+
 type Material struct {
 	TPMCAs           *x509.CertPool
 	AMDSEV           *x509.CertPool
@@ -47,12 +63,18 @@ type Material struct {
 	SecureBootGolden json.RawMessage
 }
 
-type Store struct {
-	dir      string
+type trustSnapshot struct {
 	material Material
 	policies map[string]Policy
 	certN    int
 	policyN  int
+	sig      string
+}
+
+type Store struct {
+	dir  string
+	mu   sync.RWMutex
+	snap trustSnapshot
 }
 
 type tcbFile struct {
@@ -63,57 +85,89 @@ type tcbFile struct {
 	SecureBootGolden json.RawMessage `json:"secure_boot_golden,omitempty"`
 }
 
-func Load(dir string) (*Store, error) {
-	st := &Store{
-		dir: strings.TrimSpace(dir),
-		material: Material{
-			TPMCAs:     x509.NewCertPool(),
-			AMDSEV:     x509.NewCertPool(),
-			IntelTDX:   x509.NewCertPool(),
-			NVIDIACC:   x509.NewCertPool(),
-			TDISP:      x509.NewCertPool(),
-			SecureBoot: x509.NewCertPool(),
-			BMCCAs:     x509.NewCertPool(),
-		},
+func emptyMaterial() Material {
+	return Material{
+		TPMCAs:     x509.NewCertPool(),
+		AMDSEV:     x509.NewCertPool(),
+		IntelTDX:   x509.NewCertPool(),
+		NVIDIACC:   x509.NewCertPool(),
+		TDISP:      x509.NewCertPool(),
+		SecureBoot: x509.NewCertPool(),
+		BMCCAs:     x509.NewCertPool(),
+	}
+}
+
+func emptySnapshot() trustSnapshot {
+	return trustSnapshot{
+		material: emptyMaterial(),
 		policies: make(map[string]Policy),
 	}
-	if st.dir == "" {
+}
+
+func clonePolicy(p Policy) Policy {
+	p.ExpectedPCRs = maps.Clone(p.ExpectedPCRs)
+	p.AllowedEKVendors = slices.Clone(p.AllowedEKVendors)
+	return p
+}
+
+func Load(dir string) (*Store, error) {
+	trimmed := strings.TrimSpace(dir)
+	st := &Store{
+		dir:  trimmed,
+		snap: emptySnapshot(),
+	}
+	if trimmed == "" {
 		return st, nil
 	}
-	if err := os.MkdirAll(st.dir, 0o750); err != nil {
-		return nil, fmt.Errorf("trust dir: mkdir %s: %w", st.dir, err)
+	if err := os.MkdirAll(trimmed, 0o750); err != nil {
+		return nil, fmt.Errorf("trust dir: mkdir %s: %w", trimmed, err)
 	}
-	if err := st.loadCerts("tpm-cas", st.material.TPMCAs); err != nil {
+	snap, err := loadSnapshot(trimmed)
+	if err != nil {
 		return nil, err
 	}
-	if err := st.loadCerts("secure-boot", st.material.SecureBoot); err != nil {
-		return nil, err
-	}
-	if err := st.loadCerts("amd-sev", st.material.AMDSEV); err != nil {
-		return nil, err
-	}
-	if err := st.loadCerts("intel-tdx", st.material.IntelTDX); err != nil {
-		return nil, err
-	}
-	if err := st.loadCRLs("intel-tdx"); err != nil {
-		return nil, err
-	}
-	if err := st.loadCerts("nvidia-cc", st.material.NVIDIACC); err != nil {
-		return nil, err
-	}
-	if err := st.loadCerts("tdisp", st.material.TDISP); err != nil {
-		return nil, err
-	}
-	if err := st.loadCerts("bmc-cas", st.material.BMCCAs); err != nil {
-		return nil, err
-	}
-	if err := st.loadPolicies(); err != nil {
-		return nil, err
-	}
-	if err := st.loadTCB(); err != nil {
-		return nil, err
-	}
+	st.snap = snap
 	return st, nil
+}
+
+func (s *Store) Reload() error {
+	if s == nil || s.dir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snap, err := loadSnapshot(s.dir)
+	if err != nil {
+		return err
+	}
+	s.snap = snap
+	return nil
+}
+
+func (s *Store) refreshIfChanged() {
+	if s == nil || s.dir == "" {
+		return
+	}
+	sig, err := dirFingerprint(s.dir)
+	if err != nil {
+		return
+	}
+	s.mu.RLock()
+	unchanged := sig == s.snap.sig
+	s.mu.RUnlock()
+	if unchanged {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sig == s.snap.sig {
+		return
+	}
+	snap, err := loadSnapshot(s.dir)
+	if err != nil {
+		return
+	}
+	s.snap = snap
 }
 
 func (s *Store) Dir() string {
@@ -125,57 +179,165 @@ func (s *Store) Dir() string {
 
 func (s *Store) Material() Material {
 	if s == nil {
-		return Material{
-			TPMCAs:     x509.NewCertPool(),
-			AMDSEV:     x509.NewCertPool(),
-			IntelTDX:   x509.NewCertPool(),
-			NVIDIACC:   x509.NewCertPool(),
-			TDISP:      x509.NewCertPool(),
-			SecureBoot: x509.NewCertPool(),
-			BMCCAs:     x509.NewCertPool(),
-		}
+		return emptyMaterial()
 	}
-	return s.material
+	s.refreshIfChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.material
 }
 
 func (s *Store) CertCount() int {
 	if s == nil {
 		return 0
 	}
-	return s.certN
+	s.refreshIfChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.certN
 }
 
 func (s *Store) PolicyCount() int {
 	if s == nil {
 		return 0
 	}
-	return s.policyN
+	s.refreshIfChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.policyN
 }
 
 func (s *Store) GetPolicy(id string) (Policy, error) {
 	if s == nil {
 		return Policy{}, fmt.Errorf("%w: policy %q", ErrNotFound, id)
 	}
-	p, ok := s.policies[strings.TrimSpace(id)]
+	s.refreshIfChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.snap.policies[strings.TrimSpace(id)]
 	if !ok {
 		return Policy{}, fmt.Errorf("%w: policy %q", ErrNotFound, id)
 	}
-	return p, nil
+	return clonePolicy(p), nil
 }
 
 func (s *Store) ListPolicies() []Policy {
 	if s == nil {
 		return nil
 	}
-	out := make([]Policy, 0, len(s.policies))
-	for _, p := range s.policies {
-		out = append(out, p)
+	s.refreshIfChanged()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Policy, 0, len(s.snap.policies))
+	for _, p := range s.snap.policies {
+		out = append(out, clonePolicy(p))
 	}
 	return out
 }
 
-func (s *Store) loadCerts(sub string, pool *x509.CertPool) error {
-	dir := filepath.Join(s.dir, sub)
+func loadSnapshot(dir string) (trustSnapshot, error) {
+	sig, err := dirFingerprint(dir)
+	if err != nil {
+		return trustSnapshot{}, fmt.Errorf("trust dir: fingerprint %s: %w", dir, err)
+	}
+	snap := emptySnapshot()
+	snap.sig = sig
+	if err := snap.loadCerts(dir, "tpm-cas", snap.material.TPMCAs); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCerts(dir, "secure-boot", snap.material.SecureBoot); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCerts(dir, "amd-sev", snap.material.AMDSEV); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCerts(dir, "intel-tdx", snap.material.IntelTDX); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCRLs(dir, "intel-tdx"); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCerts(dir, "nvidia-cc", snap.material.NVIDIACC); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCerts(dir, "tdisp", snap.material.TDISP); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadCerts(dir, "bmc-cas", snap.material.BMCCAs); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadPolicies(dir); err != nil {
+		return trustSnapshot{}, err
+	}
+	if err := snap.loadTCB(dir); err != nil {
+		return trustSnapshot{}, err
+	}
+	return snap, nil
+}
+
+func dirFingerprint(dir string) (string, error) {
+	h := sha256.New()
+	hashFile := func(rel, full string) error {
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", rel, len(raw))
+		_, _ = h.Write(raw)
+		_, _ = h.Write([]byte{0})
+		return nil
+	}
+	subdirs := append(slices.Clone(certSubdirs), "policies")
+	for _, sub := range subdirs {
+		subDir := filepath.Join(dir, sub)
+		ents, err := os.ReadDir(subDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", err
+		}
+		names := make([]string, 0, len(ents))
+		for _, ent := range ents {
+			if ent.IsDir() {
+				continue
+			}
+			name := ent.Name()
+			lower := strings.ToLower(name)
+			switch sub {
+			case "policies":
+				if !strings.HasSuffix(lower, ".json") {
+					continue
+				}
+			case "intel-tdx":
+				if !strings.HasSuffix(lower, ".pem") && !strings.HasSuffix(lower, ".crt") && !strings.HasSuffix(lower, ".crl") {
+					continue
+				}
+			default:
+				if !strings.HasSuffix(lower, ".pem") && !strings.HasSuffix(lower, ".crt") {
+					continue
+				}
+			}
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := hashFile(sub+"/"+name, filepath.Join(subDir, name)); err != nil {
+				return "", err
+			}
+		}
+	}
+	if err := hashFile("tcb.json", filepath.Join(dir, "tcb.json")); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *trustSnapshot) loadCerts(root, sub string, pool *x509.CertPool) error {
+	dir := filepath.Join(root, sub)
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -201,8 +363,8 @@ func (s *Store) loadCerts(sub string, pool *x509.CertPool) error {
 	return nil
 }
 
-func (s *Store) loadCRLs(sub string) error {
-	dir := filepath.Join(s.dir, sub)
+func (s *trustSnapshot) loadCRLs(root, sub string) error {
+	dir := filepath.Join(root, sub)
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -228,8 +390,8 @@ func (s *Store) loadCRLs(sub string) error {
 	return nil
 }
 
-func (s *Store) loadPolicies() error {
-	dir := filepath.Join(s.dir, "policies")
+func (s *trustSnapshot) loadPolicies(root string) error {
+	dir := filepath.Join(root, "policies")
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -258,8 +420,8 @@ func (s *Store) loadPolicies() error {
 	return nil
 }
 
-func (s *Store) loadTCB() error {
-	raw, err := os.ReadFile(filepath.Join(s.dir, "tcb.json"))
+func (s *trustSnapshot) loadTCB(root string) error {
+	raw, err := os.ReadFile(filepath.Join(root, "tcb.json"))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

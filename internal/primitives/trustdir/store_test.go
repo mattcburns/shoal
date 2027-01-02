@@ -9,9 +9,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +78,91 @@ func TestLoadMissingTrustDirIsEmpty(t *testing.T) {
 	if st.Material().TPMCAs == nil {
 		t.Fatal("empty trust dir must still return cert pools")
 	}
+}
+
+func TestDynamicReloadAndFailSafe(t *testing.T) {
+	dir := t.TempDir()
+	polDir := filepath.Join(dir, "policies")
+	certDir := filepath.Join(dir, "tpm-cas")
+	if err := os.MkdirAll(polDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(certDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	st, err := trustdir.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.PolicyCount() != 0 || st.CertCount() != 0 {
+		t.Fatalf("expected empty store, got policies=%d certs=%d", st.PolicyCount(), st.CertCount())
+	}
+
+	polPath := filepath.Join(polDir, "dyn.json")
+	if err := os.WriteFile(polPath, []byte(`{"id":"dyn","pcr_bank":"sha256","require_secure_boot":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := st.GetPolicy("dyn")
+	if err != nil || !pol.RequireSecureBoot || st.PolicyCount() != 1 {
+		t.Fatalf("expected dynamic policy load, err=%v pol=%+v count=%d", err, pol, st.PolicyCount())
+	}
+
+	if err := os.WriteFile(polPath, []byte(`{"id":"dyn","pcr_bank":"sha384","require_secure_boot":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol, err = st.GetPolicy("dyn")
+	if err != nil || pol.PCRBank != "sha384" || pol.RequireSecureBoot {
+		t.Fatalf("expected updated policy, err=%v pol=%+v", err, pol)
+	}
+
+	certPath := filepath.Join(certDir, "ca.pem")
+	if err := os.WriteFile(certPath, mustSelfSignedPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st.CertCount() != 1 {
+		t.Fatalf("expected dynamic cert count 1, got %d", st.CertCount())
+	}
+
+	if err := os.WriteFile(polPath, []byte(`{invalid json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol, err = st.GetPolicy("dyn")
+	if err != nil || pol.PCRBank != "sha384" {
+		t.Fatalf("expected last-known-good policy preserved on malformed file, err=%v pol=%+v", err, pol)
+	}
+	if err := st.Reload(); !errors.Is(err, trustdir.ErrValidation) {
+		t.Fatalf("expected explicit Reload validation error, got %v", err)
+	}
+
+	if err := os.Remove(polPath); err != nil {
+		t.Fatal(err)
+	}
+	if st.PolicyCount() != 0 {
+		t.Fatalf("expected policy count 0 after removal, got %d", st.PolicyCount())
+	}
+	if _, err := st.GetPolicy("dyn"); !errors.Is(err, trustdir.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after removal, got %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 25 {
+				_ = st.Material()
+				_ = st.ListPolicies()
+				_ = st.CertCount()
+				_ = st.PolicyCount()
+			}
+		})
+	}
+	for i := range 10 {
+		if i%2 == 0 {
+			_ = os.WriteFile(polPath, []byte(`{"id":"dyn","pcr_bank":"sha256"}`), 0o600)
+		} else {
+			_ = os.Remove(polPath)
+		}
+	}
+	wg.Wait()
 }
 
 func mustSelfSignedPEM(t *testing.T) []byte {

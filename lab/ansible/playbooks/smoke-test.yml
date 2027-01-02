@@ -287,7 +287,7 @@
 
           MCP_OUT="$(curl -fsS "${AUTH_HDR[@]}" -H "Content-Type: application/json" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${BASE}/mcp")"
-          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 18) and (.result.tools | length <= 22) and any(.result.tools[]; .name == "console") and any(.result.tools[]; .name == "redfish_rotate_password")' >/dev/null
+          echo "$MCP_OUT" | jq -e '(.result.tools | length >= 18) and (.result.tools | length <= 23) and any(.result.tools[]; .name == "console") and any(.result.tools[]; .name == "redfish_rotate_password") and any(.result.tools[]; .name == "vendor_manage")' >/dev/null
 
           CONFIRM_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${AUTH_HDR[@]}" \
             -X POST -H "Content-Type: application/json" -d '{}' "${BASE}/v1/discover/confirm")"
@@ -706,20 +706,6 @@
             "require_ek_cert": false
           }
           POLEOF
-          sudo systemctl restart shoal-lab.service
-          ready=0
-          for _ in $(seq 1 60); do
-            if curl -sfS "${SHOAL_API_URL}/readyz" >/dev/null; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [[ "$ready" != "1" ]]; then
-            echo "error: shoal-lab.service did not become ready after seeding Layer 8 trust material" >&2
-            sudo journalctl -u shoal-lab.service -n 80 --no-pager >&2 || true
-            exit 1
-          fi
 
           # 4. Boot shoal-secboot-1 (enforcing OVMF Secure Boot + swtpm TPM 2.0) into shoal-live
           START_JSON="$(shoal job start \

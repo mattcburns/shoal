@@ -3,6 +3,7 @@
 package primitives_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -370,5 +371,77 @@ func TestH4InbandCCAttestFromEvidenceDir(t *testing.T) {
 	})
 	if err != nil || !rec.Passed {
 		t.Fatalf("expected CCAttest passing receipt, got err=%v rec=%+v", err, rec)
+	}
+}
+
+func TestCCAttestExternalVerifierDelegatesWithoutLocalRoots(t *testing.T) {
+	pass := true
+	var gotKind, gotNonce string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Kind     string `json:"kind"`
+			NonceHex string `json:"nonce_hex"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotKind = req.Kind
+		gotNonce = req.NonceHex
+		_ = json.NewEncoder(w).Encode(attest.ExternalVerdict{Verifier: "kbs-http", Passed: pass, Detail: "delegated"})
+	}))
+	defer srv.Close()
+
+	verifier, err := attest.NewVerifier(attest.VerifierOptions{Mode: "http", ExternalURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyTrust, err := trustdir.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := eventlog.NewMemoryStore(64)
+	defer func() { _ = ev.Close() }()
+	kern, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir:        t.TempDir(),
+		Events:         ev,
+		TrustDir:       emptyTrust,
+		AttestStore:    attest.NewStore(),
+		AttestVerifier: verifier,
+		ReceiptSigner:  security.NewDisabledSigner(),
+		NewBMC:         func(redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := kern.StartJob(t.Context(), primitives.StartJobInput{
+		DeviceID:    "cc-ext-delegated",
+		BMCEndpoint: "http://fake",
+		Intent:      "external cc attest",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = kern.CancelJob(t.Context(), started.Job.ID, "cleanup") }()
+
+	nonceHex := hex.EncodeToString(bytes.Repeat([]byte{0x24}, 32))
+	bundle := cc.EvidenceBundle{
+		SEVSNP: &cc.SEVSNPEvidence{},
+	}
+	rec, _, err := kern.CCAttest(t.Context(), started.Job.ID, primitives.CCAttestRequest{
+		NonceHex: nonceHex,
+		Evidence: &bundle,
+	})
+	if err != nil || !rec.Passed || len(rec.Checks) != 1 || rec.Checks[0].Name != "external_verifier" {
+		t.Fatalf("expected delegated CCAttest pass without local roots, got err=%v rec=%+v", err, rec)
+	}
+	if gotKind != "cc" || gotNonce != nonceHex {
+		t.Fatalf("unexpected external request kind=%q nonce=%q", gotKind, gotNonce)
+	}
+
+	pass = false
+	recFail, _, err := kern.CCAttest(t.Context(), started.Job.ID, primitives.CCAttestRequest{
+		NonceHex: nonceHex,
+		Evidence: &bundle,
+	})
+	if err != nil || recFail.Passed {
+		t.Fatalf("expected delegated CCAttest reject to fail, got err=%v rec=%+v", err, recFail)
 	}
 }

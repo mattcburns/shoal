@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -138,12 +139,7 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0x42}, 32)
 	ev, ekPool, pcr0Hex := buildSignedEvidence(t, nonce)
 
-	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(ExternalVerdict{Verifier: "mock-keylime", Passed: true, Detail: "ok"})
-	}))
-	defer extSrv.Close()
-
-	v, err := NewVerifier(VerifierOptions{Mode: "http", ExternalURL: extSrv.URL})
+	vBuiltin, err := NewVerifier(VerifierOptions{Mode: "builtin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,19 +152,19 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 		AllowedEKVendors:   []string{"TestVendor"},
 	}
 	mat := trustdir.Material{TPMCAs: ekPool}
-	rec := v.VerifyTPM(context.Background(), ev, hex.EncodeToString(nonce), pol, mat)
+	rec := vBuiltin.VerifyTPM(context.Background(), ev, hex.EncodeToString(nonce), pol, mat)
 	if !rec.Passed || !rec.EKVerified || !rec.EventLogReplayed || !rec.SecureBootVerified {
 		t.Fatalf("expected full pass, got %+v", rec)
 	}
 
-	recBadNonce := v.VerifyTPM(context.Background(), ev, hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32)), pol, mat)
+	recBadNonce := vBuiltin.VerifyTPM(context.Background(), ev, hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32)), pol, mat)
 	if recBadNonce.Passed {
 		t.Fatal("expected nonce mismatch to fail")
 	}
 
 	evNoLog := ev
 	evNoLog.EventLogBase64 = ""
-	recNoLog := v.VerifyTPM(context.Background(), evNoLog, hex.EncodeToString(nonce), pol, mat)
+	recNoLog := vBuiltin.VerifyTPM(context.Background(), evNoLog, hex.EncodeToString(nonce), pol, mat)
 	if recNoLog.Passed || recNoLog.EventLogReplayed || recNoLog.EventLogCount != 0 {
 		t.Fatalf("expected missing event log to fail closed, got %+v", recNoLog)
 	}
@@ -178,6 +174,60 @@ func TestVerifyTPMAndExternalAndStore(t *testing.T) {
 	}
 	if !bytes.Contains(raw, []byte(`"event_log_replayed":false`)) || !bytes.Contains(raw, []byte(`"event_log_count":0`)) {
 		t.Fatalf("receipt JSON omitted event log fields: %s", raw)
+	}
+
+	var gotKind, gotNonce string
+	passVerdict := true
+	httpStatus := http.StatusOK
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Kind     string `json:"kind"`
+			NonceHex string `json:"nonce_hex"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotKind = req.Kind
+		gotNonce = req.NonceHex
+		w.WriteHeader(httpStatus)
+		if httpStatus == http.StatusOK {
+			_ = json.NewEncoder(w).Encode(ExternalVerdict{Verifier: "mock-keylime", Passed: passVerdict, Detail: "delegated"})
+		} else {
+			_, _ = w.Write([]byte("upstream error"))
+		}
+	}))
+	defer extSrv.Close()
+
+	vHTTP, err := NewVerifier(VerifierOptions{Mode: "http", ExternalURL: extSrv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recExt := vHTTP.VerifyTPM(context.Background(), ev, hex.EncodeToString(nonce), pol, trustdir.Material{})
+	if !recExt.Passed || recExt.ExternalVerdict == nil || !recExt.ExternalVerdict.Passed || len(recExt.Checks) != 1 || recExt.Checks[0].Name != "external_verifier" {
+		t.Fatalf("expected delegated http pass without local roots, got %+v", recExt)
+	}
+	if gotKind != "tpm" || gotNonce != hex.EncodeToString(nonce) {
+		t.Fatalf("unexpected delegated payload kind=%q nonce=%q", gotKind, gotNonce)
+	}
+
+	passVerdict = false
+	recExtFail := vHTTP.VerifyTPM(context.Background(), ev, hex.EncodeToString(nonce), pol, trustdir.Material{})
+	if recExtFail.Passed || recExtFail.ExternalVerdict == nil || recExtFail.ExternalVerdict.Passed {
+		t.Fatalf("expected delegated http reject to fail, got %+v", recExtFail)
+	}
+
+	httpStatus = http.StatusInternalServerError
+	recExtErr := vHTTP.VerifyTPM(context.Background(), ev, hex.EncodeToString(nonce), pol, trustdir.Material{})
+	if recExtErr.Passed {
+		t.Fatalf("expected delegated http 500 to fail closed, got %+v", recExtErr)
+	}
+
+	t.Setenv("SHOAL_ATTEST_EXEC_HELPER", "1")
+	vExec, err := NewVerifier(VerifierOptions{Mode: "exec", ExternalCmd: os.Args[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recExec := vExec.VerifyTPM(context.Background(), tpm.AttestEvidence{}, hex.EncodeToString(nonce), pol, trustdir.Material{})
+	if !recExec.Passed || len(recExec.Checks) != 1 || recExec.Checks[0].Name != "external_verifier" {
+		t.Fatalf("expected delegated exec pass without local decode, got %+v", recExec)
 	}
 
 	st := NewStore()
