@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,14 +13,58 @@ import (
 	"testing"
 
 	"github.com/mattcburns/shoal/internal/api"
+	"github.com/mattcburns/shoal/internal/common/auth"
 	"github.com/mattcburns/shoal/internal/common/blobstore"
 	"github.com/mattcburns/shoal/internal/common/config"
 	"github.com/mattcburns/shoal/internal/common/directory"
 	"github.com/mattcburns/shoal/internal/common/eventlog"
 	"github.com/mattcburns/shoal/internal/common/models"
 	"github.com/mattcburns/shoal/internal/common/redfish"
+	"github.com/mattcburns/shoal/internal/common/redfish/profiles"
 	"github.com/mattcburns/shoal/internal/primitives"
 )
+
+type fakeMCPCreds struct {
+	view api.DeviceCredentialsView
+}
+
+func (f *fakeMCPCreds) Get(_ context.Context, deviceID, credentialRef string) (api.DeviceCredentialsView, error) {
+	v := f.view
+	v.DeviceID = deviceID
+	if credentialRef != "" {
+		v.CredentialRef = credentialRef
+	}
+	return v, nil
+}
+
+func (f *fakeMCPCreds) Put(_ context.Context, deviceID string, req api.DeviceCredentialsPut) (api.DeviceCredentialsView, error) {
+	f.view = api.DeviceCredentialsView{
+		DeviceID:      deviceID,
+		CredentialRef: req.CredentialRef,
+		Username:      req.Username,
+		HasPassword:   req.Password != "",
+		BMCIP:         req.BMCIP,
+	}
+	if f.view.CredentialRef == "" {
+		f.view.CredentialRef = "cred:" + deviceID
+	}
+	return f.view, nil
+}
+
+func (f *fakeMCPCreds) Resolve(_ context.Context, _ string) (username, password string, err error) {
+	return "admin", "secret", nil
+}
+
+type fakeMCPPoll struct{}
+
+func (fakeMCPPoll) Poll(_ context.Context, deviceID string, _ api.DevicePollRequest) (api.DevicePollResult, error) {
+	return api.DevicePollResult{
+		DeviceID:       deviceID,
+		SELNew:         2,
+		SensorsWritten: 3,
+		PowerState:     "On",
+	}, nil
+}
 
 type mcpTestEnv struct {
 	ts    *httptest.Server
@@ -81,9 +126,25 @@ func newMCPTestEnv(t *testing.T, apiToken string, mcpDisabled bool) mcpTestEnv {
 		TLSPQCMode:     "hybrid",
 		SecretsBackend: "encrypted_file",
 	}
+	vendorReg, err := profiles.NewRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := &fakeMCPCreds{
+		view: api.DeviceCredentialsView{
+			DeviceID:      devID,
+			CredentialRef: "mcp-secret-cred-ref",
+			Username:      "root",
+			HasPassword:   true,
+			BMCIP:         "192.0.2.20",
+		},
+	}
 	srv := api.New(cfg, nil).
 		WithVersion("1.2.3").
 		WithDirectory(dir).
+		WithDeviceCredentials(creds).
+		WithDevicePoll(fakeMCPPoll{}).
+		WithVendors(vendorReg).
 		WithPrimitives(kern)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -199,11 +260,11 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(listResp.Result.Tools); n < 18 || n > 22 {
-		t.Fatalf("expected 18-22 domain-grouped tools, got %d", n)
+	if n := len(listResp.Result.Tools); n < 18 || n > 23 {
+		t.Fatalf("expected 18-23 domain-grouped tools, got %d", n)
 	}
 	want := []string{
-		"whoami", "doctor_check", "device_manage", "audit_query", "job_manage",
+		"whoami", "doctor_check", "device_manage", "vendor_manage", "audit_query", "job_manage",
 		"events_wait", "redfish_request", "redfish_power", "redfish_boot_override",
 		"redfish_push_firmware", "redfish_rotate_password", "redfish_cert",
 		"blob_stage", "media_manage", "console", "guest_boot_live", "guest_rpc",
@@ -225,7 +286,8 @@ func TestMCPProtocolAuthAndDisabled(t *testing.T) {
 	}
 	covered := map[string]string{
 		"job.start": "job_manage", "job.list": "job_manage", "job.status": "job_manage", "job.complete": "job_manage", "job.cancel": "job_manage",
-		"device.list": "device_manage", "device.get": "device_manage", "device.set-state": "device_manage", "device.inventory": "device_manage",
+		"device.list": "device_manage", "device.get": "device_manage", "device.upsert": "device_manage", "device.delete": "device_manage", "device.set-state": "device_manage", "device.inventory": "device_manage", "device.credentials-get": "device_manage", "device.credentials-put": "device_manage", "observe.poll": "device_manage",
+		"vendor.list": "vendor_manage", "vendor.get": "vendor_manage", "vendor.schema": "vendor_manage", "vendor.validate": "vendor_manage", "vendor.match": "vendor_manage", "vendor.put": "vendor_manage", "vendor.delete": "vendor_manage",
 		"redfish.map": "redfish_request", "redfish.request": "redfish_request", "redfish.wait-task": "redfish_request",
 		"redfish.power": "redfish_power", "redfish.boot-override": "redfish_boot_override", "redfish.push-firmware": "redfish_push_firmware",
 		"redfish.rotate-password": "redfish_rotate_password", "redfish.cert.inspect": "redfish_cert", "redfish.cert.csr": "redfish_cert", "redfish.cert.install": "redfish_cert",
@@ -459,5 +521,182 @@ func TestMCPToolsAndResourcesEndToEnd(t *testing.T) {
 
 	if txt, isErr = callMCPToolReq(t, env, "tok", "job_manage", map[string]any{"action": "cancel", "job_id": jobID, "reason": "done"}); isErr || !strings.Contains(txt, `"canceled"`) {
 		t.Fatalf("job_manage cancel failed isErr=%t txt=%s", isErr, txt)
+	}
+}
+
+func TestMCPDeviceAndVendorManageFullCRUDAndRBAC(t *testing.T) {
+	env := newMCPTestEnv(t, "admin-tok", false)
+
+	txt, isErr := callMCPToolReq(t, env, "admin-tok", "device_manage", map[string]any{
+		"action": "upsert",
+		"name":   "mcp-crud-node",
+		"serial": "SN-CRUD-99",
+		"vendor": "Dell Inc.",
+		"model":  "PowerEdge R650",
+		"bmc_ip": "192.0.2.55",
+		"labels": map[string]any{"env": "lab"},
+	})
+	if isErr || !strings.Contains(txt, "mcp-crud-node") {
+		t.Fatalf("device_manage upsert failed isErr=%t txt=%s", isErr, txt)
+	}
+	var upserted map[string]any
+	if err := json.Unmarshal([]byte(txt), &upserted); err != nil {
+		t.Fatal(err)
+	}
+	newID, _ := upserted["id"].(string)
+	if newID == "" {
+		t.Fatalf("upsert did not return device id: %s", txt)
+	}
+
+	txt, isErr = callMCPToolReq(t, env, "admin-tok", "device_manage", map[string]any{
+		"action":    "credentials_put",
+		"device_id": newID,
+		"username":  "bmcadmin",
+		"password":  "super-secret-pw",
+		"bmc_ip":    "192.0.2.55",
+	})
+	if isErr || !strings.Contains(txt, `"has_password":true`) || strings.Contains(txt, "super-secret-pw") {
+		t.Fatalf("device_manage credentials_put unexpected isErr=%t txt=%s", isErr, txt)
+	}
+
+	txt, isErr = callMCPToolReq(t, env, "admin-tok", "device_manage", map[string]any{
+		"action":    "credentials_get",
+		"device_id": newID,
+	})
+	if isErr || !strings.Contains(txt, `"username":"bmcadmin"`) || strings.Contains(txt, "super-secret-pw") {
+		t.Fatalf("device_manage credentials_get unexpected isErr=%t txt=%s", isErr, txt)
+	}
+
+	txt, isErr = callMCPToolReq(t, env, "admin-tok", "device_manage", map[string]any{
+		"action":    "poll",
+		"device_id": newID,
+	})
+	if isErr || !strings.Contains(txt, `"power_state":"On"`) {
+		t.Fatalf("device_manage poll failed isErr=%t txt=%s", isErr, txt)
+	}
+
+	txt, isErr = callMCPToolReq(t, env, "admin-tok", "device_manage", map[string]any{
+		"action":    "delete",
+		"device_id": newID,
+	})
+	if isErr || !strings.Contains(txt, `"deleted":true`) {
+		t.Fatalf("device_manage delete failed isErr=%t txt=%s", isErr, txt)
+	}
+
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{"action": "schema"}); isErr || !strings.Contains(txt, `"properties"`) {
+		t.Fatalf("vendor_manage schema failed isErr=%t txt=%s", isErr, txt)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{"action": "list"}); isErr || !strings.Contains(txt, "dell-idrac") {
+		t.Fatalf("vendor_manage list failed isErr=%t txt=%s", isErr, txt)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{"action": "get", "id": "dell-idrac"}); isErr || !strings.Contains(txt, "dell-idrac") {
+		t.Fatalf("vendor_manage get failed isErr=%t txt=%s", isErr, txt)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{
+		"action":      "match",
+		"fingerprint": map[string]any{"manufacturer": "Dell Inc."},
+	}); isErr || !strings.Contains(txt, "dell-idrac") {
+		t.Fatalf("vendor_manage match failed isErr=%t txt=%s", isErr, txt)
+	}
+	customProfile := map[string]any{
+		"schema_version": 1,
+		"id":             "acme-bmc",
+		"version":        "1.0.0",
+		"priority":       100,
+		"description":    "ACME BMC",
+		"match":          map[string]any{"manufacturer_any": []string{"ACME Corp"}},
+	}
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{
+		"action":  "validate",
+		"profile": customProfile,
+	}); isErr || !strings.Contains(txt, `"valid":true`) {
+		t.Fatalf("vendor_manage validate failed isErr=%t txt=%s", isErr, txt)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{
+		"action":  "put",
+		"id":      "acme-bmc",
+		"profile": customProfile,
+	}); isErr || !strings.Contains(txt, "acme-bmc") {
+		t.Fatalf("vendor_manage put failed isErr=%t txt=%s", isErr, txt)
+	}
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{
+		"action": "delete",
+		"id":     "acme-bmc",
+	}); isErr || !strings.Contains(txt, `"deleted":"acme-bmc"`) {
+		t.Fatalf("vendor_manage delete failed isErr=%t txt=%s", isErr, txt)
+	}
+
+	if txt, isErr = callMCPToolReq(t, env, "admin-tok", "vendor_manage", map[string]any{
+		"action": "delete",
+		"id":     "dell-idrac",
+	}); !isErr || !strings.Contains(txt, "policy_blocked") {
+		t.Fatalf("expected builtin delete policy_blocked, isErr=%t txt=%s", isErr, txt)
+	}
+
+	authStore, err := auth.NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roKey, err := authStore.CreateKey(t.Context(), auth.CreateKeyInput{
+		Name:   "ro-mcp",
+		Roles:  []string{"readonly"},
+		Scopes: []auth.Scope{{DeviceSelector: map[string]string{"env": "prod"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticator := auth.NewAuthenticator(auth.Config{
+		AuthRequired: true,
+		Store:        authStore,
+	})
+	vendorReg, err := profiles.NewRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := directory.NewMemory()
+	_, err = dir.UpsertDevice(t.Context(), models.DeviceIdentity{
+		Name:           "prod-node",
+		Serial:         "SN-PROD-1",
+		Labels:         map[string]string{"env": "prod"},
+		LifecycleState: models.StateAvailable,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbacEv := eventlog.NewMemoryStore(64)
+	t.Cleanup(func() { _ = rbacEv.Close() })
+	rbacKern, err := primitives.NewKernel(primitives.KernelOptions{
+		JobsDir:   t.TempDir(),
+		Events:    rbacEv,
+		Directory: dir,
+		NewBMC:    func(_ redfish.Config) (redfish.BMC, error) { return redfish.NewFake(), nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbacSrv := api.New(config.Config{AuthRequired: true}, nil).
+		WithAuth(authStore, authenticator).
+		WithDirectory(dir).
+		WithVendors(vendorReg).
+		WithPrimitives(rbacKern)
+	rbacTS := httptest.NewServer(rbacSrv.Handler())
+	t.Cleanup(rbacTS.Close)
+	roEnv := mcpTestEnv{ts: rbacTS}
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"device_manage", map[string]any{"action": "upsert", "name": "x", "serial": "s1", "labels": map[string]any{"env": "prod"}}},
+		{"device_manage", map[string]any{"action": "delete", "device_id": "prod-node"}},
+		{"device_manage", map[string]any{"action": "credentials_get", "device_id": "prod-node"}},
+		{"device_manage", map[string]any{"action": "poll", "device_id": "prod-node"}},
+		{"vendor_manage", map[string]any{"action": "put", "id": "acme-bmc", "profile": customProfile}},
+		{"vendor_manage", map[string]any{"action": "delete", "id": "acme-bmc"}},
+	} {
+		txt, isErr = callMCPToolReq(t, roEnv, roKey.Token, tc.tool, tc.args)
+		if !isErr || !strings.Contains(txt, "policy_blocked") {
+			t.Errorf("expected readonly policy_blocked for %s %v, got isErr=%t txt=%s", tc.tool, tc.args["action"], isErr, txt)
+		}
 	}
 }

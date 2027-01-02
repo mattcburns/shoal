@@ -109,13 +109,13 @@ func writeMCPRPC(w http.ResponseWriter, status int, id json.RawMessage, result a
 
 func mcpErrorCode(err error) string {
 	switch {
-	case errors.Is(err, primitives.ErrValidation):
+	case errors.Is(err, primitives.ErrValidation), errors.Is(err, profiles.ErrValidation):
 		return "validation_error"
-	case errors.Is(err, primitives.ErrPolicyBlocked):
+	case errors.Is(err, primitives.ErrPolicyBlocked), errors.Is(err, profiles.ErrBuiltinReadOnly):
 		return "policy_blocked"
 	case errors.Is(err, primitives.ErrLeaseConflict):
 		return "lease_conflict"
-	case errors.Is(err, primitives.ErrNotFound), errors.Is(err, directory.ErrNotFound):
+	case errors.Is(err, primitives.ErrNotFound), errors.Is(err, directory.ErrNotFound), errors.Is(err, profiles.ErrNotFound):
 		return "not_found"
 	case errors.Is(err, primitives.ErrTimeout):
 		return "timeout"
@@ -123,6 +123,8 @@ func mcpErrorCode(err error) string {
 		return "hardware_error"
 	case errors.Is(err, primitives.ErrDraining):
 		return "draining"
+	case errors.Is(err, ErrNotConfigured):
+		return "not_configured"
 	case errors.Is(err, secrets.ErrReadOnly):
 		return "read_only"
 	default:

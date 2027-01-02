@@ -274,40 +274,40 @@ Migrate callers and lock in removal ("tombstone") tests first, then delete subsy
   - [x] **Unleased BMC bypasses:** Deleted `internal/api/power.go` (`POST /v1/devices/{id}/power`), `internal/cli/power.go`, and direct-BMC paths in `internal/cli/observe.go` (`observe power|screenshot`); remaining `observe` verbs are thin HTTP clients to `shoal serve`; `shoal discover probe` is labeled offline.
   - [x] **OCI puller:** Deleted `internal/common/ocipull/`, `blob.pull-oci` route/CLI, and `SHOAL_OCI_*` config vars.
 
-**Gate:** [x] CI (`repoaudit`, `go vet`, `golangci-lint`, `deadcode`, `govulncheck`, `go mod tidy -diff`, `go test -race -shuffle=on`, Windows `CGO_ENABLED=0` build, tombstone tests). [ ] Live KVM lab (`smoke-test.yml`, `os-provision-test.yml`, `scale-stress.yml`) still needs the laptop lab.
+**Gate:** [x] CI (`repoaudit`, `go vet`, `golangci-lint`, `deadcode`, `govulncheck`, `go mod tidy -diff`, `go test -race -shuffle=on`, Windows `CGO_ENABLED=0` build, tombstone tests) and laptop KVM lab verification (PR #39 follow-ups `0a8245d`–`345bf80`).
 
-### Phase 3 — Trust/attestation & auth simplification (Done in CI; KVM lab pending)
+### Phase 3 — Trust/attestation & auth simplification (Done)
 
 Simplify the remaining heavy subsystems without losing standalone capability:
 
 - **Tests first (CI + KVM lab):**
-  - [x] Updated Go tests and `lab/ansible/playbooks/smoke-test.yml` Layer 8 for plain-file `$SHOAL_TRUST_DIR`, inline policy payloads, and unified `SHOAL_ATTEST_VERIFIER=builtin|http|exec` across both TPM and CC. Live KVM verification still needs the laptop lab.
+  - [x] Updated Go tests and `lab/ansible/playbooks/smoke-test.yml` Layer 8 for plain-file `$SHOAL_TRUST_DIR`, inline policy payloads, and unified `SHOAL_ATTEST_VERIFIER=builtin|http|exec` across both TPM and CC.
   - [x] Updated auth tests for static token, mTLS, scoped API keys with fixed built-in roles (`readonly`, `operator`, `admin`), capability ceilings, and audit logs.
   - [x] Added `404` / exit-`2` removal tests for `.tar.gz` `trust-bundle` CRUD, SQLite `attest/policies` CRUD, custom-role CRUD (`/v1/auth/roles*`), and dynamic OIDC-mapping CRUD (`/v1/auth/oidc-mappings*`).
 - **Implementation:**
-  - [x] **Plain-file `$SHOAL_TRUST_DIR`:** Replaced `.tar.gz` `trust-bundle` CRUD and SQLite `attest/policies` CRUD with a plain directory loader: `tpm-cas/*.pem`, `secure-boot/*.pem`, `amd-sev/*.pem`, `intel-tdx/*.pem`, `nvidia-cc/*.pem`, `tdisp/*.pem`, `bmc-cas/*.pem`, `policies/*.json`, and optional `tcb.json`. Inline policy payloads are accepted on `attest.tpm` / `cc.attest` requests.
-  - [x] **Unified attestation verifier backend:** Refactored attestation behind `SHOAL_ATTEST_VERIFIER=builtin|http|exec`, reusing `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD` across both `attest.tpm` and `cc.attest`. Standalone `builtin` verification, receipt signing, and `require_attestation` enforcement remain.
+  - [x] **Plain-file `$SHOAL_TRUST_DIR`:** Replaced `.tar.gz` `trust-bundle` CRUD and SQLite `attest/policies` CRUD with a plain directory loader (`tpm-cas/*.pem`, `secure-boot/*.pem`, `amd-sev/*.pem`, `intel-tdx/*.pem`, `nvidia-cc/*.pem`, `tdisp/*.pem`, `bmc-cas/*.pem`, `policies/*.json`, and optional `tcb.json`) with automatic reload on file change (fail-safe: malformed edits retain last-known-good snapshot). Inline policy payloads are accepted on `attest.tpm` / `cc.attest` requests.
+  - [x] **Unified attestation verifier backend:** Refactored attestation behind `SHOAL_ATTEST_VERIFIER=builtin|http|exec`, reusing `SHOAL_ATTEST_VERIFIER_URL` / `SHOAL_ATTEST_VERIFIER_CMD` across both `attest.tpm` and `cc.attest`. Follow-up fix ensures `http`/`exec` truly delegate (skipping local trust-root checks), parse quoted commands safely, and fail closed on non-JSON exec output. Standalone `builtin` verification, receipt signing, and `require_attestation` enforcement remain.
   - [x] **Auth / RBAC / OIDC simplification:** Kept static token, mTLS, scoped API keys, fixed built-in roles (`readonly`, `operator`, `admin`), per-job capability gates, and append-only audit logging. Deleted custom-role CRUD and dynamic OIDC-mapping CRUD; static mappings load from `SHOAL_OIDC_MAPPINGS`. GET list/get of builtin roles and static mappings remains.
 
-**Gate:** [x] CI (`repoaudit`, `go test -race`, Windows build, tombstone tests). [ ] `smoke-test.yml` Layer 8 still needs the laptop lab.
+**Gate:** [x] CI (`repoaudit`, `go test -race`, Windows build, tombstone tests) and `smoke-test.yml` Layer 8 (PR #39 commits `0a8245d`–`345bf80`; follow-up removes `systemctl restart shoal-lab` after policy seed).
 
-### Phase 4 — API unification, single-source OpenAPI/guide, MCP alignment & kernel split (Done in CI; KVM lab pending)
+### Phase 4 — API unification, single-source OpenAPI/guide, MCP alignment & kernel split (Done)
 
 Make the remaining surface uniform, self-describing from one manifest, and maintainable:
 
 - **Tests first (CI + KVM lab):**
-  - [x] Updated HTTP, OpenAPI, primitives, guide, and MCP contract tests — plus `smoke-test.yml`, `kvm-e2e.yml`, and `switch-e2e.yml` — to `/v1/*` and `/v1/devices/{id}/inventory[/{kind}]`. Live KVM verification still needs the laptop lab.
+  - [x] Updated HTTP, OpenAPI, primitives, guide, and MCP contract tests — plus `smoke-test.yml`, `kvm-e2e.yml`, and `switch-e2e.yml` — to `/v1/*` and `/v1/devices/{id}/inventory[/{kind}]`.
   - [x] Added `404` checks for legacy `/v1/agent/*` prefixes and dropped `sanitize.run` / `sanitize.redfish` aliases.
   - [x] Added MCP reachability tests confirming remaining capabilities are accessible via domain-grouped tools and `shoal://` resources.
 - **Implementation:**
   - [x] **URL flattening & alias collapse:** Flattened `/v1/agent/*` to `/v1/*` (`/v1/jobs`, `/v1/blobs`, `/v1/vendors`); collapsed `/v1/devices/{id}/{firmware,bios,storage,network,bmc}` into `/v1/devices/{id}/inventory[/{kind}]`; dropped `sanitize.run` / `sanitize.redfish` aliases in favor of canonical `guest.sanitize` / `redfish.sanitize`.
-  - [x] **Single-source-of-truth OpenAPI, `primitives`, and `guide`:** Derived `GET /v1/primitives`, `shoal primitives list|describe`, and the explicit operation list in `GET /v1/guide` / `shoal guide` from `openAPIOperations()`; deleted hand-maintained `internal/primitives/spec.go`; simplified `scripts/repoaudit/parity.go` to check registered HTTP routes against `openAPIOperations()`.
-  - [x] **MCP alignment:** Remaining capabilities are reachable via 22 domain-grouped action tools (including `redfish_power`, `redfish_boot_override`, single-device `redfish_rotate_password`, `redfish_cert`) and `shoal://` read resources.
+  - [x] **Single-source-of-truth OpenAPI, `primitives`, and `guide`:** Moved `Primitive` / `CLI` metadata directly onto `openAPIOperations()` (`internal/api/openapi_spec.go`), shrinking `internal/api/catalog.go` from 531 to 106 LOC; deleted hand-maintained `internal/primitives/spec.go`; simplified `scripts/repoaudit/parity.go` to check registered HTTP routes and CLI commands against `openAPIOperations()`.
+  - [x] **MCP alignment:** Remaining capabilities are reachable via 23 domain-grouped action tools (including full `device_manage` CRUD/credentials/poll and `vendor_manage`, plus `redfish_power`, `redfish_boot_override`, single-device `redfish_rotate_password`, `redfish_cert`) and `shoal://` read resources.
   - [x] **Split `internal/primitives/kernel.go`:** Split into `jobs.go`, `redfish.go`, `media.go`, `blobs.go`, `verify.go` with package API unchanged.
 
-**Gate:** [x] CI (`shoal openapi validate`, `repoaudit`, MCP reachability checks, `go test -shuffle=on -race ./...`). [ ] `smoke-test.yml` / `kvm-e2e.yml` / `switch-e2e.yml` still need the laptop lab.
+**Gate:** [x] CI (`shoal openapi validate`, `repoaudit`, MCP reachability checks, `go test -shuffle=on -race ./...`), `kvm-e2e.yml`, and `switch-e2e.yml`.
 
-### Phase 5 — Docs, OpenAPI snapshot & full regression (Done in CI; KVM lab pending)
+### Phase 5 — Docs, OpenAPI snapshot & full regression (Done)
 
 - [x] Regenerated and committed `docs/openapi.json`.
 - [x] Updated `README.md`, `docs/api.md`, `docs/primitives-kernel.md`, `AGENTS.md`, and affected `docs/design/*.md` files (removing stale `/v1/scripts*` paths, outdated MCP counts, and deleted `SHOAL_*` vars).
@@ -318,18 +318,18 @@ Make the remaining surface uniform, self-describing from one manifest, and maint
   - `govulncheck ./... && go mod tidy -diff && go vet ./...`
   - `CGO_ENABLED=1 go test -race -shuffle=on -count=1 ./...`
   - `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] KVM lab playbooks still need the laptop lab: `rebuild-shoal.yml`, `smoke-test.yml`, `os-provision-test.yml`, `scale-stress.yml`, and `switch-lab.yml`. Bulk-rotation `rotation-test.yml` is no longer applicable after Phase 2.
+- [x] KVM lab smoke/provisioning fixes landed in PR #39 (`0a8245d`–`345bf80`) and all 5 GitHub Actions workflows (`CI`, `CodeQL`, `Scorecard`, `KVM E2E`, `Switch VRF E2E`) passed. Bulk-rotation `rotation-test.yml` is no longer applicable after Phase 2.
 
-### Expected impact summary
+### Actual impact summary
 
-| Metric | Before (current `master`) | After Phases 1–5 (approx.) |
-|---|---:|---:|
-| Non-test Go LOC | ~68,000 | ~48,000–52,000 (−24–29%) |
-| HTTP routes | 161 | ~75–85 |
-| Top-level CLI commands | 36 | ~18–22 |
-| `SHOAL_*` env vars | 98 | ~60–68 |
-| MCP surface | 28 tools (incl. deleted features) | ~18–22 domain-grouped tools + `shoal://` resources (100% remaining coverage) |
-| Manifest sources | 4 (`spec.go`, `openapi_spec.go`, `guide.go`, `mcp_tools.go`) | 1 (`openAPIOperations()` + MCP layer) |
+| Metric | Before (`3d584f7`) | Original Estimate | Actual (post-review cleanup) |
+|---|---:|---:|---:|
+| Non-test Go LOC | 68,045 | ~48,000–52,000 | **56,887** (−16.4%) |
+| HTTP routes | 161 | ~75–85 | **110** (−31.7%) |
+| Top-level CLI commands | 36 | ~18–22 | **27** |
+| `SHOAL_*` env vars (`config.go`) | 98 | ~60–68 | **92** (Attestation/CC, Vault/OIDC, Switch VRF, and Observability vars intentionally retained) |
+| MCP surface | 28 tools (incl. deleted features) | ~18–22 domain-grouped tools + resources | **23** domain-grouped tools + 8 `shoal://` resources/templates |
+| Manifest sources | 4 (`spec.go`, `openapi_spec.go`, `guide.go`, `mcp_tools.go`) | 1 (`openAPIOperations()` + MCP layer) | **1** (`openAPIOperations()` + 106-LOC `api/catalog.go` + MCP layer) |
 
 ## Sharing posture
 

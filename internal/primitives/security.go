@@ -930,29 +930,29 @@ func (k *Kernel) CCAttest(ctx context.Context, jobID string, req CCAttestRequest
 			rec.Passed = false
 		}
 	}
-	if evidence.SEVSNP != nil {
-		add(cc.VerifySEVSNP(*evidence.SEVSNP, nonce, mat.AMDSEV, mat.AMDMinTCB))
-	}
-	if evidence.TDX != nil {
-		add(cc.VerifyTDXWithPolicy(*evidence.TDX, nonce, mat.IntelTDX, mat.IntelTCBInfo, mat.IntelQEIdentity, mat.IntelPCKCRLs))
-	}
-	for _, td := range evidence.TDISP {
-		add(cc.VerifyTDISP(td, nonce, mat.TDISP))
-	}
-	for _, nv := range evidence.NVIDIACC {
-		add(cc.VerifyNVIDIACC(nv, nonce, mat.NVIDIACC, mat.NVIDIAGolden))
-	}
-	if len(rec.Checks) == 0 {
+	hasEvidence := evidence.SEVSNP != nil || evidence.TDX != nil || len(evidence.TDISP) > 0 || len(evidence.NVIDIACC) > 0
+	switch {
+	case !hasEvidence:
 		rec.Passed = false
 		rec.Checks = append(rec.Checks, attest.CheckDetail{Name: "cc_evidence", Passed: false, Detail: "no confidential computing evidence components provided"})
-	}
-	if k.attestVerifier != nil && (k.attestVerifier.Mode() == "http" || k.attestVerifier.Mode() == "exec") {
+	case k.attestVerifier != nil && (k.attestVerifier.Mode() == "http" || k.attestVerifier.Mode() == "exec"):
 		raw, _ := json.Marshal(evidence)
-		ext := k.attestVerifier.VerifyExternal(ctx, "cc", nil, pol, raw)
+		ext := k.attestVerifier.VerifyExternal(ctx, "cc", nil, nonceHex, pol, raw)
 		rec.ExternalVerdict = &ext
 		rec.Checks = append(rec.Checks, attest.CheckDetail{Name: "external_verifier", Passed: ext.Passed, Detail: ext.Verifier + ": " + ext.Detail})
-		if !ext.Passed {
-			rec.Passed = false
+		rec.Passed = ext.Passed
+	default:
+		if evidence.SEVSNP != nil {
+			add(cc.VerifySEVSNP(*evidence.SEVSNP, nonce, mat.AMDSEV, mat.AMDMinTCB))
+		}
+		if evidence.TDX != nil {
+			add(cc.VerifyTDXWithPolicy(*evidence.TDX, nonce, mat.IntelTDX, mat.IntelTCBInfo, mat.IntelQEIdentity, mat.IntelPCKCRLs))
+		}
+		for _, td := range evidence.TDISP {
+			add(cc.VerifyTDISP(td, nonce, mat.TDISP))
+		}
+		for _, nv := range evidence.NVIDIACC {
+			add(cc.VerifyNVIDIACC(nv, nonce, mat.NVIDIACC, mat.NVIDIAGolden))
 		}
 	}
 	sig, warnings, sErr := k.receiptSigner.Sign(rec)

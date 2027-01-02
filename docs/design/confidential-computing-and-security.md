@@ -72,8 +72,8 @@ Zero new `go.mod` dependencies: implements minimal binary TPM 2.0 command/respon
 1. Validates EK certificate chain against `tpm_cas/` inside the active **HW Trust Bundle** (Section 5.1).
 2. Validates `TPMS_ATTEST` magic (`0xff544347`), freshness nonce match, AK quote signature, and PCR selection digest.
 3. Replays the TCG binary event log to verify continuity across PCR 0–7 (firmware, Secure Boot policy/keys in PCR 7, bootloader/UKI in PCR 4, kernel cmdline in PCR 9).
-4. Evaluates declarative **Attestation Policies** (`$SHOAL_DATA_DIR/attest-policies/<id>.json`): `expected_pcrs`, `require_secure_boot`, `min_firmware_version`, `allowed_ek_vendors`.
-5. **Optional external verifier adapter:** `SHOAL_ATTEST_VERIFIER_URL` or `SHOAL_ATTEST_VERIFIER_CMD` allows delegating or cross-checking evidence against Keylime, Confidential Containers Trustee (KBS/AS), or Intel Trust Authority.
+4. Evaluates declarative **Attestation Policies** (`$SHOAL_TRUST_DIR/policies/<id>.json`, reloaded automatically on file changes without restarting `shoal serve`): `expected_pcrs`, `require_secure_boot`, `min_firmware_version`, `allowed_ek_vendors`.
+5. **External verifier delegation:** `SHOAL_ATTEST_VERIFIER=http` (`SHOAL_ATTEST_VERIFIER_URL`) or `SHOAL_ATTEST_VERIFIER=exec` (`SHOAL_ATTEST_VERIFIER_CMD`) delegates TPM and CC verification directly to Keylime, Confidential Containers Trustee (KBS/AS), or Intel Trust Authority without requiring local trust roots in `$SHOAL_TRUST_DIR`, passing `nonce_hex`, policy, and evidence, and failing closed on non-zero exit, HTTP errors, or invalid JSON output.
 
 ### 3.3 Gating & Receipts
 - `attest.tpm` persists an `AttestationReceipt` on the job and device, logs to `audit`, and supports `require_attestation: true` gates in Operator Scripts **before** releasing install secrets (`blob.put -secret`) or streaming tenant OS images.

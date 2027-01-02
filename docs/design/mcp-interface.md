@@ -34,30 +34,31 @@ MCP **Streamable HTTP** (the current standard replacing deprecated SSE-only tran
 
 ## 3. Curated Tool Surface (Avoiding Schema Bloat)
 
-Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 22-tool surface** backed directly by the Kernel:
+Naive 1:1 REST-to-MCP generation dumps 40+ tool schemas into every prompt, burning context tokens and degrading model tool selection. Instead, `/mcp` exposes a **tight, high-leverage 23-tool surface** backed directly by the Kernel:
 
 1. `whoami` — Return the authenticated caller's principal ID, effective roles, device label scopes, permissions, and capability ceilings.
 2. `doctor_check` — Run operational diagnostics, or `action=backup` for an online SQLite backup.
-3. `device_manage` — `list|get|set_state|inventory` for bare-metal servers without exposing credentials.
-4. `audit_query` — Query the append-only security audit log with filters and `limit`/`cursor` pagination.
-5. `job_manage` — `list|start|status|complete|cancel` exclusive device leases (`intent` optional on start).
-6. `events_wait` — Block until matching causal events arrive or return incremental events since `after_seq`.
-7. `redfish_request` — Map Redfish topology, broker `GET`/`POST`/`PATCH`/`DELETE`, or wait on `task_uri`.
-8. `redfish_power` — Leased host power action enforcing `flash_lock`, `maintenance_mode`, and `allow_disruptive`.
-9. `redfish_boot_override` — Set or clear leased Redfish boot override.
-10. `redfish_push_firmware` — Stream a cached firmware blob to UpdateService, engaging `flash_lock`.
-11. `redfish_rotate_password` — Single-device BMC password rotation with versioned `credential_ref` and no plaintext secrets.
-12. `redfish_cert` — Inspect, CSR, or install a BMC TLS certificate.
-13. `blob_stage` — Fetch, put, expose, list, inspect ISO, or evict blobs.
-14. `media_manage` — Compose, insert, or eject Virtual Media.
-15. `console` — SOL `read|expect|send` plus KVM screenshot with a native MCP `image` block.
-16. `guest_boot_live` — Boot `shoal-live` and wait for `GUEST_READY`.
-17. `guest_rpc` — `exec`, `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
-18. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
-19. `secure_boot` — Query or manage server OS Secure Boot state and keys via Redfish.
-20. `attest_verify` — TPM 2.0 or composite confidential-computing attestation and receipt query.
-21. `sanitize` — NIST SP 800-88 Clear/Purge sanitization and Certificate of Sanitization query.
-22. `cc_manage` — Configure, probe, and attest AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC.
+3. `device_manage` — `list|get|upsert|delete|set_state|inventory|credentials_get|credentials_put|poll` for bare-metal servers without returning plaintext passwords.
+4. `vendor_manage` — `list|get|schema|validate|match|put|delete` declarative vendor behavior profiles across Layer 0 builtin and Layer 2 local overlays.
+5. `audit_query` — Query the append-only security audit log with filters and `limit`/`cursor` pagination.
+6. `job_manage` — `list|start|status|complete|cancel` exclusive device leases (`intent` optional on start).
+7. `events_wait` — Block until matching causal events arrive or return incremental events since `after_seq`.
+8. `redfish_request` — Map Redfish topology, broker `GET`/`POST`/`PATCH`/`DELETE`, or wait on `task_uri`.
+9. `redfish_power` — Leased host power action enforcing `flash_lock`, `maintenance_mode`, and `allow_disruptive`.
+10. `redfish_boot_override` — Set or clear leased Redfish boot override.
+11. `redfish_push_firmware` — Stream a cached firmware blob to UpdateService, engaging `flash_lock`.
+12. `redfish_rotate_password` — Single-device BMC password rotation with versioned `credential_ref` and no plaintext secrets.
+13. `redfish_cert` — Inspect, CSR, or install a BMC TLS certificate.
+14. `blob_stage` — Fetch, put, expose, list, inspect ISO, or evict blobs.
+15. `media_manage` — Compose, insert, or eject Virtual Media.
+16. `console` — SOL `read|expect|send` plus KVM screenshot with a native MCP `image` block.
+17. `guest_boot_live` — Boot `shoal-live` and wait for `GUEST_READY`.
+18. `guest_rpc` — `exec`, `stream_image`, `put_file`, or `get_file` inside `shoal-guestd`.
+19. `verify` — Run `bmc_hygiene`, `redfish`, `inband`, or `boot_evidence` OOB proofs.
+20. `secure_boot` — Query or manage server OS Secure Boot state and keys via Redfish.
+21. `attest_verify` — TPM 2.0 or composite confidential-computing attestation and receipt query.
+22. `sanitize` — NIST SP 800-88 Clear/Purge sanitization and Certificate of Sanitization query.
+23. `cc_manage` — Configure, probe, and attest AMD SEV-SNP, Intel TDX, PCIe TDISP, and NVIDIA CC.
 
 ### On-Demand MCP Resources (Zero Upfront Token Cost)
 Read-only context is exposed as **MCP Resources** so remote agents fetch it only when needed:
@@ -74,7 +75,7 @@ Read-only context is exposed as **MCP Resources** so remote agents fetch it only
 
 ## 4. Safety, Long-Running Calls & Error Semantics
 
-- **Zero-trust credentials:** MCP callers only pass `device_id`. Plaintext BMC passwords never cross `/mcp` in either direction.
+- **Zero-trust credentials:** Plaintext BMC passwords are never returned over `/mcp` (`device_manage` `credentials_put` is write-only and never echoes or logs plaintext passwords, and all other tools accept only `device_id`).
 - **All Kernel gates & RBAC enforced identically:** Exclusive `deviceLeases`, active-host `maintenance_mode`, `allow_disruptive` / `allow_destructive` / `allow_credential_mutation` / `allow_sanitize` / `allow_trust_write`, `flash_lock`, `SHOAL_ARTIFACT_ALLOWED_HOSTS`, per-tool and per-resource RBAC permission checks (including read/write split for `attest_verify`/`sanitize` and all 9 `resources/read` URIs), label-scoped `device_selector` / `AuthorizeJob` / `AuthorizeDevice` filtering (covering `job_manage` status, `events_wait`, `blob_stage` `expose`, `attest_verify`, `sanitize`, and `shoal://jobs/{id}/trace`, `shoal://attest/receipts/{id}`, `shoal://sanitization/{id}`), capability ceilings, and append-only audit logging (with `device_id`, `job_id`, and `trace_id`, plus `resources/read` denials) apply uniformly because `/mcp` calls `primitives.Kernel` and `server.recordAudit` directly.
 - **Long-running operations:** Tool calls that block (`guest_boot_live`, `events_wait`) honor the HTTP request context timeout and return structured JSON results. For multi-minute waits, agents can poll with `events_wait` (e.g., 30–60s slices) to stay well under reverse-proxy timeouts.
 - **Structured errors:** Kernel errors return MCP `CallToolResult{IsError: true}` with `{"code":"policy_blocked|lease_conflict|timeout|hardware_error|draining","error":"..."}` so agents can branch cleanly (e.g., pausing or requesting `maintenance_mode`).
